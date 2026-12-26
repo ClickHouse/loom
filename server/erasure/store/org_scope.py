@@ -411,6 +411,13 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
     # deletion cancelled before this batch leaves no sealed row without its key.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
+    # The content shards' keys, under the same wraps: gone before them, so none outlives its
+    # wrap to open as other bytes under a first wrap made again.
+    Batch(
+        "loom.content_source_keys",
+        (("namespace", "text"), ("source_id", "uuid"), ("key_no", "smallint")),
+    ),
+    Batch("loom.content_speaker_keys", ()),
     # Then the retirement row, and with it the org's wraps (ON DELETE CASCADE), every key
     # under them gone: a claim racing the deletion either took the row first, and the
     # cascade deletes the generation it made, or finds none and makes none.
@@ -495,19 +502,14 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.content_orgs": (
         "the org's numeric id, no content; kept while the org's content shard rows remain."
     ),
-    "loom.content_source_keys": (
-        "the org's source keys and their numbers, no content: no key opens once the org's "
-        "deletion deletes its wraps; kept while the org's content shard heads naming the "
-        "numbers remain."
-    ),
-    "loom.content_speaker_keys": (
-        "the org's speaker key, no content: it opens nothing once the org's deletion deletes "
-        "its wraps; kept while the org's content shard rows remain."
-    ),
     "loom.content_shards": (
         "a dedicated content shard's registry row, no content; kept while its database remains."
     ),
 }
+
+# The batches of keys under the org's wraps: a transaction that deletes some marks the org
+# owed a retirement.
+_UNDER_WRAPS = {"loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)}
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
 PG_ORG_PUBLISHED = "loom.audit_outbox"
@@ -758,7 +760,7 @@ async def delete_pg_batch(
     if row["n"] and batch.table == pg_code_repos.TABLE:
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
-    if row["n"] and batch.table == "loom.content_keys":
+    if row["n"] and batch.table in _UNDER_WRAPS:
         await content_keys.mark_deleted(conn, org)
     if row["n"] and batch.table in _REWRITTEN:
         # The table owes a rewrite, which drops the org's rows from its file.

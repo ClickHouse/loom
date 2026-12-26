@@ -34,13 +34,12 @@ KeyRef = tuple[str, str, UUID]
 WRAP_MODE = "aes-cbc/pad:none"
 
 
-def wrap_key_sql(row: str, generation: str = "wrap") -> str:
+def wrap_key_sql(row: str, generation: str) -> str:
     """The key of the wrap that the row `row` of a table of keys names in its `generation`
-    column (`loom.content_keys`' `wrap`), in a sub-select of its own, which Postgres plans
-    apart, run once a key row, as a probe of the wraps' primary key (a seq scan while the
-    table fits in a few pages, which costs less). A join would let the planner hash the
-    whole wraps table, or probe the key partition by org alone, since the org is equal
-    across the three relations."""
+    column, in a sub-select of its own, which Postgres plans apart, run once a key row, as a
+    probe of the wraps' primary key (a seq scan while the table fits in a few pages, which
+    costs less). A join would let the planner hash the whole wraps table, or probe the key
+    partition by org alone, since the org is equal across the three relations."""
     return (
         f"(SELECT ckw.key FROM loom.content_key_wraps ckw "
         f"WHERE ckw.org = {row}.org AND ckw.generation = {row}.{generation})"
@@ -57,7 +56,7 @@ def unwrapped_key_sql(where: str) -> str:
     Merged, it would run in each partition's scan, with 64 copies of the wrap's sub-select
     in the plan every pooled session caches for the statement."""
     return (
-        f"(SELECT decrypt(ck.key, {wrap_key_sql('ck')}, '{WRAP_MODE}') FROM "
+        f"(SELECT decrypt(ck.key, {wrap_key_sql('ck', 'wrap')}, '{WRAP_MODE}') FROM "
         f"(SELECT ck.org, ck.wrap, ck.key FROM loom.content_keys ck WHERE {where} LIMIT 1) ck)"
     )
 

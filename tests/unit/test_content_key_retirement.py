@@ -431,8 +431,8 @@ async def test_a_finish_whose_row_no_longer_retires_its_generation_deletes_nothi
     async def key_page(r: Retirement) -> tuple[Cost, None]:
         return Cost(), None
 
-    async def table_page(r: Retirement) -> tuple[Cost, None, bool]:
-        return Cost(), None, False
+    async def table_page(r: Retirement) -> key_retirement.TablePage:
+        return key_retirement.TablePage(Cost())
 
     monkeypatch.setattr(key_retirement, "key_page", key_page)
     monkeypatch.setattr(key_retirement, "table_page", table_page)
@@ -517,8 +517,8 @@ class _Store:
         self.row_waits -= 1
         raise key_retirement.LockWaited("a lock wait past 1s")
 
-    async def table_page(self, r: Retirement) -> tuple[Cost, None, bool]:
-        return Cost(), None, False
+    async def table_page(self, r: Retirement) -> key_retirement.TablePage:
+        return key_retirement.TablePage(Cost())
 
     async def finish(self, r: Retirement) -> bool:
         del self.claimed[r.org]

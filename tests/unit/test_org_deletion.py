@@ -217,8 +217,9 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
 
 
 async def test_the_key_batches_mark_the_org_and_count_the_key_tables_deletes() -> None:
-    """The content keys' batch marks the org, as every transaction that deletes keys does;
-    the retirement row's batch, whose delete deletes the org's wraps, and the answer keys'
+    """The batches of keys under the org's wraps, the content keys' and the content shards',
+    mark the org, as every transaction that deletes keys does, and run before the retirement
+    row's, so no key row outlives its wrap; the retirement row's batch, whose delete deletes the org's wraps, and the answer keys'
     batch count a delete on their table of keys, so the `key_tables_rewrite` worker drops
     the org's rows from those tables' files. A batch that deleted nothing does neither."""
     from server.core import content_keys
@@ -242,10 +243,12 @@ async def test_the_key_batches_mark_the_org_and_count_the_key_tables_deletes() -
 
     batches = {b.table: b for b in org_scope.PG_ORG_BATCHES}
     order = list(batches)
-    assert order.index("loom.content_keys") < order.index("loom.content_key_retirements")
+    under_wraps = ["loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)]
+    for name in under_wraps:
+        assert order.index(name) < order.index("loom.content_key_retirements"), name
     assert order.index("loom.content_key_retirements") < order.index(key_tables.WRAPS)
     expected = {
-        "loom.content_keys": (content_keys._MARK, ("acme", [])),
+        **{name: (content_keys._MARK, ("acme", [])) for name in under_wraps},
         key_tables.WRAPS: (key_tables._COUNT_DELETE, (key_tables.WRAPS,)),
         key_tables.ANSWER_KEYS: (key_tables._COUNT_DELETE, (key_tables.ANSWER_KEYS,)),
         "loom.content_key_retirements": (key_tables._COUNT_DELETE, (key_tables.WRAPS,)),

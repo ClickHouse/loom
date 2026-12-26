@@ -459,7 +459,7 @@ def test_a_content_key_is_read_only_unwrapped_through_the_wraps_primary_key() ->
     assert f"decrypt(ck.key, (SELECT ckw.key FROM loom.content_key_wraps ckw {probe}, " in (
         seal.unwrapped_key_sql("true")
     )
-    assert f"decrypt(k.key, {seal.wrap_key_sql('k')}, " in content_keys._READ_KEYS
+    assert f"decrypt(k.key, {seal.wrap_key_sql('k', 'wrap')}, " in content_keys._READ_KEYS
     for sql in (seal.unwrapped_key_sql("true"), content_keys._READ_KEYS):
         assert "JOIN loom.content_key_wraps" not in sql
     readers = sorted(

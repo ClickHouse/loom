@@ -24398,14 +24398,14 @@ async def _content_seal_rows(
     await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
 
 
-def _content_sealed(entry: Any, key: bytes) -> tuple[bytes, bytes, str]:
+def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
     """A document key for `entry`'s namespace, drawn as its writer draws one: the key, the
     key wrapped under the source key `key`, and a segment sealed under it at its own place."""
     from server.knowledge.domain import content_seal as cs
 
-    wrap_key, _ = cs.subkeys(cs.SourceKey(key))
+    wrap_key, _ = cs.subkeys(key)
     document = cs.new_document_key()
-    at = cs.place("segments", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
     enc = cs.seal("the board approved the merger", document, at)
     return document, cs.wrap(wrap_key, document), enc
 
@@ -24432,9 +24432,9 @@ async def _content_opened(client: Any, entry: Any) -> list[Any]:
         )
     out: list[Any] = []
     for r in rows:
-        at = cs.place("segments", entry.org_id, entry.ns_id, _SEAL_DOC, int(r["version"]), 0)
-        key = keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))]
-        wrap_key, _ = cs.subkeys(cs.SourceKey(key))
+        version = int(r["version"])
+        at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, version, 0)
+        wrap_key, _ = cs.subkeys(keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))])
         try:
             document = cs.unwrap(wrap_key, bytes.fromhex(r["wrapped"]))
             out.append(cs.unseal(r["enc"], document, at))
@@ -24481,10 +24481,9 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     assert own == "the board approved the merger" and isinstance(copied, cs.SealBroken)
     # Even org A's document key opens its text nowhere but at A's own place.
     document, _, enc = sealed[a]
+    at = cs.place("segments", "enc", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
     with pytest.raises(cs.SealBroken):
-        cs.unseal(
-            enc, document, cs.place("segments", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
-        )
+        cs.unseal(enc, document, at)
     async with pg.transaction() as conn:
         theirs = await source_keys.read_keys(
             conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
