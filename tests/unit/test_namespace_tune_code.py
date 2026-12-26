@@ -415,6 +415,19 @@ async def test_a_pending_name_is_never_drafted(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_org_term_the_namespace_inherits_is_never_drafted(world: World) -> None:
+    """Fails when a code draft offers a name the org layer holds: its Accept would store a
+    follow or a copy of the org's term, never a term of the namespace's own."""
+    world.entries = [
+        SimpleNamespace(
+            kind="entity_type", name="order", status="accepted", aliases=[], origin="org"
+        )
+    ]
+    drafts, _, _ = await _drafts()
+    assert [d.proposed for d in drafts] == ["customer"]
+
+
+@pytest.mark.asyncio
 async def test_an_alias_or_another_kind_takes_the_name(world: World) -> None:
     world.entries = [
         SimpleNamespace(kind="entity_type", name="client", status="accepted", aliases=["Customer"]),

@@ -5,14 +5,19 @@ import type { InheritedAction, OntologyEntry, RelationFields } from "../../api/s
  * never retired or rejected here: a hidden one is shown again, and a visible one can be
  * hidden, a copy can follow the seed again (a pending copy is dropped so), and a seed
  * relation's memory-facts use can be switched once it applies (a pending copy is accepted
- * by its row's register). An own term offers none of them. The first action of a hidden
+ * by its row's register). An org term a namespace inherits offers the same, but memory-facts
+ * use, which it has not. An own term offers none of them. The first action of a hidden
  * term is its row's inline action; the others go to the row's menu, in this order.
  */
-export function inheritedActions(e: OntologyEntry): InheritedAction[] {
-  if (e.origin !== "seed") return [];
+export function inheritedActions(e: OntologyEntry, orgScope = false): InheritedAction[] {
+  // At the org scope the org's own terms are its own: retired, not hidden.
+  const org = e.origin === "org" && !orgScope;
+  if (e.origin !== "seed" && !org) return [];
   if (e.hidden) return ["show"];
+  // A term the org retired applies nowhere here: only hiding it is left.
+  if (e.off_at_org) return ["hide"];
   const out: InheritedAction[] = [];
-  if (e.copy_of === "seed") out.push("follow");
+  if (e.copy_of === "seed" || (org && e.copy_of === "org")) out.push("follow");
   if (e.status !== "pending" && typeof e.memory_facts === "boolean")
     out.push(e.memory_facts ? "stop_using_for_memory_facts" : "use_for_memory_facts");
   out.push("hide");

@@ -237,7 +237,7 @@ _RelationCardinality = Literal["", "one", "many"]
 _Authority = Literal["", "strong", "lead"]
 _Endpoint = Annotated[str, Field(min_length=4, max_length=72)]
 _Spelling = Annotated[str, Field(min_length=1, max_length=64)]
-_Origin = Literal["seed", "namespace"]
+_Origin = Literal["seed", "org", "namespace"]
 # A term's digest as list_ontology serves it, or 'absent' for no row.
 SHA256_OR_ABSENT = r"^(absent|[0-9a-f]{64})$"
 
@@ -492,12 +492,13 @@ class _OntologyEntry(BaseModel):
     to_types: list[str] = Field(default_factory=list)
     attributes: list[_RelationAttribute] = Field(default_factory=list)
     aliases: list[str] = Field(default_factory=list)
-    # Where the term comes from: `seed`, Loom's vocabulary, whether or not this namespace
-    # stores a row of it; `namespace`, registered here.
+    # Where the term comes from: `seed`, Loom's vocabulary, and `org`, the org's
+    # vocabulary, whether or not this namespace stores a row of it; `namespace`,
+    # registered here.
     origin: _Origin = "namespace"
     # Set when this namespace keeps its own copy of an inherited term; later changes to
     # the inherited term do not reach it.
-    copy_of: Literal["seed"] | None = None
+    copy_of: Literal["seed", "org"] | None = None
     # True when the term is hidden in this namespace; it neither labels, filters nor
     # reaches agents here.
     hidden: bool = False
@@ -507,6 +508,31 @@ class _OntologyEntry(BaseModel):
     # True when this namespace chose memory-facts use itself (Use or Stop using);
     # inherit_memory_facts drops that choice.
     memory_facts_own: bool = False
+    # Set when the org retired the org term this namespace follows (`retired`) or hid the
+    # seed relation (`hidden`): the term applies nowhere here, and this namespace's own
+    # fields of it are kept.
+    off_at_org: Literal["retired", "hidden"] | None = None
+    # True for this namespace's copy of a seed relation the org hides: the copy keeps
+    # applying here.
+    org_hidden: bool = False
+    # A followed org term: the aliases this namespace adds to the org's.
+    own_aliases: list[str] = Field(default_factory=list)
+    # A followed org term: the fields this namespace sets itself (code_refs, entity,
+    # aliases); the others are the org's.
+    own_fields: list[str] = Field(default_factory=list)
+    # The shared fields of the inherited term as the org or the seed holds them now, at
+    # their defaults left out; null for a term registered here.
+    inherited: Annotated[dict[str, Any] | None, CONTENT] = None
+    # Digest of the org's entry for the term; send it as if_match_inherited_sha256 to
+    # follow, copy or hide only the version you read. Null for a term the org layer holds
+    # no row of.
+    inherited_sha256: str | None = None
+    # When and by whom the org last changed the term; null as inherited_sha256.
+    inherited_updated_at: datetime | None = None
+    inherited_updated_by: str | None = None
+    # Spellings of this inherited term a term registered here shadows: they resolve to
+    # that term in this namespace.
+    shadowed_spellings: list[str] = Field(default_factory=list)
     # Problems with this term: relation_lemma_collision, alias_ambiguous,
     # parent_type_chain_broken.
     warnings: list[TermWarning] = Field(default_factory=list)
@@ -643,6 +669,20 @@ class VocabularyDelivery(BaseModel):
     capped: int
 
 
+class OrgChange(BaseModel):
+    kind: str
+    name: str
+    # What the org layer did: added, changed or retired an org term, or hid or changed a
+    # seed relation (its memory-facts use included). The row keeps no earlier version, so
+    # which field changed is not said.
+    change: Literal["added", "changed", "retired", "hidden"]
+    # What the change does in this namespace, in one sentence.
+    effect: str
+    # When and by whom the org made the change.
+    at: datetime
+    by: str = ""
+
+
 class NamespaceListOntologyOutput(AudienceEcho):
     # The matching entries, ordered by kind, then name.
     entries: list[_OntologyEntry]
@@ -670,6 +710,12 @@ class NamespaceListOntologyOutput(AudienceEcho):
     files: list[AppliedFile] = Field(default_factory=list)
     # True when more files were applied than listed; send files_source to read one.
     files_truncated: bool = False
+    # True when the org layer holds vocabulary this namespace inherits.
+    org_layer: bool = False
+    # The org terms (and the org's changes of seed relations) changed in the last 7 days,
+    # latest first, at most 3; org_changes_total counts them all.
+    org_changes: list[OrgChange] = Field(default_factory=list)
+    org_changes_total: int = 0
 
 
 _ValidateSeverity = Literal["error", "warning", "info"]

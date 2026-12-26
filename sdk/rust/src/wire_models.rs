@@ -1929,6 +1929,12 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.admin.remove", true, false, &["org"], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
+    ("org.register_ontology", true, false, &["org"], &[]),
+    ("org.list_ontology", true, false, &["org"], &[]),
+    ("org.set_inherited_ontology", true, false, &["org"], &[]),
+    ("org.export_ontology", true, false, &["org"], &[]),
+    ("org.plan_ontology", true, false, &["org"], &[]),
+    ("org.apply_ontology", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
     ("org.retention", true, false, &["org"], &[]),
     (
@@ -4587,7 +4593,19 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("observe.record", &[("audience", "audience")]),
     ("ops.incidents", &[("reply_offset", "")]),
     ("ops.projection_failures.list", &[("audience", "audience")]),
+    ("org.apply_ontology", &[("audience", "audience")]),
+    (
+        "org.export_ontology",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
+    (
+        "org.list_ontology",
+        &[("reply_offset", ""), ("audience", "audience")],
+    ),
     ("org.model_calls", &[("audience", "audience")]),
+    ("org.plan_ontology", &[("audience", "audience")]),
+    ("org.register_ontology", &[("audience", "audience")]),
+    ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
     ("policy.check", &[("reply_offset", "")]),
     ("policy.decisions", &[("reply_offset", "")]),
@@ -129034,6 +129052,8 @@ pub struct RelationAttribute {
 pub enum OntologyEntryOrigin {
     #[serde(rename = "seed")]
     Seed,
+    #[serde(rename = "org")]
+    Org,
     #[serde(rename = "namespace")]
     Namespace,
 }
@@ -129043,6 +129063,17 @@ pub enum OntologyEntryOrigin {
 pub enum OntologyEntryCopyOf {
     #[serde(rename = "seed")]
     Seed,
+    #[serde(rename = "org")]
+    Org,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyEntryOffAtOrg {
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "hidden")]
+    Hidden,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129160,6 +129191,24 @@ pub struct OntologyEntry {
     pub memory_facts: Option<bool>,
     #[serde(default = "default_ontology_entry_memory_facts_own")]
     pub memory_facts_own: bool,
+    #[serde(default = "default_ontology_entry_off_at_org")]
+    pub off_at_org: Option<OntologyEntryOffAtOrg>,
+    #[serde(default = "default_ontology_entry_org_hidden")]
+    pub org_hidden: bool,
+    #[serde(default = "default_ontology_entry_own_aliases")]
+    pub own_aliases: Vec<String>,
+    #[serde(default = "default_ontology_entry_own_fields")]
+    pub own_fields: Vec<String>,
+    #[serde(default = "default_ontology_entry_inherited")]
+    pub inherited: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_ontology_entry_inherited_sha256")]
+    pub inherited_sha256: Option<String>,
+    #[serde(default = "default_ontology_entry_inherited_updated_at")]
+    pub inherited_updated_at: Option<String>,
+    #[serde(default = "default_ontology_entry_inherited_updated_by")]
+    pub inherited_updated_by: Option<String>,
+    #[serde(default = "default_ontology_entry_shadowed_spellings")]
+    pub shadowed_spellings: Vec<String>,
     #[serde(default = "default_ontology_entry_warnings")]
     pub warnings: Vec<TermWarning>,
     #[serde(default = "default_ontology_entry_usage_notes")]
@@ -129213,6 +129262,44 @@ pub struct ExtractionOffer {
     pub offered_per_input: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgChangeChange {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "hidden")]
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgChangeEffect {
+    #[serde(rename = "follows")]
+    Follows,
+    #[serde(rename = "copied")]
+    Copied,
+    #[serde(rename = "hidden")]
+    Hidden,
+    #[serde(rename = "retired")]
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgChange {
+    pub kind: String,
+    pub name: String,
+    pub change: OrgChangeChange,
+    pub effect: OrgChangeEffect,
+    pub updated_at: String,
+    #[serde(default = "default_org_change_updated_by")]
+    pub updated_by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceListOntologyOutput {
@@ -129235,6 +129322,12 @@ pub struct NamespaceListOntologyOutput {
     pub files: Vec<AppliedFile>,
     #[serde(default = "default_namespace_list_ontology_output_files_truncated")]
     pub files_truncated: bool,
+    #[serde(default = "default_namespace_list_ontology_output_org_layer")]
+    pub org_layer: bool,
+    #[serde(default = "default_namespace_list_ontology_output_org_changes")]
+    pub org_changes: Vec<OrgChange>,
+    #[serde(default = "default_namespace_list_ontology_output_org_changes_total")]
+    pub org_changes_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129264,6 +129357,8 @@ pub enum NamespaceListOntologyInputStatus {
 pub enum NamespaceListOntologyInputOrigin {
     #[serde(rename = "seed")]
     Seed,
+    #[serde(rename = "org")]
+    Org,
     #[serde(rename = "namespace")]
     Namespace,
 }
@@ -137450,6 +137545,484 @@ impl OrgAdminRemoveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanRowAction {
+    #[serde(rename = "same")]
+    Same,
+    #[serde(rename = "add")]
+    Add,
+    #[serde(rename = "change")]
+    Change,
+    #[serde(rename = "kept")]
+    Kept,
+    #[serde(rename = "conflict")]
+    Conflict,
+    #[serde(rename = "retire")]
+    Retire,
+    #[serde(rename = "follow")]
+    Follow,
+    #[serde(rename = "hide")]
+    Hide,
+    #[serde(rename = "show")]
+    Show,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "untouched")]
+    Untouched,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanRowLayerMove {
+    #[serde(rename = "follow")]
+    Follow,
+    #[serde(rename = "copy")]
+    Copy,
+    #[serde(rename = "hide")]
+    Hide,
+    #[serde(rename = "show")]
+    Show,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPlanRow {
+    pub kind: String,
+    pub name: String,
+    pub action: OrgPlanRowAction,
+    #[serde(default = "default_org_plan_row_cause")]
+    pub cause: String,
+    #[serde(default = "default_org_plan_row_by")]
+    pub by: String,
+    #[serde(default = "default_org_plan_row_at")]
+    pub at: Option<String>,
+    #[serde(default = "default_org_plan_row_fields")]
+    pub fields: Vec<PlanField>,
+    #[serde(default = "default_org_plan_row_consequence")]
+    pub consequence: String,
+    pub sha256: String,
+    #[serde(default = "default_org_plan_row_refusal")]
+    pub refusal: Option<PlanRefusal>,
+    #[serde(default = "default_org_plan_row_layer_move")]
+    pub layer_move: Option<OrgPlanRowLayerMove>,
+    #[serde(default = "default_org_plan_row_inherited")]
+    pub inherited: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_org_plan_row_type_delta")]
+    pub type_delta: Integer,
+    #[serde(default = "default_org_plan_row_reach_lines")]
+    pub reach_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceSample {
+    #[serde(default = "default_namespace_sample_total")]
+    pub total: Integer,
+    #[serde(default = "default_namespace_sample_names")]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ShadowedSpelling {
+    pub namespace: String,
+    pub spelling: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LostParent {
+    pub namespace: String,
+    pub types: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Reach {
+    #[serde(default = "default_reach_namespaces")]
+    pub namespaces: Integer,
+    #[serde(default = "default_reach_copied")]
+    pub copied: NamespaceSample,
+    #[serde(default = "default_reach_hidden")]
+    pub hidden: NamespaceSample,
+    #[serde(default = "default_reach_memory_facts_own")]
+    pub memory_facts_own: NamespaceSample,
+    #[serde(default = "default_reach_memory_facts_in")]
+    pub memory_facts_in: Integer,
+    #[serde(default = "default_reach_shadowed")]
+    pub shadowed: Vec<ShadowedSpelling>,
+    #[serde(default = "default_reach_shadow_checked")]
+    pub shadow_checked: bool,
+    #[serde(default = "default_reach_loses_parent")]
+    pub loses_parent: Vec<LostParent>,
+    #[serde(default = "default_reach_delivered_in")]
+    pub delivered_in: Integer,
+    #[serde(default = "default_reach_offered_in")]
+    pub offered_in: Integer,
+    #[serde(default = "default_reach_first_type_in")]
+    pub first_type_in: Integer,
+    #[serde(default = "default_reach_over_offer_in")]
+    pub over_offer_in: Integer,
+    #[serde(default = "default_reach_lines")]
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgApplyOntologyOutput {
+    #[serde(default = "default_org_apply_ontology_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub namespace: String,
+    pub rows: Vec<OrgPlanRow>,
+    pub totals: std::collections::HashMap<String, Integer>,
+    pub plan_sha256: String,
+    pub expect: Vec<ExpectRow>,
+    #[serde(default = "default_org_apply_ontology_output_scope_mismatch")]
+    pub scope_mismatch: Option<String>,
+    #[serde(default = "default_org_apply_ontology_output_last_applied")]
+    pub last_applied: Option<AppliedFile>,
+    #[serde(default = "default_org_apply_ontology_output_first_types")]
+    pub first_types: Option<String>,
+    #[serde(default = "default_org_apply_ontology_output_types_accepted")]
+    pub types_accepted: Integer,
+    #[serde(default = "default_org_apply_ontology_output_offered_per_input")]
+    pub offered_per_input: Integer,
+    pub applied: AppliedCounts,
+    #[serde(default = "default_org_apply_ontology_output_reach")]
+    pub reach: Option<Reach>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgApplyOntologyInputFormat {
+    #[serde(rename = "yaml")]
+    Yaml,
+    #[serde(rename = "json")]
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgApplyOntologyInputMode {
+    #[serde(rename = "create_update")]
+    CreateUpdate,
+    #[serde(rename = "create_only")]
+    CreateOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgApplyOntologyInputTermRefKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgApplyOntologyInputTermRef {
+    pub kind: OrgApplyOntologyInputTermRefKind,
+    pub name: String,
+}
+impl OrgApplyOntologyInputTermRef {
+    pub fn new(kind: OrgApplyOntologyInputTermRefKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgApplyOntologyInputOnRefusal {
+    #[serde(rename = "stop")]
+    Stop,
+    #[serde(rename = "skip")]
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgApplyOntologyInputStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgApplyOntologyInputExpectRowKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgApplyOntologyInputExpectRow {
+    pub kind: OrgApplyOntologyInputExpectRowKind,
+    pub name: String,
+    pub sha256: String,
+}
+impl OrgApplyOntologyInputExpectRow {
+    pub fn new(
+        kind: OrgApplyOntologyInputExpectRowKind,
+        name: impl Into<String>,
+        sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            sha256: sha256.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgApplyOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub document: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<OrgApplyOntologyInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub base: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<OrgApplyOntologyInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prune: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub take_file: Option<Vec<OrgApplyOntologyInputTermRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_loom: Option<Vec<OrgApplyOntologyInputTermRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub only: Option<Option<Vec<OrgApplyOntologyInputTermRef>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub retarget: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub commit: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_source: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub on_refusal: Option<OrgApplyOntologyInputOnRefusal>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub status: Option<OrgApplyOntologyInputStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expect: Option<Option<Vec<OrgApplyOntologyInputExpectRow>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl OrgApplyOntologyInput {
+    pub fn new(document: impl Into<String>) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            document: document.into(),
+            format: None,
+            base: None,
+            mode: None,
+            prune: None,
+            take_file: None,
+            keep_loom: None,
+            only: None,
+            retarget: None,
+            source: None,
+            commit: None,
+            keep_source: None,
+            on_refusal: None,
+            status: None,
+            expect: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn format(mut self, format: OrgApplyOntologyInputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub fn base(mut self, base: impl Into<String>) -> Self {
+        self.base = Some(Some(base.into()));
+        self
+    }
+    pub fn base_null(mut self) -> Self {
+        self.base = Some(None);
+        self
+    }
+    pub fn mode(mut self, mode: OrgApplyOntologyInputMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn prune(mut self, prune: bool) -> Self {
+        self.prune = Some(prune);
+        self
+    }
+    pub fn take_file(mut self, take_file: Vec<OrgApplyOntologyInputTermRef>) -> Self {
+        self.take_file = Some(take_file);
+        self
+    }
+    pub fn keep_loom(mut self, keep_loom: Vec<OrgApplyOntologyInputTermRef>) -> Self {
+        self.keep_loom = Some(keep_loom);
+        self
+    }
+    pub fn only(mut self, only: Vec<OrgApplyOntologyInputTermRef>) -> Self {
+        self.only = Some(Some(only));
+        self
+    }
+    pub fn only_null(mut self) -> Self {
+        self.only = Some(None);
+        self
+    }
+    pub fn retarget(mut self, retarget: bool) -> Self {
+        self.retarget = Some(retarget);
+        self
+    }
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(Some(source.into()));
+        self
+    }
+    pub fn source_null(mut self) -> Self {
+        self.source = Some(None);
+        self
+    }
+    pub fn commit(mut self, commit: impl Into<String>) -> Self {
+        self.commit = Some(Some(commit.into()));
+        self
+    }
+    pub fn commit_null(mut self) -> Self {
+        self.commit = Some(None);
+        self
+    }
+    pub fn keep_source(mut self, keep_source: bool) -> Self {
+        self.keep_source = Some(keep_source);
+        self
+    }
+    pub fn on_refusal(mut self, on_refusal: OrgApplyOntologyInputOnRefusal) -> Self {
+        self.on_refusal = Some(on_refusal);
+        self
+    }
+    pub fn status(mut self, status: OrgApplyOntologyInputStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+    pub fn expect(mut self, expect: Vec<OrgApplyOntologyInputExpectRow>) -> Self {
+        self.expect = Some(Some(expect));
+        self
+    }
+    pub fn expect_null(mut self) -> Self {
+        self.expect = Some(None);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgApplyOntologyOutput>, crate::CallFailure> {
+        client.call("org.apply_ontology", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgClaimed {
@@ -137736,6 +138309,161 @@ impl OrgDomainVerifyInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgDomainVerifyOutput>, crate::CallFailure> {
         client.call("org.domain.verify", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgExportOntologyInputFormat {
+    #[serde(rename = "yaml")]
+    Yaml,
+    #[serde(rename = "json")]
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgExportOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<OrgExportOntologyInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub with_meta: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for OrgExportOntologyInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgExportOntologyInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            format: None,
+            with_meta: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn format(mut self, format: OrgExportOntologyInputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub fn with_meta(mut self, with_meta: bool) -> Self {
+        self.with_meta = Some(with_meta);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceExportOntologyOutput>, crate::CallFailure> {
+        client.call("org.export_ontology", &self, options).await
     }
 }
 
@@ -138141,6 +138869,377 @@ impl OrgListInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgOntologyEntryOrigin {
+    #[serde(rename = "seed")]
+    Seed,
+    #[serde(rename = "org")]
+    Org,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgOntologyEntryCopyOf {
+    #[serde(rename = "seed")]
+    Seed,
+    #[serde(rename = "org")]
+    Org,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgOntologyEntryOffAtOrg {
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "hidden")]
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOntologyEntry {
+    pub kind: String,
+    pub name: String,
+    pub status: String,
+    pub description: String,
+    #[serde(default = "default_org_ontology_entry_cardinality")]
+    pub cardinality: String,
+    pub created_by: String,
+    pub updated_at: String,
+    #[serde(default = "default_org_ontology_entry_inverse")]
+    pub inverse: String,
+    #[serde(default = "default_org_ontology_entry_direction")]
+    pub direction: String,
+    #[serde(default = "default_org_ontology_entry_authority_class")]
+    pub authority_class: String,
+    #[serde(default = "default_org_ontology_entry_from_types")]
+    pub from_types: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_to_types")]
+    pub to_types: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_attributes")]
+    pub attributes: Vec<RelationAttribute>,
+    #[serde(default = "default_org_ontology_entry_aliases")]
+    pub aliases: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_origin")]
+    pub origin: OrgOntologyEntryOrigin,
+    #[serde(default = "default_org_ontology_entry_copy_of")]
+    pub copy_of: Option<OrgOntologyEntryCopyOf>,
+    #[serde(default = "default_org_ontology_entry_hidden")]
+    pub hidden: bool,
+    #[serde(default = "default_org_ontology_entry_memory_facts")]
+    pub memory_facts: Option<bool>,
+    #[serde(default = "default_org_ontology_entry_memory_facts_own")]
+    pub memory_facts_own: bool,
+    #[serde(default = "default_org_ontology_entry_off_at_org")]
+    pub off_at_org: Option<OrgOntologyEntryOffAtOrg>,
+    #[serde(default = "default_org_ontology_entry_org_hidden")]
+    pub org_hidden: bool,
+    #[serde(default = "default_org_ontology_entry_own_aliases")]
+    pub own_aliases: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_own_fields")]
+    pub own_fields: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_inherited")]
+    pub inherited: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_org_ontology_entry_inherited_sha256")]
+    pub inherited_sha256: Option<String>,
+    #[serde(default = "default_org_ontology_entry_inherited_updated_at")]
+    pub inherited_updated_at: Option<String>,
+    #[serde(default = "default_org_ontology_entry_inherited_updated_by")]
+    pub inherited_updated_by: Option<String>,
+    #[serde(default = "default_org_ontology_entry_shadowed_spellings")]
+    pub shadowed_spellings: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_warnings")]
+    pub warnings: Vec<TermWarning>,
+    #[serde(default = "default_org_ontology_entry_usage_notes")]
+    pub usage_notes: String,
+    #[serde(default = "default_org_ontology_entry_code_refs")]
+    pub code_refs: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_code_refs_declared")]
+    pub code_refs_declared: Vec<String>,
+    #[serde(default = "default_org_ontology_entry_code_refs_hidden")]
+    pub code_refs_hidden: Integer,
+    #[serde(default = "default_org_ontology_entry_transitive")]
+    pub transitive: bool,
+    #[serde(default = "default_org_ontology_entry_refs")]
+    pub refs: Vec<OntologyRef>,
+    #[serde(default = "default_org_ontology_entry_possibly_stale")]
+    pub possibly_stale: bool,
+    #[serde(default = "default_org_ontology_entry_stale_hidden")]
+    pub stale_hidden: bool,
+    #[serde(default = "default_org_ontology_entry_rejected")]
+    pub rejected: bool,
+    #[serde(default = "default_org_ontology_entry_delivered")]
+    pub delivered: bool,
+    #[serde(default = "default_org_ontology_entry_entity")]
+    pub entity: Option<EntitySpec>,
+    #[serde(default = "default_org_ontology_entry_parent_type")]
+    pub parent_type: String,
+    #[serde(default = "default_org_ontology_entry_derived")]
+    pub derived: Option<OntologyDerivedRule>,
+    #[serde(default = "default_org_ontology_entry_sha256")]
+    pub sha256: String,
+    #[serde(default = "default_org_ontology_entry_source")]
+    pub source: String,
+    #[serde(default = "default_org_ontology_entry_reserved")]
+    pub reserved: bool,
+    #[serde(default = "default_org_ontology_entry_shadowed")]
+    pub shadowed: bool,
+    #[serde(default = "default_org_ontology_entry_copied_in")]
+    pub copied_in: Option<NamespaceSample>,
+    #[serde(default = "default_org_ontology_entry_hidden_in")]
+    pub hidden_in: Option<NamespaceSample>,
+    #[serde(default = "default_org_ontology_entry_shadowed_in")]
+    pub shadowed_in: Option<NamespaceSample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgListOntologyOutput {
+    #[serde(default = "default_org_list_ontology_output_audience")]
+    pub audience: Option<String>,
+    pub entries: Vec<OrgOntologyEntry>,
+    pub org: String,
+    pub namespace: String,
+    #[serde(default = "default_org_list_ontology_output_derived_max_path")]
+    pub derived_max_path: Option<Integer>,
+    #[serde(default = "default_org_list_ontology_output_delivery")]
+    pub delivery: Option<VocabularyDelivery>,
+    #[serde(default = "default_org_list_ontology_output_extraction")]
+    pub extraction: Option<ExtractionOffer>,
+    #[serde(default = "default_org_list_ontology_output_section_warnings")]
+    pub section_warnings: Vec<TermWarning>,
+    #[serde(default = "default_org_list_ontology_output_type_counts")]
+    pub type_counts: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_org_list_ontology_output_files")]
+    pub files: Vec<AppliedFile>,
+    #[serde(default = "default_org_list_ontology_output_files_truncated")]
+    pub files_truncated: bool,
+    #[serde(default = "default_org_list_ontology_output_org_layer")]
+    pub org_layer: bool,
+    #[serde(default = "default_org_list_ontology_output_org_changes")]
+    pub org_changes: Vec<OrgChange>,
+    #[serde(default = "default_org_list_ontology_output_org_changes_total")]
+    pub org_changes_total: Integer,
+    #[serde(default = "default_org_list_ontology_output_shadow_checked")]
+    pub shadow_checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgListOntologyInputKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgListOntologyInputStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "tombstoned")]
+    Tombstoned,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgListOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kind: Option<Option<OrgListOntologyInputKind>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub status: Option<Option<OrgListOntologyInputStatus>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub files_source: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub with_reach: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for OrgListOntologyInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgListOntologyInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            kind: None,
+            status: None,
+            names: None,
+            files_source: None,
+            with_reach: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn kind(mut self, kind: OrgListOntologyInputKind) -> Self {
+        self.kind = Some(Some(kind));
+        self
+    }
+    pub fn kind_null(mut self) -> Self {
+        self.kind = Some(None);
+        self
+    }
+    pub fn status(mut self, status: OrgListOntologyInputStatus) -> Self {
+        self.status = Some(Some(status));
+        self
+    }
+    pub fn status_null(mut self) -> Self {
+        self.status = Some(None);
+        self
+    }
+    pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn files_source(mut self, files_source: impl Into<String>) -> Self {
+        self.files_source = Some(Some(files_source.into()));
+        self
+    }
+    pub fn files_source_null(mut self) -> Self {
+        self.files_source = Some(None);
+        self
+    }
+    pub fn with_reach(mut self, with_reach: bool) -> Self {
+        self.with_reach = Some(with_reach);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgListOntologyOutput>, crate::CallFailure> {
+        client.call("org.list_ontology", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgModelCallsOutput {
@@ -138221,6 +139320,923 @@ impl OrgModelCallsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgModelCallsOutput>, crate::CallFailure> {
         client.call("org.model_calls", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPlanOntologyOutput {
+    #[serde(default = "default_org_plan_ontology_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub namespace: String,
+    pub rows: Vec<OrgPlanRow>,
+    pub totals: std::collections::HashMap<String, Integer>,
+    pub plan_sha256: String,
+    pub expect: Vec<ExpectRow>,
+    #[serde(default = "default_org_plan_ontology_output_scope_mismatch")]
+    pub scope_mismatch: Option<String>,
+    #[serde(default = "default_org_plan_ontology_output_last_applied")]
+    pub last_applied: Option<AppliedFile>,
+    #[serde(default = "default_org_plan_ontology_output_first_types")]
+    pub first_types: Option<String>,
+    #[serde(default = "default_org_plan_ontology_output_types_accepted")]
+    pub types_accepted: Integer,
+    #[serde(default = "default_org_plan_ontology_output_offered_per_input")]
+    pub offered_per_input: Integer,
+    #[serde(default = "default_org_plan_ontology_output_reach")]
+    pub reach: Option<Reach>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanOntologyInputFormat {
+    #[serde(rename = "yaml")]
+    Yaml,
+    #[serde(rename = "json")]
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanOntologyInputMode {
+    #[serde(rename = "create_update")]
+    CreateUpdate,
+    #[serde(rename = "create_only")]
+    CreateOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanOntologyInputTermRefKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPlanOntologyInputTermRef {
+    pub kind: OrgPlanOntologyInputTermRefKind,
+    pub name: String,
+}
+impl OrgPlanOntologyInputTermRef {
+    pub fn new(kind: OrgPlanOntologyInputTermRefKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanOntologyInputOnRefusal {
+    #[serde(rename = "stop")]
+    Stop,
+    #[serde(rename = "skip")]
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgPlanOntologyInputStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPlanOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub document: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<OrgPlanOntologyInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub base: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<OrgPlanOntologyInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prune: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub take_file: Option<Vec<OrgPlanOntologyInputTermRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_loom: Option<Vec<OrgPlanOntologyInputTermRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub only: Option<Option<Vec<OrgPlanOntologyInputTermRef>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub retarget: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub commit: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keep_source: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub on_refusal: Option<OrgPlanOntologyInputOnRefusal>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub status: Option<OrgPlanOntologyInputStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl OrgPlanOntologyInput {
+    pub fn new(document: impl Into<String>) -> Self {
+        Self {
+            audience: None,
+            reply_chars: None,
+            org: None,
+            document: document.into(),
+            format: None,
+            base: None,
+            mode: None,
+            prune: None,
+            take_file: None,
+            keep_loom: None,
+            only: None,
+            retarget: None,
+            source: None,
+            commit: None,
+            keep_source: None,
+            on_refusal: None,
+            status: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn format(mut self, format: OrgPlanOntologyInputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub fn base(mut self, base: impl Into<String>) -> Self {
+        self.base = Some(Some(base.into()));
+        self
+    }
+    pub fn base_null(mut self) -> Self {
+        self.base = Some(None);
+        self
+    }
+    pub fn mode(mut self, mode: OrgPlanOntologyInputMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn prune(mut self, prune: bool) -> Self {
+        self.prune = Some(prune);
+        self
+    }
+    pub fn take_file(mut self, take_file: Vec<OrgPlanOntologyInputTermRef>) -> Self {
+        self.take_file = Some(take_file);
+        self
+    }
+    pub fn keep_loom(mut self, keep_loom: Vec<OrgPlanOntologyInputTermRef>) -> Self {
+        self.keep_loom = Some(keep_loom);
+        self
+    }
+    pub fn only(mut self, only: Vec<OrgPlanOntologyInputTermRef>) -> Self {
+        self.only = Some(Some(only));
+        self
+    }
+    pub fn only_null(mut self) -> Self {
+        self.only = Some(None);
+        self
+    }
+    pub fn retarget(mut self, retarget: bool) -> Self {
+        self.retarget = Some(retarget);
+        self
+    }
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(Some(source.into()));
+        self
+    }
+    pub fn source_null(mut self) -> Self {
+        self.source = Some(None);
+        self
+    }
+    pub fn commit(mut self, commit: impl Into<String>) -> Self {
+        self.commit = Some(Some(commit.into()));
+        self
+    }
+    pub fn commit_null(mut self) -> Self {
+        self.commit = Some(None);
+        self
+    }
+    pub fn keep_source(mut self, keep_source: bool) -> Self {
+        self.keep_source = Some(keep_source);
+        self
+    }
+    pub fn on_refusal(mut self, on_refusal: OrgPlanOntologyInputOnRefusal) -> Self {
+        self.on_refusal = Some(on_refusal);
+        self
+    }
+    pub fn status(mut self, status: OrgPlanOntologyInputStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgPlanOntologyOutput>, crate::CallFailure> {
+        client.call("org.plan_ontology", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgRegisterOntologyOutputLayerEffect {
+    #[serde(rename = "follows")]
+    Follows,
+    #[serde(rename = "copies")]
+    Copies,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRegisterOntologyOutput {
+    #[serde(default = "default_org_register_ontology_output_audience")]
+    pub audience: Option<String>,
+    pub registered: bool,
+    pub org: String,
+    pub namespace: String,
+    pub kind: String,
+    pub name: String,
+    pub status: String,
+    #[serde(default = "default_org_register_ontology_output_previous")]
+    pub previous: Option<OntologyEntry>,
+    #[serde(default = "default_org_register_ontology_output_entry")]
+    pub entry: Option<OntologyEntry>,
+    #[serde(default = "default_org_register_ontology_output_sha256")]
+    pub sha256: String,
+    #[serde(default = "default_org_register_ontology_output_written")]
+    pub written: bool,
+    #[serde(default = "default_org_register_ontology_output_layer_effect")]
+    pub layer_effect: Option<OrgRegisterOntologyOutputLayerEffect>,
+    #[serde(default = "default_org_register_ontology_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_org_register_ontology_output_reach")]
+    pub reach: Option<Reach>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgRegisterOntologyInputKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgRegisterOntologyInputStatus {
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "tombstoned")]
+    Tombstoned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgRegisterOntologyInputCardinality {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "one")]
+    One,
+    #[serde(rename = "many")]
+    Many,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgRegisterOntologyInputAuthorityClass {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "strong")]
+    Strong,
+    #[serde(rename = "lead")]
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRegisterOntologyInputMatchKeySpec {
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contact: Option<bool>,
+}
+impl OrgRegisterOntologyInputMatchKeySpec {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            contact: None,
+        }
+    }
+    pub fn contact(mut self, contact: bool) -> Self {
+        self.contact = Some(contact);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRegisterOntologyInputTieRule {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub context: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub window_s: Option<Integer>,
+}
+impl Default for OrgRegisterOntologyInputTieRule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgRegisterOntologyInputTieRule {
+    pub fn new() -> Self {
+        Self {
+            context: None,
+            window_s: None,
+        }
+    }
+    pub fn context(mut self, context: impl Into<String>) -> Self {
+        self.context = Some(Some(context.into()));
+        self
+    }
+    pub fn context_null(mut self) -> Self {
+        self.context = Some(None);
+        self
+    }
+    pub fn window_s(mut self, window_s: impl Into<Integer>) -> Self {
+        self.window_s = Some(window_s.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRegisterOntologyInputLiveBinding {
+    pub registration: String,
+    pub operation: String,
+    pub key_param: String,
+}
+impl OrgRegisterOntologyInputLiveBinding {
+    pub fn new(
+        registration: impl Into<String>,
+        operation: impl Into<String>,
+        key_param: impl Into<String>,
+    ) -> Self {
+        Self {
+            registration: registration.into(),
+            operation: operation.into(),
+            key_param: key_param.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRegisterOntologyInputEntitySpec {
+    pub key_pattern: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub names: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub match_keys: Option<Vec<OrgRegisterOntologyInputMatchKeySpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub context: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub identity_attributes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tie_rule: Option<OrgRegisterOntologyInputTieRule>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub suggest_min_score: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub person: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub live: Option<Option<OrgRegisterOntologyInputLiveBinding>>,
+}
+impl OrgRegisterOntologyInputEntitySpec {
+    pub fn new(key_pattern: impl Into<String>) -> Self {
+        Self {
+            key_pattern: key_pattern.into(),
+            names: None,
+            match_keys: None,
+            context: None,
+            identity_attributes: None,
+            tie_rule: None,
+            suggest_min_score: None,
+            person: None,
+            live: None,
+        }
+    }
+    pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn match_keys(mut self, match_keys: Vec<OrgRegisterOntologyInputMatchKeySpec>) -> Self {
+        self.match_keys = Some(match_keys);
+        self
+    }
+    pub fn context(mut self, context: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.context = Some(context.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn identity_attributes(
+        mut self,
+        identity_attributes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.identity_attributes = Some(identity_attributes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tie_rule(mut self, tie_rule: OrgRegisterOntologyInputTieRule) -> Self {
+        self.tie_rule = Some(tie_rule);
+        self
+    }
+    pub fn suggest_min_score(mut self, suggest_min_score: f64) -> Self {
+        self.suggest_min_score = Some(suggest_min_score);
+        self
+    }
+    pub fn person(mut self, person: bool) -> Self {
+        self.person = Some(person);
+        self
+    }
+    pub fn live(mut self, live: OrgRegisterOntologyInputLiveBinding) -> Self {
+        self.live = Some(Some(live));
+        self
+    }
+    pub fn live_null(mut self) -> Self {
+        self.live = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRegisterOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub kind: OrgRegisterOntologyInputKind,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub description: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub usage_notes: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub code_refs: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub transitive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub status: Option<OrgRegisterOntologyInputStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cardinality: Option<OrgRegisterOntologyInputCardinality>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub inverse: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub direction: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub authority_class: Option<Option<OrgRegisterOntologyInputAuthorityClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub from_types: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub to_types: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attributes: Option<Option<Vec<RelationAttributeIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub aliases: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entity: Option<Option<OrgRegisterOntologyInputEntitySpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub parent_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived: Option<Option<DerivedIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_match_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl OrgRegisterOntologyInput {
+    pub fn new(kind: OrgRegisterOntologyInputKind, name: impl Into<String>) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            kind,
+            name: name.into(),
+            description: None,
+            usage_notes: None,
+            code_refs: None,
+            transitive: None,
+            status: None,
+            cardinality: None,
+            inverse: None,
+            direction: None,
+            authority_class: None,
+            from_types: None,
+            to_types: None,
+            attributes: None,
+            aliases: None,
+            entity: None,
+            parent_type: None,
+            derived: None,
+            if_match_sha256: None,
+            dry_run: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+    pub fn usage_notes(mut self, usage_notes: impl Into<String>) -> Self {
+        self.usage_notes = Some(Some(usage_notes.into()));
+        self
+    }
+    pub fn usage_notes_null(mut self) -> Self {
+        self.usage_notes = Some(None);
+        self
+    }
+    pub fn code_refs(mut self, code_refs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.code_refs = Some(Some(code_refs.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn code_refs_null(mut self) -> Self {
+        self.code_refs = Some(None);
+        self
+    }
+    pub fn transitive(mut self, transitive: bool) -> Self {
+        self.transitive = Some(Some(transitive));
+        self
+    }
+    pub fn transitive_null(mut self) -> Self {
+        self.transitive = Some(None);
+        self
+    }
+    pub fn status(mut self, status: OrgRegisterOntologyInputStatus) -> Self {
+        self.status = Some(status);
+        self
+    }
+    pub fn cardinality(mut self, cardinality: OrgRegisterOntologyInputCardinality) -> Self {
+        self.cardinality = Some(cardinality);
+        self
+    }
+    pub fn inverse(mut self, inverse: impl Into<String>) -> Self {
+        self.inverse = Some(Some(inverse.into()));
+        self
+    }
+    pub fn inverse_null(mut self) -> Self {
+        self.inverse = Some(None);
+        self
+    }
+    pub fn direction(mut self, direction: impl Into<String>) -> Self {
+        self.direction = Some(Some(direction.into()));
+        self
+    }
+    pub fn direction_null(mut self) -> Self {
+        self.direction = Some(None);
+        self
+    }
+    pub fn authority_class(
+        mut self,
+        authority_class: OrgRegisterOntologyInputAuthorityClass,
+    ) -> Self {
+        self.authority_class = Some(Some(authority_class));
+        self
+    }
+    pub fn authority_class_null(mut self) -> Self {
+        self.authority_class = Some(None);
+        self
+    }
+    pub fn from_types(mut self, from_types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.from_types = Some(Some(from_types.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn from_types_null(mut self) -> Self {
+        self.from_types = Some(None);
+        self
+    }
+    pub fn to_types(mut self, to_types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.to_types = Some(Some(to_types.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn to_types_null(mut self) -> Self {
+        self.to_types = Some(None);
+        self
+    }
+    pub fn attributes(mut self, attributes: Vec<RelationAttributeIn>) -> Self {
+        self.attributes = Some(Some(attributes));
+        self
+    }
+    pub fn attributes_null(mut self) -> Self {
+        self.attributes = Some(None);
+        self
+    }
+    pub fn aliases(mut self, aliases: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.aliases = Some(Some(aliases.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn aliases_null(mut self) -> Self {
+        self.aliases = Some(None);
+        self
+    }
+    pub fn entity(mut self, entity: OrgRegisterOntologyInputEntitySpec) -> Self {
+        self.entity = Some(Some(entity));
+        self
+    }
+    pub fn entity_null(mut self) -> Self {
+        self.entity = Some(None);
+        self
+    }
+    pub fn parent_type(mut self, parent_type: impl Into<String>) -> Self {
+        self.parent_type = Some(Some(parent_type.into()));
+        self
+    }
+    pub fn parent_type_null(mut self) -> Self {
+        self.parent_type = Some(None);
+        self
+    }
+    pub fn derived(mut self, derived: DerivedIn) -> Self {
+        self.derived = Some(Some(derived));
+        self
+    }
+    pub fn derived_null(mut self) -> Self {
+        self.derived = Some(None);
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(Some(if_match_sha256.into()));
+        self
+    }
+    pub fn if_match_sha256_null(mut self) -> Self {
+        self.if_match_sha256 = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgRegisterOntologyOutput>, crate::CallFailure> {
+        client.call("org.register_ontology", &self, options).await
     }
 }
 
@@ -138437,6 +140453,170 @@ impl OrgSetIdentitySourceInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgIdentitySourceOutput>, crate::CallFailure> {
         client.call("org.set_identity_source", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgSetInheritedOntologyOutputAction {
+    #[serde(rename = "follow")]
+    Follow,
+    #[serde(rename = "hide")]
+    Hide,
+    #[serde(rename = "show")]
+    Show,
+    #[serde(rename = "use_for_memory_facts")]
+    UseForMemoryFacts,
+    #[serde(rename = "stop_using_for_memory_facts")]
+    StopUsingForMemoryFacts,
+    #[serde(rename = "inherit_memory_facts")]
+    InheritMemoryFacts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSetInheritedOntologyOutput {
+    #[serde(default = "default_org_set_inherited_ontology_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub namespace: String,
+    pub kind: String,
+    pub name: String,
+    pub action: OrgSetInheritedOntologyOutputAction,
+    pub entry: OntologyEntry,
+    pub previous: OntologyEntry,
+    pub written: bool,
+    pub consequence: String,
+    #[serde(default = "default_org_set_inherited_ontology_output_folds")]
+    pub folds: Vec<String>,
+    #[serde(default = "default_org_set_inherited_ontology_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_org_set_inherited_ontology_output_reach")]
+    pub reach: Option<Reach>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgSetInheritedOntologyInputKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgSetInheritedOntologyInputAction {
+    #[serde(rename = "follow")]
+    Follow,
+    #[serde(rename = "hide")]
+    Hide,
+    #[serde(rename = "show")]
+    Show,
+    #[serde(rename = "use_for_memory_facts")]
+    UseForMemoryFacts,
+    #[serde(rename = "stop_using_for_memory_facts")]
+    StopUsingForMemoryFacts,
+    #[serde(rename = "inherit_memory_facts")]
+    InheritMemoryFacts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSetInheritedOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub kind: OrgSetInheritedOntologyInputKind,
+    pub name: String,
+    pub action: OrgSetInheritedOntologyInputAction,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub if_match_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl OrgSetInheritedOntologyInput {
+    pub fn new(
+        kind: OrgSetInheritedOntologyInputKind,
+        name: impl Into<String>,
+        action: OrgSetInheritedOntologyInputAction,
+    ) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            kind,
+            name: name.into(),
+            action,
+            if_match_sha256: None,
+            dry_run: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn if_match_sha256(mut self, if_match_sha256: impl Into<String>) -> Self {
+        self.if_match_sha256 = Some(Some(if_match_sha256.into()));
+        self
+    }
+    pub fn if_match_sha256_null(mut self) -> Self {
+        self.if_match_sha256 = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgSetInheritedOntologyOutput>, crate::CallFailure> {
+        client
+            .call("org.set_inherited_ontology", &self, options)
+            .await
     }
 }
 
@@ -184072,6 +186252,33 @@ fn default_ontology_entry_memory_facts() -> Option<bool> {
 fn default_ontology_entry_memory_facts_own() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_ontology_entry_off_at_org() -> Option<OntologyEntryOffAtOrg> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_org_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_own_aliases() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_own_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_inherited() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_inherited_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_inherited_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_inherited_updated_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_shadowed_spellings() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_ontology_entry_warnings() -> Vec<TermWarning> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -184186,6 +186393,18 @@ fn default_namespace_list_ontology_output_files() -> Vec<AppliedFile> {
 }
 fn default_namespace_list_ontology_output_files_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_list_ontology_output_org_layer() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_change_updated_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_list_ontology_output_org_changes() -> Vec<OrgChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_list_ontology_output_org_changes_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_ontology_verbs_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -185006,6 +187225,102 @@ fn default_projection_failure_retry_output_abandoned() -> Integer {
 fn default_org_admin_change_output_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_apply_ontology_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_row_cause() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_plan_row_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_plan_row_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_row_fields() -> Vec<PlanField> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_plan_row_consequence() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_plan_row_refusal() -> Option<PlanRefusal> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_row_layer_move() -> Option<OrgPlanRowLayerMove> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_row_inherited() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_row_type_delta() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_plan_row_reach_lines() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_apply_ontology_output_scope_mismatch() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_apply_ontology_output_last_applied() -> Option<AppliedFile> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_apply_ontology_output_first_types() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_apply_ontology_output_types_accepted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_apply_ontology_output_offered_per_input() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_reach_namespaces() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_sample_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_sample_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_reach_copied() -> NamespaceSample {
+    serde_json::from_str("{\"total\":0,\"names\":[]}").expect("schema default")
+}
+fn default_reach_hidden() -> NamespaceSample {
+    serde_json::from_str("{\"total\":0,\"names\":[]}").expect("schema default")
+}
+fn default_reach_memory_facts_own() -> NamespaceSample {
+    serde_json::from_str("{\"total\":0,\"names\":[]}").expect("schema default")
+}
+fn default_reach_memory_facts_in() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_reach_shadowed() -> Vec<ShadowedSpelling> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_reach_shadow_checked() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_reach_loses_parent() -> Vec<LostParent> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_reach_delivered_in() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_reach_offered_in() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_reach_first_type_in() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_reach_over_offer_in() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_reach_lines() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_apply_ontology_output_reach() -> Option<Reach> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_claimed_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -185057,6 +187372,172 @@ fn default_org_list_output_org_deleted_at() -> Option<String> {
 fn default_org_list_output_unregistered() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_org_list_ontology_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_cardinality() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_inverse() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_direction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_authority_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_from_types() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_to_types() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_attributes() -> Vec<RelationAttribute> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_aliases() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_origin() -> OrgOntologyEntryOrigin {
+    serde_json::from_str("\"namespace\"").expect("schema default")
+}
+fn default_org_ontology_entry_copy_of() -> Option<OrgOntologyEntryCopyOf> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_memory_facts() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_memory_facts_own() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_off_at_org() -> Option<OrgOntologyEntryOffAtOrg> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_org_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_own_aliases() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_own_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_inherited() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_inherited_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_inherited_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_inherited_updated_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_shadowed_spellings() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_warnings() -> Vec<TermWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_usage_notes() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_code_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_code_refs_declared() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_code_refs_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_ontology_entry_transitive() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_refs() -> Vec<OntologyRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_ontology_entry_possibly_stale() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_stale_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_rejected() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_delivered() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_entity() -> Option<EntitySpec> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_parent_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_derived() -> Option<OntologyDerivedRule> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_sha256() -> String {
+    serde_json::from_str("\"absent\"").expect("schema default")
+}
+fn default_org_ontology_entry_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_ontology_entry_reserved() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_shadowed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_ontology_entry_copied_in() -> Option<NamespaceSample> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_hidden_in() -> Option<NamespaceSample> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_ontology_entry_shadowed_in() -> Option<NamespaceSample> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_ontology_output_derived_max_path() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_ontology_output_delivery() -> Option<VocabularyDelivery> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_ontology_output_extraction() -> Option<ExtractionOffer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_ontology_output_section_warnings() -> Vec<TermWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_list_ontology_output_type_counts(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_list_ontology_output_files() -> Vec<AppliedFile> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_list_ontology_output_files_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_list_ontology_output_org_layer() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_list_ontology_output_org_changes() -> Vec<OrgChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_list_ontology_output_org_changes_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_list_ontology_output_shadow_checked() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_org_model_calls_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -185075,6 +187556,52 @@ fn default_org_model_calls_output_locked() -> bool {
 fn default_org_model_calls_output_locked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_org_plan_ontology_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_ontology_output_scope_mismatch() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_ontology_output_last_applied() -> Option<AppliedFile> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_ontology_output_first_types() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_plan_ontology_output_types_accepted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_plan_ontology_output_offered_per_input() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_plan_ontology_output_reach() -> Option<Reach> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_register_ontology_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_register_ontology_output_previous() -> Option<OntologyEntry> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_register_ontology_output_entry() -> Option<OntologyEntry> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_register_ontology_output_sha256() -> String {
+    serde_json::from_str("\"absent\"").expect("schema default")
+}
+fn default_org_register_ontology_output_written() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_org_register_ontology_output_layer_effect(
+) -> Option<OrgRegisterOntologyOutputLayerEffect> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_register_ontology_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_register_ontology_output_reach() -> Option<Reach> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_org_retention_output_retention_days() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -185088,6 +187615,18 @@ fn default_org_retention_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_org_retention_output_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_set_inherited_ontology_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_set_inherited_ontology_output_folds() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_set_inherited_ontology_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_set_inherited_ontology_output_reach() -> Option<Reach> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_policy_check_output_judged() -> bool {

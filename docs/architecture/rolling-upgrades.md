@@ -22235,7 +22235,6 @@ in ClickHouse as before.
      `tests/unit/test_schema_baseline.py` journals the file,
      `tests/integration/test_ontology_plan_apply.py` checks N's side, and the
      mixed-version gate checks N-1's (`ontology_files_across`).
-
 911. **An answer label keeps no stored answer** (no migration; wire change: `replays` of
      `assistant.feedback.submit` in `GET /v1/operations` and `ops.capabilities`). N
      declares the operation `replays=False`: it neither stores the answer of a keyed call
@@ -22431,6 +22430,36 @@ in ClickHouse as before.
      such error by its wait and code. No stored row changes, so a rollback needs no step.
      `tests/unit/test_put_batch_failure_class.py` and
      `tests/unit/test_sdk_push_session.py` hold the classes.
+
+922. **An org's vocabulary is the rows under the namespace `_org`**
+     (`458_ontology_org_gate.sql`, no statement). N stores the org layer's terms under
+     the reserved namespace `_org` of `loom.namespace_ontology`, and a namespace's
+     `follows` and `tombstoned_follows` rows over an org term. N-1 never reads `_org`, so
+     its namespaces serve no org term, and reads a `follows` row over a name that is no
+     seed relation as not accepted, so its links refuse that verb there. N writes an
+     `_org` row (every `org.*` vocabulary write) and a namespace's follow of an org term
+     only once `machines.fleet_at` says every live process runs the marker (503
+     `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then). While
+     both serve:
+     - N's `org.register_ontology`, `org.list_ontology`, `org.set_inherited_ontology`,
+       `org.export_ontology`, `org.plan_ontology` and `org.apply_ontology` are unknown
+       to N-1; `loom ontology list --scope org` says the server does not keep org terms yet.
+     - N's list fields `off_at_org`, `org_hidden`, `own_aliases`, `own_fields`,
+       `inherited*`, `shadowed_spellings`, `org_layer` and `org_changes` are absent from
+       N-1's answers, which the dashboard and the SDKs read at their defaults; N-1
+       refuses `origin: "org"` in a list filter with 422.
+     - N refuses `_org` as a namespace in every token, store and request. A deployment
+       whose rows already sit under a namespace `_org` (written by a build that did not
+       refuse the name) finds them before it upgrades: `loom doctor` on N's build warns on
+       its `org_layer_name` line, naming each org and how many rows it holds, until N's
+       migrations apply. On N they become org terms of their org, so move them to an
+       ordinary namespace first, or retire the ones left over with `org.register_ontology`.
+       A rollback to N-1 leaves the rows, which N-1 never reads: each namespace loses its
+       org terms until N serves again, and its own rows read as before.
+       `tests/unit/test_schema_baseline.py` journals the file and
+       `tests/integration/test_org_ontology.py` checks N's side. The mixed-version gate
+       checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
+       term N stores once N-1 stops, and that N-1 then lists no org term.
 
 ## What checks them
 

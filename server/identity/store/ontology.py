@@ -1,20 +1,39 @@
 """Repository for loom.namespace_ontology: a namespace's entity types, relation verbs and
 memory-key attributes, one row per version of an entry, the newest `updated_at` current
-(`version` is MATERIALIZED from it, at second resolution).
+(`version` is MATERIALIZED from it, at second resolution). The org layer's rows live
+under the reserved namespace `_org` (`ontology_layers.ORG_LAYER`) of the same org.
 
 Every statement filters on `(org, namespace)`, a prefix of the table's key, from the
-caller's checked input.
+caller's checked input; a namespace's reads add the `_org` range of its own org.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, Final
+from datetime import datetime
+from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
+from server.core.naming import ORG_LAYER_NAME
 from server.core.repo_base import _CHClient, _default_client
+from server.identity.domain.ontology_reach import REACH_NAMES_MAX, REACH_SPELLINGS_MAX
 
 TABLE: Final = "loom.namespace_ontology"
+# The org layer's namespace (`ontology_layers.ORG_LAYER`), written into the statements as a
+# literal: a token never names it, so no request parameter carries it.
+ORG: Final = ORG_LAYER_NAME
+# The keys the org layer holds, in any version: a superset, so a namespace row over an org
+# key is read whatever its status (a follow, a hide, a copy).
+_ORG_KEYS: Final = (
+    f"(kind, name) IN (SELECT kind, name FROM {TABLE} "
+    f"WHERE org = {{org:String}} AND namespace = '{ORG}')"
+)
+# A row that sets one of the seven relation fields (`ontology_layers.sets_relation`,
+# `RelationDef.has_relation_fields`): a seed relation's copy.
+RELATION_FIELDS_SET: Final = (
+    "(inverse != '' OR direction != '' OR authority_class != '' OR notEmpty(from_types) "
+    "OR notEmpty(to_types) OR attributes NOT IN ('', '[]') OR notEmpty(aliases))"
+)
 # Every column a registration writes.
 ROW_COLUMNS: Final = (
     "org",
@@ -71,16 +90,18 @@ async def read_entries(
     *,
     kind: str | None,
     status: str | None,
+    with_org: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows a list of `kind` at `status` (None: every one) derives its answer from, by
-    kind and then name; with neither, every row of the namespace, which an export reads.
-    The list filters the merged view itself, so a relation verb of the kind is read at
-    every status (a seed relation's row serves a status it does not store,
-    `ontology_layers.served_status`), and the accepted entity types under any filter,
-    which the answer's extraction offer and warnings count."""
+    kind and then name, each with its namespace; with neither, every row of the namespace,
+    which an export reads. The list filters the merged view itself, so a relation verb of
+    the kind is read at every status (a seed relation's row serves a status it does not
+    store, `ontology_layers.served_status`), the accepted entity types under any filter,
+    which the answer's extraction offer and warnings count, and, `with_org`, every row of
+    the org layer and every row of the namespace over one of its keys."""
     ch = ch or _default_client()
-    where = "org = {org:String} AND namespace = {ns:String}"
+    where = "namespace = {ns:String}"
     params: dict[str, Any] = {"org": org, "ns": namespace}
     listed: list[str] = []
     if kind is not None:
@@ -90,11 +111,16 @@ async def read_entries(
         listed.append("(status = {status:String} OR kind = 'relation_verb')")
         params["status"] = status
     if listed:
+        org_keys = f" OR {_ORG_KEYS}" if with_org else ""
         where += (
-            f" AND (({' AND '.join(listed)}) OR (kind = 'entity_type' AND status = 'accepted'))"
+            f" AND (({' AND '.join(listed)}) OR (kind = 'entity_type' AND status = 'accepted')"
+            f"{org_keys})"
         )
+    if with_org:
+        where = f"(({where}) OR namespace = '{ORG}')"
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_ENTRY} FROM {TABLE} FINAL WHERE {where} ORDER BY kind, name",
+        f"SELECT namespace, {_ENTRY} FROM {TABLE} FINAL WHERE org = {{org:String}} AND {where} "
+        "ORDER BY kind, name",
         params=params,
     )
     return rows
@@ -121,7 +147,8 @@ async def vocabulary_namespaces(*, ch: _CHClient | None = None) -> list[tuple[st
     version: no FINAL, a superset the reconcile pass reads again per namespace."""
     ch = ch or _default_client()
     rows = await ch.query_all(
-        f"SELECT DISTINCT org, namespace FROM {TABLE} WHERE notEmpty(code_refs)"
+        f"SELECT DISTINCT org, namespace FROM {TABLE} "
+        f"WHERE notEmpty(code_refs) AND namespace != '{ORG}'"
     )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
@@ -142,27 +169,86 @@ async def stored_refs(
     }
 
 
+class OrgStamp(NamedTuple):
+    """The org layer as a snapshot read sees it: a fingerprint of its rows' keys,
+    statuses and update times, how many rows it holds, and its newest update, which every
+    org write raises."""
+
+    fingerprint: int
+    rows: int
+    version: datetime | None
+
+
+# The columns a snapshot reads, the aggregate arm's defaults in their order.
+_SNAPSHOT: Final = (
+    "kind, name, status, cardinality, "
+    "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
+    f"transitive, {_RELATION}, entity_spec, derived_json, parent_type"
+)
+_SNAPSHOT_DEFAULTS: Final = (
+    "'' AS kind, '' AS name, '' AS status, '' AS cardinality, '' AS description, "
+    "toUInt8(0) AS transitive, '' AS inverse, '' AS direction, '' AS authority_class, "
+    "CAST([] AS Array(String)) AS from_types, CAST([] AS Array(String)) AS to_types, "
+    "'[]' AS attributes, CAST([] AS Array(String)) AS aliases, '' AS entity_spec, "
+    "'' AS derived_json, '' AS parent_type"
+)
+# The fingerprint of the org layer's rows: an org write changes a key's status or update
+# time, so every one moves it.
+_ORG_FP: Final = "groupBitXor(cityHash64(kind, name, status, updated_at))"
+
+
 async def read_snapshot(
     org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
-) -> list[dict[str, Any]]:
-    """What the ontology cache holds: the accepted and pending entries of every kind, an
-    entity type's description cut to `chars` (the extraction prompt shows that much) and
-    its entity spec, a relation verb's transitive flag and derived rule, and every relation
-    verb whatever its status, so a retired relation still renders stored links. A pending
-    entry is read for the notes a write answers (a pending type or verb); readers of the
-    accepted vocabulary test `status` themselves. An entity type's parent type builds the
-    type tree."""
+) -> tuple[list[dict[str, Any]], OrgStamp]:
+    """What the ontology cache holds, in one statement: the accepted and pending entries
+    of every kind, an entity type's description cut to `chars` (the extraction prompt
+    shows that much) and its entity spec, a relation verb's transitive flag and derived
+    rule, and every relation verb whatever its status, so a retired relation still renders
+    stored links, and every row over a key the org layer holds (a follow, a hide, a copy);
+    and one aggregate row over the org layer (`OrgStamp`), so a namespace with no row still
+    learns whether its org holds vocabulary, and which. A pending entry is read for the
+    notes a write answers (a pending type or verb); readers of the accepted vocabulary
+    test `status` themselves. An entity type's parent type builds the type tree."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
-        "SELECT kind, name, status, cardinality, "
-        "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
-        f"transitive, {_RELATION}, entity_spec, derived_json, parent_type FROM {TABLE} FINAL "
+        f"SELECT {_SNAPSHOT}, toUInt64(0) AS org_fp, toUInt64(0) AS org_rows, "
+        f"toDateTime(0) AS org_version FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb') "
-        "ORDER BY kind, name",
+        f"AND (status IN ('accepted', 'pending') OR kind = 'relation_verb' OR {_ORG_KEYS}) "
+        "UNION ALL "
+        f"SELECT {_SNAPSHOT_DEFAULTS}, {_ORG_FP} AS org_fp, count() AS org_rows, "
+        f"max(updated_at) AS org_version FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = '{ORG}'",
         params={"org": org, "ns": namespace, "chars": chars},
     )
-    return rows
+    stamp = OrgStamp(0, 0, None)
+    own: list[dict[str, Any]] = []
+    for r in rows:
+        if r["kind"] == "":
+            n = int(r["org_rows"])
+            stamp = OrgStamp(int(r["org_fp"]), n, r["org_version"] if n else None)
+        else:
+            own.append(r)
+    own.sort(key=lambda r: (r["kind"], r["name"]))
+    return own, stamp
+
+
+async def read_org_rows(
+    org: str, *, chars: int, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], OrgStamp]:
+    """Every row of the org layer as a snapshot reads a namespace's (`read_snapshot`), with
+    its fingerprint and newest update over the same rows, so the base built from them is
+    keyed by what it holds, whatever a write between the two reads changed."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_SNAPSHOT}, {_ORG_FP} OVER () AS org_fp, "
+        f"max(updated_at) OVER () AS org_version FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = '{ORG}' ORDER BY kind, name",
+        params={"org": org, "chars": chars},
+    )
+    if not rows:
+        return [], OrgStamp(0, 0, None)
+    return rows, OrgStamp(int(rows[0]["org_fp"]), len(rows), rows[0]["org_version"])
 
 
 async def read_relation_verbs(
@@ -189,25 +275,34 @@ async def read_layers(
     *,
     keys: Sequence[tuple[str, str]],
     chars: int,
+    with_org: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """What a write checks, in one statement: the accepted and pending rows (the pending
-    entity types' parent types a write's checks walk, and every live row counts toward
-    `namespace_ontology_entries_max`), every relation verb, every column, an entity type's
-    description cut to `chars` and another's left out, and the rows of `keys` ((kind,
-    name) pairs) at any status with their text whole."""
+    """What a write checks, in one statement, each row with its namespace: the accepted
+    and pending rows (the pending entity types' parent types a write's checks walk, and
+    every live row counts toward `namespace_ontology_entries_max`), every relation verb,
+    every column, an entity type's description cut to `chars` and another's left out, and
+    the rows of `keys` ((kind, name) pairs) at any status with their text whole; `with_org`,
+    also every row of the namespace over a key the org layer holds, and every row of the
+    org layer with its text whole, which a follow is compared with."""
     ch = ch or _default_client()
+    org_keys = f"OR {_ORG_KEYS} " if with_org else ""
+    scope = (
+        "namespace = {ns:String} AND (status IN ('accepted', 'pending') OR kind = "
+        f"'relation_verb' OR (kind, name) IN {{keys:Array(Tuple(String, String))}} {org_keys})"
+    )
+    if with_org:
+        scope = f"(({scope}) OR namespace = '{ORG}')"
     rows: list[dict[str, Any]] = await ch.query_all(
-        "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
+        "SELECT namespace, kind, name, status, cardinality, created_by, created_at, updated_at, "
         f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
         "derived_json, parent_type, source, "
-        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, "
+        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}"
+        f"{f" OR namespace = '{ORG}'" if with_org else ''}, "
         "description, kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') "
         "AS description "
         f"FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb' "
-        "OR (kind, name) IN {keys:Array(Tuple(String, String))}) "
+        f"WHERE org = {{org:String}} AND {scope} "
         "ORDER BY kind, name",
         params={"org": org, "ns": namespace, "keys": list(keys), "chars": chars},
     )
@@ -223,8 +318,9 @@ async def entity_kind_namespaces(
     namespaces: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The namespaces of the org whose accepted entity type `kind` carries a spec, by
-    name, after `after` and, given `namespaces`, among them alone, at most `limit`."""
+    """The namespaces of the org whose accepted or followed entity type `kind` carries a
+    spec, by name, after `after` and, given `namespaces`, among them alone, at most
+    `limit`. The org layer holds no spec (`org_field_not_allowed`), so `_org` is never one."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "kind": kind, "limit": limit}
     scope = ""
@@ -237,7 +333,7 @@ async def entity_kind_namespaces(
     rows = await ch.query_all(
         f"SELECT namespace FROM {TABLE} FINAL "
         f"WHERE org = {{org:String}} {scope}AND kind = 'entity_type' AND name = {{kind:String}} "
-        "AND status = 'accepted' AND entity_spec != '' "
+        "AND status IN ('accepted', 'follows') AND entity_spec != '' "
         "ORDER BY namespace LIMIT {limit:UInt32}",
         params=params,
     )
@@ -252,13 +348,13 @@ _DELIVERABLE = (
 
 
 async def any_vocabulary(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace may hold an entry agents are told. No FINAL, so an older
-    version of an entry counts too: a yes may compile nothing, a no is always right, since
-    the newest version of every entry is in some part."""
+    """Whether the namespace, or its org layer, may hold an entry agents are told. No
+    FINAL, so an older version of an entry counts too: a yes may compile nothing, a no is
+    always right, since the newest version of every entry is in some part."""
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT 1 AS found FROM {TABLE} "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, '{ORG}') "
         f"AND {_DELIVERABLE} LIMIT 1",
         params={"org": org, "ns": namespace},
     )
@@ -268,18 +364,23 @@ async def any_vocabulary(org: str, namespace: str, *, ch: _CHClient | None = Non
 async def read_vocabulary(
     org: str, namespace: str, *, chars: int, cap: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The entries agents may be told, by kind and then name, at most `cap` of them, each
+    """The entries agents may be told, by kind and then name, each with its namespace: the
+    namespace's and its org layer's, at most `cap` of each, and every row of the namespace
+    over a key the org layer holds, which `ontology_layers.delivered` merges; each
     description cut to `chars`, with what their line names: an entity type's parent type,
     and a relation verb's relation fields, which give its inverse; `total` on every row
-    counts them all, past the cap too."""
+    counts its namespace's, past the cap too."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT kind, name, status, transitive, {_RELATION}, derived_json, parent_type, "
-        "usage_notes, code_refs, leftUTF8(description, {chars:UInt32}) AS description, "
-        "count() OVER () AS total "
+        f"SELECT namespace, kind, name, status, transitive, {_RELATION}, derived_json, "
+        "parent_type, usage_notes, code_refs, entity_spec, "
+        "leftUTF8(description, {chars:UInt32}) AS description, "
+        "count() OVER (PARTITION BY namespace) AS total "
         f"FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND {_DELIVERABLE} ORDER BY kind, name LIMIT {{cap:UInt32}}",
+        "WHERE org = {org:String} AND ("
+        f"(namespace = {{ns:String}} AND ({_DELIVERABLE} OR {_ORG_KEYS})) "
+        f"OR (namespace = '{ORG}' AND {_DELIVERABLE})) "
+        "ORDER BY kind, name LIMIT {cap:UInt32} BY namespace",
         params={"org": org, "ns": namespace, "chars": chars, "cap": cap},
     )
     return rows
@@ -287,27 +388,29 @@ async def read_vocabulary(
 
 async def read_type_parents(
     org: str, namespace: str, *, ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
-    """(name, parent type) of every accepted entity type, by name: what the type tree a
-    delivered line names parent types from is built of, as the snapshot builds it from the
-    same rows."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT name, parent_type FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND kind = 'entity_type' AND status = 'accepted' ORDER BY name",
+) -> list[dict[str, Any]]:
+    """The entity type rows the type tree a delivered line names parent types from is
+    built of, by name, as the snapshot builds it from the same rows: the namespace's
+    accepted ones and its rows over an org key, and the org layer's accepted ones, each
+    with its namespace, status and parent type (`ontology_layers.delivered` merges them)."""
+    rows: list[dict[str, Any]] = await (ch or _default_client()).query_all(
+        f"SELECT namespace, kind, name, status, parent_type FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND kind = 'entity_type' AND ("
+        f"(namespace = {{ns:String}} AND (status = 'accepted' OR {_ORG_KEYS})) "
+        f"OR (namespace = '{ORG}' AND status = 'accepted')) ORDER BY name",
         params={"org": org, "ns": namespace},
     )
-    return [(str(r["name"]), str(r["parent_type"])) for r in rows]
+    return rows
 
 
 async def person_kind_specs(
     org: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[tuple[str, str, str]]:
-    """(namespace, kind, spec) of each accepted entity type of the org whose spec marks
+    """(namespace, kind, spec) of each accepted or followed entity type of the org whose spec marks
     its records people, by namespace and kind, at most `limit`."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, name, entity_spec FROM {TABLE} FINAL "
-        "WHERE org = {org:String} AND kind = 'entity_type' AND status = 'accepted' "
+        "WHERE org = {org:String} AND kind = 'entity_type' AND status IN ('accepted', 'follows') "
         "AND entity_spec != '' AND JSONExtractBool(entity_spec, 'person') "
         "ORDER BY namespace, name LIMIT {limit:UInt32}",
         params={"org": org, "limit": limit},
@@ -318,13 +421,13 @@ async def person_kind_specs(
 async def next_entity_namespace(
     org: str, namespace: str, refused: Collection[str], *, ch: _CHClient | None = None
 ) -> tuple[str, str] | None:
-    """The first `(org, namespace)` after (`org`, `namespace`) with an accepted entity
+    """The first `(org, namespace)` after (`org`, `namespace`) with an accepted or followed entity
     type that carries a spec, leaving out the orgs `refused` lists; None past the last."""
     row = await (ch or _default_client()).query_one(
         f"SELECT org, namespace FROM {TABLE} FINAL "
         "WHERE (org > {org:String} OR (org = {org:String} AND namespace > {ns:String})) "
         "AND org NOT IN {refused:Array(String)} "
-        "AND kind = 'entity_type' AND status = 'accepted' AND entity_spec != '' "
+        "AND kind = 'entity_type' AND status IN ('accepted', 'follows') AND entity_spec != '' "
         "ORDER BY org, namespace LIMIT 1",
         params={"org": org, "ns": namespace, "refused": sorted(refused)},
     )
@@ -347,3 +450,138 @@ async def insert_entries(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | N
         return
     ch = ch or _default_client()
     await ch.insert(TABLE, [dict(row) for row in rows])
+
+
+def _reach_scope(
+    org: str, gone: Sequence[str], cand: Sequence[tuple[str, str]] | None
+) -> tuple[str, dict[str, Any]]:
+    """The rows a reach reads: the org's namespaces but the org layer and `gone` (code and
+    deleted namespaces, which inherit nothing), over the candidate keys `cand` (None: every
+    key the org layer holds)."""
+    left_out, bound_params = ch_params.none_of("namespace", list(gone), "gone")
+    params: dict[str, Any] = {**bound_params, "org": org}
+    if cand is None:
+        keys = _ORG_KEYS
+    else:
+        bound = ch_params.bound_rows(params, "cand", ("kind", "name"), ("String", "String"), cand)
+        keys = f"(kind, name) IN ({bound})"
+    where = f"org = {{org:String}} AND namespace != '{ORG}' AND {left_out} AND {keys}"
+    return where, params
+
+
+async def reach_terms(
+    org: str,
+    gone: Sequence[str],
+    cand: Sequence[tuple[str, str]] | None,
+    seeds: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Per candidate key, the namespaces that copy it, hide it, and (a seed relation)
+    chose their own memory-facts use of it: counts, and up to `REACH_NAMES_MAX` names
+    each. A copy of a seed relation is an unhidden row that sets a relation field; of an
+    org term, an accepted or pending row."""
+    where, params = _reach_scope(org, gone, cand)
+    params["seed"] = sorted(seeds)
+    n = REACH_NAMES_MAX
+    rows: list[dict[str, Any]] = await (ch or _default_client()).query_all(
+        "SELECT kind, name, "
+        f"countIf(r_copy) AS copied_n, groupArrayIf({n})(namespace, r_copy) AS copied, "
+        f"countIf(r_hid) AS hidden_n, groupArrayIf({n})(namespace, r_hid) AS hidden, "
+        f"countIf(r_pin) AS pinned_n, groupArrayIf({n})(namespace, r_pin) AS pinned "
+        "FROM (SELECT kind, name, namespace, startsWith(status, 'tombstoned') AS r_hid, "
+        "kind = 'relation_verb' AND has({seed:Array(String)}, name) AS r_seed, "
+        "r_seed AND status IN ('accepted', 'unused') AS r_pin, "
+        f"NOT r_hid AND if(r_seed, {RELATION_FIELDS_SET}, status IN ('accepted', 'pending')) "
+        f"AS r_copy FROM {TABLE} FINAL WHERE {where}) "
+        "GROUP BY kind, name",
+        params=params,
+    )
+    return rows
+
+
+async def reach_namespaces(
+    org: str, gone: Sequence[str], retired: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Per namespace holding a row: its accepted entity types of its own (not named by an
+    org type), its hidden org types, and its live entity types whose parent type is one of
+    `retired`, which a retire of those leaves without one."""
+    left_out, gone_params = ch_params.none_of("namespace", list(gone), "gone")
+    parent, more = ch_params.one_of("parent_type", list(retired), "retired")
+    params: dict[str, Any] = {**gone_params, **more, "org": org}
+    org_types = (
+        f"(kind, name) IN (SELECT kind, name FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND namespace = '{ORG}' AND kind = 'entity_type')"
+    )
+    rows: list[dict[str, Any]] = await (ch or _default_client()).query_all(
+        "SELECT namespace, "
+        f"countIf(kind = 'entity_type' AND status = 'accepted' AND NOT {org_types}) AS own_types, "
+        "countIf(kind = 'entity_type' AND startsWith(status, 'tombstoned') "
+        f"AND {org_types}) AS hidden_types, "
+        "groupArrayIf(name, kind = 'entity_type' AND status IN ('accepted', 'pending') "
+        f"AND {parent}) AS loses_parent "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND namespace != '{ORG}' AND {left_out} "
+        "GROUP BY namespace",
+        params=params,
+    )
+    return rows
+
+
+# A row's spellings as a namespace holds them: a follow of an org term holds only the
+# aliases it adds; any other live row its name, aliases and inverse.
+_SPELLINGS: Final = (
+    "arrayJoin(if(status = 'follows' AND NOT has({seed:Array(String)}, name), aliases, "
+    "arrayConcat([name], aliases, if(inverse = '' OR inverse = name, [], [inverse])))) "
+    "AS spelling"
+)
+
+
+async def reach_spellings(
+    org: str, gone: Sequence[str], seeds: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[bool, str]]:
+    """The distinct (is a verb, spelling) the org's namespaces hold in live rows, at most
+    `REACH_SPELLINGS_MAX` + 1 (one past says the read was cut)."""
+    left_out, gone_params = ch_params.none_of("namespace", list(gone), "gone")
+    params: dict[str, Any] = {**gone_params, "org": org, "seed": sorted(seeds)}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT kind = 'relation_verb' AS verb, spelling FROM ("
+        f"SELECT kind, {_SPELLINGS} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace != '{ORG}' AND {left_out} "
+        "AND status IN ('accepted', 'pending', 'unused', 'follows')) "
+        f"LIMIT {REACH_SPELLINGS_MAX + 1}",
+        params=params,
+    )
+    return [(bool(r["verb"]), str(r["spelling"])) for r in rows]
+
+
+async def reach_shadows(
+    org: str,
+    gone: Sequence[str],
+    seeds: Sequence[str],
+    hits: Sequence[str],
+    *,
+    skip: Sequence[tuple[str, str]] = (),
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """(namespace, spelling) of each of `hits` a namespace holds in a live row, but a row
+    of one of the keys `skip` names: a namespace's own row of the changed term (a follow
+    or a copy) shadows nothing of it."""
+    left_out, gone_params = ch_params.none_of("namespace", list(gone), "gone")
+    hit, more = ch_params.one_of("spelling", list(hits), "hit")
+    params: dict[str, Any] = {**gone_params, **more, "org": org, "seed": sorted(seeds)}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT namespace, kind, name, spelling FROM ("
+        f"SELECT namespace, kind, name, {_SPELLINGS} FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND namespace != '{ORG}' AND {left_out} "
+        f"AND status IN ('accepted', 'pending', 'unused', 'follows')) WHERE {hit} "
+        "ORDER BY namespace, spelling",
+        params=params,
+    )
+    skipped = set(skip)
+    return sorted(
+        {
+            (str(r["namespace"]), str(r["spelling"]))
+            for r in rows
+            if (str(r["kind"]), str(r["name"])) not in skipped
+        }
+    )

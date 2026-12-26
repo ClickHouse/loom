@@ -180,6 +180,8 @@ export const PAGE_OP_MIN_ROLE = {
   "memory_schema.approve": "admin",
   "profile_schema.set": "admin",
   "profile_schema.clear": "admin",
+  // A tracker namespace's Structure tab reads its vocabulary alone.
+  "namespace.list_ontology": "viewer",
   "namespace.register_ontology": "admin",
   "namespace.confirm_ontology": "admin",
   "namespace.set_inherited_ontology": "admin",

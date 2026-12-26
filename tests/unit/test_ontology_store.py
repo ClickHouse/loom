@@ -271,7 +271,8 @@ async def test_the_type_parents_read_takes_every_accepted_entity_type(tmp_path: 
         "entity_type", "lambda", parent_type="microservice", updated_at=T0.replace(second=1)
     )
     await store.insert_entry(moved, ch=ch)  # type: ignore[arg-type]
-    assert await store.read_type_parents("acme", "eng", ch=ch) == [  # type: ignore[arg-type]
+    rows = await store.read_type_parents("acme", "eng", ch=ch)  # type: ignore[arg-type]
+    assert [(r["name"], r["parent_type"]) for r in rows] == [
         ("lambda", "microservice"),
         ("microservice", "service"),
         ("service", ""),

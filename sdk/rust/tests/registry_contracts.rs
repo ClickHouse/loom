@@ -14360,6 +14360,21 @@ fn namespace_list_ontology() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "namespace.list_ontology:files_truncated"
     );
+    assert_eq!(
+        encoded["org_layer"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.list_ontology:org_layer"
+    );
+    assert_eq!(
+        encoded["org_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.list_ontology:org_changes"
+    );
+    assert_eq!(
+        encoded["org_changes_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.list_ontology:org_changes_total"
+    );
 }
 #[test]
 fn namespace_guide_get() {
@@ -15869,6 +15884,269 @@ fn org_model_calls() {
         encoded["locked_by"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "org.model_calls:locked_by"
+    );
+}
+#[test]
+fn org_register_ontology() {
+    let value: clickhouse_loom::OrgRegisterOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"kind\":\"entity_type\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgRegisterOntologyOutput = serde_json::from_str("{\"registered\":false,\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"name\":\"sample\",\"status\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.register_ontology:audience"
+    );
+    assert_eq!(
+        encoded["previous"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.register_ontology:previous"
+    );
+    assert_eq!(
+        encoded["entry"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.register_ontology:entry"
+    );
+    assert_eq!(
+        encoded["sha256"],
+        serde_json::from_str::<serde_json::Value>("\"absent\"").unwrap(),
+        "org.register_ontology:sha256"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "org.register_ontology:written"
+    );
+    assert_eq!(
+        encoded["layer_effect"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.register_ontology:layer_effect"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.register_ontology:dry_run"
+    );
+    assert_eq!(
+        encoded["reach"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.register_ontology:reach"
+    );
+}
+#[test]
+fn org_list_ontology() {
+    let value: clickhouse_loom::OrgListOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgListOntologyOutput =
+        serde_json::from_str("{\"entries\":[],\"org\":\"sample\",\"namespace\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.list_ontology:audience"
+    );
+    assert_eq!(
+        encoded["derived_max_path"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.list_ontology:derived_max_path"
+    );
+    assert_eq!(
+        encoded["delivery"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.list_ontology:delivery"
+    );
+    assert_eq!(
+        encoded["extraction"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.list_ontology:extraction"
+    );
+    assert_eq!(
+        encoded["section_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.list_ontology:section_warnings"
+    );
+    assert_eq!(
+        encoded["type_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.list_ontology:type_counts"
+    );
+    assert_eq!(
+        encoded["files"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.list_ontology:files"
+    );
+    assert_eq!(
+        encoded["files_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.list_ontology:files_truncated"
+    );
+    assert_eq!(
+        encoded["org_layer"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.list_ontology:org_layer"
+    );
+    assert_eq!(
+        encoded["org_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.list_ontology:org_changes"
+    );
+    assert_eq!(
+        encoded["org_changes_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.list_ontology:org_changes_total"
+    );
+    assert_eq!(
+        encoded["shadow_checked"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "org.list_ontology:shadow_checked"
+    );
+}
+#[test]
+fn org_set_inherited_ontology() {
+    let value: clickhouse_loom::OrgSetInheritedOntologyInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"kind\":\"entity_type\",\"name\":\"sample\",\"action\":\"follow\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgSetInheritedOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"name\":\"sample\",\"action\":\"follow\",\"entry\":{\"kind\":\"sample\",\"name\":\"sample\",\"status\":\"sample\",\"description\":\"sample\",\"created_by\":\"sample\",\"updated_at\":\"sample\"},\"previous\":{\"kind\":\"sample\",\"name\":\"sample\",\"status\":\"sample\",\"description\":\"sample\",\"created_by\":\"sample\",\"updated_at\":\"sample\"},\"written\":false,\"consequence\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_inherited_ontology:audience"
+    );
+    assert_eq!(
+        encoded["folds"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "org.set_inherited_ontology:folds"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.set_inherited_ontology:dry_run"
+    );
+    assert_eq!(
+        encoded["reach"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.set_inherited_ontology:reach"
+    );
+}
+#[test]
+fn org_export_ontology() {
+    let value: clickhouse_loom::OrgExportOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceExportOntologyOutput = serde_json::from_str(
+        "{\"document\":\"sample\",\"format\":\"yaml\",\"terms\":1,\"partial\":{}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.export_ontology:audience"
+    );
+}
+#[test]
+fn org_plan_ontology() {
+    let value: clickhouse_loom::OrgPlanOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"document\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgPlanOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rows\":[],\"totals\":{},\"plan_sha256\":\"sample\",\"expect\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.plan_ontology:audience"
+    );
+    assert_eq!(
+        encoded["scope_mismatch"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.plan_ontology:scope_mismatch"
+    );
+    assert_eq!(
+        encoded["last_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.plan_ontology:last_applied"
+    );
+    assert_eq!(
+        encoded["first_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.plan_ontology:first_types"
+    );
+    assert_eq!(
+        encoded["types_accepted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.plan_ontology:types_accepted"
+    );
+    assert_eq!(
+        encoded["offered_per_input"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.plan_ontology:offered_per_input"
+    );
+    assert_eq!(
+        encoded["reach"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.plan_ontology:reach"
+    );
+}
+#[test]
+fn org_apply_ontology() {
+    let value: clickhouse_loom::OrgApplyOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"document\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgApplyOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rows\":[],\"totals\":{},\"plan_sha256\":\"sample\",\"expect\":[],\"applied\":{\"written\":1}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.apply_ontology:audience"
+    );
+    assert_eq!(
+        encoded["scope_mismatch"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.apply_ontology:scope_mismatch"
+    );
+    assert_eq!(
+        encoded["last_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.apply_ontology:last_applied"
+    );
+    assert_eq!(
+        encoded["first_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.apply_ontology:first_types"
+    );
+    assert_eq!(
+        encoded["types_accepted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.apply_ontology:types_accepted"
+    );
+    assert_eq!(
+        encoded["offered_per_input"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.apply_ontology:offered_per_input"
+    );
+    assert_eq!(
+        encoded["reach"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.apply_ontology:reach"
     );
 }
 #[test]

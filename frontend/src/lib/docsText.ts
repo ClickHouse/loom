@@ -875,6 +875,7 @@ export const DOCS_TEXT = {
   "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
   // What a row does with a seed term (`namespace.set_inherited_ontology`), and its toasts.
   "ui.structure.inherited.follow": "Follow the seed",
+  "ui.structure.inherited.follow_org": "Follow the org",
   "ui.structure.inherited.hide": "Hide in {namespace}",
   "ui.structure.inherited.show": "Show again",
   "ui.structure.inherited.use_for_memory_facts": "Use for memory facts",
@@ -882,6 +883,7 @@ export const DOCS_TEXT = {
   "ui.structure.inherited.inherit_memory_facts": "Inherit memory-facts use",
   "ui.structure.inherited_show_named": "Show {name} again",
   "ui.structure.inherited_done.follow": "{name} follows the seed again in {namespace}.",
+  "ui.structure.inherited_done.follow_org": "{name} follows the org again in {namespace}.",
   "ui.structure.inherited_done.hide": "{name} is hidden in {namespace}.",
   "ui.structure.inherited_done.show": "{name} applies in {namespace} again.",
   "ui.structure.inherited_done.show_pending": "{name} is pending in {namespace} again; accept it to use it.",
@@ -1091,6 +1093,33 @@ export const DOCS_TEXT = {
   // Delivery to agents: the list's notes, a row's word, the save and accept toasts, and why a
   // term is not delivered (the try op's `why`, worded as the CLI words it).
   "ui.structure.delivered": "Delivered to agents",
+  // The org admin's switch between the namespace's vocabulary and the org's.
+  "ui.structure.scope_label": "Vocabulary of",
+  "ui.structure.origin_org": "Org",
+  "ui.structure.org_copy": "{namespace}'s copy: later org changes do not reach it",
+  "ui.structure.org_retired": "Retired at the org: it applies nowhere here",
+  "ui.structure.scope_org": "Org {org}",
+  "ui.structure.scope_org_help":
+    "Every namespace of {org} inherits these terms; each namespace can follow, copy or hide them.",
+  // An org-scope save's confirm, opened once its dry run said where the change reaches.
+  "ui.structure.reach_title": "Save {name} for {n} namespaces?",
+  "ui.structure.reach_title_one": "Save {name} for 1 namespace?",
+  "ui.structure.reach_none": "No namespace keeps a copy of it, hides it or holds one of its spellings.",
+  "ui.structure.reach_save": "Save for the org",
+  // What the org changed in its vocabulary in the last 7 days, as a namespace reads it.
+  "ui.structure.org_changes_label": "Changes by org {org}",
+  "ui.structure.org_changes": "Org {org} changed {n} terms in the last 7 days.",
+  "ui.structure.org_changes_one": "Org {org} changed 1 term in the last 7 days.",
+  "ui.structure.org_changes_more": "{n} more changes are not listed.",
+  "ui.structure.org_changes_more_one": "1 more change is not listed.",
+  "ui.structure.org_change.added": "Added {name}",
+  "ui.structure.org_change.changed": "Changed {name}",
+  "ui.structure.org_change.retired": "Retired {name}",
+  "ui.structure.org_change.hidden": "Hid {name}",
+  "ui.structure.org_change_by": "by {by}, {ago}",
+  // A tracker or code namespace's Structure tab.
+  "ui.structure.not_memory": "Structure is shown for a memory or tracker namespace.",
+  "ui.structure.not_memory_org": "Pick a memory or tracker namespace to edit {org}'s vocabulary.",
   "ui.structure.delivery_off":
     "Delivery to agents is off on this server; an operator turns it on (vocabulary_section_tokens).",
   "ui.structure.delivery_capped":

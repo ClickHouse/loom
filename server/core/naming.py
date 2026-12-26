@@ -129,15 +129,18 @@ _STORE_NAME = re.compile(_STORE_FORM)
 SHADOW_SUFFIX = "~derived"
 _SHADOW_FORM = ".+~derived"
 _SHADOW_NAME = re.compile(_SHADOW_FORM, re.DOTALL)
-_RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM})"
+# The org's vocabulary lives under `_org` (`ontology_layers.ORG_LAYER`), which only the
+# org ops reach: no token names it.
+ORG_LAYER_NAME = "_org"
+_RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM}|{ORG_LAYER_NAME})"
 _RESERVED_NAME = re.compile(_RESERVED_FORM, re.DOTALL)
 # `is_reserved_name` as one pattern over the whole name, for a statement that binds it.
 RESERVED_NAME_PATTERN = f"^{_RESERVED_FORM}$"
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
 SHADOW_REFUSED = "names of the form <namespace>~derived are reserved for derived rows"
 RESERVED_REFUSED = (
-    "names of the form acl-<24 hex>, crs-<24 hex> and <namespace>~derived are reserved "
-    "for mirrors, code stores and derived rows"
+    "names of the form acl-<24 hex>, crs-<24 hex> and <namespace>~derived, and _org, are "
+    "reserved for mirrors, code stores, derived rows and the org's vocabulary"
 )
 # A token's `*` claim reaches every namespace; no write, registration or saved default
 # names a namespace `*`.
@@ -189,8 +192,9 @@ def shadow_targets(names: Iterable[str]) -> dict[str, str]:
 
 
 def is_reserved_name(namespace: str) -> bool:
-    """Whether `namespace` has a mirror's, a code store's or a derived shadow's name: a name
-    the gate admits no token to, and no org-wide read or export shows."""
+    """Whether `namespace` has a mirror's, a code store's or a derived shadow's name, or
+    is the org layer's: a name the gate admits no token to, and no org-wide read or export
+    shows."""
     return _RESERVED_NAME.fullmatch(namespace) is not None
 
 

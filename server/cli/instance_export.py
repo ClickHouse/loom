@@ -1181,7 +1181,13 @@ _LEFT_BEHIND = (
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),
-    ("namespace_ontology", "loom.namespace_ontology FINAL", "true"),
+    # The org layer's terms (namespace '_org') are the org's own settings (namespace '').
+    (
+        "namespace_ontology",
+        "(SELECT org, if(namespace = '_org', '', namespace) AS namespace FROM "
+        "loom.namespace_ontology FINAL WHERE org IN {orgs:Array(String)})",
+        "true",
+    ),
     ("ontology_code_refs", "loom.ontology_code_refs FINAL", "tombstoned_at IS NULL"),
     ("profile_schemas", "loom.profile_schemas FINAL", "tombstoned_at IS NULL"),
     ("memory_webhooks", "loom.memory_webhooks FINAL", "is_deleted = 0"),

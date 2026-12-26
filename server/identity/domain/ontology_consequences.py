@@ -261,3 +261,77 @@ def _listed(items: list[str]) -> str:
     if len(items) <= 1:
         return "".join(items)
     return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+# What an org change does in a namespace (`org_change_effect`), by the namespace's state of
+# the term.
+_ORG_ADDED: Final = {
+    "entity_type": "extraction offers it here",
+    "relation_verb": "facts and links use it here",
+    "attribute": "items here can carry it",
+}
+_ORG_EFFECT: Final = {
+    "follows": "{namespace} follows the change",
+    "gone": "it no longer applies here",
+    "copy": "{namespace} keeps its copy; review the change on its row",
+    "seed_copy": "{namespace} keeps its copy",
+    "copy_added": "{namespace}'s own {name} stays, as a copy",
+    "copy_kept": "{namespace}'s copy keeps applying",
+    "hidden": "hidden in {namespace}; nothing changes here",
+    "pending": "pending at the org; nothing changes here until an org admin accepts it",
+}
+
+
+def org_change_effect(
+    change: str,
+    kind: str,
+    name: str,
+    term: ontology_layers.Term | None,
+    *,
+    namespace: str,
+    tracker: bool,
+) -> str:
+    """What the org layer's `change` (added, changed, retired, hidden) of the term does in
+    `namespace`, from the namespace's state of it (`term`, None when the term applies
+    nowhere there): one clause of the org-change notice. A `changed` seed relation that
+    follows or is copied in a memory namespace ends with its memory-facts use there."""
+    words = {"namespace": namespace, "name": name}
+    if term is not None and term.hidden:
+        return _ORG_EFFECT["hidden"].format(**words)
+    copied = term is not None and (term.copy_of is not None or term.org_hidden)
+    if copied:
+        assert term is not None
+        if change == "added":
+            return _ORG_EFFECT["copy_added"].format(**words)
+        if change != "changed":
+            return _ORG_EFFECT["copy_kept"].format(**words)
+        key = "seed_copy" if term.copy_of == "seed" else "copy"
+        return _ORG_EFFECT[key].format(**words) + _use_here(term, namespace, tracker)
+    if term is not None and term.origin == "org" and term.status == "pending":
+        return _ORG_EFFECT["pending"]
+    if change == "added" and term is not None and term.applies:
+        if kind == "relation_verb" and tracker:
+            return "links use it here"
+        return _ORG_ADDED.get(kind, _ORG_ADDED["attribute"])
+    if change == "changed" and term is not None and term.applies:
+        return _ORG_EFFECT["follows"].format(**words) + _use_here(term, namespace, tracker)
+    gone = _ORG_EFFECT["gone"]
+    if change == "retired" and term is not None and "code_refs" in term.own_fields:
+        gone += f"; {namespace}'s code refs are kept"
+    return gone
+
+
+def _use_here(term: ontology_layers.Term, namespace: str, tracker: bool) -> str:
+    """A seed relation's memory-facts use in a memory namespace, as the end of a clause;
+    '' for any other term."""
+    if term.memory_facts is None or tracker:
+        return ""
+    if term.memory_facts_own:
+        return f"; {namespace} keeps its own memory-facts use"
+    if not term.memory_facts:
+        return "; memory facts here do not use it"
+    # a row that sets no relation field reads the seed's (`relations.inherited`)
+    inverse = relations.inherited(term.relation).inverse if term.relation is not None else ""
+    if inverse and inverse != term.name:
+        return f"; memory facts here use it: facts written as {inverse} read as {term.name}"
+    return "; memory facts here use it"

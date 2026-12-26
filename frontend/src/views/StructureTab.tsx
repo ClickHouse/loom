@@ -50,7 +50,9 @@ import {
   type SchemaField,
   type SchemaFieldType,
   type TypedRecord,
+  ORG_LAYER,
 } from "../api/structure";
+import { hasOrgAdminClaim } from "../lib/role";
 import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { useAbortableEffect } from "../lib/hooks";
@@ -63,6 +65,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
 import { NO_STATED_DATE, NOT_ANSWERED, pastCoverage, RECORDED, SINCE } from "../lib/pastTimeWords";
+import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { EmptyState } from "../components/EmptyState";
@@ -80,6 +83,7 @@ import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
 import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
 import { movedWords } from "./structure/MovedNotice";
+import { OrgNotice } from "./structure/OrgNotice";
 import { type RowAction, type Settled, TermRow, isStale } from "./structure/TermRows";
 import { TryPrompt } from "./structure/TryPrompt";
 import { type Placed, treeOrder } from "./structure/treeOrder";
@@ -108,7 +112,7 @@ import {
  * shown unavailable, with the role it needs, to anyone else.
  * Setup keys it by namespace, so a switch starts it afresh.
  */
-export function StructureTab() {
+export function StructureTab({ tracker = false }: { tracker?: boolean } = {}) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -116,20 +120,59 @@ export function StructureTab() {
   // Every re-read of the vocabulary re-reads the derived rules: a relation registered or
   // retired changes the steps a rule may follow.
   const [vocabularyReads, setVocabularyReads] = useState(0);
+  // An org admin edits the org's vocabulary here too, which every namespace inherits.
+  const orgAdmin = hasOrgAdminClaim(whoami);
+  // The address keeps the scope (`?scope=org`), so a reload or a copied link opens it.
+  const [vocabularyScope, setVocabularyScope] = useState<"namespace" | "org">(() =>
+    urlParam("scope") === "org" ? "org" : "namespace",
+  );
+  const pickScope = (picked: "namespace" | "org") => {
+    setVocabularyScope(picked);
+    setViewParam("scope", picked === "org" ? "org" : null);
+  };
+  // Only an org admin has the switch: anyone else's address drops the scope it carries.
+  useEffect(() => {
+    if (!orgAdmin && urlParam("scope") !== null) setViewParam("scope", null);
+  }, [orgAdmin]);
+  const atOrg = orgAdmin && vocabularyScope === "org";
   return (
     <div className="max-w-4xl space-y-6">
-      <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
-      <ProfileSchemaPanel setReason={why("profile_schema.set")} clearReason={why("profile_schema.clear")} />
+      {/* A tracker namespace reads relation verbs alone: its memory panels make no read. */}
+      {!tracker && (
+        <>
+          <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
+          <ProfileSchemaPanel setReason={why("profile_schema.set")} clearReason={why("profile_schema.clear")} />
+        </>
+      )}
+      {orgAdmin && (
+        <ChoiceGroup
+          inline
+          label={docsText("ui.structure.scope_label")}
+          value={vocabularyScope}
+          onChange={pickScope}
+          options={[
+            { value: "namespace", label: identity.namespace },
+            { value: "org", label: docsText("ui.structure.scope_org", { org: identity.org }) },
+          ]}
+          description={atOrg ? docsText("ui.structure.scope_org_help", { org: identity.org }) : undefined}
+        />
+      )}
       <Vocabulary
-        registerReason={why("namespace.register_ontology")}
+        key={vocabularyScope}
+        orgScope={atOrg}
+        registerReason={atOrg ? null : why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
-        inheritedReason={why("namespace.set_inherited_ontology")}
+        inheritedReason={atOrg ? null : why("namespace.set_inherited_ontology")}
         onReread={() => setVocabularyReads((n) => n + 1)}
-        applyReason={why("namespace.apply_ontology")}
+        applyReason={atOrg ? null : why("namespace.apply_ontology")}
       />
-      <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
-      <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
-      <Categories addReason={why("namespace.register_category")} />
+      {!tracker && (
+        <>
+          <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
+          <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
+          <Categories addReason={why("namespace.register_category")} />
+        </>
+      )}
     </div>
   );
 }
@@ -816,12 +859,15 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * prompt delivers.
  */
 function Vocabulary({
+  orgScope = false,
   registerReason,
   confirmReason,
   inheritedReason,
   onReread,
   applyReason,
 }: {
+  /** Lists and edits the org's vocabulary rather than the namespace's. */
+  orgScope?: boolean;
   registerReason: Reason;
   confirmReason: Reason;
   inheritedReason: Reason;
@@ -829,7 +875,8 @@ function Vocabulary({
   onReread: () => void;
   applyReason: Reason;
 }) {
-  const identity = useIdentity();
+  const current = useIdentity();
+  const identity = orgScope ? { ...current, namespace: ORG_LAYER } : current;
   const section = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
   const { data, setData, error } = section;
   const refresh = () => {
@@ -1299,12 +1346,13 @@ function Vocabulary({
         failed(sent)(err);
         focusUndone(key, at);
       };
-      // A pending copy shown again is pending, not applying.
+      // A pending copy shown again is pending, not applying; an org term follows the org.
+      const doneKey = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
+        if (sent === "show" && entry?.status === "pending") return "show_pending";
+        return sent === "follow" && e.origin === "org" ? "follow_org" : sent;
+      };
       const doneText = (sent: InheritedAction | "copy", entry?: OntologyEntry) =>
-        docsText(
-          `ui.structure.inherited_done.${sent === "show" && entry?.status === "pending" ? "show_pending" : sent}`,
-          words,
-        );
+        docsText(`ui.structure.inherited_done.${doneKey(sent, entry)}`, words);
       // An Undo that went through.
       const done = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
         toast(doneText(sent, entry), "ok");
@@ -1437,6 +1485,9 @@ function Vocabulary({
           {w.text}
         </p>
       ))}
+      {!orgScope && data && (
+        <OrgNotice org={identity.org} changes={data.orgChanges ?? []} total={data.orgChangesTotal ?? 0} />
+      )}
       <VocabularyToolbar
         namespace={identity.namespace}
         find={find}
@@ -1571,7 +1622,7 @@ function Vocabulary({
         </Button>
       )}
       {/* An admin's, once the list is read: adding a term for a verb takes the register's role. */}
-      {!registerReason && data !== null && (
+      {!registerReason && data !== null && !orgScope && (
         <VerbsOutsidePanel
           scope={identity}
           listed={data}
@@ -1583,7 +1634,7 @@ function Vocabulary({
         />
       )}
       {/* After a list is read: its refs name the repositories a file path can be in. */}
-      {data !== null && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
+      {data !== null && !orgScope && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
       {kindOf && (
         <EntityKindEditor
           scope={identity}

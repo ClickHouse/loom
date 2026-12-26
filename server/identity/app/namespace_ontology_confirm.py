@@ -35,11 +35,11 @@ from server.identity.app.namespace_ontology import (
     RefView,
     ref_states,
     ref_view,
+    row_refs_live,
     stale_rows,
 )
 from server.identity.app.ontology_refs import lease_name, writer_leases
 from server.identity.domain.code_refs import shown_ref, split_stored
-from server.identity.domain.ontology_layers import refs_live
 from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow, ref_row
@@ -122,10 +122,13 @@ async def handle_namespace_confirm_ontology(
 
 async def _accepted(input: NamespaceConfirmOntologyInput) -> dict[str, Any]:
     """The stored entry; 422 when it is not accepted: only an accepted term's refs are
-    followed, a seed relation's row that applies included (`ontology_layers.refs_live`)."""
+    followed, a seed relation's row that applies and a follow of a term that applies here
+    included (`namespace_ontology.row_refs_live`)."""
     with sequential_reads():
         entry = await ontology_store.read_entry(input.org, input.namespace, input.kind, input.name)
-    if entry is None or not refs_live(str(entry["status"])):
+    if entry is None or not await row_refs_live(
+        input.org, input.namespace, input.kind, input.name, str(entry["status"])
+    ):
         text = _TEXT["ontology_not_accepted"].format(
             kind_word=KIND_WORD[input.kind], name=input.name
         )

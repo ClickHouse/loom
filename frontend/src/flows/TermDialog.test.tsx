@@ -181,6 +181,39 @@ describe("TermDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("saves an org term once its dry run's reach is confirmed, and saves nothing on Cancel", async () => {
+    const reach = {
+      namespaces: 14,
+      copied: { total: 1, names: [{ namespace: "billing", can_open: true }] },
+      hidden: { total: 0, names: [] },
+      lines: ["billing keeps its own copy: the change does not reach it."],
+    };
+    vi.mocked(registerOntologyTerm).mockResolvedValue({ registered: true, reach });
+    const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+    const org = { org: "acme", namespace: "_org" };
+    render(<TermDialog scope={org} entry={null} entries={[]} delivery={null} verb={null} {...props} />);
+    await userEvent.type(screen.getByLabelText("Name"), "Customer");
+    await userEvent.type(screen.getByLabelText("Description"), "A paying account.");
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await save();
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Save Customer for 14 namespaces?",
+      message: "billing keeps its own copy: the change does not reach it.",
+    });
+    // Cancel: the dry run alone was sent, and the dialog stays for another try.
+    expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true }]);
+    expect(props.onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    await save();
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(registerOntologyTerm).mock.calls.map((c) => c[3])).toEqual([
+      { dryRun: true },
+      { dryRun: true },
+      undefined,
+    ]);
+  });
+
   it("sends every field of a new relation", async () => {
     open(null);
     await choose("Kind", "Relation");

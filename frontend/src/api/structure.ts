@@ -10,6 +10,33 @@ import { wait } from "../lib/wait";
 type Scope = Pick<Identity, "org" | "namespace">;
 const scope = (id: Scope) => ({ org: id.org, namespace: id.namespace });
 
+/** The reserved namespace the org's vocabulary lives under: a vocabulary scope whose
+ *  namespace is this one reads and writes through the org ops, which name no namespace. */
+export const ORG_LAYER = "_org";
+
+export const isOrgScope = (id: Scope): boolean => id.namespace === ORG_LAYER;
+
+/** Each vocabulary op's route, as (namespace scope, org scope). */
+const VOCABULARY_ROUTES = {
+  list_ontology: ["/v1/namespace.list_ontology", "/v1/org.list_ontology"],
+  register_ontology: ["/v1/namespace.register_ontology", "/v1/org.register_ontology"],
+  set_inherited_ontology: ["/v1/namespace.set_inherited_ontology", "/v1/org.set_inherited_ontology"],
+  export_ontology: ["/v1/namespace.export_ontology", "/v1/org.export_ontology"],
+  plan_ontology: ["/v1/namespace.plan_ontology", "/v1/org.plan_ontology"],
+  apply_ontology: ["/v1/namespace.apply_ontology", "/v1/org.apply_ontology"],
+} as const;
+
+/** The vocabulary op of the scope, its route and its request's scope: the org op with the
+ *  org alone at the org scope, the namespace op otherwise. */
+function vocabularyOp(
+  id: Scope,
+  name: keyof typeof VOCABULARY_ROUTES,
+): { path: string; op: string; body: Record<string, string> } {
+  const org = isOrgScope(id);
+  const path = VOCABULARY_ROUTES[name][org ? 1 : 0];
+  return { path, op: path.slice("/v1/".length), body: org ? { org: id.org } : scope(id) };
+}
+
 // ===== Record schemas =====
 
 export type SchemaFieldType = "string" | "number" | "integer" | "boolean";
@@ -165,7 +192,7 @@ export type OntologyKind = "entity_type" | "relation_verb" | "attribute";
 
 /** `seed`: Loom's vocabulary, whether or not the namespace stores a row of it; `namespace`:
  *  registered here. */
-export type OntologyOrigin = "seed" | "namespace";
+export type OntologyOrigin = "seed" | "org" | "namespace";
 
 export type RelationAuthority = "" | "strong" | "lead";
 
@@ -356,7 +383,14 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** `seed` when the namespace keeps its own copy of a seed relation's fields, which later
    *  changes to the seed then do not reach. Unset, as the four below, from a server a
    *  release behind. */
-  copy_of?: "seed" | null;
+  copy_of?: "seed" | "org" | null;
+  /** The org retired the org term this namespace follows, or hid the seed relation: it
+   *  applies nowhere here. */
+  off_at_org?: "retired" | "hidden" | null;
+  /** This namespace's copy of a seed relation the org hides: the copy keeps applying. */
+  org_hidden?: boolean;
+  /** A followed org term: the fields this namespace sets itself. */
+  own_fields?: string[];
   /** Hidden in this namespace: listed as tombstoned, it applies nowhere here. */
   hidden?: boolean;
   /** A seed relation: whether memory facts use its aliases and inverse here; null for any
@@ -409,6 +443,38 @@ export interface OntologyList {
   /** The version of each labelled file the namespace last applied, latest first; empty
    *  when none was applied, they could not be read, or from a server a release behind. */
   files?: AppliedFile[];
+  /** The org holds vocabulary rows of its own, so its terms and choices reach this scope. */
+  orgLayer?: boolean;
+  /** The org's changes of the last 7 days, latest first, at most 3, with what each does
+   *  here; `orgChangesTotal` counts them all. Namespace scope only. */
+  orgChanges?: OrgChange[];
+  orgChangesTotal?: number;
+}
+
+/** A change the org made to its vocabulary, as a namespace reads it. */
+export interface OrgChange {
+  kind: OntologyKind;
+  name: string;
+  change: "added" | "changed" | "retired" | "hidden";
+  /** What the change does in this namespace, in one sentence. */
+  effect: string;
+  at: string;
+  by: string;
+}
+
+/** Some of the namespaces an org change reaches in one way, and how many there are. */
+export interface NamespaceSample {
+  total: number;
+  names: { namespace: string; can_open: boolean }[];
+}
+
+/** Where an org change reaches, as an org dry run answers it: the counts, and the reach in
+ *  words, one sentence each. */
+export interface Reach {
+  namespaces: number;
+  copied: NamespaceSample;
+  hidden: NamespaceSample;
+  lines: string[];
 }
 
 /** The version of a file an apply recorded (`namespace.list_ontology`'s `files`). */
@@ -458,12 +524,18 @@ export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<O
     delivery?: VocabularyDelivery | null;
     section_warnings?: TermWarning[];
     files?: AppliedFile[];
-  }>("/v1/namespace.list_ontology", { ...scope(id), status: null }, opts.signal);
+    org_layer?: boolean;
+    org_changes?: OrgChange[];
+    org_changes_total?: number;
+  }>(vocabularyOp(id, "list_ontology").path, { ...vocabularyOp(id, "list_ontology").body, status: null }, opts.signal);
   return {
     entries: marked(r),
     delivery: r.delivery ?? null,
     warnings: r.section_warnings ?? [],
     files: r.files ?? [],
+    orgLayer: r.org_layer ?? false,
+    orgChanges: r.org_changes ?? [],
+    orgChangesTotal: r.org_changes_total ?? 0,
   };
 }
 
@@ -473,12 +545,13 @@ export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<O
  *  server that ignores `names` would answer every term: that answer throws NotAppliedError
  *  instead. */
 export async function listOntologyNames(id: Scope, names: string[], opts: RequestOpts = {}): Promise<OntologyEntry[]> {
+  const { path, op, body } = vocabularyOp(id, "list_ontology");
   const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; ignored_args?: string[] }>(
-    "/v1/namespace.list_ontology",
-    { ...scope(id), status: null, names },
+    path,
+    { ...body, status: null, names },
     opts.signal,
   );
-  return marked(requireApplied("namespace.list_ontology", r, ["names"]));
+  return marked(requireApplied(op, r, ["names"]));
 }
 
 /** What a save changes of a term; a field left out keeps the stored value. */
@@ -511,6 +584,8 @@ export interface RegisterAnswer {
   sha256?: string;
   written?: boolean;
   ignored_args?: string[];
+  /** An org dry run's: where the change would reach. */
+  reach?: Reach | null;
 }
 
 /** Who changed a term after it was read, from a save's 409 (`ontology_entry_moved`): the
@@ -565,13 +640,15 @@ export async function registerOntologyTerm(
   id: Scope,
   term: TermKey,
   changes: TermChanges = {},
+  { dryRun = false }: { dryRun?: boolean } = {},
 ): Promise<RegisterAnswer> {
   const kept = term.origin === "seed" && term.status !== "tombstoned" ? undefined : term.status;
   const { description = term.description, cardinality = term.cardinality, status = kept, ...fields } = changes;
   const sent = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
+  const { path, op, body } = vocabularyOp(id, "register_ontology");
   const send = () =>
-    post<RegisterAnswer>("/v1/namespace.register_ontology", {
-      ...scope(id),
+    post<RegisterAnswer>(path, {
+      ...body,
       kind: term.kind,
       name: term.name,
       description,
@@ -579,9 +656,11 @@ export async function registerOntologyTerm(
       ...(status ? { status } : {}),
       ...fields,
       ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+      // only the org op previews a save: its answer says where the change would reach
+      ...(dryRun && isOrgScope(id) ? { dry_run: true } : {}),
     });
   const answer = await sentTwiceIfBusy(send);
-  return requireApplied("namespace.register_ontology", answer, sent, { labels: FIELD_LABELS });
+  return requireApplied(op, answer, sent, { labels: FIELD_LABELS });
 }
 
 /** A 503 `OVERLOADED` with no `reason`: load, such as another save holding the namespace's
@@ -637,9 +716,10 @@ export async function setInherited(
   action: InheritedAction,
   { dryRun = false }: { dryRun?: boolean } = {},
 ): Promise<InheritedAnswer> {
+  const { path, body } = vocabularyOp(id, "set_inherited_ontology");
   const r = await sentTwiceIfBusy(() =>
-    post<InheritedAnswer>("/v1/namespace.set_inherited_ontology", {
-      ...scope(id),
+    post<InheritedAnswer>(path, {
+      ...body,
       kind: term.kind,
       name: term.name,
       action,
@@ -1049,7 +1129,8 @@ export async function exportOntology(
   id: Scope,
   { format, withMeta }: { format: OntologyFileFormat; withMeta: boolean },
 ): Promise<OntologyExport> {
-  return post("/v1/namespace.export_ontology", { ...scope(id), format, with_meta: withMeta });
+  const { path, body } = vocabularyOp(id, "export_ontology");
+  return post(path, { ...body, format, with_meta: withMeta });
 }
 
 /** What applying a file does to one term (`namespace.plan_ontology`'s rows). */
@@ -1135,7 +1216,7 @@ export interface PlanRequest {
 
 function planBody(id: Scope, r: PlanRequest) {
   return {
-    ...scope(id),
+    ...vocabularyOp(id, "plan_ontology").body,
     document: r.document,
     format: r.format,
     ...(r.base !== undefined ? { base: r.base } : {}),
@@ -1154,7 +1235,7 @@ function planBody(id: Scope, r: PlanRequest) {
 /** POST /v1/namespace.plan_ontology: what applying the file would change, term by term;
  *  writes nothing, so a viewer may call it. */
 export async function planOntology(id: Scope, r: PlanRequest, opts: RequestOpts = {}): Promise<OntologyPlan> {
-  return post("/v1/namespace.plan_ontology", planBody(id, r), opts.signal);
+  return post(vocabularyOp(id, "plan_ontology").path, planBody(id, r), opts.signal);
 }
 
 /** POST /v1/namespace.apply_ontology with the plan's `expect`, so it writes exactly what the
@@ -1167,5 +1248,5 @@ export async function applyOntology(
   expect: OntologyPlan["expect"] | undefined,
   opts: { keepalive?: boolean } = {},
 ): Promise<OntologyApplied> {
-  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect }, undefined, opts);
+  return post(vocabularyOp(id, "apply_ontology").path, { ...planBody(id, r), expect }, undefined, opts);
 }

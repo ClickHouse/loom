@@ -10,7 +10,7 @@ from typing import Any, Final
 
 from server.code.app.repo_scope import Repository
 from server.code.domain.index.repos import RegistryUnread
-from server.core.errors import ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.listed_names import quoted_name, quoted_names
 from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
 from server.identity.api.models_ontology_try import (
@@ -24,6 +24,7 @@ from server.identity.api.models_ontology_try import (
 from server.identity.app import code_refs, vocabulary
 from server.identity.app.namespace_ontology import preview_entry, shown_refs
 from server.identity.domain import vocabulary_render as render
+from server.identity.domain.ontology_layers import ORG_FIELD_REFUSED, ORG_LAYER
 from server.identity.domain.vocabulary import deliverable
 from server.identity.domain.vocabulary_compile import CompiledVocabulary, compile_entry
 from server.identity.domain.vocabulary_match import Match
@@ -159,11 +160,15 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     # Each field of the entry is the register's field of the same name. The status and the
     # description go apart: the register replaces both, and a preview keeps the stored ones
     # where the entry leaves them out.
-    fields = sent.model_dump(exclude={"status", "description", "cardinality"})
+    fields = sent.model_dump(exclude={"status", "description", "cardinality", "layer"})
     # a cardinality left out is the register's default, which keeps a seed relation's own
     if sent.cardinality is not None:
         fields["cardinality"] = sent.cardinality
-    register = NamespaceRegisterOntologyInput(org=input.org, namespace=input.namespace, **fields)
+    namespace = input.namespace
+    if sent.layer == "org":
+        await _org_line_allowed(input, sent)
+        namespace = ORG_LAYER
+    register = NamespaceRegisterOntologyInput(org=input.org, namespace=namespace, **fields)
     row, view, live, layer_effect = await preview_entry(
         register, status=sent.status, description=sent.description
     )
@@ -178,7 +183,9 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     whole: render.CodeForm = "full" if render.readable_refs(entry, reader) else "none"
     text, code = fitted or (render.line(entry, reader, code=whole), whole)
     file_line = render.line(entry, reader, code="none")
-    why = _not_delivered(input, row) or ("" if fitted else "over_budget")
+    why = _not_delivered(input, row, capped=sent.layer == "namespace") or (
+        "" if fitted else "over_budget"
+    )
     shown, declared = shown_refs(row["code_refs"], view)
     return NamespaceTryOntologyOutput(
         enabled=bool(budget),
@@ -199,9 +206,32 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     )
 
 
-def _not_delivered(input: NamespaceTryOntologyInput, row: dict[str, Any]) -> str:
+async def _org_line_allowed(input: NamespaceTryOntologyInput, sent: TryEntry) -> None:
+    """Refuse the org line to anyone but the org's admin (403), whatever the namespace
+    grants: it reads the org layer's row of any status, a retired one included, which no
+    namespace inherits; and refuse code refs, which an org term never holds."""
+    from server.auth import authz
+    from server.auth.context import current_auth
+    from server.operations.base import Role
+
+    try:
+        await authz.check_authorized(current_auth(), Role.ORG_ADMIN, org=input.org, namespace=None)
+    except PermissionError as e:
+        # raised past the gate, which admitted the namespace's role: a 403, not a failure
+        raise AuthInsufficientError(str(e)) from e
+    if sent.code_refs:
+        why = ORG_FIELD_REFUSED["code_refs"].format(name=sent.name)
+        raise ValidationError(
+            f"namespace.try_ontology: {why}", reason="org_field_not_allowed", field="code_refs"
+        )
+
+
+def _not_delivered(
+    input: NamespaceTryOntologyInput, row: dict[str, Any], *, capped: bool = True
+) -> str:
     """Why agents would not be told the entry, '' when they would. The cap is read from
-    the build this process holds: its last compiled entry, in kind and name order."""
+    the build this process holds: its last compiled entry, in kind and name order; the org
+    line (`capped` false) is no namespace's, so no cap applies to it."""
     status = row["status"]
     if status != "accepted":
         return "pending" if status == "pending" else "retired"
@@ -209,7 +239,7 @@ def _not_delivered(input: NamespaceTryOntologyInput, row: dict[str, Any]) -> str
         return "no_notes_or_refs"
     if not settings.vocabulary_section_tokens:
         return "delivery_off"
-    held = vocabulary.cached(input.org, input.namespace)
+    held = vocabulary.cached(input.org, input.namespace) if capped else None
     if held is not None and held.last_id:
         last = tuple(held.last_id.split("/", 1))
         if (row["kind"], row["name"]) > last:

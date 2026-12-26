@@ -38999,6 +38999,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -39008,6 +39009,7 @@
             "status",
             "status",
             "stale",
+            "reach",
             "tree",
             "counts"
            ]
@@ -39054,6 +39056,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -39200,6 +39220,21 @@
           },
           {
            "option_strings": [
+            "--reach"
+           ],
+           "dest": "reach",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --scope org: a REACH column, the namespaces that copy, hide or shadow each term",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--tree"
            ],
            "dest": "tree",
@@ -39253,6 +39288,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -39293,6 +39329,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -39413,6 +39467,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -39515,6 +39570,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -39935,6 +40008,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -39974,6 +40048,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -40060,6 +40152,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -40102,6 +40195,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -40252,6 +40363,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -40311,6 +40423,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -40491,6 +40621,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -40541,6 +40672,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -40691,6 +40840,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -40741,6 +40891,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -40891,6 +41059,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -40941,6 +41110,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -41091,6 +41278,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -41141,6 +41329,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -41287,6 +41493,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -41327,6 +41534,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -41479,6 +41704,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -41523,6 +41749,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -41705,6 +41949,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -41746,6 +41991,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -41873,6 +42136,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -41915,6 +42179,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -42052,6 +42334,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -42113,6 +42396,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -42420,6 +42721,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -42460,6 +42762,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [
@@ -42563,6 +42883,7 @@
            "dests": [
             "help",
             "namespace",
+            "scope",
             "json",
             "org",
             "server",
@@ -42613,6 +42934,24 @@
            "required": false,
            "help": "the namespace (default: the session's)",
            "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--scope"
+           ],
+           "dest": "scope",
+           "action": "_StoreAction",
+           "default": "namespace",
+           "const": null,
+           "choices": [
+            "namespace",
+            "org"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "org: the org's vocabulary, which every namespace of the org inherits (org admins)",
+           "metavar": null
           },
           {
            "option_strings": [

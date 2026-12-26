@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
 import {
+  ORG_LAYER,
   RELATION_DEFAULTS,
   confirmOntology,
   decisionSpellings,
@@ -354,6 +355,32 @@ describe("structure client", () => {
     });
     expect(termMoved(refused({ ...moved, reason: "ontology_changed_since_seen" }))).toBeNull();
     expect(termMoved(new Error("down"))).toBeNull();
+  });
+
+  // Fails if the org scope's reads and writes reach a namespace op, or name the reserved
+  // namespace the org's vocabulary lives under.
+  it("lists, registers and changes the org's terms through the org ops, naming the org alone", async () => {
+    const org = { org: "acme", namespace: ORG_LAYER };
+    const term = { kind: "entity_type" as const, name: "customer", status: "accepted" as const };
+    post.mockResolvedValueOnce({ entries: [] });
+    await listOntology(org);
+    expect(post).toHaveBeenLastCalledWith("/v1/org.list_ontology", { org: "acme", status: null }, undefined);
+    post.mockResolvedValueOnce({ entries: [] });
+    await listOntologyNames(org, ["client"]);
+    expect(post).toHaveBeenLastCalledWith(
+      "/v1/org.list_ontology",
+      { org: "acme", status: null, names: ["client"] },
+      undefined,
+    );
+    post.mockResolvedValueOnce({ registered: true, entry: term });
+    await registerOntologyTerm(org, { ...term, description: "", cardinality: "", origin: "org" });
+    expect(post.mock.lastCall?.[0]).toBe("/v1/org.register_ontology");
+    expect(post.mock.lastCall?.[1]).not.toHaveProperty("namespace");
+    post.mockResolvedValueOnce({ entry: term, previous: term, written: true, consequence: "", folds: [] });
+    await setInherited(org, { kind: "relation_verb", name: "caused_by" }, "hide");
+    expect(post.mock.lastCall?.[0]).toBe("/v1/org.set_inherited_ontology");
+    expect(post.mock.lastCall?.[1]).toMatchObject({ org: "acme", action: "hide" });
+    expect(post.mock.lastCall?.[1]).not.toHaveProperty("namespace");
   });
 
   // Fails if a seed term's change lands over a term changed since it was read, or if a

@@ -89,9 +89,13 @@ class Store:
         self.state_reads += 1
         return self.states
 
-    async def _types(self, org: str, namespace: str) -> list[tuple[str, str]]:
+    async def _types(self, org: str, namespace: str) -> list[dict[str, Any]]:
         self.type_reads += 1
-        return self.types
+        return [
+            {"namespace": namespace, "kind": "entity_type", "name": n, "status": "accepted"}
+            | {"parent_type": p}
+            for n, p in self.types
+        ]
 
 
 @pytest.fixture
@@ -546,7 +550,8 @@ def test_the_presence_read_is_one_key_prefix_row_without_final() -> None:
     assert asyncio.run(store.any_vocabulary(ORG, NS, ch=client)) is False  # type: ignore[arg-type]
     ((sql, params),) = client.sql
     assert "FINAL" not in sql and sql.rstrip().endswith("LIMIT 1")
-    assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    # the org layer's rows reach the namespace too
+    assert "WHERE org = {org:String} AND namespace IN ({ns:String}, '_org')" in sql
     # A seed relation's row that applies delivers too (`ontology_layers.refs_live`).
     live = "status IN ('accepted', 'follows', 'unused')"
     assert f"{live} AND (usage_notes != '' OR notEmpty(code_refs))" in sql
@@ -557,6 +562,8 @@ def test_the_build_read_is_final_and_cut_at_the_cap() -> None:
     client = _Recording()
     asyncio.run(store.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=client))  # type: ignore[arg-type]
     ((sql, params),) = client.sql
-    assert "FINAL" in sql and "ORDER BY kind, name LIMIT {cap:UInt32}" in sql
-    assert "count() OVER () AS total" in sql
+    # each layer cut at the cap apart, counted apart, the org's merged in Python
+    assert "FINAL" in sql and "ORDER BY kind, name LIMIT {cap:UInt32} BY namespace" in sql
+    assert "count() OVER (PARTITION BY namespace) AS total" in sql
+    assert "namespace = '_org'" in sql
     assert params == {"org": ORG, "ns": NS, "chars": 640, "cap": 5_000}

@@ -550,23 +550,29 @@ OpName = Literal[
     "ops.projection_failures.retry",
     "org.admin.add",
     "org.admin.remove",
+    "org.apply_ontology",
     "org.create",
     "org.delete",
     "org.domain.add",
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.export_ontology",
     "org.get",
     "org.identity_source",
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
     "org.list",
+    "org.list_ontology",
     "org.model_calls",
+    "org.plan_ontology",
+    "org.register_ontology",
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
     "org.set_identity_source",
+    "org.set_inherited_ontology",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -1179,23 +1185,29 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.retry",
     "org.admin.add",
     "org.admin.remove",
+    "org.apply_ontology",
     "org.create",
     "org.delete",
     "org.domain.add",
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.export_ontology",
     "org.get",
     "org.identity_source",
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
     "org.list",
+    "org.list_ontology",
     "org.model_calls",
+    "org.plan_ontology",
+    "org.register_ontology",
     "org.retention",
     "org.scim.issue",
     "org.scim.revoke",
     "org.set_identity_source",
+    "org.set_inherited_ontology",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -7273,6 +7285,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.apply_ontology": OpSpec(
+        "org.apply_ontology",
+        "OrgApplyOntologyInput",
+        "OrgApplyOntologyBody",
+        "OrgApplyOntologyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        4000,
+        True,
+        False,
+    ),
     "org.create": OpSpec(
         "org.create",
         "OrgCreateInput",
@@ -7347,6 +7371,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.export_ontology": OpSpec(
+        "org.export_ontology",
+        "OrgExportOntologyInput",
+        "OrgExportOntologyBody",
+        "NamespaceExportOntologyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
     "org.get": OpSpec(
         "org.get",
         "OrgGetInput",
@@ -7419,6 +7455,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.list_ontology": OpSpec(
+        "org.list_ontology",
+        "OrgListOntologyInput",
+        "OrgListOntologyBody",
+        "OrgListOntologyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
     "org.model_calls": OpSpec(
         "org.model_calls",
         "OrgModelCallsInput",
@@ -7429,6 +7477,30 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         50,
         False,
+        False,
+    ),
+    "org.plan_ontology": OpSpec(
+        "org.plan_ontology",
+        "OrgPlanOntologyInput",
+        "OrgPlanOntologyBody",
+        "OrgPlanOntologyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        3000,
+        False,
+        False,
+    ),
+    "org.register_ontology": OpSpec(
+        "org.register_ontology",
+        "OrgRegisterOntologyInput",
+        "OrgRegisterOntologyBody",
+        "OrgRegisterOntologyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
         False,
     ),
     "org.retention": OpSpec(
@@ -7477,6 +7549,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "org.set_inherited_ontology": OpSpec(
+        "org.set_inherited_ontology",
+        "OrgSetInheritedOntologyInput",
+        "OrgSetInheritedOntologyBody",
+        "OrgSetInheritedOntologyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
         True,
         False,
     ),
@@ -9854,7 +9938,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "observe.record": {"audience": "audience"},
     "ops.incidents": {"reply_offset": ""},
     "ops.projection_failures.list": {"audience": "audience"},
+    "org.apply_ontology": {"audience": "audience"},
+    "org.export_ontology": {"audience": "audience"},
+    "org.list_ontology": {"audience": "audience"},
     "org.model_calls": {"audience": "audience"},
+    "org.plan_ontology": {"audience": "audience"},
+    "org.register_ontology": {"audience": "audience"},
+    "org.set_inherited_ontology": {"audience": "audience"},
     "org.set_model_calls": {"audience": "audience"},
     "policy.check": {"reply_offset": ""},
     "policy.decisions": {"reply_offset": ""},
@@ -10303,8 +10393,14 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_observe_record": "observe.record",
     "loom_ops_capabilities": "ops.capabilities",
     "loom_ops_incidents": "ops.incidents",
+    "loom_org_apply_ontology": "org.apply_ontology",
+    "loom_org_export_ontology": "org.export_ontology",
+    "loom_org_list_ontology": "org.list_ontology",
     "loom_org_model_calls": "org.model_calls",
+    "loom_org_plan_ontology": "org.plan_ontology",
+    "loom_org_register_ontology": "org.register_ontology",
     "loom_org_retention": "org.retention",
+    "loom_org_set_inherited_ontology": "org.set_inherited_ontology",
     "loom_policy_check": "policy.check",
     "loom_policy_list": "policy.list",
     "loom_procedure_add": "procedure.add",
@@ -43297,7 +43393,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     namespace: Required[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
-    origin: NotRequired[Optional[Literal["seed", "namespace"]]]
+    origin: NotRequired[Optional[Literal["seed", "org", "namespace"]]]
     names: NotRequired[list[str]]
     counts: NotRequired[bool]
     files_source: NotRequired[Optional[str]]
@@ -43314,7 +43410,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     namespace: NotRequired[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
-    origin: NotRequired[Optional[Literal["seed", "namespace"]]]
+    origin: NotRequired[Optional[Literal["seed", "org", "namespace"]]]
     names: NotRequired[list[str]]
     counts: NotRequired[bool]
     files_source: NotRequired[Optional[str]]
@@ -43333,6 +43429,9 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     type_counts: NotRequired[Optional[dict[str, int]]]
     files: NotRequired[list["AppliedFile"]]
     files_truncated: NotRequired[bool]
+    org_layer: NotRequired[bool]
+    org_changes: NotRequired[list["OrgChange"]]
+    org_changes_total: NotRequired[int]
 
 
 class OntologyEntry(TypedDict, total=False):
@@ -43350,11 +43449,20 @@ class OntologyEntry(TypedDict, total=False):
     to_types: NotRequired[list[str]]
     attributes: NotRequired[list["RelationAttribute"]]
     aliases: NotRequired[list[str]]
-    origin: NotRequired[Literal["seed", "namespace"]]
-    copy_of: NotRequired[Optional[Literal["seed"]]]
+    origin: NotRequired[Literal["seed", "org", "namespace"]]
+    copy_of: NotRequired[Optional[Literal["seed", "org"]]]
     hidden: NotRequired[bool]
     memory_facts: NotRequired[Optional[bool]]
     memory_facts_own: NotRequired[bool]
+    off_at_org: NotRequired[Optional[Literal["retired", "hidden"]]]
+    org_hidden: NotRequired[bool]
+    own_aliases: NotRequired[list[str]]
+    own_fields: NotRequired[list[str]]
+    inherited: NotRequired[Optional[dict[str, Any]]]
+    inherited_sha256: NotRequired[Optional[str]]
+    inherited_updated_at: NotRequired[Optional[str]]
+    inherited_updated_by: NotRequired[Optional[str]]
+    shadowed_spellings: NotRequired[list[str]]
     warnings: NotRequired[list["TermWarning"]]
     usage_notes: NotRequired[str]
     code_refs: NotRequired[list[str]]
@@ -43439,6 +43547,15 @@ class VocabularyDelivery(TypedDict, total=False):
 class ExtractionOffer(TypedDict, total=False):
     types_accepted: Required[int]
     offered_per_input: Required[int]
+
+
+class OrgChange(TypedDict, total=False):
+    kind: Required[str]
+    name: Required[str]
+    change: Required[Literal["added", "changed", "retired", "hidden"]]
+    effect: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    by: NotRequired[str]
 
 
 class NamespaceMarkSeenInput(TypedDict, total=False):
@@ -44358,6 +44475,7 @@ class TryEntry(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     parent_type: NotRequired[Optional[str]]
+    layer: NotRequired[Literal["namespace", "org"]]
 
 
 class NamespaceTryOntologyBody(TypedDict, total=False):
@@ -45252,6 +45370,136 @@ class OrgAdminChangeOutput(TypedDict, total=False):
     changed: NotRequired[Optional[bool]]
 
 
+class OrgApplyOntologyInput(TypedDict, total=False):
+    "Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    expect: NotRequired[Optional[list["ExpectRow"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgApplyOntologyBody(TypedDict, total=False):
+    "Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    expect: NotRequired[Optional[list["ExpectRow"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgApplyOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    rows: Required[list["OrgPlanRow"]]
+    totals: Required[dict[str, int]]
+    plan_sha256: Required[str]
+    expect: Required[list["ExpectRow"]]
+    scope_mismatch: NotRequired[Optional[str]]
+    last_applied: NotRequired[Optional["AppliedFile"]]
+    first_types: NotRequired[Optional[str]]
+    types_accepted: NotRequired[int]
+    offered_per_input: NotRequired[int]
+    applied: Required["AppliedCounts"]
+    reach: NotRequired[Optional["Reach"]]
+
+
+class OrgPlanRow(TypedDict, total=False):
+    kind: Required[str]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "same",
+            "add",
+            "change",
+            "kept",
+            "conflict",
+            "retire",
+            "follow",
+            "hide",
+            "show",
+            "refused",
+            "untouched",
+        ]
+    ]
+    cause: NotRequired[str]
+    by: NotRequired[str]
+    at: NotRequired[Optional[str]]
+    fields: NotRequired[list["PlanField"]]
+    consequence: NotRequired[str]
+    sha256: Required[str]
+    refusal: NotRequired[Optional["PlanRefusal"]]
+    layer_move: NotRequired[Optional[Literal["follow", "copy", "hide", "show"]]]
+    inherited: NotRequired[Optional[dict[str, Any]]]
+    type_delta: NotRequired[int]
+    reach_lines: NotRequired[list[str]]
+
+
+class Reach(TypedDict, total=False):
+    namespaces: NotRequired[int]
+    copied: NotRequired["NamespaceSample"]
+    hidden: NotRequired["NamespaceSample"]
+    memory_facts_own: NotRequired["NamespaceSample"]
+    memory_facts_in: NotRequired[int]
+    shadowed: NotRequired[list["ShadowedSpelling"]]
+    shadow_checked: NotRequired[bool]
+    loses_parent: NotRequired[list["LostParent"]]
+    delivered_in: NotRequired[int]
+    offered_in: NotRequired[int]
+    first_type_in: NotRequired[int]
+    over_offer_in: NotRequired[int]
+    lines: NotRequired[list[str]]
+
+
+class NamespaceSample(TypedDict, total=False):
+    total: NotRequired[int]
+    names: NotRequired[list["NamespaceName"]]
+
+
+class NamespaceName(TypedDict, total=False):
+    namespace: Required[str]
+    can_open: NotRequired[bool]
+
+
+class ShadowedSpelling(TypedDict, total=False):
+    namespace: Required[str]
+    spelling: Required[str]
+
+
+class LostParent(TypedDict, total=False):
+    namespace: Required[str]
+    types: Required[list[str]]
+
+
 class OrgCreateInput(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
@@ -45395,6 +45643,26 @@ class OrgDomainVerifyOutput(TypedDict, total=False):
     verified_at: Required[str]
 
 
+class OrgExportOntologyInput(TypedDict, total=False):
+    "Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    with_meta: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgExportOntologyBody(TypedDict, total=False):
+    "Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    with_meta: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
 class OrgGetInput(TypedDict, total=False):
     name: Required[str]
 
@@ -45517,6 +45785,102 @@ class OrgListOutput(TypedDict, total=False):
     unregistered: NotRequired[list[str]]
 
 
+class OrgListOntologyInput(TypedDict, total=False):
+    "List the org's vocabulary: its own terms, which every namespace of the org"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
+    status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    names: NotRequired[list[str]]
+    files_source: NotRequired[Optional[str]]
+    with_reach: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgListOntologyBody(TypedDict, total=False):
+    "List the org's vocabulary: its own terms, which every namespace of the org"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
+    status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    names: NotRequired[list[str]]
+    files_source: NotRequired[Optional[str]]
+    with_reach: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgListOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    entries: Required[list["OrgOntologyEntry"]]
+    org: Required[str]
+    namespace: Required[str]
+    derived_max_path: NotRequired[Optional[int]]
+    delivery: NotRequired[Optional["VocabularyDelivery"]]
+    extraction: NotRequired[Optional["ExtractionOffer"]]
+    section_warnings: NotRequired[list["TermWarning"]]
+    type_counts: NotRequired[Optional[dict[str, int]]]
+    files: NotRequired[list["AppliedFile"]]
+    files_truncated: NotRequired[bool]
+    org_layer: NotRequired[bool]
+    org_changes: NotRequired[list["OrgChange"]]
+    org_changes_total: NotRequired[int]
+    shadow_checked: NotRequired[bool]
+
+
+class OrgOntologyEntry(TypedDict, total=False):
+    kind: Required[str]
+    name: Required[str]
+    status: Required[str]
+    description: Required[str]
+    cardinality: NotRequired[str]
+    created_by: Required[str]
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    inverse: NotRequired[str]
+    direction: NotRequired[str]
+    authority_class: NotRequired[str]
+    from_types: NotRequired[list[str]]
+    to_types: NotRequired[list[str]]
+    attributes: NotRequired[list["RelationAttribute"]]
+    aliases: NotRequired[list[str]]
+    origin: NotRequired[Literal["seed", "org", "namespace"]]
+    copy_of: NotRequired[Optional[Literal["seed", "org"]]]
+    hidden: NotRequired[bool]
+    memory_facts: NotRequired[Optional[bool]]
+    memory_facts_own: NotRequired[bool]
+    off_at_org: NotRequired[Optional[Literal["retired", "hidden"]]]
+    org_hidden: NotRequired[bool]
+    own_aliases: NotRequired[list[str]]
+    own_fields: NotRequired[list[str]]
+    inherited: NotRequired[Optional[dict[str, Any]]]
+    inherited_sha256: NotRequired[Optional[str]]
+    inherited_updated_at: NotRequired[Optional[str]]
+    inherited_updated_by: NotRequired[Optional[str]]
+    shadowed_spellings: NotRequired[list[str]]
+    warnings: NotRequired[list["TermWarning"]]
+    usage_notes: NotRequired[str]
+    code_refs: NotRequired[list[str]]
+    code_refs_declared: NotRequired[list[str]]
+    code_refs_hidden: NotRequired[int]
+    transitive: NotRequired[bool]
+    refs: NotRequired[list["OntologyRef"]]
+    possibly_stale: NotRequired[bool]
+    stale_hidden: NotRequired[bool]
+    rejected: NotRequired[bool]
+    delivered: NotRequired[bool]
+    entity: NotRequired[Optional["EntitySpec"]]
+    parent_type: NotRequired[str]
+    derived: NotRequired[Optional["OntologyDerivedRule"]]
+    sha256: NotRequired[str]
+    source: NotRequired[str]
+    reserved: NotRequired[bool]
+    shadowed: NotRequired[bool]
+    copied_in: NotRequired[Optional["NamespaceSample"]]
+    hidden_in: NotRequired[Optional["NamespaceSample"]]
+    shadowed_in: NotRequired[Optional["NamespaceSample"]]
+
+
 class OrgModelCallsInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -45538,6 +45902,139 @@ class OrgModelCallsOutput(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
     locked: NotRequired[bool]
     locked_by: NotRequired[str]
+
+
+class OrgPlanOntologyInput(TypedDict, total=False):
+    "Preview what applying a loom-ontology/1 file to the org's vocabulary would change,"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgPlanOntologyBody(TypedDict, total=False):
+    "Preview what applying a loom-ontology/1 file to the org's vocabulary would change,"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgPlanOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    rows: Required[list["OrgPlanRow"]]
+    totals: Required[dict[str, int]]
+    plan_sha256: Required[str]
+    expect: Required[list["ExpectRow"]]
+    scope_mismatch: NotRequired[Optional[str]]
+    last_applied: NotRequired[Optional["AppliedFile"]]
+    first_types: NotRequired[Optional[str]]
+    types_accepted: NotRequired[int]
+    offered_per_input: NotRequired[int]
+    reach: NotRequired[Optional["Reach"]]
+
+
+class OrgRegisterOntologyInput(TypedDict, total=False):
+    "Register an org term every namespace of the org inherits, or change one (status"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    description: NotRequired[str]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
+    status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
+    cardinality: NotRequired[Literal["", "one", "many"]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
+    aliases: NotRequired[Optional[list[str]]]
+    entity: NotRequired[Optional["EntitySpec"]]
+    parent_type: NotRequired[Optional[str]]
+    derived: NotRequired[Optional["DerivedIn"]]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgRegisterOntologyBody(TypedDict, total=False):
+    "Register an org term every namespace of the org inherits, or change one (status"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    description: NotRequired[str]
+    usage_notes: NotRequired[Optional[str]]
+    code_refs: NotRequired[Optional[list[str]]]
+    transitive: NotRequired[Optional[bool]]
+    status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
+    cardinality: NotRequired[Literal["", "one", "many"]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
+    aliases: NotRequired[Optional[list[str]]]
+    entity: NotRequired[Optional["EntitySpec"]]
+    parent_type: NotRequired[Optional[str]]
+    derived: NotRequired[Optional["DerivedIn"]]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgRegisterOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    registered: Required[bool]
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    name: Required[str]
+    status: Required[str]
+    previous: NotRequired[Optional["OntologyEntry"]]
+    entry: NotRequired[Optional["OntologyEntry"]]
+    sha256: NotRequired[str]
+    written: NotRequired[bool]
+    layer_effect: NotRequired[Optional[Literal["follows", "copies"]]]
+    dry_run: NotRequired[bool]
+    reach: NotRequired[Optional["Reach"]]
 
 
 class OrgRetentionInput(TypedDict, total=False):
@@ -45602,6 +46099,61 @@ class OrgSetIdentitySourceBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: NotRequired[str]
     clear: NotRequired[bool]
+
+
+class OrgSetInheritedOntologyInput(TypedDict, total=False):
+    "Follow, hide or show a seed relation for the whole org, or choose whether memory"
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    action: Required[
+        Literal["follow", "hide", "show", "use_for_memory_facts", "stop_using_for_memory_facts"]
+    ]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetInheritedOntologyBody(TypedDict, total=False):
+    "Follow, hide or show a seed relation for the whole org, or choose whether memory"
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    action: Required[
+        Literal["follow", "hide", "show", "use_for_memory_facts", "stop_using_for_memory_facts"]
+    ]
+    if_match_sha256: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class OrgSetInheritedOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "follow",
+            "hide",
+            "show",
+            "use_for_memory_facts",
+            "stop_using_for_memory_facts",
+            "inherit_memory_facts",
+        ]
+    ]
+    entry: Required["OntologyEntry"]
+    previous: Required["OntologyEntry"]
+    written: Required[bool]
+    consequence: Required[str]
+    folds: NotRequired[list[str]]
+    dry_run: NotRequired[bool]
+    reach: NotRequired[Optional["Reach"]]
 
 
 class OrgSetModelCallsInput(TypedDict, total=False):

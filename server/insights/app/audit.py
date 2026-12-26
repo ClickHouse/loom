@@ -358,8 +358,14 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await gate_row("audit.list")
-        scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+        # The org layer's vocabulary rows beside the namespace's own: the namespace
+        # inherits the org's terms, so their history is part of its own.
+        inherited = ""
+        if input.namespace != "-":
+            inherited = audit_repo.ORG_ONTOLOGY_MATCH
+            params["org_ontology_events"] = list(audit_repo.ORG_ONTOLOGY_EVENTS)
+        scope_where = f" AND (namespace = {{ns:String}}{inherited})"
         if input.mirror_purges:
             held = await _mirrors_of(input.org, input.namespace)
         if held:
@@ -367,7 +373,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             # of (org, mirror, event_type).
             scope_where = (
                 " AND (namespace = {ns:String} OR (namespace IN {mirrors:Array(String)}"
-                " AND event_type = {mirror_event:String}))"
+                f" AND event_type = {{mirror_event:String}}){inherited})"
             )
             params.update(mirrors=held, mirror_event=PURGED)
         if input.namespace == "-":

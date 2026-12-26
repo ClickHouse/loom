@@ -257,6 +257,10 @@ Then it writes from each build and reads from the other, and checks:
   file while N-1 serves (a 503 `rollout_incomplete` with a 30-second retry beside an N-1
   without the ontology types migration) and records its version, and N-1's register of
   the term the file wrote keeps the term's `source` (skipped where N-1 serves the plan);
+- N-1 answers `org.register_ontology` 404; while N-1 serves, N refuses it with a 503
+  `rollout_incomplete` and a 30-second retry and stores no org term; once N-1 stops, N
+  stores it and lists it in a namespace as the org's, and N-1, started again, lists no
+  such term (skipped where N-1 carries the org gate migration);
 - a branch's `inherits_trunk_access` sent alone to `code.repo.set_access` on N-1 is
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
@@ -1336,6 +1340,7 @@ class Scenario:
         self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
+        self.org_layer_waits_for_the_fleet()
         self.ontology_files_across()
         self.branch_access_across()
         self.repo_audience_across()
@@ -5287,6 +5292,58 @@ class Scenario:
             stored() == {"blocks": "follows", "fixes": "unused"},
             "N-1 serves the seed relations' rows N stored as follows and unused, not accepted",
         )
+
+    def org_layer_waits_for_the_fleet(self) -> None:
+        """An org's vocabulary (rule 922). N-1 has no org vocabulary op: it answers
+        `org.register_ontology` 404. While N-1 serves, N refuses it with a 503, a 30-second
+        retry and reason `rollout_incomplete`, and the gate's namespace lists no org term.
+        Once N-1 stops, N stores the term and the namespace lists it as the org's; N-1,
+        started again for the cases after this one, never reads the org layer, so it lists
+        no such term. Skipped where N-1 carries the gate migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_ontology_org_gate.sql")):
+            print("  skip  org vocabulary: N-1 carries the gate migration")
+            return
+        admin = mint(self.org, "*", role="org_admin")
+        name = "gate_invoice"
+        body = {"org": self.org, "kind": "entity_type", "name": name, "description": "A bill."}
+        status, _ = self.answer("N-1", "org.register_ontology", body, admin)
+        self.check(status == 404, f"N-1 answers org.register_ontology 404 ({status})")
+
+        def origins(build: str) -> list[str]:
+            listed = self.call(
+                build,
+                "namespace.list_ontology",
+                {"org": self.org, "namespace": self.ident["namespace"], "status": None},
+            )
+            return [e.get("origin", "") for e in listed.get("entries") or [] if e["name"] == name]
+
+        status, detail = self.answer("N", "org.register_ontology", body, admin)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses org.register_ontology with a 503 rollout_incomplete and a 30-second "
+            "retry while N-1 serves",
+        )
+        self.check(origins("N") == [], "N stores no org term while N-1 serves")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, detail = self.answer("N", "org.register_ontology", body, admin)
+            # until N-1's stop row lands, or its last beat leaves the live window
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+                status, detail = self.answer("N", "org.register_ontology", body, admin)
+            self.check(
+                status == 200,
+                f"N serves org.register_ontology once N-1 has stopped "
+                f"({status} {detail.get('reason')})",
+            )
+            self.check(origins("N") == ["org"], "N lists the org's term in every namespace")
+        finally:
+            base.start()
+        self.check(origins("N-1") == [], "N-1 lists no org term: it never reads the org layer")
 
     def ontology_files_across(self) -> None:
         """A `loom-ontology/1` file's plan and apply (rule 910). N-1 has neither op: it
