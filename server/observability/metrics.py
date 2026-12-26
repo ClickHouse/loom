@@ -211,6 +211,7 @@ _answer_support: Any = None
 _answer_feedback: Any = None
 _assistant_charts_dropped: Any = None
 _assistant_sink_withheld: Any = None
+_answer_judgments: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -2042,7 +2043,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
-    global _assistant_sink_withheld
+    global _assistant_sink_withheld, _answer_judgments
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2155,6 +2156,14 @@ def _init_assistant_instruments(meter: Any) -> None:
             " read for the audience, once"
         ),
         unit="1",
+    )
+    _answer_judgments = meter.create_counter(
+        name="loom.answer_judge.judgments",
+        description=(
+            "Finished assistant answers the online judge graded or left ungraded, by outcome"
+            " and the reason it left one"
+        ),
+        unit="{answer}",
     )
 
 
@@ -2365,8 +2374,25 @@ def record_answer_record_failure() -> None:
 # The answer counters' closed attribute values; any other value counts as the fallback its
 # recorder names.
 _SUPPORT_GRADES = frozenset({"supported", "unsupported", "unchecked", "none"})
-_FEEDBACK_LABELS = frozenset({"correct", "partly_correct", "wrong", "unsure", "retracted"})
-_LABELER_KINDS = frozenset({"person", "automation"})
+_FEEDBACK_LABELS = frozenset(
+    {"correct", "partly_correct", "wrong", "unsure", "retracted", "unknown"}
+)
+_LABELER_KINDS = frozenset({"person", "automation", "judge"})
+# Why the online judge left an answer ungraded (`answer_judge.SkipReason`).
+_JUDGE_SKIPS = frozenset(
+    {
+        "rate",
+        "unready",
+        "no_consent",
+        "gated",
+        "cap",
+        "gone",
+        "too_large",
+        "held",
+        "queue_full",
+        "error",
+    }
+)
 
 
 @public_only
@@ -2401,6 +2427,25 @@ def record_answer_feedback(*, label: str, labeler_kind: str) -> None:
             attributes={
                 "label": label if label in _FEEDBACK_LABELS else "other",
                 "labeler_kind": labeler_kind if labeler_kind in _LABELER_KINDS else "other",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_judgment(*, outcome: str, reason: str) -> None:
+    """One tick of `loom.answer_judge.judgments`: `judged` with no reason, or `skipped`
+    with why (`error` for a reason outside the closed set). Never raises."""
+    if _answer_judgments is None:
+        return
+    try:
+        judged = outcome == "judged"
+        _answer_judgments.add(
+            1,
+            attributes={
+                "outcome": "judged" if judged else "skipped",
+                "reason": "" if judged else (reason if reason in _JUDGE_SKIPS else "error"),
             },
         )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller

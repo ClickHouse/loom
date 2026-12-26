@@ -96,8 +96,11 @@ _LEASE_S = 120.0  # not a setting: what an erasure waits for a run's last insert
 # count, so a first index cut into any number of passes is not.
 _ATTEMPTS = 3  # not a setting: a bound on the runs of one shipment
 # A run hands its job back this long before the pass's deadline would cancel it, which
-# would leave the job to its lease and count the run.
-_PASS_END_S = 30.0  # not a setting: the hand-back and a cut round's last insert fit in it
+# would leave the job to its lease and count the run; a pass starts no entry's bound past
+# that point either.
+# not a setting: the hand-back, a cut round's last insert, one entry's bound or the
+# backlog read fit in it
+_PASS_END_S = 30.0
 # How long a job that waits is left before a claim takes it again: the pass interval.
 _WAIT_S = 60.0  # not a setting: the pass a ClickHouse-only batch waits
 _STOPPED = (
@@ -110,6 +113,9 @@ _PASS_ENDS = "the pass's deadline is near"
 # Under the Postgres authority, the org the claim served last, across passes: the next
 # claim starts past it.
 _served_after: str | None = None
+# The label of the entry whose history bound a pass resolved last, across passes: the next
+# pass starts past it, so the entries a cut pass did not reach come first.
+_bound_after = ""
 
 
 @dataclass
@@ -166,7 +172,7 @@ async def _run(result: CodePathsApplyResult) -> None:
                     seen.add(pair)
                     await _visit(repo, *pair, refused, result, stop_after)
     await _read_backlog(repo, refused)
-    await _publish_bounds(repo, refused)
+    await _publish_bounds(repo, refused, cut_at)
 
 
 async def _read_backlog(repo: CodeRepo, refused: list[str] | None) -> None:
@@ -541,16 +547,30 @@ def _shipped_chain(state: IndexState) -> list[tuple[str, int]]:
     return chain_of(str(row.get("detail") or "")) if head and row.get("value") == head else []
 
 
-async def _publish_bounds(repo: CodeRepo, refused: list[str] | None) -> None:
+async def _publish_bounds(repo: CodeRepo, refused: list[str] | None, cut_at: float) -> None:
     """Resolve again where each externally indexed entry's head sits in the merged-PR
     ledger, from the chain of the shipment it last applied: the ledger can gain the
     head's own change after the shipment, and the built-in pass resolves the bound
     every pass for the same reason. Only for the orgs that take work, and on a workers
     pod only for the entries it owns (`shards.owned`), so each entry is resolved once a
     pass across the pods: one state read, and for an entry that has a chain an erasure
-    check and a ledger read."""
+    check and a ledger read. No entry is started at or past `cut_at` (the loop's clock),
+    shortly before the pass's deadline: the next pass starts with the entries left, past
+    the one this pass resolved last (`_bound_after`)."""
+    global _bound_after
+    loop = asyncio.get_running_loop()
     external = [c for c in configured_repos() if externally_indexed(c)]
-    for cfg in org_registry.taken(await shards.owned(external), refused, lambda c: c.org):
+    owned = sorted(await shards.owned(external), key=lambda c: c.label)
+    start = next((i for i, c in enumerate(owned) if c.label > _bound_after), 0)
+    entries = list(org_registry.taken(owned[start:] + owned[:start], refused, lambda c: c.org))
+    for done, cfg in enumerate(entries):
+        if loop.time() >= cut_at:
+            logger.info(
+                "code_paths_apply: the pass's deadline is near; %d history bounds wait for "
+                "the next pass",
+                len(entries) - done,
+            )
+            return
         try:
             # another pod's apply may have moved the head a moment ago
             with sequential_reads():
@@ -560,3 +580,4 @@ async def _publish_bounds(repo: CodeRepo, refused: list[str] | None) -> None:
                 await history_bound.publish_shipped(cfg, repo, chain, state=state)
         except Exception as e:  # noqa: BLE001 — an advisory row never fails the pass
             logger.warning("code_paths_apply: bound of %s not resolved: %s", cfg.label, e)
+        _bound_after = cfg.label

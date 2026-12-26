@@ -76,6 +76,7 @@ from server.code.domain.index.state import (
     heal_recorded,
     language_stamp_key,
     stage_stamp_key,
+    stamps_held,
     stamps_shipped,
 )
 from server.code.store.index import CodeRepo, build_row, counts_fingerprint
@@ -108,9 +109,6 @@ _CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"
-# The state rows a delta is held to: the combined stamp, the header's whole stage and
-# language stamp maps, and its row-shaping settings (`header_stamps`).
-_DECIDING = ("extractor_stamp", SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY)
 
 
 class Batches(Protocol):
@@ -688,31 +686,37 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def header_stamps(header: PathsHeader) -> dict[str, str]:
-    """The state rows a complete snapshot at `header` records of the extractor and the
-    settings that built the entry's rows, by key: the `_DECIDING` rows, which hold the
-    header's stamps and settings whole (`shipped_stamps` reads them), then a stamp per stage
-    and per language family this build runs ('' for one the header lacks): what this
-    deployment's ingest pass reads if the entry turns local, and what calibration and
-    constructor coverage read."""
+def _deciding_rows(header: PathsHeader) -> dict[str, str]:
+    """The state rows a delta at `header` is held to, by key, which a complete snapshot at
+    it records: the combined stamp, and the header's stage and language stamp maps and its
+    row-shaping settings whole (`shipped_stamps` reads them)."""
     stamps = {"stages": header.stage_stamps, "languages": header.language_stamps}
-    held = {
+    return {
         "extractor_stamp": header.extractor_stamp,
         SHIPMENT_STAMPS_KEY: _canonical(stamps),
         SHIPMENT_SETTINGS_KEY: _canonical(header.settings),
     }
-    held |= {stage_stamp_key(s): header.stage_stamps.get(s, "") for s in STAGES}
-    held |= {language_stamp_key(f): header.language_stamps.get(f, "") for f in LANGUAGE_FAMILIES}
-    return held
+
+
+def _stamp_rows(header: PathsHeader, state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
+    """The stage and the language family stamps a complete snapshot at `header` records a
+    row of each: every one the header names, and '' for each other one this build runs or
+    `state` holds a stamp of, which an earlier apply or pass may have written. These rows
+    are what an ingest pass reads if the entry turns local, and what calibration and
+    constructor coverage read: a pass of any build reads each at the header's stamp or at
+    none."""
+    held_stages, held_families = stamps_held(state)
+    stages = dict.fromkeys([*STAGES, *held_stages], "") | header.stage_stamps
+    families = dict.fromkeys([*LANGUAGE_FAMILIES, *held_families], "") | header.language_stamps
+    return stages, families
 
 
 def _off_stamps(header: PathsHeader, state: IndexState) -> str:
     """Why a delta with `header` does not apply on the rows `state` records, '' when it
-    does: its stamps and settings are the ones the entry records (`_DECIDING`), and no
+    does: its stamps and settings are the ones the entry records (`_deciding_rows`), and no
     heal of this deployment's is recorded over them. This build's own stamps, stages and
     language families decide nothing."""
-    held = header_stamps(header)
-    differs = any(_recorded(state, k) != held[k] for k in _DECIDING)
+    differs = any(_recorded(state, k) != v for k, v in _deciding_rows(header).items())
     if not differs and not heal_recorded(state):
         return ""
     return (
@@ -727,19 +731,23 @@ async def _record_stamps(run: _Run, state: IndexState) -> None:
     (`stamps_shipped`): a later delta applies only at these (`_off_stamps`). A delta was
     checked against them, so it records nothing. The combined stamp goes last, as its
     `shipment` mark says the maps before it are whole."""
-    held = header_stamps(run.header)
     if not run.header.complete:
         return
-    if stamps_shipped(state) and all(_recorded(state, k) == v for k, v in held.items()):
+    deciding = _deciding_rows(run.header)
+    stages, families = _stamp_rows(run.header, state)
+    had_stages = {s: _recorded(state, stage_stamp_key(s)) for s in stages}
+    had_families = {f: _recorded(state, language_stamp_key(f)) for f in families}
+    if (
+        stamps_shipped(state)
+        and all(_recorded(state, k) == v for k, v in deciding.items())
+        and had_stages == stages
+        and had_families == families
+    ):
         return
-    stages = {s: held[stage_stamp_key(s)] for s in STAGES}
-    families = {f: held[language_stamp_key(f)] for f in LANGUAGE_FAMILIES}
-    had_stages = {s: _recorded(state, stage_stamp_key(s)) for s in STAGES}
-    had_families = {f: _recorded(state, language_stamp_key(f)) for f in LANGUAGE_FAMILIES}
     await _record_stage_stamps(run.repo, run.cfg, stages, had_stages, "shipment")
     await _record_language_stamps(run.repo, run.cfg, families, had_families, "shipment")
     for key in (SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY):
-        await run.repo.set_state(run.org, run.ns, key, held[key])
+        await run.repo.set_state(run.org, run.ns, key, deciding[key])
     marked = json.dumps({"at": int(time.time()), "shipment": True})
     combined = run.header.extractor_stamp
     await run.repo.set_state(run.org, run.ns, "extractor_stamp", combined, detail=marked)

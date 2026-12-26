@@ -31,8 +31,7 @@ import logging
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import machines
-from server.core import admission
+from server.core import admission, instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import codes_only
@@ -321,7 +320,7 @@ async def _unserved(plan: Plan, input: KnowledgeSourceWorkerPutInput) -> _Served
     fmt, size = plan.fmt, input.size_bytes
     try:
         if plan.kind == "media":
-            if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+            if not await instances.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
                 return _Served(_answer("no_extractor", plan))
             route = await extractors.media_route(fmt, input.media_type)
             if route is None:

@@ -69,9 +69,10 @@ from server.core import (
 )
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import heartbeat_slot, query_tag, set_query_tag
+from server.core.ch import get_client, heartbeat_slot, query_tag, set_query_tag
 from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
+from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -441,6 +442,43 @@ async def read_below_both(ch: Any, migration: int, later: int) -> tuple[int, boo
     if row is None:
         raise ValueError(f"{TABLE} returned no row")
     return int(row["newest_age_ms"]), bool(row["live"]), bool(row["later_live"])
+
+
+async def fleet_state(ch: Any, migration: int) -> bool | None:
+    """Whether every live replica, in every deployment, runs `migration` or later; None
+    when the heartbeats cannot be read or name no live replica. For a caller that must
+    tell a fleet that cannot be read from one that is behind: one that decides what to
+    retire."""
+    try:
+        live = await read_live(ch, all_deployments=True)
+        return every_row_at(live, migration) if live else None
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
+        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
+        return None
+
+
+# How long a process keeps the fleet's answer for one migration: a gate asked on every
+# request reads the heartbeats once per period.
+FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
+_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=64)
+
+
+async def fleet_state_cached(migration: int) -> bool | None:
+    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
+    process; None, a fleet that cannot be read, is kept for no later call."""
+    ready = _fleet.get(migration, MISS)
+    if ready is MISS:
+        ready = await fleet_state(get_client(), migration)
+        if ready is not None:
+            _fleet.put(migration, ready)
+    return ready
+
+
+async def fleet_at_cached(migration: int) -> bool:
+    """Whether every live replica runs `migration` or later (`fleet_state`), kept
+    `FLEET_CACHE_S` per migration in this process. A fleet that cannot be read answers
+    False and is kept for no later call."""
+    return await fleet_state_cached(migration) is True
 
 
 def live_rows() -> list[dict[str, Any]]:

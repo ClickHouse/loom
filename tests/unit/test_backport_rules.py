@@ -331,7 +331,7 @@ async def test_a_dry_run_shows_the_backport_link_a_change_would_make(
     async def opened(_: int) -> bool:
         return True
 
-    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", opened)
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", opened)
     profile_world.source = GITHUB
     facts = {"source_kind": "github", github.HEAD_REF_KEY: "backport/v2/12345"}
     row: DocumentRow = _ticket(_uri(12400), "Carries the export fix.", **facts)
@@ -356,7 +356,7 @@ async def test_a_dry_run_while_the_fleet_cannot_be_read_is_refused(
     async def unread(_: int) -> None:
         return None
 
-    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", unread)
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", unread)
     profile_world.source = GITHUB
     _sampling(monkeypatch, [])
     with pytest.raises(OverloadedError) as e:

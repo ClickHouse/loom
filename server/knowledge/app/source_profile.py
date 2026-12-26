@@ -35,7 +35,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import field_access, machines
-from server.core import grant_cache
+from server.core import grant_cache, instances
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
@@ -308,7 +308,7 @@ async def kind_gate(kind: str) -> bool | None:
     spec = kinds.spec(kind)
     if spec is None or not spec.links_gate:
         return True
-    return await machines.fleet_state_cached(spec.links_gate)
+    return await instances.fleet_state_cached(spec.links_gate)
 
 
 async def kind_gates(source_kinds: Iterable[str]) -> dict[str, bool | None]:

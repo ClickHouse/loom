@@ -106,21 +106,29 @@ def parties_world(monkeypatch: pytest.MonkeyPatch, declared: Iterable[Declaratio
 async def requests_with_another_party(
     monkeypatch: pytest.MonkeyPatch, op: str, *, org: str, namespace: str
 ) -> list[tuple[AuthInfo, reach.Reach]]:
-    """Three requests `parties_world` admits as an admin of `namespace`, each with another
+    """Five requests `parties_world` admits as an admin of `namespace`, each with another
     party: the person `ci` under the audience `group:g` as the gate binds it for `op`, the
-    agent `sa:helper:triage` of a bot, and the person `u1` whose call runs through the bot
-    `sa:helper`. A case runs each inside `acting_as(auth)` and `reach.bound(bound)`."""
-    agent = principal("admin", org=org, namespaces=(namespace,), subject="sa:helper:triage")
-    through_a_bot = principal(
-        "admin",
-        org=org,
-        namespaces=(namespace,),
-        subject="u1",
-        service_account=False,
-        impersonated_by="sa:helper",
-    )
+    agent `sa:helper:triage` of a bot, the person `u1` whose call runs through the bot
+    `sa:helper`, and the person `u1` and the bot `sa:helper` on a call the trusted caller
+    `gateway` carries. A case runs each inside `acting_as(auth)` and `reach.bound(bound)`."""
+
+    def admin(subject: str, **fields: Any) -> AuthInfo:
+        return principal(
+            "admin",
+            org=org,
+            namespaces=(namespace,),
+            subject=subject,
+            service_account=subject.startswith("sa:"),
+            **fields,
+        )
+
+    by_token = [
+        admin("sa:helper:triage"),
+        admin("u1", impersonated_by="sa:helper"),
+        admin("u1", impersonated_by="gateway"),
+        admin("sa:helper", impersonated_by="gateway"),
+    ]
     return [
         await gate_reach(monkeypatch, op, "field", "admin", org=org),
-        (agent, reach.for_token(agent, org)),
-        (through_a_bot, reach.for_token(through_a_bot, org)),
+        *((auth, reach.for_token(auth, org)) for auth in by_token),
     ]

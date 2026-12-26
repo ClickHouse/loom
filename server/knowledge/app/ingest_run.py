@@ -67,7 +67,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.auth.machines import fleet_at_cached
 from server.clients._vendor import CredentialRefused, TooLarge, VendorError
 from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
@@ -91,6 +90,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.hashing import sha256_document_text
+from server.core.instances import fleet_at_cached
 from server.core.leases import LeaseLost
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError

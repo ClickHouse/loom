@@ -19,9 +19,9 @@ import pytest
 from server.assistant.app import answer_set, ledger_facts, routes, runtime
 from server.assistant.domain import outcomes
 from server.assistant.domain.answer_set import AnswerSet, assemble
-from server.auth import authz, machines, reach
+from server.auth import authz, reach
 from server.auth.context import set_current_auth
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -280,8 +280,8 @@ def test_the_chat_route_reads_the_default_set_when_it_names_no_namespaces(
 @pytest.fixture
 def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The live fleet's heartbeats at the audience migration (`_fleet.heartbeats`), read
-    through `machines.fleet_at_cached` when a reach is resolved."""
-    monkeypatch.setattr(machines, "get_client", lambda: object())
+    through `instances.fleet_at_cached` when a reach is resolved."""
+    monkeypatch.setattr(instances, "get_client", lambda: object())
     return heartbeats(monkeypatch, reach.AUDIENCE_MIGRATION)
 
 

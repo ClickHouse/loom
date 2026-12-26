@@ -18,9 +18,9 @@ from typing import Any
 import httpx
 import pytest
 
-from server.auth import machines
 from server.clients import gdrive, recording
 from server.clients._vendor import RateLimited, Unreachable
+from server.core import instances
 from server.knowledge.api.models_sources import KnowledgeSourceTranscription
 from server.knowledge.app import (
     extractors,
@@ -76,7 +76,7 @@ def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return None
         return SimpleNamespace(backend=state["backend"], max_media_seconds=state["max_s"])
 
-    monkeypatch.setattr(machines, "fleet_state_cached", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state)
     monkeypatch.setattr(extractors, "media_route", media_route)
     monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", None)
