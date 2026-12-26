@@ -182,6 +182,12 @@ docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps \
 for this one-off container only; the running `loom` service is not changed. Pass the same
 `-f` files the stack starts with, then `retire-from-host.yaml` last.
 
+A `loom` command run on the host, outside the containers, is a participant too, and a server
+in a container cannot prove it stopped. When one is killed before its shutdown finishes, the
+next `loom` command on that host retires its row after its own work: it spends up to 7 s
+retiring the rows it proves gone, so the rows of many killed commands clear over a few
+commands. `loom participant retire` on that host retires one at once.
+
 After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see
 [where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired).
