@@ -465,7 +465,7 @@ Fields for every `collection` op: [operations/collection.md](operations/collecti
 | [`collection.document_rules_set`](operations/collection.md#collectiondocument_rules_set) | Set a collection's rules for its documents: Agent drafts, protected prefixes, automatic anchors and the repository its documents describe. | admin | idempotent | hidden | yes |
 | [`collection.list`](operations/collection.md#collectionlist) | List the collections the caller can read, by name. | viewer | read | no |  |
 | [`collection.move`](operations/collection.md#collectionmove) | Put a collection under another one, or detach it. | admin | idempotent | no | yes |
-| [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), its default… | admin | idempotent | no | yes |
+| [`collection.settings_set`](operations/collection.md#collectionsettings_set) | Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by), the categories… | admin | idempotent | no | yes |
 
 ### compliance
 

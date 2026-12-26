@@ -627,7 +627,8 @@ known, which the server sets:
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `self`     | The decision maker is the writer: the call sent none, so the calling `agent` stands in, or it names the agent or the caller, as `question.answer` does for the person who answers. |
 | `reviewed` | A person sent the field from their own signed-in session.                                                                                                                          |
-| `stated`   | A turn the call names in `evidence` states the field.                                                                                                                              |
+| `stated`   | A turn the call names in `evidence` states the field, or a mined conversation's quote does.                                                                                        |
+| `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
 | `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
 
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
@@ -636,7 +637,8 @@ basis, in `people`, and every decision row of `decision.precedents`, `memory.cha
 `decision_maker` `""`, as it blanks the outcome. `memory.get` and `memory.get_by_id` of a decision serve them too, read
 from its record; when that read fails they are left out and `degraded` holds `decision_trust: people_unread`. A field
 not stored is left out, except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded
-names no decision maker.
+names no decision maker unless a quote of its conversation says who decided
+([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's

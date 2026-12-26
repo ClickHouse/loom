@@ -826,19 +826,19 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
-**Governance**, which holds the attribution opt-out, the labelling of people's writes and
-the labels; and **Vector search**, which holds the **Document vector search** block (a
-repository's namespace has the same tabs, with nothing to set under Governance or Vector
-search). Anyone else reads one pane with no tab bar: General with every field locked and
-the reason, then the vector search method and its state. A field the server does not
-return, as from a server a release behind, is read-only with "This server does not serve
-this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
-its admins and to platform admins (anyone else sees it unavailable with the role it
-needs), on the same four tabs: General and Governance hold the same archive, person
-grouping, opt-out and label fields as a namespace's, saved through
-`collection.settings_set`, Answers holds the same default answer set, and Vector search
-has nothing to set yet. A server without `collection.settings_set` is said: "This server
-does not serve collection settings yet."
+**Governance**, which holds the attribution opt-out, the labelling of people's writes, the
+labels and the decision categories; and **Vector search**, which holds the **Document
+vector search** block (a repository's namespace has the same tabs, with nothing to set
+under Governance or Vector search). Anyone else reads one pane with no tab bar: General
+with every field locked and the reason, then the vector search method and its state. A
+field the server does not return, as from a server a release behind, is read-only with
+"This server does not serve this setting yet." A shared collection's menu offers
+**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
+it unavailable with the role it needs), on the same four tabs: General and Governance hold
+the same archive, person grouping, opt-out, label and decision category fields as a
+namespace's, saved through `collection.settings_set`, Answers holds the same default
+answer set, and Vector search has nothing to set yet. A server without
+`collection.settings_set` is said: "This server does not serve collection settings yet."
 
 On both, Answers' **Default answer set** is the namespaces an answer there reads when its
 question names none, each reader seeing only the ones they can read. It lists, as tick
@@ -908,6 +908,12 @@ an admin of the namespace or collection sets, with **Save labels** and no dry ru
 declassifies (on a collection, **Group that declassifies**, a group with a grant on it; on
 a namespace, its admins) and **List labelled rows for review**. When the server could not
 read the label settings, the whole control is locked and says so.
+
+Governance's **Decision categories** lists, comma-separated, the categories decisions
+[mined from a conversation](knowledge.md#a-conversations-decisions) take; **Save
+changes** sends it. Empty, the row names the defaults it reads as, and **Use the
+defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
+admin reads the list locked, and **Use the defaults** says that only an admin changes it.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the

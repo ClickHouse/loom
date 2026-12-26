@@ -3470,6 +3470,11 @@
           "type": "string",
           "description": "The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement."
         },
+        "deployment_time_zone": {
+          "default": "UTC",
+          "type": "string",
+          "description": "The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date quoted in a mined conversation (\"tomorrow\", \"by Friday\") is read on the day it was said there."
+        },
         "doctor_rollback_scan_timeout_s": {
           "default": 600.0,
           "exclusiveMinimum": 0,
