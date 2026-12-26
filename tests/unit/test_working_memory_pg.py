@@ -583,7 +583,9 @@ async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
 ) -> None:
     """Fails when a write whose own per-item reads settled its label stores its row
     without the removal entries that label carries, which the target's summary then
-    lacks, or stores its label set apart from the row's transaction."""
+    lacks, stores its label set apart from the row's transaction, or opens a transaction
+    that locks the block's row before its label is settled, which a set that replaces the
+    text settles over no head."""
     noted = _labelled(monkeypatch)
     item = ItemRef("acl-0123456789abcdef01234567", "doc://acme/a")
     removal = "wm-settled#3:everyone"
@@ -618,9 +620,9 @@ async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
     await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="x"), label=label)
     done = store.statements
     removals = done.index(f"INSERT removals n {[('wm-settled', 3, 'everyone')]}")
-    second = len(done) - 1 - done[::-1].index("BEGIN")
-    assert done.count("BEGIN") == 2
-    assert done.index("INSERT item set") < removals < second < done.index(pg_working_memory._PUT)
+    assert done.count("BEGIN") == 1
+    assert done.index("INSERT item set") < removals < done.index("BEGIN")
+    assert done.index("BEGIN") < done.index(pg_working_memory._PUT)
     assert _shapes(store)[-4:] == [
         "INSERT label set",
         "INSERT ... ON CONFLICT DO UPDATE",

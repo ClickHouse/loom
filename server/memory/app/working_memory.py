@@ -333,10 +333,8 @@ def _new_row(
     (`stored`, settled over that head: `_stored_over`), under the name that label selects
     (`labels.store_namespace`), and whether the label state may lack that label's set
     (`_new_set`, over the same head). `now` is the write's time, None where the store
-    stamps it."""
+    stamps it. The caller has noted the head (`_note_served`)."""
     head = _live(pair.served)
-    # Before the change, which may refuse with the block's key in its message.
-    _note_served(head)
     content, char_limit = change(head)
     row = {
         **_row_identity(input),
@@ -397,7 +395,8 @@ async def _write_block(
         pair = _pair(rows, scope)
         now = _now()
         head = _live(pair.served)
-        # Before the label is settled over the head, which may refuse.
+        # Before what may refuse over the head: the label's settle, and the change, whose
+        # message names the block's key.
         _note_served(head)
         stored = await _stored_over(input, head, label, keeps_text=keeps_text, ctx=ctx)
         row, new_set = _new_row(input, pair, change, label, stored, now=now)
@@ -497,13 +496,16 @@ async def _write_pg(
     row, and is announced once stored or made live again, or when the commit's answer was
     lost (`labels.set_stored`). A failure before the commit wrote nothing, so the same call
     can be sent again; a commit whose answer was lost answers 503 `outcome_unknown`, as the
-    ClickHouse write does, and the block can be read at once. A write whose own per-item
-    reads settled its label (`LabelSet.attributed`), and one that keeps the text of a head
-    whose label set carries items (`_carries_items`), leaves the transaction at once: it
-    settles its label over the head it found and stores the label's item set and removal
-    entries outside, then writes in a second one, which stores the label set with the row;
-    a head that moved between the two refuses a write that keeps the text (503
-    `derivation_pending`), which the caller retries."""
+    ClickHouse write does, and the block can be read at once. A label its own per-item
+    reads settled (`LabelSet.attributed`) has its item set and removal entries stored
+    outside the transaction, since the item read must not run while the block's row is
+    locked, and the transaction stores its label set with the row. A write that replaces
+    the text stores them before its one transaction. One that keeps the text, whose label
+    then depends on the head (an attributed label, or a head whose label set carries
+    items, `_carries_items`), leaves its first transaction once it finds the head, settles
+    its label over that head and stores them, then writes in a second one; a head that
+    moved between the two refuses it (503 `derivation_pending`), which the caller
+    retries."""
     identity = _identity_storable(input)
     scope = await _scope(input)
     new_sets: list[bool] = []
@@ -514,11 +516,13 @@ async def _write_pg(
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
         pair = _pair(rows, scope)
         head = _live(pair.served)
+        # Before what may refuse over the head: the label's settle, and the change, whose
+        # message names the block's key.
+        _note_served(head)
         place = _at(head) if keeps_text else None
         if place in settled:
             stored = settled[place]
         elif label.attributed or (keeps_text and _carries_items(head, scope)):
-            _note_served(head)
             raise _Unsettled(head)
         else:
             stored = _stored_label(head, label, keeps_text=keeps_text)
@@ -527,18 +531,25 @@ async def _write_pg(
         items = (stored.item_set_id, len(stored.items)) if new_set else (0, 0)
         return pg_working_memory.Decided(row, stored, new_set, items=items)
 
+    async def settle(head: dict[str, Any] | None) -> None:
+        over = await _stored_over(input, head, label, keeps_text=keeps_text, ctx=ctx)
+        if over.attributed:
+            # The row's own transaction stores the label set (`pg_working_memory.write`).
+            await labels.record_items(input.org, over)
+            await labels.record_removals(
+                input.org, input.namespace, over, actor=writer_actor() or ""
+            )
+        settled[_at(head) if keeps_text else None] = over
+
     try:
+        if label.attributed and not keeps_text:
+            # Its label is its own over any head, so it is settled before the one
+            # transaction that locks the block's row.
+            await settle(None)
         try:
             decided = await _pg_write(identity, input, decide)
         except _Unsettled as found:
-            over = await _stored_over(input, found.head, label, keeps_text=keeps_text, ctx=ctx)
-            if over.attributed:
-                # The row's own transaction stores the label set (`pg_working_memory.write`).
-                await labels.record_items(input.org, over)
-                await labels.record_removals(
-                    input.org, input.namespace, over, actor=writer_actor() or ""
-                )
-            settled[_at(found.head) if keeps_text else None] = over
+            await settle(found.head)
             try:
                 decided = await _pg_write(identity, input, decide)
             except _Unsettled as moved:

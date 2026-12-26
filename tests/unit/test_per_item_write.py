@@ -34,7 +34,7 @@ from server.knowledge.app import item_check
 from server.memory.api.models_labels import WITHHELD_ITEMS_MAX, KeptIn
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import ItemEntry, LabelSet
-from server.memory.domain.run_reads import RunReads
+from server.memory.domain.run_reads import BeginRow, RunReads
 from server.memory.store.key_write_lock import KeyBusy
 from server.observability import run_context
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -141,7 +141,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.identities.append(identities)
         return None if w.admitted is None else w.admitted & frozenset(people)
 
-    async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
+    async def items_admitted(org: str, items: Any, *, read: bool = True) -> frozenset[ItemRef]:
+        assert not read, "a write's check of its items is no read"
         return frozenset(items) if w.caller_admitted else frozenset()
 
     async def retired(org: str, set_id: int) -> bool:
@@ -410,6 +411,21 @@ async def test_a_bot_write_past_the_width_is_kept_for_the_bot_alone(
     assert labels.per_item_applied([got]) is None
 
 
+async def test_a_calls_settles_for_two_users_keep_each_ones_row(
+    world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the settles of one call share their outcome across users: a withheld row
+    is kept under the user its write names, so two writes of the same items for two users
+    each answer their own."""
+    monkeypatch.setattr(settings, "write_label_max_items", 2)
+    bot_read(1, 2, 3)
+    with labels.one_call():
+        first = await labels.label_for_write(_ctx(BOT, user_id="u1"), labels.Declared())
+        second = await labels.label_for_write(_ctx(BOT, user_id="u2"), labels.Declared())
+    assert first.resolved.kept_in == ("team", "u1")
+    assert second.resolved.kept_in == ("team", "u2")
+
+
 async def test_past_the_kept_limit_nothing_is_stored(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -476,6 +492,37 @@ async def test_lost_item_reads_hold_the_write(world: World) -> None:
         await _write()
 
 
+async def test_item_reads_are_read_with_their_markers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a content write reads its item reads without the separate marker read: a
+    level is read at sequential consistency, which misses an `item_incomplete` marker
+    written while the quorum was lost, so the write would drop those items. Its own run,
+    its token run and the run it cites are each read with their markers."""
+    marked: list[str] = []
+
+    async def marked_reads(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
+        marked.append(key)
+        return _record(key, items_incomplete=True)
+
+    async def family(org: str, run_id: str, *, fresh: bool = False) -> BeginRow:
+        return BeginRow(run_reads.principal(BOT).family, datetime(2026, 1, 1))
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+        assert marked, "the cited run is read with its markers"
+        return _record(f"run:{run_id}")
+
+    monkeypatch.setattr(run_reads, "marked_reads", marked_reads)
+    monkeypatch.setattr(run_reads, "family_of_run", family)
+    monkeypatch.setattr(run_reads, "cited", cited)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    with pytest.raises(DerivationPendingError):
+        await labels.label_for_write(_ctx(BOT), labels.Declared(derived_from_run="c1"))
+    assert sorted(marked) == ["run:r1", "tok:jti-b::"]
+
+
 async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
     world: World, bot_read: Any
 ) -> None:
@@ -524,6 +571,31 @@ async def test_a_revision_keeps_the_items_of_what_it_revises(
         await labels.label_for_copy(
             ORG, SimpleNamespace(**revising), "other", _ctx(PERSON, "memory.copy_to")
         )
+
+
+async def test_a_revision_of_a_set_that_lost_an_item_is_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revision of a version whose item set lost an item to an erasure of its
+    mirror (it loads short, so it carries the retired marker) answers a 500 from the
+    marker's item key, or is settled without the lost item: it is held 503
+    `derivation_pending`, its dry run too, and nothing is stored or counted."""
+    short = ShadowSet(7, (), item_set_id=70, item_count=2)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {"team~derived": ShadowSets((short,))}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {70: (_item(9),)}
+
+    monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+    served = {"namespace": "team~derived", "label_set_id": 7, "input_namespaces": []}
+    for ctx in (_ctx(PERSON), _ctx(PERSON, dry_run=True)):
+        label = await labels.label_for_write(ctx, labels.Declared())
+        with pytest.raises(DerivationPendingError):
+            await labels.with_revised_items(ORG, label, served, ctx=ctx)
+    assert world.stored_sets == [] and world.counted == []
 
 
 async def test_a_set_the_loaded_sets_lack_is_read_by_its_key(

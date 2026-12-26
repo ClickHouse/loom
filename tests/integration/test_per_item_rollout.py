@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.core import instances
 from server.core.label_scope import PER_ITEM_WRITE_MIGRATION
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     ENG,
@@ -35,8 +35,8 @@ def _fleet(monkeypatch: pytest.MonkeyPatch, *, below: int) -> None:
     async def state(ch: Any, migration: int) -> bool | None:
         return migration < below
 
-    monkeypatch.setattr(machines, "fleet_state", state)
-    machines._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state", state)
+    instances._fleet.clear()
 
 
 async def test_an_attributed_write_waits_for_the_write_gate(

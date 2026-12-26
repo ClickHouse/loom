@@ -1919,6 +1919,12 @@ A write reads its writer's item reads in the statements that read its run record
   or an SDK) sends those two statements, one after the other, on every write: no other
   statement of such a write reads where its item reads are recorded.
 
+Each of those reads, and the read of a run the write cites, takes the separate marker read
+(`run_reads.marked_reads`) for a write of an op that stores content: a level's rows are
+read at sequential consistency, which does not see an `item_incomplete` marker written by
+a plain insert while the quorum was lost, and the marker read, at plain consistency,
+does. A write after a read whose items were lost then is held, never stored without them.
+
 A read with no chain (a token run's, or the keys of a write in no run) reads no begin row,
 which none of its callers uses.
 
@@ -2032,12 +2038,15 @@ settled labelled, it is stored under `-` with the person's kept entry, served to
 person alone, and the key keeps one current version. A document is one row at its address
 whatever its `user_id`, so a document revision kept for its person is that person's
 document, and its `kept_in` names that person. Under the Postgres memory authority a
-working-memory write whose own per-item reads settled its label, or that keeps the text of
-a head whose label set carries items, leaves its transaction once it finds the head,
-settles its label over it and stores its item set and removal entries, and writes in a
-second transaction, which stores the label set with the row; a write that keeps the text
-is refused 503 `derivation_pending` when another write moved the head between the two. Any
-other write is stored in one transaction.
+working-memory write whose own per-item reads settled its label stores its item set and
+removal entries outside the transaction that locks the block's row, and that transaction
+stores the label set with the row: `working_memory.set`, whose label is its own over any
+head, stores them first and writes in one transaction. An append or replace whose label
+depends on the head it keeps the text of (its own reads settled it, or the head's label
+set carries items) leaves its first transaction once it finds the head, settles its label
+over it, stores those, and writes in a second transaction; it is refused 503
+`derivation_pending` when another write moved the head between the two. Any other write
+is stored in one transaction.
 
 Each stored row answers how it was stored (`PerItemRow`), a multi-row write on each of its
 result rows (`written[]` of `memory.bulk_set` and `knowledge.bulk_add`, `results[]` of

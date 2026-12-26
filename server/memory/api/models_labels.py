@@ -19,13 +19,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final
 
 from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Applied
-from server.memory.domain.labels import Route
+from server.memory.domain.labels import Outcome, Route, WithheldReason
 from server.operations.base import MCP_HIDDEN
 
 # not a setting: the wire contract's bound on the references one memory write may cite,
@@ -111,7 +111,6 @@ class LabelReply(BaseModel):
 
 # --- Writes drawn from per-item reads ------------------------------------------------------
 
-PerItemOutcome = Literal["auto", "labelled", "kept"]
 # The routes a kept or labelled answer offers, at most.
 # not a setting: the size of a wire list, fixed by the routes there are
 WAYS_FORWARD_MAX: Final = 8
@@ -148,7 +147,7 @@ class PerItemOutcomeField(BaseModel):
     """How a write stores content drawn from per-item reads; a write of many rows applies
     it to every one."""
 
-    per_item_outcome: PerItemOutcome = Field(
+    per_item_outcome: Outcome = Field(
         default="auto",
         description=(
             "For content drawn from restricted items: auto, labelled for the items' "
@@ -180,7 +179,7 @@ class KeptIn(BaseModel):
 class Withheld(BaseModel):
     """Why a stored row is not served to every reader of its target."""
 
-    reason: Literal["derived_from_mirror", "per_item_label_too_wide"] = Field(
+    reason: WithheldReason = Field(
         description=(
             "derived_from_mirror: drawn from restricted items; per_item_label_too_wide: from "
             "more of them than one shared row carries."

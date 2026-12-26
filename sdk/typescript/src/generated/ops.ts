@@ -33766,6 +33766,7 @@ export const REASON_CLASSES: ReadonlyMap<string, string> = new Map([
   ["derivation_unknown", "LabelRefused"],
   ["derived_from_mirror", "LabelRefused"],
   ["label_too_wide", "LabelRefused"],
+  ["per_item_label_over_limit", "LabelRefused"],
 ]);
 
 /** The writes whose body takes the call's run when it names none, as the Python SDK stamps them. */

@@ -9,14 +9,18 @@ readers `P`'s list admits: l reads it and r does not, the answer counting the on
 leaves out. A kept write that names another user is refused and stores nothing. A
 revision of x's kept row asked for `labelled` keeps its items and drops the kept entry.
 Bot w's write after reading `P` is labelled, read by x and l and by neither r nor bot b;
-past `write_label_max_items` it is withheld, read by w's own token alone.
+past `write_label_max_items`, after reading two copies open to anyone, it is withheld,
+read by w's own token alone.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from server.core.label_scope import ItemRef
+from server.knowledge.domain.access_list import AccessList, to_json
 from server.settings import settings
+from tests.integration import _mirrored_copy
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -119,9 +123,25 @@ async def test_a_bots_write_past_the_item_width_is_read_by_the_bot_alone(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The bot's withheld row is read by its writer identity alone. Its items are two
+    copies whose lists admit anyone, the bot included, as a bot reads only copies whose
+    lists admit it: the kept entry of its writer identity, not a list, keeps x, l, r and
+    bot b out."""
     w = writes.w
     monkeypatch.setattr(settings, "write_label_max_items", 1)
-    sent = await writes.bot_run("bot-wide", w.item_p, w.item_q)
+    shared = []
+    for name in ("faq", "glossary"):
+        row = await _mirrored_copy.document(
+            w.org,
+            w.p.mirror,
+            f"gdrive:{name}#{w.p.source}",
+            f"# {name}\n\nOpen to anyone.\n",
+            title=name,
+            access_json=to_json(AccessList(anyone=True)),
+            tags=("source-id:" + w.p.source,),
+        )
+        shared.append(ItemRef(w.p.mirror, str(row["source_uri"])))
+    sent = await writes.bot_run("bot-wide", *shared)
     body = {"namespace": ENG, "agent": AGENT, "memory_key": "bot-wide", "value": TEXT}
     out = await w.ok("wr", "memory.set", body, **sent)
     held = out["withheld"]

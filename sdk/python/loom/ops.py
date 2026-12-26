@@ -10559,6 +10559,7 @@ REASON_CLASSES: dict[str, str] = {
     "derivation_unknown": "LabelRefused",
     "derived_from_mirror": "LabelRefused",
     "label_too_wide": "LabelRefused",
+    "per_item_label_over_limit": "LabelRefused",
 }
 
 # The writes that store content under a label the server computes: a client built

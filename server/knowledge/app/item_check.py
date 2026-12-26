@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -145,11 +146,12 @@ async def check_for_readers(
     lists = list(dict.fromkeys(evidence))
     # An owner not resolved to one person matches no reader.
     owners = {o: r.subject for o in named if (r := known.get(o)) is not None}
+    members = _Membership.of(groups, asked)
     at = source_access.now()
     admitted: set[str] = set()
     for person in wanted:
         reader = known.get(person)
-        held = _admitting(groups, asked, reader, at) if reader is not None else {}
+        held = members.admitting(reader, at) if reader is not None else {}
         if _admits_all(lists, reader, held, owners):
             admitted.add(person)
         elif stop_at_refusal:
@@ -242,20 +244,53 @@ async def _group_rows(
     return await source_access.org_groups(org, wanted, declared, emails, named=True)
 
 
-def _admitting(
-    rows: Iterable[Mapping[str, Any]],
-    asked: Iterable[_Group],
-    reader: ReaderIdentity,
-    at: datetime,
-) -> dict[SourceKey, dict[str, datetime]]:
-    """The groups that admit `reader`, by source, from the rows read once for every reader
-    (`_group_rows`): a group whose row names one of their emails and was read within
-    `knowledge_source_acl_stale_seconds` of `at`, of a source whose over-cap row neither
-    names them nor every reader (`group_cap.admission`). A reader costs no statement."""
-    mine = [{**row, "holds": not reader.emails.isdisjoint(row["named"])} for row in rows]
-    bound = int(settings.knowledge_source_acl_stale_seconds)
-    judged = group_cap.admission(mine, requested=asked, bound_s=lambda _key: bound, now=at)
-    return judged.admitting()
+@dataclass(frozen=True)
+class _Membership:
+    """The group rows read once for every reader (`_group_rows`), indexed once: each row
+    as `group_cap.admission` judges it for a reader it names (`holds` true), each over-cap
+    row also as it judges it for one it does not, and the rows that name each email. A
+    reader then costs a lookup per email: no statement, and no copy of a row."""
+
+    held: tuple[Mapping[str, Any], ...]
+    # The over-cap rows by index, `holds` false: such a row's read time bounds its
+    # source's groups for every reader, named or not.
+    unheld_caps: Mapping[int, Mapping[str, Any]]
+    by_email: Mapping[str, tuple[int, ...]]
+    asked: tuple[_Group, ...]
+
+    @classmethod
+    def of(cls, rows: Sequence[Mapping[str, Any]], asked: Iterable[_Group]) -> _Membership:
+        by_email: defaultdict[str, list[int]] = defaultdict(list)
+        for i, row in enumerate(rows):
+            for email in row["named"]:
+                by_email[email].append(i)
+        return cls(
+            held=tuple({**row, "holds": True} for row in rows),
+            unheld_caps={
+                i: {**row, "holds": False}
+                for i, row in enumerate(rows)
+                if row["group"] == group_cap.CAP_GROUP
+            },
+            by_email={email: tuple(found) for email, found in by_email.items()},
+            asked=tuple(asked),
+        )
+
+    def admitting(
+        self, reader: ReaderIdentity, at: datetime
+    ) -> dict[SourceKey, dict[str, datetime]]:
+        """The groups that admit `reader`, by source: a group whose row names one of their
+        emails and was read within `knowledge_source_acl_stale_seconds` of `at`, of a
+        source whose over-cap row neither names them nor every reader
+        (`group_cap.admission`). A row that names none of their emails and is no over-cap
+        row admits nothing, so it is not judged; the rest keep their read order."""
+        holding = {i for email in reader.emails for i in self.by_email.get(email, ())}
+        mine = [
+            self.held[i] if i in holding else self.unheld_caps[i]
+            for i in sorted(holding.union(self.unheld_caps))
+        ]
+        bound = int(settings.knowledge_source_acl_stale_seconds)
+        judged = group_cap.admission(mine, requested=self.asked, bound_s=lambda _key: bound, now=at)
+        return judged.admitting()
 
 
 def _admits_all(
@@ -266,7 +301,7 @@ def _admits_all(
 ) -> bool:
     """Whether every item's list admits `reader` (None: a person not resolved, whom only a
     list open to anyone admits), each group counted when it admits the reader under the
-    item's own source (`_admitting`)."""
+    item's own source (`_Membership.admitting`)."""
     if reader is None:
         return all(allows(access, subject="") for access, _ in evidence)
     for access, key in evidence:

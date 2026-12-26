@@ -12,6 +12,7 @@ authority, as `served` does.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -109,8 +110,8 @@ class Writes:
         return dict(r.json())
 
     async def heads(self, key: str) -> list[dict[str, Any]]:
-        """The live rows of `key` in `eng` and its shadow: namespace, user, value, label
-        and the item set its label set carries."""
+        """The live rows of `key` in `eng` and its shadow: namespace, user, value (decoded
+        from the JSON it is stored as), label and the item set its label set carries."""
         rows = await self.w.store.query_all(
             "SELECT m.namespace AS namespace, m.user_id AS user_id, m.value AS value,"
             " m.input_namespaces AS entries, s.item_set_id AS item_set_id"
@@ -122,7 +123,7 @@ class Writes:
             " SETTINGS select_sequential_consistency = 1",
             {"org": self.w.org, "key": key},
         )
-        return [dict(r) for r in rows]
+        return [{**r, "value": json.loads(r["value"])} for r in rows]
 
     async def items_of(self, item_set_id: int) -> set[ItemRef]:
         """The items the item set `item_set_id` holds."""

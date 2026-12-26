@@ -4839,6 +4839,7 @@ pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[
     ("derivation_unknown", "LabelRefused"),
     ("derived_from_mirror", "LabelRefused"),
     ("label_too_wide", "LabelRefused"),
+    ("per_item_label_over_limit", "LabelRefused"),
 ];
 
 /// The operations that declare `replays` false: the server keeps no answer of a

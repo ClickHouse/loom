@@ -323,8 +323,9 @@ such as `audience_not_permitted`, come only in its OAuth error body and name no 
 | `audience_unresolved` | 422 | `VALIDATION_FAILED` | no | Post nothing under this audience. | - |
 | `derivation_required` | 422 | `VALIDATION_FAILED` | no | Send `derived_from`, `derived_from_run` or `labels`. | `LabelRefused` |
 | `derivation_unknown` | 422 | `VALIDATION_FAILED` | no | Cite a run that exists, holds a read, is within its retention and belongs to the writer or its registered bot. | `LabelRefused` |
-| `derived_from_mirror` | 422 | `VALIDATION_FAILED` | no | Do not store text derived from a mirror copy. | `LabelRefused` |
+| `derived_from_mirror` | 422 | `VALIDATION_FAILED` | no | Write the text with an op that stores content, which carries the items it came from, and name no mirror in its `labels`. | `LabelRefused` |
 | `label_too_wide` | 422 | `VALIDATION_FAILED` | no | Narrow the inputs, or ask a holder of the declassify role. | `LabelRefused` |
+| `per_item_label_over_limit` | 422 | `VALIDATION_FAILED` | no | Start a new run only for work unrelated to the restricted items read. | `LabelRefused` |
 | `preview_required` | 409 | `PRECONDITION_FAILED` | no | Run the dry run and confirm with its `preview_sha256`. | - |
 | `preview_changed` | 409 | `PRECONDITION_FAILED` | no | Repeat the dry run and confirm the new hash. | - |
 | `preview_mismatch` | 422 | `VALIDATION_FAILED` | no | Build the request from the preview, or preview again. | - |

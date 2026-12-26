@@ -728,12 +728,17 @@ async def _resolve(
     revising: RevisedRow | None,
 ) -> Resolved:
     """`resolve_outcome` over the items and the person it found: once per call for the
-    same items, person, request and revised row (`one_call`), so the entries of a bulk
-    write that share them read the target's readers and the items' lists once."""
+    same user, items, person, request and revised row (`one_call`), so the entries of a
+    bulk write that share them read the target's readers and the items' lists once. 503
+    `derivation_pending` when a set the write revises or cites lost an item to an erasure
+    of its mirror (`label_scope.RETIRED_ITEM`): what it carried can no longer all be named,
+    so no outcome over it is settled."""
     items = tuple(sorted(set(found)))
     if not items:
         return rules.NOT_ATTRIBUTED
-    key = ("outcome", ctx.org, ctx.target, items, person, requested, revising)
+    if label_scope.RETIRED_ITEM in items:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT)
+    key = ("outcome", ctx.org, ctx.target, ctx.user_id, items, person, requested, revising)
     return await _once(key, lambda: _settle(ctx, items, person, requested, revising))
 
 
@@ -857,8 +862,10 @@ def _identities(org: str) -> dict[str, ReaderIdentity | None]:
 
 async def _caller_admitted(org: str, items: Sequence[ItemRef]) -> bool:
     """Whether the current request is admitted by every item's list: only then does its
-    answer name the items or count the readers they leave out."""
-    return len(await namespace_labels.items_admitted(org, items)) == len(set(items))
+    answer name the items or count the readers they leave out. A write's check, which
+    counts as no read (`items_admitted` with `read` false)."""
+    admitted = await namespace_labels.items_admitted(org, items, read=False)
+    return len(admitted) == len(set(items))
 
 
 async def _routes(ctx: WriteContext, out: Resolved) -> tuple[Route, ...]:
@@ -1220,12 +1227,15 @@ async def _evidence(
         )
     )
     token = asyncio.ensure_future(
-        _once(("token", ctx.org, p.token_id, ctx.audience), lambda: _token_reads(ctx, p))
+        _once(
+            ("token", ctx.org, p.token_id, ctx.audience, items),
+            lambda: _token_reads(ctx, p, items=items),
+        )
     )
     cited = asyncio.ensure_future(
         _once(
-            ("cited", ctx.org, cites, p.family, person_reads),
-            lambda: _cited_reads(ctx, p, cites, person_reads=person_reads),
+            ("cited", ctx.org, cites, p.family, person_reads, items),
+            lambda: _cited_reads(ctx, p, cites, person_reads=person_reads, items=items),
         )
     )
     cited_rows = asyncio.ensure_future(_item_rows(ctx, declared.derived_from))
@@ -1285,10 +1295,11 @@ async def _run_reads(
     names the writer's family, or when it is the caller's own session run whose begin row
     was lost with its reads (its incomplete marker then says so). It is looked up for a
     run that labels the write (a bot's, or a person's into a target that labels people's
-    writes, `person_reads`, with its markers, since a run that lost reads refuses the
-    write) and for a write whose item reads attribute it (`items`). With no run of the
-    writer's, such a write reads the item reads of its MCP session and of its writer
-    identity key alone, then their markers."""
+    writes, `person_reads`) and for a write whose item reads attribute it (`items`), with
+    its markers for either of the last two (`marked_reads`): a run that lost reads refuses
+    a person's write, and a key that lost item reads holds a write its items attribute.
+    With no run of the writer's, such a write reads the item reads of its MCP session and
+    of its writer identity key alone, then their markers."""
     if not (p.rule == "bot" or person_reads or items):
         return _NO_READS, False
     rid = run_reads.request_run()
@@ -1303,7 +1314,7 @@ async def _run_reads(
         b = await run_reads.family_of_run(ctx.org, rid)
         own = b.family == p.family if b is not None else rid == session
     if own:
-        read = run_reads.marked_reads if person_reads else run_reads.label_reads
+        read = run_reads.marked_reads if person_reads or items else run_reads.label_reads
         return await read(ctx.org, rules.run_key(rid), chain=True, extra_keys=beside), True
     held = [k for k in beside if k]
     if not items or not held:
@@ -1312,15 +1323,16 @@ async def _run_reads(
     return reads, False
 
 
-async def _token_reads(ctx: WriteContext, p: Principal) -> RunReads:
+async def _token_reads(ctx: WriteContext, p: Principal, *, items: bool) -> RunReads:
     """What a bot's token read for the write's delegator and audience, and the item reads
     under its writer identity key, which join the same statement whether or not the write
-    names a run."""
+    names a run; with their markers for a write whose item reads attribute it (`items`)."""
     if not _reads_token_run(p):
         return _NO_READS
     key = rules.token_run_key(p, ctx.audience)
     writer = (run_reads.writer_key(p, ctx.auth),)
-    return await run_reads.label_reads(ctx.org, key, chain=False, extra_keys=writer)
+    read = run_reads.marked_reads if items else run_reads.label_reads
+    return await read(ctx.org, key, chain=False, extra_keys=writer)
 
 
 def _reads_token_run(p: Principal) -> bool:
@@ -1329,13 +1341,14 @@ def _reads_token_run(p: Principal) -> bool:
 
 
 async def _cited_reads(
-    ctx: WriteContext, p: Principal, run_id: str, *, person_reads: bool
+    ctx: WriteContext, p: Principal, run_id: str, *, person_reads: bool, items: bool
 ) -> RunReads:
     """The reads of the run the write cites, once the writer may cite it; with its markers
-    for a person's write that a run's lost reads refuse (`person_reads`)."""
+    for a person's write that a run's lost reads refuse (`person_reads`) and for a write
+    whose item reads attribute it (`items`)."""
     if not run_id:
         return _NO_READS
-    return await run_reads.cited(ctx.org, run_id, p, marked=person_reads)
+    return await run_reads.cited(ctx.org, run_id, p, marked=person_reads or items)
 
 
 async def _declared_reach(
