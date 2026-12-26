@@ -283,7 +283,8 @@ async def _complete(bench: Bench) -> str:
 
 async def _complete_after_error(bench: Bench, upstream: Recorded) -> bool:
     """Whether a walk of `upstream` whose second listing call fails still reads a page
-    that says the listing is complete."""
+    that says the listing is complete. A listing of one page makes no second call, so it
+    reads complete here too: how the reader answers a page error is then unproven."""
     failed: list[Page] = []
     with suppress(ReaderError):
         faults = Faults((Fault("server_error", "listing", nth=1),))

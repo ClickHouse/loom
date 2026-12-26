@@ -25,17 +25,15 @@ export function rungWords(rung: RungView): string {
   return rung.name;
 }
 
-/** A proven person listing's flag in words, each with what it means for observed access. */
+/** A proven person listing's flag in words, each with what it tells of an item missing from a listing. */
 export const ENUMERATION_WORDS: Readonly<Record<"complete" | "incomplete", { word: string; title: string }>> = {
   complete: {
     word: "enumeration complete",
-    title:
-      "Each person's listing holds every item they can open, so for observed access an item missing from it is no longer served to them.",
+    title: "Each person's listing holds every item they can open, so an item missing from it is not open to them.",
   },
   incomplete: {
     word: "enumeration incomplete",
-    title:
-      "A person's listing may miss items they can open, so for observed access an item missing from it is withdrawn only after their own account is refused it.",
+    title: "A person's listing may miss items they can open, so an item's absence says nothing.",
   },
 };
 

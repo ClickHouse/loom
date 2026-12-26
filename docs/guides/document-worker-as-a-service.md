@@ -431,12 +431,15 @@ for a profile read through such a server's tools (`mcp_mapped`,
 [an upstream read through a mapping](#an-upstream-read-through-a-mapping)) or for a read
 mapping whose calls are tool calls (`qualify --offline --mapping`). A profile whose
 reader sends HTTP requests (`pages`, `sitemap`, `http_mapped`, `table`) has no
-per-person recorder: its requests match none of the recorded calls, and the word fails
-`fixture_miss`.
+per-person recorder. Its fixtures' manifest names `transport: http`, and the loader reads
+every recording in that transport, so `--neutralize` refuses to write tool calls beside
+it: they would refuse the manifest and fail every word the profile claims.
 
 1. Make a test workspace of made-up pages with at least two test persons who have
-   different rights, and write `ground_truth.json` from the upstream's own record of who
-   may open each page, never from a listing.
+   different rights, each able to open more pages than one listing page holds: a person
+   whose listing fits one page leaves the proof enumeration incomplete. Write
+   `ground_truth.json` from the upstream's own record of who may open each page, never
+   from a listing.
 2. Record each person's `e0` with `record_mapped.py --person`, remove the revoked
    person's access to the revoked page, record that person's `e1`, and neutralize the
    tree into the profile's fixtures directory with `--neutralize`

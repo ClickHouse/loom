@@ -66,6 +66,7 @@ from loom_source_worker.conformance.criteria import REFUSED
 from loom_source_worker.conformance.fake_upstream import FixtureMiss
 from loom_source_worker.conformance.fixtures import (
     EXPECTED,
+    FIXTURE_FILES_MAX,
     MANIFEST,
     PERSONS,
     TOOLS,
@@ -75,7 +76,14 @@ from loom_source_worker.conformance.fixtures import (
 from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
 from loom_source_worker.person_listing import GroundTruth, TruthRefused
 from loom_source_worker.readers.mcp_mapped import mcp_reader
-from loom_source_worker.sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import (
+    Page,
+    ReaderError,
+    SourceReader,
+    ToolCaller,
+    ToolDefinition,
+    ToolResult,
+)
 
 # The calls of a recording, each in its own file.
 CALLS = (
@@ -353,6 +361,23 @@ async def record(
     write_json(out / "expected.json", made)
 
 
+async def _walk(reader: SourceReader, deadline: float) -> list[Page]:
+    """Every page of a full listing, as the harness walks a recording: a reader yields at
+    most its mapping's `max_pages_per_turn` pages a call, so the walk calls again from the
+    last page's checkpoint while that page says more is left. Refused past
+    FIXTURE_FILES_MAX pages, more than fixtures hold."""
+    pages: list[Page] = []
+    checkpoint = None
+    while True:
+        read = [page async for page in reader.list_since(checkpoint, full=True, deadline=deadline)]
+        pages += read
+        if len(pages) > FIXTURE_FILES_MAX:
+            raise Refused(f"the listing passed {FIXTURE_FILES_MAX} pages, more than fixtures hold")
+        if not read or not read[-1].more:
+            return pages
+        checkpoint = read[-1].checkpoint
+
+
 def _ground_truth(path: Path) -> tuple[Any, GroundTruth]:
     """A ground truth file as written and as it reads; Refused when it cannot be read or
     breaks a rule of `GroundTruth.problems`."""
@@ -418,8 +443,7 @@ async def record_person(
     tools = [tool for tool in await tape.list_tools() if tool.name in mapped]
     reader = mcp_reader(mapping, tape, items=[], scope=scope)
     try:
-        async for _page in reader.list_since(None, full=True, deadline=deadline):
-            pass
+        await _walk(reader, deadline)
         for item in opens:
             before = len(tape.calls)
             try:
@@ -442,8 +466,7 @@ async def _listed(mapping: Mapping, folder: Path, files: dict[str, bytes], scope
     deadline = asyncio.get_running_loop().time() + _SECONDS
     try:
         caller = read_epoch(files, transport="mcp", scope=scope).caller()
-        reader = mcp_reader(mapping, caller, items=[], scope=scope)
-        pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
+        pages = await _walk(mcp_reader(mapping, caller, items=[], scope=scope), deadline)
     except (FixtureRefused, FixtureMiss, ReaderError):
         raise Refused(f"{folder} does not replay its listing") from None
     return [item.id for page in pages for item in page.items]
@@ -461,6 +484,24 @@ def _raw_tree(raw: Path) -> dict[Path, dict[str, bytes]]:
     return tree
 
 
+def _manifest(path: Path, scope: str) -> dict[str, Any]:
+    """The manifest the neutral ground truth goes into: the fixtures' own, or a new one of
+    tool calls. Refused for one that does not read or names another transport: the loader
+    reads the person tree in the manifest's transport, so tool calls under an HTTP
+    manifest would refuse it and fail every word the profile claims."""
+    if not path.is_file():
+        return {"version": 1, "transport": "mcp", "scope": scope, "epochs": []}
+    try:
+        manifest = _read(path)
+    except ValueError:
+        raise Refused(f"{path} is not JSON") from None
+    if not isinstance(manifest, dict) or manifest.get("transport") != "mcp":
+        raise Refused(
+            f"{path} names a transport other than mcp; a person's recording is tool calls"
+        )
+    return manifest
+
+
 async def neutralize(
     mapping: Mapping, raw: Path, out: Path, *, scope: str, names: Sequence[str] = ()
 ) -> None:
@@ -469,7 +510,8 @@ async def neutralize(
     the manifest: the scope, each id an epoch lists, each cursor, each id of the ground
     truth and each of `names` get one neutral value across every person and epoch.
     Nothing is written while a file still holds an upstream id or one of those values,
-    or a call names a document or cursor the map did not reach."""
+    or a call names a document or cursor the map did not reach, nor into fixtures whose
+    manifest names a transport other than `mcp`."""
     listing = mapping.listing
     if listing is None:
         raise Refused("the recorder needs a mapping with a listing")
@@ -481,6 +523,7 @@ async def neutralize(
         raise Refused(f"{raw} holds no person's recording")
     neutral = Neutral()
     neutral.add("scope", scope)
+    manifest = _manifest(out / MANIFEST, neutral.scrub(scope))
     for name in names:
         neutral.add("name", name)
     upstream = [scope, *names]
@@ -520,14 +563,8 @@ async def neutralize(
         shutil.copyfile(folder / TOOLS, target / TOOLS)
         for name, call in calls.items():
             write_json(target / name, call)
-    manifest_path = out / MANIFEST
-    manifest = (
-        _read(manifest_path)
-        if manifest_path.is_file()
-        else {"version": 1, "transport": "mcp", "scope": neutral.scrub(scope), "epochs": []}
-    )
     manifest.setdefault("expect", {})["person_listing"] = neutral_truth
-    write_json(manifest_path, manifest)
+    write_json(out / MANIFEST, manifest)
 
 
 def _epoch(name: str) -> str:

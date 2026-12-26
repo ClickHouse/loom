@@ -277,7 +277,9 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
     # takes `created_at` and `source_author` and stores them. `put_batch`:
     # `knowledge.source.worker.put_batch` is served. `api_version_hold`: a commit takes
-    # the error `api_version_changed` and its `observed_api_version`.
+    # the error `api_version_changed` and its `observed_api_version`. `person_listing`: a
+    # commit's `qualification` may name the word, its proven result with
+    # `enumeration_complete`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()

@@ -16,6 +16,7 @@ from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
+from conformance_fakes import outcome, qualified, subject
 from loom_source_worker.conformance.fixtures import fixtures_digest, load_fixtures
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mcp_mapped import mcp_reader
@@ -317,10 +318,17 @@ def _truth_file(tmp_path: Path, truth: dict[str, Any] = _TRUTH) -> Path:
     return path
 
 
-async def _record_people(tmp_path: Path) -> tuple[Path, Any]:
+def _mapping_document(pages_per_call: int = 8) -> dict[str, Any]:
+    """The example mapping, reading `pages_per_call` listing pages a call."""
+    document: dict[str, Any] = json.loads((_EXAMPLE / "mapping.json").read_text())
+    document["limits"]["max_pages_per_turn"] = pages_per_call
+    return document
+
+
+async def _record_people(tmp_path: Path, pages_per_call: int = 8) -> tuple[Path, Any]:
     """The raw tree of both persons' `e0` and the revoked person's `e1`, after the
     revoked page left that person's view."""
-    mapping = load((_EXAMPLE / "mapping.json").read_bytes())
+    mapping = load(json.dumps(_mapping_document(pages_per_call)).encode())
     raw, truth = tmp_path / "raw", _truth_file(tmp_path)
     views = {("a", "e0"): _OPENS["a"], ("b", "e0"): _OPENS["b"], ("a", "e1"): [_P0, _SHARED]}
     for (person, epoch), opens in views.items():
@@ -474,6 +482,54 @@ async def test_neutralizing_gives_one_value_to_an_id_and_a_cursor_across_persons
         assert sorted([item.id async for page in pages for item in page.items]) == sorted(
             truth["opens"][person]
         )
+
+
+async def test_a_listing_past_the_pages_a_call_reads_is_recorded_whole(tmp_path: Path) -> None:
+    """Fails when a person's recording stops at the pages one listing call reads, which
+    the harness's walk goes on from: the neutralized set would then fail `fixture_miss`,
+    and the cut page's cursor, which no call carries, would stay upstream."""
+    raw, mapping = await _record_people(tmp_path, pages_per_call=1)
+    first = {"data": {"collection_id": _Workspace.scope, "page_size": 2}}
+    second = {"data": {**first["data"], "start_cursor": _Workspace.cursor}}
+    for person in ("a", "b"):
+        assert _calls(raw / "persons" / person / "e0")[:2] == [
+            ("query-collection", first),
+            ("query-collection", second),
+        ]
+    out = tmp_path / "set"
+    await neutralize(mapping, raw, out, scope=_Workspace.scope, names=[_WORKSPACE])
+    pair = tmp_path / "pair"
+    pair.mkdir()
+    spec = {
+        "mapping": _mapping_document(pages_per_call=1),
+        "scope": json.loads((out / "manifest.json").read_text())["scope"],
+        "words": ["person_listing"],
+    }
+    (pair / "spec.json").write_text(json.dumps(spec))
+    result = await qualified(subject(pair, fixtures=out))
+    assert outcome(result, "person_listing") == ("proven", "")
+
+
+def test_neutralizing_into_fixtures_of_another_transport_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the person tree is written beside a manifest of HTTP exchanges, which
+    the loader would read it as and refuse, failing every word the profile claims."""
+    raw, _ = asyncio.run(_record_people(tmp_path))
+    out = tmp_path / "set"
+    out.mkdir()
+    manifest = {"version": 1, "transport": "http", "scope": "", "epochs": ["e0"]}
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit) as exited:
+        main(
+            [
+                *("--neutralize", str(raw), "--mapping", str(_EXAMPLE / "mapping.json")),
+                *("--scope", _Workspace.scope, "--out", str(out)),
+            ]
+        )
+    assert exited.value.code == 2 and "transport other than mcp" in capsys.readouterr().err
+    assert [path.name for path in out.iterdir()] == ["manifest.json"]
+    assert json.loads((out / "manifest.json").read_text()) == manifest
 
 
 async def test_neutralizing_writes_nothing_while_an_id_the_map_does_not_reach_remains(

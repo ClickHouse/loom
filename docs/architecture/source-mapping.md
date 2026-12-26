@@ -1124,7 +1124,8 @@ python source_worker/qualification/record_mapped.py \
 single-credential flags (`--empty-scope`, `--document`, `--missing`, `--truncated`,
 `--denied`) exits 2. It then writes `persons/<name>/<epoch>/`: the mapped tools'
 definitions and one `{name, arguments, result}` file a call, in call order, of every page
-of a full listing, then in `e0` the ground truth's invariant item for an invariant person,
+of a full listing, read call after call while the last page says more is left as the
+harness walks it, then in `e0` the ground truth's invariant item for an invariant person,
 and in `e1` the revoked item. An open the upstream refuses is recorded as the refusal it
 is; any other failure stops the run with nothing written, so a transient answer never
 drops an item or reads as a refusal. The ground truth is copied to
@@ -1136,7 +1137,8 @@ each `--name`, across every person and epoch. It writes the tree under
 `<out>/persons/` and the neutral ground truth into `<out>/manifest.json` as
 `expect.person_listing`, keeping the rest of that manifest, and writes nothing while a
 file still holds an upstream id or name, or a call names a document or cursor the map
-did not reach. Run `make format` on the written files before committing them.
+did not reach. It exits 2 for an `<out>/manifest.json` whose `transport` is not `mcp`:
+the loader reads the tree in the manifest's transport. Run `make format` on the written files before committing them.
 
 ## Related
 

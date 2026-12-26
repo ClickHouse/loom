@@ -452,6 +452,11 @@ refused and a returned item as opened; any other failure of that open fails the 
 | failed | `no_person_fixtures`: no `expect.person_listing`, a person without `e0`, or the revoked person without `e1`                                             |
 | failed | `transient_open`, or `fixture_miss` for a request no recording holds                                                                                    |
 
+A listing of one page makes no second call for the faulted walk to fail, so how the
+reader answers a page error is unproven, and that person's walk counts as ending
+complete only after a page error. A proof is enumeration complete only when each
+person's listing spans at least two pages of the reader's page size.
+
 The word has no live check. A turn holds one credential, so the offline result stands
 at the live stage, and the live part is the recording under each test person's
 credential ([recording per person](source-mapping.md#recording-per-person)). The sets
@@ -461,8 +466,9 @@ the example mapping.
 `loom-source-sync qualify`, `loom knowledge source sync-now --qualify` and
 `loom knowledge source list` print a proven `person_listing` with
 `enumeration complete` or `enumeration incomplete`, as the Catalogue card and a source's
-Contract section do; on the dashboard the words' title says what each means for observed
-access. Every `--json` answer carries `enumeration_complete`.
+Contract section do; on the dashboard the words' title says what each tells of an item
+missing from a person's listing. A `--json` answer that holds a proven `person_listing`
+result or word view holds `enumeration_complete` with it.
 
 ### Record a kind
 
