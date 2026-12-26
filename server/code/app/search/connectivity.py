@@ -143,7 +143,13 @@ def _roots(
 
 
 async def _edges(
-    repo: CodeRepo, org: str, ns: str, frontier: list[str], remaining: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    frontier: list[str],
+    remaining: int,
+    *,
+    sampled: set[str] | None = None,
 ) -> list[_Row]:
     per_symbol = _MAX_NEIGHBORS + 1
 
@@ -160,10 +166,15 @@ async def _edges(
             per_match=per_symbol,
             limit=room + 1,
         )
-        if len(batch) > room or any(
-            n > _MAX_NEIGHBORS for n in Counter(r[key] for r in batch).values()
-        ):
+        if len(batch) > room:
             raise _Gap("edge limit")
+        # Keep the seed reads complete. On the last hop the store's stable
+        # ordering bounds each hub separately, so even its sample can be checked.
+        for sid, count in Counter(r[key] for r in batch).items():
+            if count > _MAX_NEIGHBORS:
+                if sampled is None:
+                    raise _Gap("edge limit")
+                sampled.add(sid)
         return batch
 
     # Only overlap reads when even both per-symbol limits fit. On a wide
@@ -232,8 +243,9 @@ async def _walk(
     calls: dict[tuple[str, str], str] = {}
     seen = set(seeds)
     remaining = _MAX_SITES
-    for _ in range(2):
-        rows = await _edges(repo, org, ns, frontier, remaining)
+    sampled: set[str] = set()
+    for hop in range(2):
+        rows = await _edges(repo, org, ns, frontier, remaining, sampled=sampled if hop else None)
         remaining -= len(rows)
         seen.update(e[key] for e in rows for key in ("from_symbol_id", "to_symbol_id") if e[key])
         if len(seen) > _MAX_NODES:
@@ -243,6 +255,8 @@ async def _walk(
             nodes.update(await _definitions(repo, org, ns, new, allowed))
         _record(rows, nodes, calls)
         graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
+        # Several sites may describe one neighbor. A cut still needs disclosure.
+        graph.partial |= bool(sampled)
         frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())
         if not frontier:
             break
