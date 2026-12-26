@@ -311,8 +311,8 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         ).result_rows
         return [r[0] for r in rows]
 
-    # The server writes ledger rows in the order its calls end, so once a later call's
-    # row is in, a row a refused call wrote would be too.
+    # A process writes ledger rows in the order its calls end, so once the row of a later
+    # call to the same server is in, a row a refused call wrote would be too.
     later = f"flags-{uuid.uuid4().hex}"
     read = {**at, "agent": "itest", "memory_key": "fact/1"}
     assert _post(signed_in, writer, "memory.get", read, request_id=later).status_code == 200
