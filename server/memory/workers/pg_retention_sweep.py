@@ -8,7 +8,8 @@ state, as loom.delete_version_checks' TTL drops its rows, whether or not the
 delete_version_check worker runs, context offload heads past their expiry with their
 bucket objects (`pg_context_offloads.sweep_expired`), each publish kind's jobs once they
 delivered or were cancelled and no run of them may send (`pg_publish_jobs.sweep`), and runs'
-records of what they read past their expiry (`run_reads_pg.sweep_expired`). Each
+records of what they read, and of the items they read, past their expiry
+(`run_reads_pg.sweep_expired`, `run_reads_pg.sweep_expired_items`). Each
 sweep deletes in keyset batches from the cursor its last pass left, until each is caught up
 or half the pass deadline has gone (`server.workers.pg_sweep`). Each pass first reads the
 swept tables' vacuum statistics and sizes and the database's transaction id ages and xmin
@@ -31,6 +32,7 @@ TABLES = (
     "context_offloads",
     "jobs",
     "run_reads",
+    "run_read_items",
 )
 
 
@@ -82,6 +84,12 @@ def sweeps() -> list[pg_sweep.Sweep]:
         *(pg_publish_jobs.sweep(publisher) for publisher in pg_delivery.PUBLISHERS),
         pg_sweep.Sweep(
             "expired_run_reads", "run_reads", run_reads_pg.sweep_expired, run_reads_pg.expired_age
+        ),
+        pg_sweep.Sweep(
+            "expired_run_read_items",
+            "run_read_items",
+            run_reads_pg.sweep_expired_items,
+            run_reads_pg.expired_items_age,
         ),
     ]
 

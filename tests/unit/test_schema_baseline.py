@@ -534,7 +534,8 @@ def test_the_journal_files() -> None:
         "432_unfurl.sql",
         "433_person_erasure_mirrored_rows.sql",
         "434_knowledge_source_unread.sql",
-        "435_deployment_moves.sql",
+        "435_run_read_items.sql",
+        "436_deployment_moves.sql",
     ]
 
 

@@ -687,9 +687,10 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.receipts",
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
-    # namespace erasure deletes the reads of the namespace, a user's the reads the user
-    # made or that were made for them, a session's the reads of the session, by the
-    # namespace its requests named as their own.
+    # namespace erasure deletes the reads of the namespace (an item's under its mirror), a
+    # user's the reads the user made or that were made for them, a session's the reads of
+    # the session, by the namespace its requests named as their own. A document's purge
+    # deletes the reads of its address (`item`).
     Substrate(
         "loom.run_reads",
         RUN_READ_READER_UP_TO,
@@ -772,10 +773,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
     # that held the row of a call addressed by a row's id, `handler_checks`, the
-    # namespaces the call's handler checked, and `served_namespaces`, the ones it noted it
-    # served from), so both scopes clear and count the
-    # org's rows (a cache — the cost is one miss per retried key); see
-    # delete_idempotency_by_user.
+    # namespaces the call's handler checked, `served_namespaces`, the ones it noted it
+    # served from, and `served_items`, the mirrors of the documents it served), so both
+    # scopes clear and count the org's rows (a cache — the cost is one miss per retried
+    # key); see delete_idempotency_by_user.
     Substrate(
         "loom.idempotency",
         "1",

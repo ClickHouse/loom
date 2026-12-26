@@ -1432,6 +1432,11 @@ settings:
   # their expiry from the write, so a change applies to rows written after it. [live]
   # run_reads_retention_days: 30
 
+  # Seconds a per-item read counts toward the writes of its reader's sign-in session,
+  # bot or token outside the runs that read it. A run counts its reads while it lasts.
+  # [live]
+  # labels_token_run_window_s: 28800
+
   # Namespaces one write's label may name after its removals (the target, its default
   # label, what the public or everyone in the org reaches). A wider label is refused
   # (label_too_wide) rather than stored for almost nobody. [live]

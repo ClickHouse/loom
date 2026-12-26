@@ -3926,6 +3926,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
@@ -5239,6 +5240,7 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
@@ -5291,6 +5293,7 @@ async def test_a_live_sources_schema_card_is_left_out_and_counted(
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
@@ -5340,6 +5343,7 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
         *,
         review_route: str = "",
         hidden: Any = None,
+        unfurled: Any = None,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:

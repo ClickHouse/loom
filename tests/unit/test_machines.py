@@ -431,6 +431,7 @@ _FLAGGED: machines.Machine = {
     "require_audience": True,
     "companion_writer": "writer",
     "declares_derivation": True,
+    "isolates_contexts": True,
     "delegation": "consented",
     "public_client": True,
     "client_id_url": "https://bot.example.com/client.json",
@@ -445,7 +446,13 @@ def _ch_row(m: machines.Machine) -> dict[str, Any]:
     row: dict[str, Any] = {**m, "active": 1, "updated_by": "admin:ops", "version": 1}
     row |= {
         c: int(m[c])  # type: ignore[literal-required]
-        for c in ("read_only", "grants_only", "require_audience", "declares_derivation")
+        for c in (
+            "read_only",
+            "grants_only",
+            "require_audience",
+            "declares_derivation",
+            "isolates_contexts",
+        )
     }
     row |= {"public_client": int(m["public_client"]), "platform_admin": 0}
     return row | {c: tuple(m[c]) for c in ("redirect_uris", "reads_as", "audience_groups")}  # type: ignore[literal-required]
@@ -461,6 +468,7 @@ def test_a_row_without_the_flag_columns_reads_as_an_unflagged_bot() -> None:
         "require_audience": False,
         "companion_writer": "",
         "declares_derivation": False,
+        "isolates_contexts": False,
         "public_client": False,
         "grants_only_max_role": "",
         "acting_for": "",
@@ -503,7 +511,7 @@ def test_both_stores_list_every_flag_and_write_every_flag_column(
     from tests.unit.schema_ddl import column_names
 
     flags = set(bot_flags.COLUMNS)
-    assert len(flags) == 13 and flags <= set(column_names("machine_identities"))
+    assert len(flags) == 14 and flags <= set(column_names("machine_identities"))
     assert flags <= set(pg_machines.COLUMNS)
 
     class _CH:

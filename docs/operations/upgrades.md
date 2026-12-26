@@ -3790,7 +3790,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 873). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 874). Under
 the ClickHouse memory authority:
 
 ```sql
@@ -3913,6 +3913,23 @@ Follow its lines:
   label set carries them, read from Postgres, since ClickHouse may not yet hold every row
   Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
   too. Erase those rows first, or roll forward instead.
+- `rollback_per_item_reads`, below the release that records per-item reads, warns while
+  any is held. Each names the person who read a mirrored document and the document's
+  address. In ClickHouse the older build purges a document without deleting its item
+  reads, and what it leaves expires at most `run_reads_retention_days` after its last
+  read. Under the Postgres memory authority none of its erasures, org deletions, document
+  purges or retention sweeps reads `loom.run_read_items`, so its rows stay until the
+  deployment rolls forward to a build that records per-item reads. Once no process of the
+  newer build serves, `DELETE FROM loom.run_read_items` removes them.
+- `rollback_isolating_bots`, below the release that records per-item reads, warns with
+  every active bot registered with `--isolates-contexts`. The tokens the newer build
+  minted for such a bot carry the flag, which the older build cannot read, so it refuses
+  them 503 `bot_flags_pending` until they expire. On the older build, restart the bot's
+  jobs so they mint new tokens from their proofs, which carry no flag, or re-create the
+  bot there with `loom bot create --replace`, which ends its earlier tokens. After the
+  roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
+  command the line prints, which carries every setting of its registry row; a bot that
+  signs in with a key also needs `--public-key` and its public key file.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
