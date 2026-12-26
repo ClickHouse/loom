@@ -955,6 +955,73 @@ async def test_a_model_whose_mapping_was_removed_is_copied_with_the_others(
         await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
 
 
+async def test_a_model_whose_table_only_a_prefix_twin_still_names_is_copied_with_the_others(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model and a prefix twin share a table, and the model's mapping goes: its rows there
+    are still the index's, and the marker does not pass them. The twin's own rows, filled from
+    the others, are not copied and are owed nothing."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration.test_code_content_store_live import chunk_clone
+
+    repo, org, store, own, _entries = env
+    twin = f"prefix:3:{MODEL}"
+    table = f"loom.code_chunks_shared_{org.replace('-', '_')}"
+    await chunk_clone(repo._ch, table, coded=False)
+    spec = {"table": table, "dim": 3}
+
+    def mapped(tables: dict[str, Any]) -> None:
+        monkeypatch.setattr(settings, "code_vector_tables", json.dumps(tables))
+        code_tables.reset()
+
+    async def models() -> dict[str, int]:
+        rows = await repo._ch.query_all(
+            f"SELECT embedding_model AS m, count() AS n FROM {table} FINAL WHERE org = {{o:String}}"
+            " AND namespace = {s:String} AND tombstoned_at IS NULL GROUP BY m",
+            {"o": org, "s": store},
+        )
+        return {str(r["m"]): int(r["n"]) for r in rows}
+
+    try:
+        mapped({"small": spec, twin: spec})
+        small = {**_own(org, "a.py", "g", "beta", model="small"), "embedding": [1.0, 0.0, 0.0]}
+        await repo.insert_rows("code_chunks", [{**small, "embedding_dim": 3}])
+        mapped({twin: spec})
+        await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+        assert await models() == {"small": 1, twin: 1}
+
+        marker = await repo.get_state(org, "own", store_fill.MARKER_KEY)
+        twin_row = {**small, "embedding_model": twin, "embedding_dim": 3, "version": version_now()}
+        await repo.insert_rows("code_chunks", [twin_row])
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+        assert await repo.get_state(org, "own", store_fill.MARKER_KEY) == marker
+    finally:
+        mapped({})
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+async def test_an_entry_that_shares_since_the_pass_read_it_is_not_copied(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's entry was read before its route was decided and names no store. The route
+    says it shares, so there is nothing to copy and its member rows are not compared with rows
+    of its own it does not have."""
+    repo, org, store, own, _entries = env
+    monkeypatch.setitem(repos._content_stores, (org, "own"), store)
+    row = {**_own(org, "a.py", "f", "alpha"), "namespace": "own"}
+    await write_chunk_rows(repo, org, "own", new=[row])
+    await repo.insert_rows("code_chunks", [_own(org, "b.py", "g", "beta")])  # a stray own row
+    assert own.content_store == ""
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert {p for p, *_ in await _members(repo, org, "own")} == {"a.py"}
+
+
 async def test_an_index_restricted_and_widened_again_is_held_in_the_store_again(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

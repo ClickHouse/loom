@@ -329,6 +329,33 @@ async def test_a_member_row_without_its_store_row_is_retired_with_its_file(
     assert await _live(repo, "unbacked-b") == [("a.py", 1, 3, "zero")]
 
 
+@pytest.mark.parametrize("backed", [False, True], ids=["cut short", "whole"])
+async def test_a_file_deleted_by_a_host_whose_clock_trails_the_writers_stays_deleted(
+    repo: Any, monkeypatch: pytest.MonkeyPatch, backed: bool
+) -> None:
+    """The retirement is newer than the row it retires, whatever the clock of the host that
+    writes it: with or without the store row, the live member row does not win over it."""
+    from server.code.store.index import rows as rows_mod
+    from tests.integration.store_writes import tombstone_file
+
+    a, b = f"trailing-a-{backed}", f"trailing-b-{backed}"
+    store = "crs-" + ("a1" if backed else "a2") * 12
+    for ns in (a, b):
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    row = _row(a, 0, "a.py", 1, "zero")
+    if backed:
+        await write_chunk_rows(repo, ORG, a, new=[row])
+    else:
+        await repo.insert_rows("code_chunk_members", [content_store._member_row(row)])
+    with monkeypatch.context() as trailing:
+        trailing.setattr(rows_mod, "version_now", lambda: int(row["version"]) - 1)
+        await tombstone_file(repo, ORG, a, path="a.py", embedding_model=MODEL)
+    await write_chunk_rows(repo, ORG, b, new=[{**row, "namespace": b}])
+
+    assert await _live(repo, a) == []
+    assert await _live(repo, b) == [("a.py", 1, 3, "zero")]
+
+
 async def test_a_file_that_still_wants_a_chunk_without_its_store_row_keeps_it_to_write(
     repo: Any,
 ) -> None:

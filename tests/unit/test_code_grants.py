@@ -163,3 +163,26 @@ def test_a_wait_for_the_refresh_lease_ends_before_the_request_s_writes_must(
     monkeypatch.setattr(write_deadline, "left_s", lambda: left)
 
     assert grants.refresh_wait_s() == wait
+
+
+async def test_a_lease_that_could_not_be_asked_for_is_busy(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether another holds it is not known, so nothing is written, and the caller is told to
+    retry as for a held one."""
+    from server.core.errors import ValidationError
+
+    async def unavailable(*_: Any, **__: Any) -> Any:
+        raise entry_lock.EntryLockUnavailable("entry lease x: Keeper is down")
+
+    monkeypatch.setattr(entry_lock, "take_claim", unavailable)
+    monkeypatch.setattr(grants, "refresh_wait_s", lambda: 0.0)
+    for claim in (
+        grants.copy_claim("o", "n"),
+        grants.refresh_claim("o", "n"),
+        grants.store_claim("o", "crs-" + "0" * 24),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            async with claim:
+                raise AssertionError("nothing runs without the lease")
+        assert refused.value.to_detail()["code"] == "BUSY"

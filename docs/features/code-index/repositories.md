@@ -1061,9 +1061,9 @@ beside it also puts its chunks into the store, copied with their vectors, and ea
 commit updates them there ([existing indexes](../../architecture/repository-branches.md#existing-indexes)). Reads, grep, search and the status counts answer a shared
 branch as they answer a branch with rows of its own.
 
-- **Adding.** A shared index is added once every live server runs the version that reads
-  it; until then `code.repo.add` and `code.repo.add_branch` answer `rollout_incomplete`, and
-  `pinned: true` still works. Whether an index shares is decided last, on the classification
+- **Adding.** A shared or a pinned index is added, and one is pinned, once every live
+  server runs the version that knows both; until then `code.repo.add`,
+  `code.repo.add_branch` and `code.repo.pin` answer `rollout_incomplete`. Whether an index shares is decided last, on the classification
   the add ends with: a name taken back from a restricted index is restricted and keeps rows
   of its own. The
   branch is indexed in full, as any branch is. A chunk's id is made from the store's name, so
@@ -1083,7 +1083,7 @@ branch as they answer a branch with rows of its own.
   reads the store correctly. From then on the branch makes its chunk ids from its own name:
   the chunks of a file edited after the pin get new ids once, and the old ones are retired.
 - **Rolling back.** A server older than this change reads no shared branch: it finds no chunk
-  rows under the branch's namespace. Before rolling back, pin every shared branch
+  rows under the branch's namespace. Before the first older server starts, pin every shared branch
   (`code.repo.pin`) or remove it; a pinned branch has rows of its own, which the older server
   reads as before.
 - **Caller context.** An index built with `loom code backfill --context-callees` puts the

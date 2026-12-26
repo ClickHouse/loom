@@ -43,8 +43,7 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     repo = CodeRepo(ch)
     org, ns = cfg.org, cfg.namespace
     with sequential_reads():  # a first index that has just ended elsewhere is one
-        if not await repo.get_state(org, ns, "git_head"):
-            raise NotBuilt(ns)
+        await _require_built(repo, org, ns)
     twins = [label for label in mapping() if is_prefix_twin(label)]
     copied = 0
     # The entry's refresh lease, waited for as `code.refresh` waits: a pass that wrote through
@@ -81,6 +80,11 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
                 await fill_twin(ch, org, ns, label)
             await _publish(cfg, ch, repo, store)
     return copied
+
+
+async def _require_built(repo: Any, org: str, ns: str) -> None:
+    if not await repo.get_state(org, ns, "git_head"):
+        raise NotBuilt(ns)
 
 
 async def _publish(cfg: Any, ch: Any, repo: Any, store: str) -> None:
@@ -121,8 +125,11 @@ async def _live_row(cfg: Any, ch: Any) -> dict[str, Any]:
 async def _live_store(cfg: Any, ch: Any) -> str:
     """The store the registry row names now, read under the branch's claim, "" for an index with
     rows of its own: the claim covers what changed since the request, whose `cfg` decides
-    nothing."""
+    nothing. `NotBuilt` when the entry it covers has no first index, which one added again under
+    the namespace since the request has not."""
     row = await _live_row(cfg, ch)
+    with sequential_reads():
+        await _require_built(CodeRepo(ch), cfg.org, cfg.namespace)
     if row.get("pinned"):
         raise ValidationError(
             f"{quoted_name(cfg.namespace)} is pinned already", code="ALREADY_PINNED"

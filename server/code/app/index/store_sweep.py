@@ -264,15 +264,27 @@ async def held_stores(ch: Any, org: str | None = None) -> list[tuple[str, str]]:
     """The (org, store) of every namespace of the reserved store form that holds chunk rows, or
     rows of the lexical leg, in `org` or in every org. The full name says it is a store; a
     repository that is gone, or a branch whose member rows are gone, leaves its store listed
-    here until it is freed."""
-    found: set[tuple[str, str]] = set()
+    here until it is freed. The store of a branch that let go of it and has member rows left
+    is listed too: it may hold no row of its own any more."""
+    of_org = "" if org is None else " AND org = {org:String}"
+    params = {} if org is None else {"org": org}
+    with sequential_reads():
+        members = await ch.query_all(
+            f"SELECT DISTINCT org, namespace FROM loom.code_chunk_members WHERE 1{of_org}", params
+        )
+        rows = await CodeRepo(ch).registry_rows()
+    naming = {(str(r["org"]), str(r["namespace"])) for r in members}
+    found = {
+        (r["org"], content_stores.store_namespace(r["org"], r["repo"]))
+        for r in rows
+        if r["active"] and _lets_go(r) and (r["org"], str(r["namespace"])) in naming
+    }
     # A model mapped to its own table holds its rows there alone.
     for table in [*await store_tables(ch), *LEXICAL_TABLES]:
         with sequential_reads():  # a store missed here waits a day
             rows = await ch.query_all(
-                f"SELECT DISTINCT org, namespace FROM {table}"
-                f" WHERE {store_name_sql()}" + ("" if org is None else " AND org = {org:String}"),
-                {} if org is None else {"org": org},
+                f"SELECT DISTINCT org, namespace FROM {table} WHERE {store_name_sql()}{of_org}",
+                params,
             )
         found |= {(str(r["org"]), str(r["namespace"])) for r in rows}
     return sorted(found)

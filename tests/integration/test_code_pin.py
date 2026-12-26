@@ -34,7 +34,12 @@ STORE = f"crs-{TAG}" + "1" * 16
 
 def _live(ns: str, store: str | None = None) -> dict[str, Any]:
     """The registry row `reg.live_row` reads under the pin's locks."""
-    return {"org": ORG, "namespace": ns, "content_store": STORE if store is None else store}
+    return {
+        "org": ORG,
+        "namespace": ns,
+        "repo": "x/y",
+        "content_store": STORE if store is None else store,
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +108,25 @@ async def test_a_pin_without_a_registry_row_changes_nothing(pin_env: Any) -> Non
     repo, cfg, written, monkeypatch = pin_env
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=None))
     with pytest.raises(ValidationError):
+        await store_pin.pin(cfg)
+    assert written == []
+
+
+@pytest.mark.parametrize("store", [None, ""], ids=["shared", "rows of its own"])
+async def test_a_pin_of_an_entry_added_again_while_it_waited_finds_no_first_index(
+    pin_env: Any, store: str | None
+) -> None:
+    """The index the pin was asked for is removed and the same repository and branch added again
+    before the pin holds its claim: the new entry has no first index, and nothing is pinned."""
+    repo, cfg, written, monkeypatch = pin_env
+    ns = cfg.namespace
+
+    async def added_again(*_a: Any, **_k: Any) -> dict[str, Any]:
+        await repo.set_state(ORG, ns, "git_head", "")
+        return _live(ns, store)
+
+    monkeypatch.setattr(reg, "live_row", added_again)
+    with pytest.raises(store_pin.NotBuilt):
         await store_pin.pin(cfg)
     assert written == []
 

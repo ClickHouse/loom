@@ -509,7 +509,8 @@ def build_row(table: str, **overrides: Any) -> dict[str, Any]:
 def _mirror_row(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
     """Copy a live row read back from CH into an insertable newer version:
     every persisted column present, UUID/FixedString values coerced to str
-    (FixedString pads with NULs; strip them), version bumped, created_at
+    (FixedString pads with NULs; strip them), version bumped past the row's own
+    (another host whose clock is ahead may have written it), created_at
     kept (or set when the read lacked it)."""
     import uuid as _uuid
 
@@ -522,7 +523,7 @@ def _mirror_row(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
 
     cols = _TABLE_COLS[table]
     row = {k: _coerce(live_row.get(k, d)) for k, d in cols.items()}
-    row["version"] = version_now()
+    row["version"] = max(version_now(), int(live_row.get("version") or 0) + 1)
     if "created_at" in cols and row.get("created_at") is None:
         row["created_at"] = _now()
     return row

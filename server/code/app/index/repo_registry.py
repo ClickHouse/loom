@@ -278,10 +278,12 @@ async def settle_operator_routes(ch: Any | None = None) -> None:
 
 
 async def _decide_operator_routes(ch: Any | None) -> None:
-    """Each entry by its data: rows of its own keep them, member rows share, and a new entry
-    shares. A restricted entry, or one another instance indexes, has rows of its own; one of
-    them that holds member rows and no rows of its own shared before its configuration changed,
-    and is refused: it stays undecided, its writes wait, and its member rows keep the store's
+    """Each entry by its data: rows of its own keep them; member rows share the store their
+    chunks are in, whatever name the configuration gives the repository now; a new entry shares
+    its repository's. A restricted entry, or one another instance indexes, has rows of its own.
+    Two are refused: a restricted or external one that holds member rows and no rows of its own,
+    which shared before its configuration changed, and one whose member rows name chunks of two
+    stores. A refused one stays undecided, its writes wait, and its member rows keep the store's
     rows they name (`store_sweep`)."""
     from server.code.domain.index import content_stores
 
@@ -292,13 +294,18 @@ async def _decide_operator_routes(ch: Any | None) -> None:
     if not todo:
         return
     routes: dict[tuple[str, str], str] = {}
-    for c, (own, member) in await _read_routes(ch, todo):
-        if not _keeps_own(c):
-            routes[(c.org, c.namespace)] = (
-                "" if own else content_stores.store_namespace(c.org, c.repo)
-            )
+    for c, (own, member, stores) in await _read_routes(ch, todo):
+        if len(stores) > 1:
+            _refused(c, f"its member rows name chunks of two stores ({', '.join(stores)})")
+        elif not _keeps_own(c):
+            shared = stores[0] if stores else content_stores.store_namespace(c.org, c.repo)
+            routes[(c.org, c.namespace)] = "" if own else shared
         elif member and not own:
-            _refused(c)
+            _refused(
+                c,
+                "it reads its repository's store, and a restricted entry or one another"
+                " instance indexes needs rows of its own",
+            )
         else:
             routes[(c.org, c.namespace)] = ""
     set_operator_routes(routes)
@@ -312,38 +319,41 @@ def _keeps_own(c: RepoConfig) -> bool:
 
 async def _read_routes(
     ch: Any | None, todo: list[RepoConfig]
-) -> list[tuple[RepoConfig, tuple[bool, bool]]]:
-    """(entry, (rows of its own, member rows)) of each entry of `todo` whose read succeeded;
-    one whose read failed stays undecided. A new entry that would share is read only once every
-    live server reads the shared form, or none is live, as an add from the page waits for it;
-    until then it is left out, and its writes wait. One that shares already (member rows) goes
-    on sharing."""
+) -> list[tuple[RepoConfig, tuple[bool, bool, list[str]]]]:
+    """(entry, (rows of its own, member rows, the stores a sharing entry's member rows name))
+    of each entry of `todo` whose read succeeded; one whose read failed stays undecided. A new
+    entry that would share is read only once every live server reads the shared form, or none is
+    live, as an add from the page waits for it; until then it is left out, and its writes wait.
+    One that shares already (member rows) goes on sharing."""
     from server.code.store.index import content_store
     from server.core.ch import get_client, sequential_reads
 
     ch = ch or get_client()
-    found: list[tuple[RepoConfig, tuple[bool, bool]]] = []
+    found: list[tuple[RepoConfig, tuple[bool, bool, list[str]]]] = []
     with sequential_reads():
         for c in todo:
+            stores: list[str] = []
             try:
                 if _keeps_own(c):  # rows of its own, unless it shared before (member rows)
                     member = await content_store.holds_member_rows(ch, c.org, c.namespace)
                     own = not member or await content_store.holds_own_rows(ch, c.org, c.namespace)
-                    found.append((c, (own, member)))
+                    found.append((c, (own, member, stores)))
                     continue
                 own = await content_store.holds_own_rows(ch, c.org, c.namespace)
                 member = not own and await content_store.holds_member_rows(ch, c.org, c.namespace)
                 if not own and not member and not settings.code_self_service_enabled:
                     # With self-service off a new entry has rows of its own, as before the
                     # store; one that shared goes on reading it.
-                    found.append((c, (True, False)))
+                    found.append((c, (True, False, stores)))
                     continue
                 if not own and not member and not await _fleet_reads_store(ch):
                     continue
+                if member:
+                    stores = await content_store.member_stores(ch, c.org, c.namespace)
             except Exception:  # this entry stays undecided; the rest are not
                 logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)
                 continue
-            found.append((c, (own, member)))
+            found.append((c, (own, member, stores)))
     return found
 
 
@@ -364,17 +374,15 @@ async def _fleet_reads_store(ch: Any) -> bool:
 _refused_logged: set[tuple[str, str]] = set()
 
 
-def _refused(c: RepoConfig) -> None:
-    """Log, once per process, that the configuration entry `c` is not indexed: it shares its
-    repository's store and is now restricted or indexed by another instance, which needs rows
-    of its own. It stays undecided and its writes wait."""
+def _refused(c: RepoConfig, why: str) -> None:
+    """Log, once per process, that the configuration entry `c` is not indexed, and `why`. It
+    stays undecided and its writes wait."""
     if (c.org, c.namespace) not in _refused_logged:
         _refused_logged.add((c.org, c.namespace))
         logger.warning(
-            "code_repos: %s is not indexed: it reads its repository's store, and a restricted"
-            " entry or one another instance indexes needs rows of its own; list it as it was, or"
-            " remove it and add it again",
+            "code_repos: %s is not indexed: %s; list it as it was, or remove it and add it again",
             c.label,
+            why,
         )
 
 
@@ -755,9 +763,13 @@ REPLACED = "{} was removed and added again with another repository or branch; re
 def names_another(cfg: Any, row: Mapping[str, Any]) -> bool:
     """Whether `row`, the active row of `cfg`'s namespace, names another repository, remote or
     branch than `cfg`: the namespace was removed and added again since `cfg` was read, and what
-    was asked of the one is not done to the other."""
-    named = {k: str(row.get(k) or "") for k in ("repo", "git_remote", "git_branch")}
-    return any(v and v != getattr(cfg, k) for k, v in named.items())
+    was asked of the one is not done to the other. An empty field reads as `row_to_config`
+    reads it. An access row names nothing: its operator entry's configuration does."""
+    if not row or row.get("row_kind") == "access":
+        return False
+    repo = str(row.get("repo") or "")
+    now = (repo, _row_remote(row, repo), str(row.get("git_branch") or "master"))
+    return now != (cfg.repo, cfg.git_remote or remote_for(cfg.repo), cfg.git_branch or "master")
 
 
 def replaced(cfg: RepoConfig) -> bool:

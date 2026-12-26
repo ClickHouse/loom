@@ -212,3 +212,16 @@ async def test_a_pin_and_a_copy_of_an_entry_that_was_replaced_are_refused(
         await store_pin._live_store(cfg, None)
     assert refused.value.to_detail()["code"] == "BUSY"
     assert not (await store_fill._conditions(cfg, repo)).claimable
+
+
+def test_an_entry_added_again_with_an_empty_field_is_another_one() -> None:
+    """An empty remote or branch reads as the row's entry does: the remote its repository's name
+    gives, and `master`. An operator entry's access row names no repository of its own."""
+    row = _row(git_remote="https://git.example.net/acme/r.git", git_branch="main", row_kind="page")
+    cfg = repo_registry.row_to_config(row)
+    assert not repo_registry.names_another(cfg, row)
+    for column in ("git_remote", "git_branch"):
+        assert repo_registry.names_another(cfg, {**row, column: ""}), column
+    plain = {**row, "git_remote": "", "git_branch": ""}
+    assert not repo_registry.names_another(repo_registry.row_to_config(plain), plain)
+    assert not repo_registry.names_another(cfg, {**row, "repo": "other/r", "row_kind": "access"})

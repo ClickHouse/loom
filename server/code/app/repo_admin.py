@@ -695,7 +695,7 @@ async def _store_entry(
     own = pinned or classification == "restricted" or indexer == "external"
     columns = {
         **(columns or {}),
-        "content_store": await _content_store(org, repo, shared=not own),
+        "content_store": await _content_store(org, repo, shared=not own, pinned=pinned),
         "pinned": int(pinned),
     }
     # Rows a removed namespace of this name left (N-1 clears none; the purge is
@@ -1722,18 +1722,21 @@ def inherited_rules(src: code_repos.RepoConfig) -> IndexingRules:
     }
 
 
-async def _content_store(org: str, repo: str, *, shared: bool) -> str:
+async def _content_store(org: str, repo: str, *, shared: bool, pinned: bool = False) -> str:
     """The store a new branch of `repo` reads its chunk content from: its repository's when it
     `shared`, only once every live server reads the shared form; "" for rows of its own. Its
     own `embed_exclude` decides what its ingest embeds; a chunk another branch embeds keeps
-    its vector in the store."""
-    if not shared:
-        return ""
-    store = content_stores.store_namespace(org, repo)
+    its vector in the store. A `pinned` one waits for the servers too: an older one keeps the
+    mark on the row of a removed branch, and on the entry it adds there next."""
+    if shared or pinned:
+        await _require_store_fleet()
+    return content_stores.store_namespace(org, repo) if shared else ""
+
+
+async def _require_store_fleet() -> None:
     from server.core.ch import get_client
 
     await machines.require_fleet(get_client(), content_stores.CONTENT_STORE_MIGRATION)
-    return store
 
 
 async def _branch_source(
@@ -1937,7 +1940,7 @@ async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
     _require_self_service()
     _require_same_org(input.org)
     from server.code.app.index import store_pin
-    from server.code.app.index.entry_lock import EntryLockHeld
+    from server.code.app.index.entry_lock import EntryLockHeld, EntryLockUnavailable
     from server.code.domain.index.repos import (
         operator_routes,
         page_namespaces,
@@ -1964,6 +1967,7 @@ async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
         raise ValidationError(
             f"{quoted_name(input.namespace)} is pinned already", code="ALREADY_PINNED"
         )
+    await _require_store_fleet()
     try:
         chunks = await store_pin.pin(cfg)
     except store_pin.NotBuilt:
@@ -1971,7 +1975,7 @@ async def handle_code_repo_pin(input: CodeRepoPinInput) -> CodeRepoPinOutput:
             f"{quoted_name(input.namespace)} has no first index yet; pin it once it is built",
             code="NOT_BUILT",
         ) from None
-    except EntryLockHeld:
+    except (EntryLockHeld, EntryLockUnavailable):
         raise ValidationError(
             f"{quoted_name(input.namespace)} is being indexed; retry", code="BUSY"
         ) from None

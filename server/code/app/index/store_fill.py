@@ -71,22 +71,29 @@ _ORDINALS = 1000  # the repeats of one chunk in one file whose ordinal is looked
 def store_of(cfg: Any) -> str:
     """The store `cfg` is held in: its repository's, when `cfg` has rows of its own, is not
     pinned or restricted and the repository has a shared branch (a registry row's or an
-    operator entry's); "" otherwise."""
-    if cfg.content_store or cfg.pinned or cfg.classification == "restricted":
+    operator entry's); "" otherwise. Whether it shares is the route decided for it now: the
+    `cfg` of a pass may be older."""
+    if cfg.pinned or cfg.classification == "restricted" or _shares(cfg):
         return ""
     if not repos.shares_store(cfg.org, cfg.repo):
         return ""
     return content_stores.store_namespace(cfg.org, cfg.repo)
 
 
+def _shares(cfg: Any) -> bool:
+    """Whether `cfg` reads a store already (no I/O)."""
+    return bool(cfg.content_store or repos.content_store_of(cfg.org, cfg.namespace))
+
+
 async def _newest(repo: Any, org: str, ns: str, tables: list[str]) -> int:
-    """The newest version among `ns`'s own chunk rows in `tables`, tombstones included."""
+    """The newest version among `ns`'s own chunk rows in `tables`, tombstones included, without
+    the prefix twins', which are filled from the others."""
     newest = 0
     for table in tables:
         row = await repo._ch.query_one(
             f"SELECT max(version) AS v FROM {table} WHERE org = {{org:String}}"
-            " AND namespace = {ns:String}",
-            {"org": org, "ns": ns},
+            " AND namespace = {ns:String} AND embedding_model NOT IN {twins:Array(String)}",
+            {"org": org, "ns": ns, "twins": content_store.twin_labels()},
         )
         newest = max(newest, int(row["v"] or 0) if row else 0)
     return newest
@@ -100,7 +107,8 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
     org, ns = cfg.org, cfg.namespace
     twins = [label for label in mapping() if is_prefix_twin(label)]
     try:
-        tables = await content_store.own_tables(repo._ch)
+        # The table of a model whose mapping was removed too: the marker passes its rows as well.
+        tables = await content_store.store_tables(repo._ch, with_text=True)
         # The marker would pass a row a lagging replica does not have yet, and no later pass
         # would copy it.
         with sequential_reads():
@@ -148,6 +156,7 @@ async def _conditions(cfg: Any, repo: Any) -> _Conditions:
         repos.shares_store(org, cfg.repo)
         and not (
             live.get("content_store")
+            or _shares(cfg)
             or live.get("pinned")
             or live.get("classification") == "restricted"
             or reg.names_another(cfg, live)
@@ -215,9 +224,15 @@ async def _next_batch(
     for table in tables:
         rows = await repo._ch.query_all(
             f"SELECT path, max(version) AS v FROM {table} WHERE org = {{org:String}}"
-            " AND namespace = {ns:String} GROUP BY path HAVING v > {marker:UInt64}"
-            " ORDER BY v LIMIT {size:UInt32} WITH TIES",
-            {"org": org, "ns": ns, "marker": marker, "size": size},
+            " AND namespace = {ns:String} AND embedding_model NOT IN {twins:Array(String)}"
+            " GROUP BY path HAVING v > {marker:UInt64} ORDER BY v LIMIT {size:UInt32} WITH TIES",
+            {
+                "org": org,
+                "ns": ns,
+                "marker": marker,
+                "size": size,
+                "twins": content_store.twin_labels(),
+            },
         )
         pages.append(rows)
         if len(rows) >= size:  # cut by its limit

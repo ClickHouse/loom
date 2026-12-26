@@ -27,6 +27,7 @@ from typing import Any
 from server.code.domain.index import content_stores, repos
 from server.code.store.index.rows import build_row
 from server.core.listed_names import quoted_name
+from server.core.naming import store_name_sql
 
 # Statement parameters this module adds; no caller's statement uses these names.
 STORE_PARAM = "content_store"
@@ -259,6 +260,23 @@ async def holds_member_rows(ch: Any, org: str, ns: str) -> bool:
     return bool(row)
 
 
+async def member_stores(ch: Any, org: str, ns: str) -> list[str]:
+    """The stores that hold the chunks `ns`'s live member rows name: one, since a chunk's id is
+    made from its store's name (`content_stores.chunk_id_in`), unless its rows were written
+    under two; none while the store holds none of them."""
+    found: set[str] = set()
+    for table in await store_tables(ch):
+        rows = await ch.query_all(
+            f"SELECT DISTINCT namespace FROM {table}"
+            f" WHERE org = {{org:String}} AND {store_name_sql()} AND chunk_id IN"
+            " (SELECT chunk_id FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND tombstoned_at IS NULL)",
+            {"org": org, "ns": ns},
+        )
+        found |= {str(r["namespace"]) for r in rows}
+    return sorted(found)
+
+
 def twin_labels() -> list[str]:
     """The configured prefix twins' labels: their rows are the served rows' projection, filled
     again from the copy, not copied."""
@@ -266,19 +284,6 @@ def twin_labels() -> list[str]:
     from server.core.vectors.prefix import parse_prefix_label
 
     return [label for label in mapping() if parse_prefix_label(label) is not None]
-
-
-async def own_tables(ch: Any) -> list[str]:
-    """The chunk tables (`store_tables`) that hold rows of a label that is no prefix twin: a
-    table of twins alone has nothing to copy, one it shares with another model has that
-    model's rows. The table of a model whose mapping was removed is one: the marker of a copy
-    passes its rows too, and they are read again when the mapping is back."""
-    from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
-
-    twins = set(twin_labels())
-    named = {table for label, (table, _dim) in mapping().items() if label not in twins}
-    twins_alone = {table for table, _dim in mapping().values()} - named - {DEFAULT_TABLE}
-    return [table for table in await store_tables(ch, with_text=True) if table not in twins_alone]
 
 
 async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:

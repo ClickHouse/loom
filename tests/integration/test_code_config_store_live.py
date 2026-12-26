@@ -230,6 +230,83 @@ async def test_a_second_entry_takes_its_vectors_from_the_first_and_the_store_hol
     ), "the two branches name one chunk"
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"repo": "Example/Config"},
+        {"repo": "original/config"},
+        {"git_remote": "https://example.org/moved/config.git"},
+        {"repo": "original/config", "git_remote": "https://example.org/original/config.git"},
+    ],
+    ids=["another spelling", "another repo", "another remote", "both"],
+)
+async def test_an_entry_listed_under_another_repository_name_keeps_the_store_of_its_chunks(
+    env: Any, monkeypatch: pytest.MonkeyPatch, changed: dict[str, str]
+) -> None:
+    """Two branches share a store; the configuration then names their repository or its remote
+    otherwise. After the restart both read what they read before, a later backfill of one
+    embeds nothing again, and the freeing takes nothing."""
+    from server.code.app.index import store_sweep
+    from server.embedding.embedder import get_embedder
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    _git(e.work, "checkout", "-q", "-b", "near")
+    _commit(e.work, _NEAR)
+    before = await e.configure(monkeypatch, e.entry("main", "main"), e.entry("near", "near"))
+    for cfg in before.values():
+        await _backfill(e, cfg)
+    model = get_embedder().model_name
+    paths = sorted(_MAIN)
+
+    async def read(name: str) -> list[tuple[str, str]]:
+        rows = await repo.chunks_for_paths(e.org, before[name].namespace, model, paths)
+        return sorted((str(r["path"]), str(r["content"])) for r in rows)
+
+    held = {name: await read(name) for name in before}
+    assert all({p for p, _ in rows} == set(paths) for rows in held.values())
+    in_store = await _held(repo, e.store)
+
+    after = await e.configure(
+        monkeypatch, e.entry("main", "main", **changed), e.entry("near", "near", **changed)
+    )
+
+    assert {c.content_store for c in after.values()} == {e.store}
+    assert {name: await read(name) for name in after} == held
+    await _backfill(e, after["near"])
+    assert await _held(repo, e.store) == in_store, "the same chunks, in the same store"
+    assert await store_sweep.free_org(e.org) == 0
+    assert {name: await read(name) for name in after} == held
+
+
+async def test_an_entry_whose_member_rows_name_chunks_of_two_stores_is_left_undecided(
+    env: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Which of the two is its own cannot be told from its rows: nothing is chosen, its writes
+    wait, the log names both stores, and nothing it names is freed."""
+    from server.code.app.index import store_sweep
+    from tests.integration.store_writes import write_chunk_rows
+    from tests.integration.test_code_content_store_live import _row
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+    await _backfill(e, main)
+    other = content_stores.store_namespace(e.org, "another/config")
+    monkeypatch.setitem(repos._operator_routes, (e.org, main.namespace), other)
+    row = {**_row(main.namespace, 0, "src/z.py", 1, "zero"), "org": e.org}
+    await write_chunk_rows(repo, e.org, main.namespace, new=[row])
+    in_store = await _held(repo, e.store)
+
+    with caplog.at_level("WARNING"):
+        await e.configure(monkeypatch, e.entry("main", "main"))
+
+    assert repos.route_undecided(e.org, main.namespace)
+    assert any(e.store in r.message and other in r.message for r in caplog.records)
+    assert await store_sweep.free_org(e.org) == 0
+    assert (await _held(repo, e.store), await _held(repo, other)) == (in_store, 1)
+
+
 async def test_entries_with_other_embedding_exclusions_share_and_a_vector_serves_both(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

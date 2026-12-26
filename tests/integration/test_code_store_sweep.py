@@ -291,6 +291,29 @@ async def test_the_store_of_a_repository_whose_last_shared_branch_was_pinned_is_
     assert await _store_ids(repo) == set()
 
 
+async def test_the_member_rows_of_a_branch_pinned_after_its_store_was_emptied_are_swept(
+    repo: Any,
+) -> None:
+    """The branch's only chunk went and was freed while it shared; then it is pinned. No row
+    says there is a store any more, and the retirement it left in its member rows goes."""
+    row = _row(A, 0, "a.py", 1, "zero")
+    await write_chunk_rows(repo, ORG, A, new=[row])
+    await write_chunk_rows(repo, ORG, A, gone=[CodeRepo.tombstone_of("code_chunks", row)])
+    await store_sweep.free_store(ORG, STORE)
+    assert await _store_ids(repo) == set()
+    REG[:] = [_reg(A, "")]
+    store_sweep._own_since[(ORG, A)] = -7200.0
+
+    assert await store_sweep.held_stores(repo._ch, ORG) == [(ORG, STORE)]
+    await store_sweep.free_org(ORG)
+
+    left = await repo._ch.query_one(
+        "SELECT count() AS n FROM loom.code_chunk_members WHERE org = {o:String}", {"o": ORG}
+    )
+    assert left["n"] == 0
+    assert await store_sweep.held_stores(repo._ch, ORG) == []
+
+
 @pytest.mark.parametrize("coded", [True, False], ids=["coded", "plain"])
 async def test_free_org_finds_a_store_whose_rows_sit_in_a_mapped_table(
     repo: Any, monkeypatch: pytest.MonkeyPatch, coded: bool

@@ -30,6 +30,7 @@ from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
+    CodeRepoPinInput,
     CodeRepoRemoteBranchesInput,
 )
 from server.code.domain.index import content_stores
@@ -4653,18 +4654,22 @@ async def test_a_pinned_branch_has_rows_of_its_own(plane, monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_a_shared_branch_waits_for_every_server_and_a_pinned_one_does_not(
-    plane, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pinned", [False, True], ids=["shared", "pinned"])
+async def test_a_shared_and_a_pinned_branch_wait_for_every_server(
+    plane, monkeypatch: pytest.MonkeyPatch, pinned: bool
 ) -> None:
+    """An older server keeps the mark of a removed pinned branch on its row, and gives it to
+    the entry it adds there next: a mark is written once none is live."""
     from server.core.errors import OverloadedError
 
     refused = AsyncMock(side_effect=OverloadedError("rollout", retry_after_s=30))
     monkeypatch.setattr(admin.machines, "require_fleet", refused)
     with pytest.raises(OverloadedError):
         await admin.handle_code_repo_add_branch(
-            CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+            CodeRepoAddBranchInput(
+                org=ORG, namespace="code-clickhouse", branch="26.8", pinned=pinned
+            )
         )
-    assert await _stored_store(monkeypatch, pinned=True) == ""
 
 
 async def _stores_of_add(monkeypatch: pytest.MonkeyPatch, **given: Any) -> dict[str, str]:
@@ -4710,8 +4715,9 @@ async def test_a_restricted_add_has_rows_of_its_own(plane, monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
-async def test_an_add_waits_for_every_server_and_a_pinned_add_does_not(
-    plane, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pinned", [False, True], ids=["shared", "pinned"])
+async def test_an_add_and_a_pinned_add_wait_for_every_server(
+    plane, monkeypatch: pytest.MonkeyPatch, pinned: bool
 ) -> None:
     from server.core.errors import OverloadedError
 
@@ -4719,9 +4725,27 @@ async def test_an_add_waits_for_every_server_and_a_pinned_add_does_not(
     monkeypatch.setattr(admin.machines, "require_fleet", refused)
     with pytest.raises(OverloadedError):
         await admin.handle_code_repo_add(
-            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", pinned=pinned)
         )
-    assert set((await _stores_of_add(monkeypatch, pinned=True)).values()) == {""}
+
+
+@pytest.mark.asyncio
+async def test_a_pin_waits_for_every_server(plane, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index import store_pin
+    from server.code.domain.index import repos
+    from server.core.errors import OverloadedError
+
+    row = {"org": ORG, "namespace": "code-widgets", "repo": "acme/widgets", "row_kind": "page"}
+    cfg = reg.row_to_config({**row, "active": True})
+    monkeypatch.setattr(admin.reg, "refresh_db_repos", AsyncMock(return_value=[cfg]))
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda _org, _ns: cfg)
+    pinned = AsyncMock(return_value=0)
+    monkeypatch.setattr(store_pin, "pin", pinned)
+    refused = AsyncMock(side_effect=OverloadedError("rollout", retry_after_s=30))
+    monkeypatch.setattr(admin.machines, "require_fleet", refused)
+    with pytest.raises(OverloadedError):
+        await admin.handle_code_repo_pin(CodeRepoPinInput(org=ORG, namespace="code-widgets"))
+    pinned.assert_not_awaited()
 
 
 @pytest.mark.asyncio

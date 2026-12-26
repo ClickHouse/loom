@@ -126,6 +126,10 @@ async def _claim[V](
             )
         except entry_lock.EntryLockHeld as held_by:
             raise busy(namespace, held_by.holder) from None
+        except entry_lock.EntryLockUnavailable:
+            raise _busy(
+                f"the lease of {quoted_name(namespace)} could not be asked for; retry shortly"
+            ) from None
         yield grant
 
 
