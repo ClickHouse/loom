@@ -28,6 +28,7 @@ from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.base import Role
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_memory_list_restore_refused import DELETED, _row
 from tests.unit.test_memory_refusals import _Policy
 
@@ -157,9 +158,10 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
     filters, `deleted_only` among them, and there the caller holds the role a restore
     needs. Fails when a viewer's first page of the team's deleted rows marks a row of
     the team, or leaves the mark off their own deleted note that the policy holds. With
-    a policy that never answers, the marks stop short of the time the private read is
-    cut at: fails when the caller's notes are dropped for a mark, or the answer does
-    not say the marks are missing."""
+    a policy that never answers, behind a page of notes that took half the private
+    read's time, the marks stop short of the time that read is cut at: fails when the
+    marks keep their whole bound and the caller's notes are dropped for them, or when
+    the answer does not say the marks are missing."""
     held = {
         TEAM: _row("rule", DELETED, namespace=TEAM),
         HOME: _row("note", DELETED, namespace=HOME, tags=[f"private-to:{TEAM}"]),
@@ -172,6 +174,9 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
         return 1
 
     async def listed(identity: Any, **k: Any) -> list[Any]:
+        if identity.namespace == HOME and not answers:
+            # The marks' own bound, started here, would end after the private read's cut.
+            await asyncio.sleep(private_notes.READ_S / 2)
         return [held[identity.namespace]]
 
     async def same(found: list[Any], **k: Any) -> list[Any]:
@@ -215,9 +220,12 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
         ns_roles=((TEAM, "viewer"), (HOME, "writer")),
     )
     set_current_auth(caller)
+    loop = asyncio.get_running_loop()
     try:
         asked = MemoryListInput(org="acme", namespace=TEAM, agent="helper", deleted_only=True)
-        out = (await asyncio.wait_for(query.handle_memory_list_op(asked), 10)).model_dump()
+        # On a clock that moves only while every task waits: the two times are 50 ms apart.
+        with idle_time(loop, ManualClock(t=loop.time())):
+            out = (await asyncio.wait_for(query.handle_memory_list_op(asked), 10)).model_dump()
     finally:
         set_current_auth(None)
     (rule,), (note,) = out["entries"], out["private_entries"]

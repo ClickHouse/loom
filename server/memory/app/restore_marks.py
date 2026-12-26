@@ -95,9 +95,11 @@ async def _marked(
 ) -> None:
     """Mark the entries of `held` whose whole text the policy holds, for a caller who
     holds the role `memory.restore` needs. Raises what a read raises, `NoRoom` under a
-    full pool, `TimeoutError` past `within_s` and `_RoleUnverified` for a role that
-    could not be verified, with no entry marked."""
+    full pool, `TimeoutError` past `within_s` (before any read when none of it is left)
+    and `_RoleUnverified` for a role that could not be verified, with no entry marked."""
     role = _restore_role()  # before the clock starts: no read, and a first call's import
+    if within_s <= 0:  # a read started now would be cut at its first wait
+        raise TimeoutError
     # Optional work beside the page: a statement that waits for a slot stands in the
     # queue ahead of the reads sent after it. The grants and the policy are read in the
     # same store, ClickHouse or Postgres.

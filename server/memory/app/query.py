@@ -601,8 +601,10 @@ async def _list_op(input: MemoryListInput) -> MemoryListOutput:
 async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
     """The caller's own namespace and its list of their private notes about
     `input.namespace`; None for a caller the notes are not for."""
-    # This read is cut at `private_notes.READ_S`: the marks of its deleted rows stop
-    # short of that, so a slow policy read leaves the marks out, never the notes.
+    # This read is cut at `private_notes.READ_S`. The marks of its deleted rows stop
+    # `_AFTER_MARKS_S` short of that, so a cut policy read leaves the marks out and the
+    # notes answer; under Postgres they do when the cut read's connection is given back
+    # in that time.
     marks_by = asyncio.get_running_loop().time() + private_notes.READ_S - _AFTER_MARKS_S
     to = await private_notes.reach(input.org, input.namespace, if_room=True)
     if to is None:

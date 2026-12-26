@@ -476,29 +476,39 @@ async def test_a_role_read_past_the_time_bound_leaves_the_marks_out_and_says_so(
 
 
 async def test_the_marks_of_a_read_with_a_time_of_its_own_stop_by_it(
-    policy: _Policy, notes: Any
+    policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
 ) -> None:
     """The list of the private notes beside a team's page is cut at a time of its own.
     Fails when its marks are read past that time, which would cost the caller the
-    notes, or when a time still ahead leaves them out."""
+    notes, when a time already past still reads the caller's role or the policy, or
+    when a time still ahead leaves the marks out."""
+    asked: list[Role] = []
+    reach = authz.row_reach
+
+    async def role(org: str, namespace: str, required: Role) -> bool | None:
+        asked.append(required)
+        return await reach(org, namespace, required)
+
+    monkeypatch.setattr(authz, "row_reach", role)
     now = asyncio.get_running_loop().time()
     pairs = _entries([_row("deleted", DELETED)])
     await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, by=now + 60)
     assert pairs[0][0].restore_refused is True
     assert notes() == []
-    late = _entries([_row(f"k{n:03}", f"note {n} is gone") for n in range(250)])
+    # One row, as a page of a few private notes: no hash loop yields before the lookup.
+    late = _entries([_row("deleted", DELETED)])
     await restore_marks.mark_restore_refused(ORG, NS, late, narrowed=False, by=now - 1)
-    assert len(policy.sent) == 1
-    assert not any(entry.restore_refused for entry, _ in late)
+    assert (len(asked), len(policy.sent)) == (1, 1)
+    assert late[0][0].restore_refused is False
     assert notes() == [f"{UNREAD} (time bound)"]
 
 
 async def test_the_time_bound_cuts_the_hashes_of_a_large_page(policy: _Policy, notes: Any) -> None:
     """A page hashes one text for each row before its lookup, and its time is spent
-    before the first hash. Fails when the hashes of a large page run in one stretch
+    within the first hashes. Fails when the hashes of a large page run in one stretch
     that the bound cannot cut, so the statement is sent after the time is over."""
     pairs = _entries([_row(f"k{n:03}", f"note {n} is gone") for n in range(250)])
-    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, within_s=0)
+    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, within_s=1e-6)
     assert policy.sent == []
     assert not any(entry.restore_refused for entry, _ in pairs)
     assert notes() == [f"{UNREAD} (time bound)"]
