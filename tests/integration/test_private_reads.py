@@ -90,8 +90,8 @@ def _untimed(answer: Any) -> Any:
 
 
 def _with_the_note(coverage: dict[str, Any]) -> dict[str, Any]:
-    """`coverage`, of a list, for the same list with one private note beside its entries: its
-    one leg counts the note too."""
+    """A list's `coverage` once the answer also holds one private note: its one leg counts one
+    more hit."""
     (leg,) = coverage["legs"]
     return {**coverage, "legs": [{**leg, "hits": leg["hits"] + 1}]}
 

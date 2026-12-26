@@ -448,7 +448,8 @@ answer holds or their order:
 - `snippet_chars` (40 to 4,000) cuts the content of each document hit of the knowledge
   section to a window around the `contains` match, else around the most query words. A
   cut hit carries `snippet_truncated: true` and a `next` that reads the whole passage.
-  Memory, conversation, tracker and catalogue hits are not cut.
+  Memory, conversation, tracker and catalogue hits are not cut, so an answer over its
+  reply budget offers `snippet_chars` to narrow the call only when it holds a document hit.
 - `fields` keeps only the named hit fields, in every section. Each hit also keeps what
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
@@ -471,9 +472,8 @@ A section's next page, and a page of a reply cut to its budget, keep the call's
 `coding` and `tasks` listings, which serve them unlisted, and shapes its structured
 content; its text summary is rendered from the whole hits, so a reply budget holds no
 more hits than it does without `fields` and `format`, and neither its cut line nor a
-refusal offers `fields` to narrow the call, or `snippet_chars` when the answer holds no
-knowledge hit. Over HTTP the budget measures the answer as it is sent, so it holds more
-hits when they are shaped. The typed results of
+refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
+is sent, so it holds more hits when they are shaped. The typed results of
 the SDKs cannot read a projected or table answer
 ([shaping a reply](./knowledge.md#shaping-a-reply)).
 

@@ -239,11 +239,9 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     rule_due = mcp_tools.reading_rule_due(session)
     shape = call.op.reply_shape
     if shape is not None:
-        # Neither the cut's text nor a refusal offers a field that fits no more hits: `fields`,
-        # since the fit measures each hit whole, as the text summary prints it, and
-        # `snippet_chars` when the answer holds no document hit, the only kind it cuts.
-        idle = {"fields"} if value_at(full, "knowledge.results") else {"fields", "snippet_chars"}
-        shape = dataclasses.replace(shape, narrow=tuple(n for n in shape.narrow if n not in idle))
+        # The fit measures each hit whole, as the text summary prints it, so `fields` fits
+        # no more hits: neither the cut's text nor a refusal offers it to narrow by.
+        shape = dataclasses.replace(shape, narrow=tuple(n for n in shape.narrow if n != "fields"))
     # A marked call's flag leads the text as a block of its own.
     marked = request_work.mirror_marked()
     flag = [{"type": "text", "text": json.dumps({"mirrored": True})}] if marked else []
@@ -405,7 +403,7 @@ def _kept_hits(
     out = reply_budget.without(with_values(full, kept), left)
     if "degraded" in fitted:
         out["degraded"] = fitted["degraded"]
-    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow_for(full))
 
 
 def _clipped_text(hit: Any) -> dict[str, Any]:
