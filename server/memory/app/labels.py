@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import audit_label, grant_cache, label_scope, naming, pg, request_work
+from server.core import audit_label, grant_cache, instances, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -1521,7 +1521,7 @@ async def derivation_gated() -> bool:
 async def derivation_gate() -> bool | None:
     """`derivation_gated`, None for a fleet that cannot be read: for a caller that undoes
     what a derivation wrote while the gate is shut, which an unread fleet must not."""
-    return await machines.fleet_state_cached(label_scope.DERIVED_LABEL_MIGRATION)
+    return await instances.fleet_state_cached(label_scope.DERIVED_LABEL_MIGRATION)
 
 
 def derive_from[R: Mapping[str, Any]](worker: str, rows: Sequence[R], *, gated: bool) -> list[R]:

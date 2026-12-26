@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, machines
-from server.core import keyed_hash
+from server.auth import aliases
+from server.core import instances, keyed_hash
 from server.memory.app import entity_key, person_identity
 
 # Taken at import, before the conftest's autouse fixture replaces the module attribute.
@@ -365,6 +365,6 @@ async def test_the_gate_waits_for_the_person_identity_mark(monkeypatch: pytest.M
         asked.append(migration)
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     assert await real_identities_open() is False
     assert asked == [PERSON_IDENTITY_MIGRATION]

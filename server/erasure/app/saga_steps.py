@@ -2196,6 +2196,7 @@ async def forget_copy_by_user(org: str, user_id: str) -> int:
         named=pg_steps.pg_people(),
         encoded=pg_steps.pg_encoded_people(),
         bound=pg_steps.pg_people_args(names, await memory_names.named_memories(org, spellings)),
+        widen=pg_steps.pg_people_spellings,
     )
 
 

@@ -1279,19 +1279,17 @@ async def _record_stage_stamps(
     recorded: dict[str, str],
     reason: str,
 ) -> None:
-    """Write every stage key at the given stamps (`current_stages`), with
+    """Write the key of every stage `current_stages` names at its stamp, with
     `detail[reason] = True`."""
     import json
 
-    from server.code.domain.extract.extractor_stamp import STAGES
-
     now = int(time.time())
-    for s in STAGES:
+    for s, stamp in current_stages.items():
         await repo.set_state(
             cfg.org,
             cfg.namespace,
             stage_stamp_key(s),
-            current_stages[s],
+            stamp,
             detail=json.dumps({"at": now, "from": recorded.get(s, ""), reason: True}),
         )
 
@@ -1339,18 +1337,16 @@ async def _record_language_stamps(
     recorded: Mapping[str, str],
     reason: str,
 ) -> None:
-    """Write every family key at the given stamps (`current`)."""
+    """Write the key of every family `current` names at its stamp."""
     import json
 
-    from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES
-
     now = int(time.time())
-    for lang in LANGUAGE_FAMILIES:
+    for lang, stamp in current.items():
         await repo.set_state(
             cfg.org,
             cfg.namespace,
             language_stamp_key(lang),
-            current[lang],
+            stamp,
             detail=json.dumps({"at": now, "from": recorded.get(lang, ""), reason: True}),
         )
 

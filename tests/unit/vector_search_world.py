@@ -5,9 +5,9 @@ every state row they write, for the unit tests of the two ops
 `install` replaces each read of `server/knowledge/app/vector_search_option.py` with the
 world's own: the documents namespace's state row (`World.row`), the slots of every class
 (`World.slots`, `World.memory_slots`), the classes the namespace holds, the caller's
-roles, the memory budget and the deployment states. Every replica holds every graph
-loaded (`every_graph_warm`). A write lands in `World.written` and in the rows the next
-read returns.
+roles, the memory budget, the rows a memory graph would hold and the deployment states.
+Every replica holds every graph loaded (`every_graph_warm`). A write lands in
+`World.written` and in the rows the next read returns.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
 from tests.unit._warm_graphs import every_graph_warm
@@ -59,12 +60,16 @@ class World:
         # them, and the coded copy does.
         self.expired = 0
         self.written_7d = 0
+        # The rows the memory namespace's graph would hold: a value and a key row a head.
+        self.memory_rows = 0
         self.present: frozenset[str] | Exception = frozenset({"documents"})
         # The caller administers the namespace (None: a refusal that could not be
         # verified), and holds the platform admin role.
         self.admin: bool | None = True
         self.platform = False
         self.fleet = True
+        # The newest migration every live process runs; None for every one.
+        self.fleet_runs: int | None = None
         self.version: str | Exception = "26.11.2.1"
         self.ttl_days = 0  # the days after its chunk's time an index row expires
         self.ttl_grace_s = 8 * 3600  # how long a row stays past it for a TTL merge
@@ -197,7 +202,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         w._record(spec, ns, slot, value, detail, actor)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
-        return w.fleet
+        return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
+
+    async def graph_rows(org: str, namespace: str) -> int:
+        return w.memory_rows
 
     async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
         assert table == DOCUMENT_INDEX.index_table
@@ -248,6 +256,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "written_7d", written_7d)
+    monkeypatch.setattr(memory_build, "graph_rows", graph_rows)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))
     monkeypatch.setattr(repo, "staged_rows", lambda *a, **k: _value(w.staged))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: _value(w.version))
