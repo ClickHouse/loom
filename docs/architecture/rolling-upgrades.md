@@ -22169,7 +22169,7 @@ in ClickHouse as before.
      `sdk/typescript/src/assistant.test.ts` check N's readers against both shapes; the
      mixed-version gate does not check this rule.
 
-906. **A namespace's decision categories are set only once every live build keeps them**
+909. **A namespace's decision categories are set only once every live build keeps them**
      (`452_namespace_decision_categories.sql`, `175_namespace_decision_categories.sql`;
      `decision_categories.DECISION_CATEGORIES_MIGRATION`). The migrations add
      `decision_categories` to `loom.namespaces` in both stores, defaulting to an empty list,
