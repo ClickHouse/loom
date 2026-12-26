@@ -150,7 +150,8 @@ async def _memory_heads(
     two reads is judged as the head read finds it."""
     if not targets:
         return {}, set()
-    async with pg_validation.published_reads(org, [namespace]):
+    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    async with pg_validation.published_reads(org, names):
         if held is not None:
             await _read_labels(org, namespace, targets, held)
         heads, hidden = await _heads_once(org, namespace, targets, held)
@@ -264,8 +265,8 @@ async def _note_memories(
     head is judged by (`_judged`), for the request's audit rows that name its key
     (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`):
     `live_revisions` reads no label column, and a target it serves no row for, which reads
-    `missing`, is judged by a tombstone or, under Postgres, a shadow head that carries a
-    label too. A target the scope hides has no such row."""
+    `missing`, is judged by a tombstone that carries a label too. A target the scope
+    hides has no such row."""
     judged = [row for t in targets for row in _judged(held, org, namespace, t)]
     await audit_label.note_admitted(org, namespace, *judged)
 
@@ -308,14 +309,10 @@ async def _unserved(
     hidden when it has a live row and the scope admits none, or, with no live row, when
     the scope does not admit its newest deleted one: a tombstone carries the label of
     the row it replaced, so a memory deleted or renamed stays hidden from a caller who
-    could not read it. Under the Postgres authority a key whose admitted live head is
-    under the namespace's own name is unsettled: a write that commits after the wait for
-    ClickHouse began, or one whose delivery is parked, leaves ClickHouse an older
-    version of the key or none, and `live_revisions` drops a row that is not the
-    authority's head. An admitted head of the shadow is not: `live_revisions` judges
-    each row against the authority's head under the namespace's own name, so it serves
-    no shadow row there, and the head would never settle. `held` is the label rows the
-    call already read (`_label_rows`); else they are read here, for `unread` alone."""
+    could not read it. Under Postgres a committed head can still be waiting for
+    publication under either name of the key. If the caller can read that live head,
+    read again before asking the caller to retry. The call may already have read the
+    label rows into `held`. Otherwise read them here for `unread` alone."""
     if not unread:
         return [], set()
     if held is None:
@@ -330,10 +327,7 @@ async def _unserved(
         if judged and not any(label_scope.admits(r, scope) for r in judged):
             hidden.add(target)
         elif pg.enabled() and any(
-            r["tombstoned_at"] is None
-            and r["namespace"] == namespace
-            and label_scope.admits(r, scope)
-            for r in judged
+            r["tombstoned_at"] is None and label_scope.admits(r, scope) for r in judged
         ):
             trailing.append(target)
     return trailing, hidden

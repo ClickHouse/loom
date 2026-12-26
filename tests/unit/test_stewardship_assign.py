@@ -925,7 +925,7 @@ class Postgres:
         self.published = 8
         self.ch = RecordingCH().on("FROM loom.memory FINAL", self._rows)
         monkeypatch.setattr(pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
+        monkeypatch.setattr(pg_memory, "served_key_heads", self._served_key_heads)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
         monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
@@ -952,6 +952,19 @@ class Postgres:
             "source_class": "asserted",
             "updated_at": datetime(2026, 1, 1),
             "status": "active",
+        }
+
+    async def _served_key_heads(
+        self, org: str, ids: Sequence[tuple[str, ...]], *, label: label_scope.LabelScope, **_: Any
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """The live head the test caller can read under either name of the key."""
+        return {
+            k[2:]: {**head, "memory_id": self._row()["id"]}
+            for k, head in self.heads.items()
+            if k[0] == org
+            and k[2:] in ids
+            and head.get("tombstoned_at") is None
+            and label_scope.admits(head, label)
         }
 
     async def _heads_by_keys(

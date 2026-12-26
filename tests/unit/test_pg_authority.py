@@ -8482,26 +8482,39 @@ async def test_a_findings_citation_is_the_head_the_authority_serves(
             "updated_at": datetime(2026, 1, 1),
         }
 
+    rows = [
+        _row("k", 3),
+        _row("moved", 4),
+        _row("gone", 1),
+        _row("scrubbed", 2),
+        _row("deleted", 1),
+        _row("replaced", 1),
+    ]
+
     class _CH:
         async def query_all(self, sql: str, **_: object) -> list[dict[str, Any]]:
-            return [_row("k", 3), _row("moved", 4), _row("gone", 1), _row("scrubbed", 2)]
+            return [dict(r) for r in rows]
 
-    async def _heads(keys: list[Any], **_: object) -> dict[Any, Any]:
-        assert [k[-1] for k in keys] == ["k", "moved", "gone", "scrubbed"]
+    async def _heads(org: str, keys: list[Any], **kw: Any) -> dict[Any, Any]:
+        assert org == "o" and kw["scope"] == WHOLE_NAMESPACE
+        assert [k[-1] for k in keys] == [r["memory_key"] for r in rows]
+        now = datetime(2026, 1, 2)
         return {
-            keys[0]: {"version": 3, "value": '{"a": null, "b": 1}', "redacted_at": None},
-            keys[1]: {"version": 9, "value": "the newer value", "redacted_at": None},
-            keys[3]: {"version": 2, "value": "[redacted]", "redacted_at": datetime(2026, 1, 2)},
+            keys[0]: {"memory_id": rows[0]["id"], "version": 3, "value": '{"a": null, "b": 1}'},
+            keys[1]: {"memory_id": rows[1]["id"], "version": 9, "value": "the newer value"},
+            keys[3]: {"memory_id": rows[3]["id"], "version": 2, "redacted_at": now},
+            keys[4]: {"memory_id": rows[4]["id"], "version": 1, "tombstoned_at": now},
+            keys[5]: {"memory_id": str(uuid.uuid4()), "version": 1, "value": "another row"},
         }
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
+    monkeypatch.setattr(pg_memory, "served_key_heads", _heads)
     cited = await reads.live_revisions(
         "o",
         "n",
         scope=WHOLE_NAMESPACE,
         memory_ids=[],
-        identities=[("a", "-", "-", k) for k in ("k", "moved", "gone", "scrubbed")],
+        identities=[("a", "-", "-", r["memory_key"]) for r in rows],
         hash_max_bytes=100,
         ch=_CH(),  # type: ignore[arg-type]
     )

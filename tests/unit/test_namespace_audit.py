@@ -1882,7 +1882,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", published)
     monkeypatch.setattr(pg_memory, "live_keys", held)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", down)
+    monkeypatch.setattr(pg_memory, "served_key_heads", down)
     out, _ = await _run(
         monkeypatch,
         {

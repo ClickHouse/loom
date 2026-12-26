@@ -3402,15 +3402,16 @@ async def live_revisions(
     high-sensitivity row gets none: a short secret's hash can be guessed, and these
     reports are unaudited reads, so it is left out as
     memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
-    'size', or '' for a row that is hashed. Under Postgres a row is cited only while it
-    is its key's live head at the version read, in the same redaction state, so a delete,
-    a rewrite or a redaction ClickHouse has not published is not cited."""
+    'size', or '' for a row that is hashed. Under Postgres a citation must match
+    the live head a read by key selects within both scopes, including a row in a
+    readable shadow. Its id, version and redaction state must still agree."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
     # Each id and identity names one row.
     params: dict[str, Any] = {"org": org, "cap": len(memory_ids) + len(identities)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params)
     # A branch is sent only for a list that names a row. Beside an `IN` over an empty
     # list, a server that does not fold it away cannot prune the other branch by the
     # sorting key or the memory_id index, and reads the whole namespace.
@@ -3439,8 +3440,11 @@ async def live_revisions(
         """,
         params=params,
     )
-    heads = await _authority_heads(org, namespace, rows)
-    if heads is not None:
+    heads = None
+    if pg.enabled() and rows:
+        heads = await pg_memory.served_key_heads(
+            org, [_row_key(r) for r in rows], label=label, scope=scope
+        )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
     for r in rows:
@@ -3471,23 +3475,14 @@ def _revision_key(r: dict[str, Any]) -> RevisionKey:
 
 
 def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
-    """Whether the authority's `head` of the ClickHouse row `r`'s key serves it: the same
-    version in the same redaction state, as `lifecycle.served_rows` judges a listed row."""
+    """The two names of a key can hold different rows at the same version."""
     return (
         head is not None
+        and head.get("tombstoned_at") is None
+        and str(head["memory_id"]) == str(r["id"])
         and int(head["version"]) == int(r["version"])
         and (head.get("redacted_at") is not None) == bool(r["redacted"])
     )
-
-
-async def _authority_heads(
-    org: str, namespace: str, rows: list[dict[str, Any]]
-) -> dict[RowKey, dict[str, Any]] | None:
-    """The Postgres authority's head of each row's key; None on the ClickHouse authority."""
-    if not pg.enabled():
-        return None
-    heads = await pg_memory.heads_by_keys([(org, namespace, *_row_key(r)) for r in rows])
-    return {k[2:]: h for k, h in heads.items()}
 
 
 async def _served_hashes(
