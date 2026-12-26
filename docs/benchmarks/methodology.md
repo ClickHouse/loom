@@ -1435,7 +1435,9 @@ owner and due date where the item states them. Same-decision groups join linked 
 meeting with the chat thread and issue that restate it, a meeting with its follow-up email
 thread, and a design document with the chat thread or issue that changes it. Every row
 reads `unverified` until a person reads it against its item, so no origin passes before
-people verify at least 100 of its rows; the dataset's
+people verify at least 100 of its rows. Few groups join a meeting with a document, so even
+with every row verified `check --scored` finds fewer than 30 same-decision item pairs
+between the items a run loads. The dataset's
 [README](../../bench/datasets/decision_strata/README.md) holds its people, how the gold was
 written and how to verify it. `tests/unit/test_decision_strata_gold.py` checks the set on
 every change: its schema, at least 100 gold decisions, 30 that name an owner and 30

@@ -105,7 +105,7 @@ def test_check_with_a_minimum_counts_every_gold_decision_on_every_origin(
     # Unverified gold counts too (m2-sync makes meeting's three), and so does every origin,
     # whether or not a run loads it: the beta decision's link pairs meeting-1, chat-1 and
     # issue-1.
-    assert b.main(["check", "--minimum", "3"]) == 1
+    assert b.main(["check", "--dataset", str(FIXTURE), "--minimum", "3"]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "origin meeting: 1 gold decisions naming an owner, fewer than 30",
         "origin meeting: 2 same-decision item pairs, fewer than 30",
@@ -125,7 +125,7 @@ def test_check_scored_counts_verified_gold_and_pairs_among_the_items_a_run_loads
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # m2-sync is unverified, and the beta decision pairs meeting-1 with no item a run loads.
-    assert b.main(["check", "--scored"]) == 1
+    assert b.main(["check", "--dataset", str(FIXTURE), "--scored"]) == 1
     assert capsys.readouterr().out.splitlines() == [
         line
         for o in RUN

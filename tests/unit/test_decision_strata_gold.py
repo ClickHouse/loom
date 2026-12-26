@@ -96,14 +96,14 @@ def test_every_origin_holds_the_owners_and_pairs_its_recall_figures_need() -> No
     owners = {o: 0 for o in STRATUM_ORIGINS}
     for g in DATA.gold:
         owners[ITEMS[g.item].origin] += g.owner is not None
-    pairs = ds.pairs_by_origin(ITEMS, DATA.gold)
+    pairs = ds.pairs_by_origin(ITEMS, DATA.gold, unchecked=())
     for o in STRATUM_ORIGINS:
         assert owners[o] >= ds.RECALL_MINIMUM, o
         assert pairs.get(o, 0) >= ds.RECALL_MINIMUM, o
 
 
 def test_at_least_ten_same_decision_groups_span_three_origins() -> None:
-    group = ds._groups(BY_ITEM)
+    group = ds._groups(DATA.gold)
     origins: dict[str, set[str]] = defaultdict(set)
     for g in DATA.gold:
         origins[group[g.ref]].add(ITEMS[g.item].origin)

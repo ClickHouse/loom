@@ -2,8 +2,8 @@
 
 The public decision stratum is a set of synthetic items and the decisions they state, written
 for Loom. `bench/decision_strata.py` reads it by default: `check` runs the free checks, and a
-paid `run` mines the items on a live server and scores the mined decisions against the gold
-decisions by quote position ([method](../../../docs/benchmarks/methodology.md#decision-strata),
+paid `run` mines the meeting and document items on a live server and scores the mined
+decisions against the gold decisions by quote position ([method](../../../docs/benchmarks/methodology.md#decision-strata),
 [commands](../../../docs/benchmarks/running.md#decision-strata)).
 `tests/unit/test_decision_strata_gold.py` checks the set on every change.
 
@@ -95,7 +95,9 @@ rejected option, questions, hypotheticals, and a later change of an earlier deci
 
 Each origin holds more than 110 gold decisions, so it keeps at least 100 after a verifier
 rejects some, and at least 30 that name an owner and 30 same-decision item pairs, so owner
-and lineage recall are measured on every origin.
+and lineage recall can be measured on every origin. A run loads only the meeting and
+document items, and few groups join a meeting with a document, so even with every row
+verified `check --scored` finds fewer than 30 same-decision item pairs on those two origins.
 
 ## How the items and gold were written
 
