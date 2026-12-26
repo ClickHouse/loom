@@ -134,8 +134,8 @@ masked by `_redact.redact`.
   one user; an operation it cannot build a body for fails it. It seeds and reads
   memory through Loom's store, so under the Postgres authority it checks the heads.
 - `test_role_matrix.py` checks every role, alone and held together, against every
-  kind of namespace an org holds, and every path across orgs against a made-up name or
-  id.
+  kind of namespace an org holds, and compares what each path it sends into another org
+  answers for an existing name or id with the answer for a made-up one.
 - `test_restricted_namespace_leakage.py` covers restricted namespaces and
   their audit rows.
 - `test_read_ops_never_5xx.py` covers a purged namespace.
