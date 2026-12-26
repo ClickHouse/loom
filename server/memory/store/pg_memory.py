@@ -68,7 +68,7 @@ from server.core.pg_lease import lease_deadline
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
-from server.memory.domain.admission import admit
+from server.memory.domain.admission import admit, other_names
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
@@ -1084,9 +1084,9 @@ def _generations_sql(p: int) -> str:
 # array, or a single row with NULL head columns when no key has a head. A lock returns
 # the head's newest version: one a commit wrote after the snapshot, which a lock that
 # waited for that commit always finds, has a seq past the snapshot's generation. When
-# every key has a head, the commit then reads the generations again (`_GENERATIONS`);
-# a key with no head has no lock, and a commit that created it since the snapshot must
-# make the write miss.
+# every key of those namespaces has a head, the commit then reads the generations again
+# (`_GENERATIONS`); a key with no head has no lock, and a commit that created it since the
+# snapshot must make the write miss.
 _JUDGE = f"""
 SELECT g.generations, h.*
 FROM ({_generations_sql(7)}) g
@@ -1423,10 +1423,12 @@ async def _judge(
     judged = dict(zip(scopes, map(int, got[0]["generations"]), strict=True))
     heads = [h for h in got if h["row"] is not None]
     newer = any(h["seq"] > judged.get((h["org"], h["namespace"]), math.inf) for h in heads)
-    if newer and len(heads) == len(keys):
+    locked_keys = {identity_key(h) for h in heads}
+    if newer and all(k in locked_keys for k in keys if k[:2] in judged):
         # A head written after the statement's snapshot: read the generations as they
         # are now, under the heads' locks, or the write would miss for it. Not when a key
-        # has no head: nothing holds it, and a newer generation could hide its creation.
+        # of a judged namespace has no head: nothing holds it, and a newer generation could
+        # hide its creation.
         generations = await conn.fetchval(_GENERATIONS, orgs, names)
         judged = dict(zip(scopes, map(int, generations), strict=True))
     locked = await _with_keys(conn, heads)
@@ -1603,11 +1605,15 @@ async def _write(
     return True
 
 
-def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[IdentityKey]:
-    """The written keys and the admission's guard heads, each head locked once."""
-    if admission is None or not admission.head_keys:
-        return keys
-    return sorted(set(keys) | set(admission.head_keys))
+def _checked_keys(
+    keys: list[IdentityKey], admission: Admission | None, beside: Sequence[IdentityKey]
+) -> tuple[list[IdentityKey], list[IdentityKey]]:
+    """The keys the commit rechecks, the written ones and the admission's guard heads, and
+    the keys whose heads it locks, each once: those and `beside`, the other names `admit`
+    compares the rows with."""
+    guards = admission.head_keys if admission is not None else ()
+    checked = sorted({*keys, *guards}) if guards else keys
+    return checked, sorted({*checked, *beside}) if beside else checked
 
 
 def _judged_scopes(
@@ -1677,7 +1683,7 @@ async def commit_versions(
         raise ValidationError("'*' and '' are not namespace names")
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
-    check_keys = _checked_keys(keys, admission)
+    check_keys, judged_keys = _checked_keys(keys, admission, other_names(stored, rules, protection))
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
@@ -1708,9 +1714,9 @@ async def commit_versions(
             # checked against what the write read, and a row not embedded over one that
             # was owes its vectors' retirement (`_replaces_vectors`).
             if kept:
-                (judged, current), kept = await _judge_again(conn, scopes, check_keys)
+                (judged, current), kept = await _judge_again(conn, scopes, judged_keys)
             else:
-                judged, current = await _judge(conn, scopes, check_keys)
+                judged, current = await _judge(conn, scopes, judged_keys)
             admit(
                 stored,
                 current,

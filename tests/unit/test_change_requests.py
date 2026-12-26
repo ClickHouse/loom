@@ -75,10 +75,10 @@ def _head(**over: Any) -> MemoryRow:
     )
 
 
-def _refused(head: MemoryRow, value: str) -> MemoryProtectedError:
+def _refused(head: MemoryRow, value: str, **more: Any) -> MemoryProtectedError:
     """The refusal of an agent's version of `head` that says `value`."""
     row = build_memory_version_row(
-        head, value=json.dumps(value), content_sha256=sha256_value(value)
+        head, value=json.dumps(value), content_sha256=sha256_value(value), **more
     )
     with pytest.raises(MemoryProtectedError) as refused:
         enforce_protection([row], {identity_key(row): head}, protection=frozenset({("o", "n")}))
@@ -205,6 +205,7 @@ async def test_rejected_answer_has_no_next(
         "surrogate",
         "store",
         "one of many",
+        "written from elsewhere",
     ],
 )
 async def test_nothing_is_offered_that_could_not_be_filed(
@@ -243,11 +244,35 @@ async def test_nothing_is_offered_that_could_not_be_filed(
         text = f"{_NEW} \ud800"
     elif why == "deleted":
         monkeypatch.setattr(app.refusals, "refused_values", deleted)
-    refusal = _refused(head, text)
+    refusal = _refused(head, text, **({"input_namespaces": ["x"]} if "elsewhere" in why else {}))
     before = refusal.to_detail()
     with protection.unanswered() if why == "one of many" else nullcontext():
         await app.explain(refusal)
     assert refusal.to_detail() == before and "next" not in before
+
+
+@pytest.mark.parametrize("unread", [False, True])
+async def test_a_refusal_names_nothing_of_a_memory_its_reader_may_not_read(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    """Whatever the write said: the same text would otherwise tell what the memory holds."""
+
+    async def none_readable(_org: str, _namespace: str) -> Any:
+        if unread:
+            raise ConnectionError("the grants are unreachable")
+        return lambda _head: False
+
+    monkeypatch.setattr(app, "_readable", none_readable)
+    said = []
+    for refusal in (_refused(_head(), _NEW), protection.refusal(_head(), "pin", "retire")):
+        await app.explain(refusal)
+        said.append(refusal.to_detail())
+    with protection.unanswered():  # one row of many, whose refusal the call reports
+        await app.explain(refusal := protection.refusal(_head(), "pin", "retire"))
+    said.append(refusal.to_detail())
+    assert said[0] == said[1] == said[2]
+    assert (said[0]["memory_id"], said[0]["version"]) == ("", 0)
+    assert said[0]["refused_action"] == "text" and "next" not in said[0]
 
 
 @pytest.mark.parametrize("labelled", ["", "holder", "written"])

@@ -2001,6 +2001,10 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   nothing of the batch is stored. Both commit functions admit a batch before they tell
   what the refused-value check answers, so a write the rule forbids answers this 403
   whether or not a deletion or an erasure also refuses its value (422 `forgotten`).
+- **A row stored in a derived shadow** answers to the rules of its target
+  (`proposal_review.rule_scope`): a shadow has none of its own. One that says what the target
+  serves passes. A row of the target that says what the shadow serves is new content, which
+  the target's readers may not have read.
 - **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
   once a pass, before they build a row, and store a covered write as a proposal: a
   row with status `proposed` serves nothing, so the check passes it. A key that holds
@@ -2064,6 +2068,29 @@ and in every scope.
   other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
   refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
   (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+- **Under either name.** A key has one current version across a namespace and its derived
+  shadow ([labels](labels.md#one-current-version-per-key)), and a shadow's rule is its
+  target's. A row is judged against the head it is written over and against the head its key
+  has under the other name (`protection.compared`). One that would serve in place of a
+  protected memory there is refused whatever it says, its text unchanged too: a labelled
+  copy has fewer readers. So is a change that adds a namespace to a protected memory's
+  label. A retired row, a tombstone and a proposal take no memory's place and are judged
+  against their own head alone. A protected memory older than a live version under the other
+  name is not the current one and holds nothing there.
+- **Both names in one commit section.** The commit reads the two heads in the statement that
+  reads the rows' own. Under Postgres it locks both. On ClickHouse a row stored in a shadow
+  takes the fence of its key in the target beside its own, and a row of the target takes its
+  own alone, so any two writes of the key wait for each other. A stored memory that a person
+  pins or verifies between a handler's read and its commit is found there. Under Postgres two
+  first writes of one key at once, one under each name, have no head to lock: the newer is
+  served.
+- **What a labelled caller is told.** The refusal of a text whose label names a namespace the
+  memory's does not carries no `next` (`RefusedChange.apart`): a request holds the text, and
+  the memory's readers read it. A refusal over a memory the caller may not read has an empty
+  `memory_id`, `version` 0 and `refused_action: "text"` whatever the write said
+  (`MemoryProtectedError.withhold`), so the caller's own text is not compared with the
+  memory's for them, and an entry of a call over many that reports the refusal says no more.
+  It does say that a protected memory holds the key.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
@@ -2097,6 +2124,9 @@ and in every scope.
   store a review record first, so they ask before it (`protection_gate.refuse_early`), and
   so do a delete, which journals its removal first, `memory.move` and
   `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
+  `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
+  store its label state (`protection_gate.refuse_row`). A delete names in its record no
+  version the caller is not served and may not delete, and leaves it.
 - **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
   read before their commit to it (`review_policy.known`), so one answer judges the write.
   Under Postgres they take the policy generations before that read, so a rule changed after
@@ -2108,7 +2138,9 @@ and in every scope.
   The batch is then read and judged again (`protection_gate.rejudged`; every supersession
   goes through `RetirementTracker.retire`, which calls it), and the row is one more row
   left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
-  `ADMISSION_CONTENDED`, with the batches before it written.
+  `ADMISSION_CONTENDED`, with the batches before it written. The second pass of a
+  `memory.bulk_set` and of a rollback reads each key under its other name too, and a restore
+  does on every pass, so a key whose shadow holds a protected memory is one more left.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads

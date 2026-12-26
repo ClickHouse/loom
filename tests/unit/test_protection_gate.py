@@ -92,6 +92,34 @@ async def test_one_statement_for_both_rules(ch: _Namespaces) -> None:
     assert review_gate.orgs_asked([_new("both")]) == ["o"]
 
 
+async def test_a_derived_shadow_answers_to_its_targets_rules(ch: _Namespaces) -> None:
+    """Under either name, with one read, and with none past it in a pass that asked."""
+    rows = [_new("both"), _new("both~derived")]
+    rules = await _rules(ch, *rows)
+    assert (rules.review, rules.protection) == (
+        {("o", "both"): INDEPENDENT},
+        {("o", "both")},
+    )
+    assert ch.asked == [["both"]]
+    with review_policy.known():
+        assert await protection_gate.of("o", "both~derived") == {("o", "both")}
+        assert await _rules(ch, _new("both~derived")) == rules
+    assert ch.asked == [["both"]] * 2
+
+
+async def test_a_labelled_row_is_refused_before_its_commit(ch: _Namespaces) -> None:
+    """As the commit would refuse it, whichever name holds the memory."""
+    for held, stored in (("guarded", "guarded~derived"), ("guarded~derived", "guarded")):
+        row = _new(stored, value="new content")
+        ch.asked.clear()
+        await protection_gate.refuse_row(row, [_row(namespace=held)])
+        assert ch.asked == []  # nobody stands behind the memory
+        with pytest.raises(MemoryProtectedError) as refused:
+            await protection_gate.refuse_row(row, [_row(namespace=held, pinned=True)])
+        assert refused.value.extra["refused_action"] == "text"
+        assert ch.asked == [["guarded"]]
+
+
 async def test_a_pass_judges_its_write_by_one_read(ch: _Namespaces) -> None:
     """What a guard asked is what the review rule and the commit take."""
     judged = {("o", "both")}

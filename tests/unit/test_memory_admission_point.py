@@ -183,6 +183,80 @@ async def _commit(
     return conn.sent, None
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_commit_holds_a_key_under_both_of_its_names(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A memory a person verified since the write read it is found inside the commit section,
+    where a verification waits: a labelled row under the memory's target key, an unlabelled
+    one under its shadow's. Both are read in the one statement, and only the row stored in
+    the shadow takes a second fence."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.store import pg_memory, refusals, review_gate, suite_gate, write_fence
+
+    rule = frozenset({("o", "ns")})
+    read: list[Any] = []
+    fenced: list[set[str]] = []
+
+    @asynccontextmanager
+    async def section(names: list[str], **_: Any) -> Any:
+        fenced.append(set(names))
+        yield lambda _owes: None
+
+    async def rules_for(*_: Any, **__: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules({("o", "ns"): ""}, rule)
+
+    async def no_suite(*_: Any) -> SuiteAnswer:
+        return SuiteAnswer()
+
+    monkeypatch.setattr(suite_gate, "read", no_suite)
+    for held, stored in (("ns", "ns~derived"), ("ns~derived", "ns")):
+        head = _row(namespace=held, pinned=True)
+        new = store.build_memory_version_row(head, namespace=stored, value="new", version=9)
+
+        async def heads(keys: Any, head: Any = head, **_: Any) -> dict[Any, Any]:
+            read.append(sorted(keys))
+            return {identity_key(head): head}
+
+        async def commit(head: Any = head, new: Any = new) -> None:
+            if authority == "clickhouse":
+                async with write_fence.checked_write([new], expected_heads=None, ch=None):  # type: ignore[arg-type]
+                    raise AssertionError("the row was sent")
+
+            class Conn(_Conn):
+                async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+                    if sql == pg_memory._JUDGE:
+                        read.append(sorted(zip(*args[:6], strict=True)))
+                    return await super().fetch(sql, *args)
+
+            row = pg_memory.encode_row(store.build_memory_version_row(head))
+            conn = Conn(row, refused=False, erasure=False)
+
+            @asynccontextmanager
+            async def transaction() -> Any:
+                yield conn
+
+            monkeypatch.setattr(pg, "transaction", transaction)
+            await pg_memory.commit_versions(
+                [new], [{}], writer="process:bot", rules={("o", "ns"): ""}, protection=rule
+            )
+
+        monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", heads)
+        monkeypatch.setattr(write_fence.lease_writes, "fenced_many", section)
+        monkeypatch.setattr(write_fence.review_gate, "rules_for", rules_for)
+        monkeypatch.setattr(refusals, "fence_slots", lambda _rows: ())
+        with pytest.raises(MemoryProtectedError):
+            await commit()
+        both = sorted([identity_key(head), identity_key(new)])
+        assert read.pop() == both and not read
+        if authority == "clickhouse":
+            own = write_fence.lease_name(identity_key(new))
+            target = write_fence.lease_name((*both[0],))
+            assert fenced.pop() == {own, target}, "an unlabelled row's own key is its target's"
+
+
 def _wrote(sent: list[str]) -> list[str]:
     """The statements of `sent` that write: a row, or a generation's advance."""
     from server.memory.store import pg_memory

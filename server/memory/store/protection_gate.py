@@ -1,6 +1,8 @@
 """Whether the namespace's memory protection judges a write, and the read of the rule a
-handler makes before its first write. The composition root supplies whether the request is
-a person's own call: the store cannot read the request's token."""
+handler makes before its first write. A derived shadow has no rule of its own: its rows and
+heads are judged by their target's, whichever of the two names a caller holds. The
+composition root supplies whether the request is a person's own call: the store cannot read
+the request's token."""
 
 from __future__ import annotations
 
@@ -9,11 +11,14 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from server.core.ch import current_query_tag
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import protection
-from server.memory.domain.proposal_review import row_field
+from server.memory.domain.proposal_review import other_name, row_field, rule_scope
 from server.memory.domain.protection import Action, MemoryProtectedError, Protection
 from server.memory.store import pg_memory
+from server.memory.store.reads import memory_rows_by_identity_keys
+from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import metrics
 from server.settings import settings
 
@@ -58,7 +63,7 @@ def asked(rows: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
     heads are protected is known only inside the commit section, so every pair is asked."""
     if not judges():
         return set()
-    return {(str(row_field(r, "org")), str(row_field(r, "namespace"))) for r in rows}
+    return {rule_scope(r) for r in rows}
 
 
 async def of(org: str, namespace: str, *, ch: _CHClient | None = None) -> Protection:
@@ -69,8 +74,8 @@ async def of(org: str, namespace: str, *, ch: _CHClient | None = None) -> Protec
 
     if not judges():
         return protection.NONE
-    scope = (org, namespace)
-    rules = await review_gate.rule_of(ch or _default_client(), org, namespace)
+    scope = (org, target_of(namespace))
+    rules = await review_gate.rule_of(ch or _default_client(), *scope)
     return frozenset({scope}) if protection.rule_on(rules[scope].protection) else protection.NONE
 
 
@@ -84,6 +89,40 @@ async def refuse_early(heads: Iterable[Any], action: Action) -> None:
         ):
             async with refusals():
                 raise protection.refusal(head, held, action)
+
+
+async def refuse_row(
+    row: Mapping[str, Any], heads: Sequence[Any], *, ch: _CHClient | None = None
+) -> None:
+    """Refuse `row` over `heads`, its key's live versions, as its commit will
+    (`protection.enforce_protection`), before what its handler writes ahead of it. Reads no
+    rule when nobody stands behind a head."""
+    if not any(map(protection.is_protected, heads)):
+        return
+    if rule := await of(*rule_scope(row), ch=ch):
+        async with refusals():
+            protection.enforce_protection([row], dict(enumerate(heads)), protection=rule)
+
+
+async def held_apart(
+    keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
+) -> dict[IdentityKey, MemoryRow]:
+    """The memory a person stands behind that each of `keys` holds under its other name, by
+    the key asked: a row written under the key would take its place."""
+    heads = await memory_rows_by_identity_keys(
+        [other_name(k) for k in keys], ch=ch, sequential=True
+    )
+    return {other_name(k): head for k, head in heads.items() if protection.is_protected(head)}
+
+
+async def left_to[R](heads: Sequence[R], action: Action) -> list[R]:
+    """`heads`, versions of one key, less those the rule keeps from this call, for a removal
+    whose record must name only what it may remove. Reads no rule when nobody stands behind
+    one."""
+    if not any(map(protection.is_protected, heads)):
+        return list(heads)
+    leaves = await skipper(*rule_scope(heads[0]), action)
+    return [head for head in heads if not leaves(head)]
 
 
 async def skipper(

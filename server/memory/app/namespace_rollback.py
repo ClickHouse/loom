@@ -266,8 +266,13 @@ async def apply_rollback(
             **label_scope.carried(row, label_scope.DEPENDENT_COLUMNS),
         )
 
-    async def reinstate(part: list[svc.RollbackAction]) -> None:
-        """The historical row of each key becomes its head again."""
+    ran: set[int] = set()  # a batch runs again when its commit was refused (`rejudged`)
+
+    async def reinstate(start: int) -> None:
+        """The historical row of each key becomes its head again. A batch run again reads
+        each key under its other name too, which its first run does not: one held there by
+        a protected memory is left as well."""
+        part = plan.reinstate[start : start + _INSERT_BATCH]
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
         found = [
@@ -275,7 +280,14 @@ async def apply_rollback(
             for h, head in await _reinstated(org, namespace, part, ch=ch)
             if head is not None  # erased since the plan: a rollback never brings it back
         ]
-        reinstated = [(h, head) for h, head in found if not leaves(head)]
+        keys = [store.identity_key(h) for h, _ in found]
+        apart = await protection_gate.held_apart(keys, ch=ch) if start in ran else {}
+        reinstated = [
+            (h, head)
+            for key, (h, head) in zip(keys, found, strict=True)
+            if not leaves(apart.get(key, head))
+        ]
+        ran.add(start)
         # The stub replaces its key's live vector row, and the fill keeps the stub's
         # resolver mark: a reinstated text that row holds keeps the row's mark, owed or
         # judged. Another text's mark does not apply to it.
@@ -329,9 +341,7 @@ async def apply_rollback(
         applied.remove_protected += len(heads) - len(batch)
 
     for i in range(0, len(plan.reinstate), _INSERT_BATCH):
-        await protection_gate.rejudged(
-            functools.partial(reinstate, plan.reinstate[i : i + _INSERT_BATCH])
-        )
+        await protection_gate.rejudged(functools.partial(reinstate, i))
     for i in range(0, len(plan.remove), _INSERT_BATCH):
         await protection_gate.rejudged(
             functools.partial(remove, plan.remove[i : i + _INSERT_BATCH])

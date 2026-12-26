@@ -811,6 +811,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # nearest candidates, for `older_notes`; None notes nothing.
     _near: list[Any] | None = PrivateAttr(default=None)
 
+    @property
+    def input_namespaces(self) -> tuple[str, ...]:
+        """The namespaces the write's label names, under a row's own name for them, so a
+        refusal reads them of an input as of a version row."""
+        return self._label.entries if self._label is not None else ()
+
     @field_validator("expire_reason")
     @classmethod
     def _expire_reason(cls, v: str) -> str:

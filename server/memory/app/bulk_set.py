@@ -110,6 +110,7 @@ from server.memory.domain.conflicts import (
     kept_versions,
 )
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.sensitivity import receipt_hash
@@ -136,7 +137,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -205,21 +206,25 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     revisions as new writes, so a failed read refuses the batch before anything is written,
     retryably: a coded store error passes as it is (503 `POSTGRES_UNAVAILABLE` or
     `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is a 503
-    `BACKEND_UNAVAILABLE`."""
+    `BACKEND_UNAVAILABLE`. A pass after a refused one (`BatchRetry.protected`) reads each
+    key under its other name too: one held there by a memory a person stands behind is
+    skipped as one held here is."""
     import server.memory.store as memory_repo
 
     writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
     judged = protection_gate.judges()
+    keys: list[IdentityKey] = [
+        (input.org, input.namespace, input.agent, input.user_id, input.session_id, e.memory_key)
+        for e in input.entries
+    ]
+    beside = [other_name(k) for k in keys] if state.retry.protected else []
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
         # Postgres a deleted head comes in the same read: a write goes above it too.
         reads: list[Any] = await gather_or_cancel(
             memory_repo.memory_rows_by_identity_keys(
-                [
-                    (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
-                    for k in (entry.memory_key for entry in input.entries)
-                ],
+                [*keys, *beside],
                 ch=ch,
                 sequential=True,
                 include_tombstoned=pg.enabled(),
@@ -233,6 +238,8 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ),
         )
         held, state.pinned_holders = reads
+        apart = [held.pop(k) for k in beside if k in held]
+        state.retry.protected.update(r.memory_key for r in apart if protection.is_protected(r))
         state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT

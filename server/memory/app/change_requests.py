@@ -154,13 +154,20 @@ async def offer(change: RefusedChange | None) -> tuple[str, dict[str, Any]]:
         return "", {}
 
 
+def _agents_call() -> bool:
+    """Whether an agent's call is refused: a worker reads no refusal, and a person asks
+    nobody."""
+    return bool(invocation.call_transport()) and not reviewers.own_call()
+
+
 async def _sendable(change: RefusedChange) -> bool:
-    """Whether the caller can ask a person for `change`: an agent's call, since a worker
-    reads no refusal and a person needs no other, that the refusal answers; by a writer, which
-    a member of a code namespace may not be; on a fleet that holds requests; for a memory it
-    may read; and with no text that a request does not store: one that is `high`, that the
-    blacklist refuses, that was deleted or that UTF-8 cannot encode."""
-    if invocation.call_transport() == "" or protection.unanswered_now() or reviewers.own_call():
+    """Whether the caller can ask a person for `change`: an agent's call that the refusal
+    answers (`protection.unanswered`); by a writer, which a member of a code namespace may not
+    be; on a fleet that holds requests; for a memory it may read; and with no text that a
+    request does not store: one written from a namespace that the memory's readers may not
+    read (`RefusedChange.apart`), one that is `high`, that the blacklist refuses, that was
+    deleted or that UTF-8 cannot encode."""
+    if not _agents_call() or protection.unanswered_now() or change.apart:
         return False
     if admitted_as_code_member():
         return False
@@ -185,7 +192,18 @@ async def _sendable(change: RefusedChange) -> bool:
 
 async def explain(e: MemoryProtectedError) -> None:
     """Add to a refusal of a protected memory what the agent may do about it
-    (`protection_gate.use_next`)."""
+    (`protection_gate.use_next`), and take out of it what names a memory the caller may not
+    read, or one no read could tell it may: of the refusal of one row of many too, which the
+    call reports."""
+    if (change := e.change) is not None and change.head is not None and _agents_call():
+        try:
+            readable = (await _readable(change.org, change.namespace))(change.head)
+        except Exception as error:  # noqa: BLE001 — the refusal itself must reach the caller
+            log.warning("a refused change names no memory: %s", type(error).__name__)
+            readable = False
+        if not readable:
+            e.withhold()
+            return
     advice, fields = await offer(e.change)
     if advice:
         e.advise(advice, fields)

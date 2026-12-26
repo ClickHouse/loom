@@ -78,7 +78,7 @@ from server.memory.domain.request_repo import (
 )
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_publish, refusals
+from server.memory.store import pg_publish, protection_gate, refusals
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -470,9 +470,12 @@ async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
 async def _store_label_state(w: _SetWrite) -> None:
     """Store the label set and removal entries of the label the write's row stores
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
-    before then leaves none. A dry run stores none."""
+    before then leaves none: one over a memory only a person may change, under either name,
+    is refused here as its commit would refuse it. A dry run stores none."""
     input = w.input
     if w.label is not None and not input.dry_run:
+        if w.pair is not None and labels.carries_label(w.label):
+            await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await labels.record_write(
             input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
         )

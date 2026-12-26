@@ -14,6 +14,7 @@ LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -25,7 +26,9 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_value
 from server.identity.api.models import NamespaceRollbackInput, NamespaceSnapshotOutput
 from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.memory.api.models_bulk import MemoryBulkSetInput
@@ -44,6 +47,8 @@ from server.memory.app import (
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import protection
 from server.memory.store import MemoryRow, lifecycle, protection_gate, reads
+from server.memory.store.inserts import insert_memory_versions
+from server.memory.store.rows import build_memory_version_row, next_version
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -91,6 +96,8 @@ class _Team:
         protect_from_agents(ch, self.org, NS)
 
     def post(self, who: str, op: str, **body: Any) -> httpx.Response:
+        if (who, op) == ("bot", "memory.pin"):
+            body = {"labels": [], **body}  # a bot that read nothing says where its text is from
         return self.http.post(
             f"/v1/{op}",
             json={**self.base, **body},
@@ -524,7 +531,7 @@ def test_a_sweep_reaches_the_rows_past_a_page_of_protected_ones(
 
     async def matches() -> list[Any]:
         found = "SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String}"
-        return await _in_process.get_client().query_all(found, params={"org": team.org})
+        return await get_client().query_all(found, params={"org": team.org})
 
     wait_until(
         lambda: _in_process.run(matches)[0]["n"] == 3, max_wait=60, description="the three rows"
@@ -794,7 +801,7 @@ async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> 
         actor="",
     )
     _pending, left = await snapshot_rows.insert_version_rows(
-        snapshot_rows.checked_rows(rows), ch=_in_process.get_client()
+        snapshot_rows.checked_rows(rows), ch=get_client()
     )
     return left
 
@@ -826,6 +833,76 @@ def test_rule_turned_on_before_a_bulk_commit(
     assert _gone(team, plain) or team.head(plain).version > before[1].version
 
 
+SHADOW = f"{NS}~derived"
+
+
+def _stored(team: _Team, namespace: str) -> MemoryRow:
+    """The row stored at KEY under `namespace`, whoever may read it."""
+    key = (team.org, namespace, AGENT, "-", "-", KEY)
+    read = functools.partial(reads.memory_rows_by_identity_keys, [key], sequential=True)
+    return _in_process.run(read)[key]
+
+
+def _from_elsewhere(team: _Team, value: str) -> str:
+    """The id of the memory ann writes at KEY from what she read in another namespace, which
+    the derived shadow holds."""
+    team.call("ann", "memory.set", **_note(SLOW), namespace="elsewhere")
+    mine = team.set("ann", value, labels=["elsewhere"])
+    assert mine["input_namespaces"] == ["elsewhere"], mine
+    return str(mine["memory_id"])
+
+
+async def _batch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
+    """As an extraction writes, which labels no entry."""
+    entries = [_entry("No refund is paid.", memory_key=KEY), _entry(TEXT, memory_key=PLAIN)]
+    batch = MemoryBulkSetInput(org=team.org, namespace=NS, agent=AGENT, entries=entries)
+    return len((await bulk_set.handle_memory_bulk_set(batch)).skipped_protected)
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("change", [_batch, _rollback, _restore])
+def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
+    team: _Team,
+    change: Callable[[_Team, datetime, NamespaceSnapshotOutput], Awaitable[int]],
+) -> None:
+    """Ann replaced a memory from what she read elsewhere, and verified it: a row in the
+    target would take its place. The rest of the batch is changed."""
+    team.set("bot")
+    plain = team.set("bot", memory_key=PLAIN)["memory_id"]
+    as_of = datetime.now(UTC)
+    taken = NamespaceSnapshotOutput(**team.call("bot", "namespace.snapshot"))
+    mine = _from_elsewhere(team, OTHER)
+    team.call("ann", "memory.verify", memory_id=mine)
+    team.call("bot", "memory.update", memory_key=PLAIN, value=SLOW)
+    before = _stored(team, SHADOW), team.head(plain).version
+    assert _in_process.run(lambda: change(team, as_of, taken)) == 1
+    assert _stored(team, SHADOW) == before[0]
+    assert team.call("ann", "memory.get", agent=AGENT, memory_key=KEY)["value"] == OTHER
+    assert team.head(plain).version > before[1]
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("holds", [NS, SHADOW])
+def test_a_memory_verified_after_a_write_read_it_is_held_at_the_commit(
+    team: _Team, holds: str
+) -> None:
+    """The write goes under the other of the key's two names than the memory's, where its
+    commit finds no head to judge it against."""
+    if holds == SHADOW:
+        mine, other = _from_elsewhere(team, TEXT), {"namespace": NS, "input_namespaces": []}
+    else:
+        mine = team.set("bot")["memory_id"]
+        other = {"namespace": SHADOW, "input_namespaces": ["elsewhere"]}
+    read = _stored(team, holds)
+    team.call("ann", "memory.verify", memory_id=mine)
+    version = build_memory_version_row(
+        read, version=next_version(), value=OTHER, content_sha256=sha256_value(OTHER), **other
+    )
+    with pytest.raises(protection.MemoryProtectedError):
+        _in_process.run(lambda: insert_memory_versions([version]))
+    assert _stored(team, holds).value == TEXT
+
+
 def test_a_row_verified_before_a_supersession_commits_is_left_and_the_rest_retire(
     team: _Team, turned_on_late: list[str]
 ) -> None:
@@ -844,7 +921,7 @@ def test_a_row_verified_before_a_supersession_commits_is_left_and_the_rest_retir
             org=team.org,
             namespace=NS,
             new_rows=[row],
-            ch=_in_process.get_client(),
+            ch=get_client(),
             follows=[],
             policy="newest_wins",
         )

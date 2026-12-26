@@ -14,11 +14,14 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
+from server.core.naming import is_shadow
 from server.memory.domain import trust
 from server.memory.domain.proposal_review import (
+    other_name,
     permitted,
     row_field,
     row_identity,
+    rule_scope,
     served_sha256,
 )
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -244,13 +247,24 @@ def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     return rule_on(rule) and not (restated and holds_fact(existing))
 
 
+def compared(row: Any, rules: Rules) -> bool:
+    """Whether `enforce_policy` compares `row` with its target's head too: a covered row
+    stored in a derived shadow, whose text the target may serve already."""
+    return (
+        is_shadow(str(row_field(row, "namespace")))
+        and candidate(row)
+        and rule_on(rules.get(rule_scope(row)))
+    )
+
+
 def enforce_policy(
     rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any], *, writer: str, rules: Rules
 ) -> None:
     """Refuse new served content from a writer subject to either review rule. `current`
-    holds the heads read for the rows' identity keys. A rewrite that keeps what its key
-    serves passes (a pin, a
-    usage counter, an expiry, a lock, a `conflicted` mark), as does a row that serves
+    holds the heads read for the rows' identity keys and for the target's keys of
+    `compared` ones. A rewrite that keeps what its key serves passes (a pin, a
+    usage counter, an expiry, a lock, a `conflicted` mark), and so does a row of a derived
+    shadow that says what the target serves, as does a row that serves
     nothing (a supersession, a deletion, a proposal) and a write the review handler
     granted its exact permit. A candidate whose namespace `rules` does not name
     refuses with 503: an unread rule stores nothing."""
@@ -260,7 +274,7 @@ def enforce_policy(
     for row in rows:
         if not candidate(row):
             continue
-        scope = (str(row_field(row, "org")), str(row_field(row, "namespace")))
+        scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
         if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
@@ -268,7 +282,8 @@ def enforce_policy(
         if not rule_on(rules[scope]):
             continue
         head = heads.get(row_identity(row))
-        if _served(head) and served_sha256(head) == served_sha256(row):
+        target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
+        if any(_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
         if permitted(head, row):
             continue
