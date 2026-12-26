@@ -2295,7 +2295,7 @@ class OverloadedError(LoomServerError):
     replica does not read public grants, a live source's add, rotate or remove while a
     live replica lacks the live source tables, a `decision.record` that sends `owner`,
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
-    preview record holds a derived document, memory or shadow row, and a
+    preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
     (`delegation.revoke`), and a `learnings.review` promote of a proposed live operation,
     which a later build approves; a live source's add, rotate or remove while another change of
