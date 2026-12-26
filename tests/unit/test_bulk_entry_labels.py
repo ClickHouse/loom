@@ -16,9 +16,11 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.errors import (
+    PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     BackendUnavailableError,
     ChecksRequiredError,
     DerivationRequiredError,
+    PerItemLabelOverLimitError,
     QuotaExceededError,
 )
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemoryBulkSetOutput, _BulkSetResult
@@ -29,6 +31,7 @@ from server.memory.app.write_notes import Noted
 from server.memory.domain.labels import (
     Claims,
     Evidence,
+    ItemEvidence,
     LabelSet,
     Pair,
     TargetFacts,
@@ -335,8 +338,10 @@ async def test_an_undeclared_entry_is_counted_only_when_the_import_is_no_dry_run
     nothing counts on loom.write.derivation_missing as a refused write it never was:
     `loom memory import --dry-run` comes before the import, which would count it twice."""
 
-    async def read_nothing(ctx: labels.WriteContext, *_: Any) -> tuple[Evidence, TargetFacts]:
-        return Evidence(), TargetFacts(ctx.target)
+    async def read_nothing(
+        ctx: labels.WriteContext, *_: Any, **__: Any
+    ) -> tuple[Evidence, TargetFacts, ItemEvidence]:
+        return Evidence(), TargetFacts(ctx.target), ItemEvidence()
 
     missing: list[str] = []
     monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)
@@ -697,6 +702,34 @@ async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
             _input({"memory_key": "down", "value": "one", "labels": ["r1"]}),
             op="memory.bulk_set",
         )
+
+
+async def test_the_kept_limit_answers_one_reason_whichever_settle_reaches_it(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry written alone whose settle over the version it revises passes
+    `kept_label_max_items` is answered `write_refused`, where an entry whose own reads
+    pass it is answered `per_item_label_over_limit`."""
+    calls.raises = {"revised": PerItemLabelOverLimitError(cause="kept_limit")}
+    entry_label = labels.entry_label
+
+    async def wide(ctx: Any, declared: labels.Declared, **kw: Any) -> Any:
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return await entry_label(ctx, declared, **kw)
+
+    monkeypatch.setattr(labels, "entry_label", wide)
+    out, _ = await bulk_labels.write_labelled(
+        _input(
+            {"memory_key": "own", "value": "one", "labels": ["wide"]},
+            {"memory_key": "revised", "value": "two", "labels": ["r1"]},
+        ),
+        op="memory.bulk_set",
+    )
+    for r in out.written:
+        assert (r.version, r.conflict_verdict) == (0, "per_item_label_over_limit"), r
+        assert r.next == PER_ITEM_OVER_KEPT_LIMIT_TEXT
+    assert [b.memory_key for b in calls.alone] == ["revised"]
 
 
 async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(

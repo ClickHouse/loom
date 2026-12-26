@@ -37,7 +37,7 @@ from server.core import (
 )
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, DerivationPendingError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.core.set_ids import set_id
@@ -264,13 +264,46 @@ def _stored_label(head: dict[str, Any] | None, label: LabelSet, *, keeps_text: b
     return labels.revised(label_rules.row_label(head or {}), label)
 
 
-def _new_set(stored: LabelSet, label: LabelSet, head: dict[str, Any] | None) -> bool:
-    """Whether the label state may lack `stored`'s set: a set that is neither the write's
-    own label's, which `labels.record_write` stored before the write, nor the served
-    head's, stored with the head. Only a union of the two is."""
-    if not stored.entries:
+async def _stored_over(
+    input: Any,
+    head: dict[str, Any] | None,
+    label: LabelSet,
+    *,
+    keeps_text: bool,
+    ctx: labels.WriteContext,
+) -> LabelSet:
+    """`_stored_label`, with the items of the served `head` kept by a write that keeps its
+    text (`labels.with_revised_items`)."""
+    stored = _stored_label(head, label, keeps_text=keeps_text)
+    if head is None or not keeps_text:
+        return stored
+    return await labels.with_revised_items(input.org, stored, head, ctx=ctx)
+
+
+def _carries_items(head: dict[str, Any] | None, scope: LabelScope) -> bool:
+    """Whether a served head's label set carries items: a scope lets in such a set only
+    once every item's list admitted the request (`LabelScope.per_item`)."""
+    if head is None:
         return False
-    known = (label.label_set_id, set_id(label_rules.row_label(head or {})[0]))
+    held = scope.per_item.get(str(head.get("namespace") or ""), frozenset())
+    return int(head.get("label_set_id") or 0) in held
+
+
+def _new_set(stored: LabelSet, label: LabelSet, head: dict[str, Any] | None) -> bool:
+    """Whether the label state may lack `stored`'s set: a set this write's per-item reads
+    settled (`LabelSet.attributed`), stored with its item set once the write is settled
+    over the head, or a set that is neither the write's own label's, which `_label` stored
+    before the write, nor the served head's, stored with the head. Only a union of the two
+    is."""
+    if not stored.stored_apart:
+        return False
+    if stored.attributed:
+        return True
+    known = (
+        label.label_set_id,
+        set_id(label_rules.row_label(head or {})[0]),
+        int((head or {}).get("label_set_id") or 0),
+    )
     return stored.label_set_id not in known
 
 
@@ -292,19 +325,19 @@ def _new_row(
     pair: Pair[dict[str, Any]],
     change: _Change,
     label: LabelSet,
+    stored: LabelSet,
     *,
-    keeps_text: bool,
     now: datetime | None,
-) -> tuple[dict[str, Any], LabelSet, bool]:
-    """The block's next row over the served head of `pair`, the label it stores, under the
-    name that label selects (`labels.store_namespace`), and whether the label state may
-    lack that label's set (`_new_set`, over the same head). `now` is the write's time, None
-    where the store stamps it."""
+) -> tuple[dict[str, Any], bool]:
+    """The block's next row over the served head of `pair` under the label it stores
+    (`stored`, settled over that head: `_stored_over`), under the name that label selects
+    (`labels.store_namespace`), and whether the label state may lack that label's set
+    (`_new_set`, over the same head). `now` is the write's time, None where the store
+    stamps it."""
     head = _live(pair.served)
     # Before the change, which may refuse with the block's key in its message.
     _note_served(head)
     content, char_limit = change(head)
-    stored = _stored_label(head, label, keeps_text=keeps_text)
     row = {
         **_row_identity(input),
         "namespace": labels.store_namespace(input.namespace, stored),
@@ -321,7 +354,7 @@ def _new_row(
     # A block stored labelled makes the request one that touched a labelled row, so its
     # ledger row, filed under the namespace, names no block (`request_work.touched_labelled`).
     audit_label.note(row)
-    return row, stored, _new_set(stored, label, head)
+    return row, _new_set(stored, label, head)
 
 
 def _tombstone(input: Any, row: dict[str, Any], version: int, now: datetime) -> dict[str, Any]:
@@ -341,6 +374,7 @@ async def _write_block(
     label: LabelSet,
     *,
     keeps_text: bool,
+    ctx: labels.WriteContext,
 ) -> tuple[dict[str, Any], LabelSet]:
     """Write the block's next row over its served head, with the block's lease held from
     the read to the end of the inserts, so concurrent writes to one block each build on the
@@ -348,21 +382,25 @@ async def _write_block(
     version in a second insert, so the block keeps one head. The row goes first: ClickHouse
     commits each partition of an insert on its own, so a send that fails between them
     leaves two live rows, the newer served, and never a block with neither. Returns the row
-    written and the label it carries (`_stored_label`), whose set is stored first when it
-    is new.
+    written and the label it carries (`_stored_over`; `ctx`, the write's label context),
+    whose set is stored first when it is new.
 
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
     Every earlier refusal wrote nothing. Under the Postgres authority, `_write_pg`."""
     if pg.enabled():
-        return await _write_pg(input, change, label, keeps_text=keeps_text)
+        return await _write_pg(input, change, label, keeps_text=keeps_text, ctx=ctx)
     scope = await _scope(input)
     async with _block_lease(input) as uncertain:
         with traced("working_memory.head"):
             rows = await _block_rows(input)
         pair = _pair(rows, scope)
         now = _now()
-        row, stored, new_set = _new_row(input, pair, change, label, keeps_text=keeps_text, now=now)
+        head = _live(pair.served)
+        # Before the label is settled over the head, which may refuse.
+        _note_served(head)
+        stored = await _stored_over(input, head, label, keeps_text=keeps_text, ctx=ctx)
+        row, new_set = _new_row(input, pair, change, label, stored, now=now)
         if new_set:
             await labels.record_write(
                 input.org, input.namespace, stored, actor=writer_actor() or ""
@@ -450,6 +488,7 @@ async def _write_pg(
     label: LabelSet,
     *,
     keeps_text: bool,
+    ctx: labels.WriteContext,
 ) -> tuple[dict[str, Any], LabelSet]:
     """The write under the Postgres authority: one transaction that locks the block's row
     from the read to the commit, stores the next row under the name its label selects and
@@ -458,19 +497,52 @@ async def _write_pg(
     row, and is announced once stored or made live again, or when the commit's answer was
     lost (`labels.set_stored`). A failure before the commit wrote nothing, so the same call
     can be sent again; a commit whose answer was lost answers 503 `outcome_unknown`, as the
-    ClickHouse write does, and the block can be read at once."""
+    ClickHouse write does, and the block can be read at once. A write whose own per-item
+    reads settled its label (`LabelSet.attributed`), and one that keeps the text of a head
+    whose label set carries items (`_carries_items`), leaves the transaction at once: it
+    settles its label over the head it found and stores the label's item set and removal
+    entries outside, then writes in a second one, which stores the label set with the row;
+    a head that moved between the two refuses a write that keeps the text (503
+    `derivation_pending`), which the caller retries."""
     identity = _identity_storable(input)
     scope = await _scope(input)
     new_sets: list[bool] = []
+    # The label settled outside, by the place of the head it was settled over (None for a
+    # write that replaces the text, which stores its own label over any head).
+    settled: dict[tuple[str, int] | None, LabelSet] = {}
 
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
         pair = _pair(rows, scope)
-        row, stored, new_set = _new_row(input, pair, change, label, keeps_text=keeps_text, now=None)
+        head = _live(pair.served)
+        place = _at(head) if keeps_text else None
+        if place in settled:
+            stored = settled[place]
+        elif label.attributed or (keeps_text and _carries_items(head, scope)):
+            _note_served(head)
+            raise _Unsettled(head)
+        else:
+            stored = _stored_label(head, label, keeps_text=keeps_text)
+        row, new_set = _new_row(input, pair, change, label, stored, now=None)
         new_sets.append(new_set)
-        return pg_working_memory.Decided(row, stored, new_set)
+        items = (stored.item_set_id, len(stored.items)) if new_set else (0, 0)
+        return pg_working_memory.Decided(row, stored, new_set, items=items)
 
     try:
-        decided = await _pg_write(identity, input, decide)
+        try:
+            decided = await _pg_write(identity, input, decide)
+        except _Unsettled as found:
+            over = await _stored_over(input, found.head, label, keeps_text=keeps_text, ctx=ctx)
+            if over.attributed:
+                # The row's own transaction stores the label set (`pg_working_memory.write`).
+                await labels.record_items(input.org, over)
+                await labels.record_removals(
+                    input.org, input.namespace, over, actor=writer_actor() or ""
+                )
+            settled[_at(found.head) if keeps_text else None] = over
+            try:
+                decided = await _pg_write(identity, input, decide)
+            except _Unsettled as moved:
+                raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT) from moved
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e) and any(new_sets):
             await labels.set_stored(input.org, input.namespace)
@@ -479,6 +551,21 @@ async def _write_pg(
     if decided.set_stored:
         await labels.set_stored(input.org, input.namespace)
     return decided.row, decided.out
+
+
+class _Unsettled(Exception):
+    """Raised in a transaction whose write has not settled its label over the head it
+    found: its own per-item reads settled it, or the head's label set may carry items
+    (`_write_pg`)."""
+
+    def __init__(self, head: dict[str, Any] | None) -> None:
+        super().__init__()
+        self.head = head
+
+
+def _at(head: dict[str, Any] | None) -> tuple[str, int] | None:
+    """A served head's place: its name and version; None for none."""
+    return None if head is None else (str(head["namespace"]), int(head["version"]))
 
 
 async def _delete_pg(input: Any) -> bool:
@@ -586,8 +673,8 @@ async def relabel_block(block: BlockAt, *, at: tuple[str, int], label: LabelSet)
 
 
 def _mutation_output(row: dict[str, Any], label: LabelSet) -> WorkingMemoryMutationOutput:
-    """The answer to a write: the block as written, and the label it stores
-    (`labels.reply_fields`)."""
+    """The answer to a write: the block as written, and the label it stores with its
+    per-item outcome (`labels.answer_fields`)."""
     content, char_limit = row["content"], row["char_limit"]
     return WorkingMemoryMutationOutput(
         block_key=row["block_key"],
@@ -595,12 +682,20 @@ def _mutation_output(row: dict[str, Any], label: LabelSet) -> WorkingMemoryMutat
         char_limit=char_limit,
         value_length=len(content),
         fill_ratio=fill_ratio(len(content), char_limit),
-        **labels.reply_fields(label, stored=True),
+        **labels.answer_fields(label, stored=True),
     )
 
 
 def _char_limit(head: dict[str, Any]) -> int:
     return int(head.get("char_limit") or DEFAULT_CHAR_LIMIT)
+
+
+def _context(input: Any, op: str) -> labels.WriteContext:
+    """The label context of a working-memory write of `op`: its user and the per-item
+    outcome it asks for."""
+    return labels.WriteContext.current(
+        input.org, input.namespace, op, user_id=input.user_id, requested=input.per_item_outcome
+    )
 
 
 async def _label(input: Any, op: str) -> LabelSet:
@@ -613,15 +708,22 @@ async def _label(input: Any, op: str) -> LabelSet:
     its names (`label_scope.LABELLED_BLOCKS_MIGRATION`): 503 `rollout_incomplete` until
     then. Only then are the label's set and removal entries stored (`labels.record_write`);
     a write refused after that (its size, its width, a missing block or substring) leaves
-    them stored with no row, as `record_write` allows."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    them stored with no row, as `record_write` allows. One its per-item reads settled is
+    stored, item set first, once it is settled over the block's head (`_new_set`,
+    `_write_pg`)."""
+    ctx = _context(input, op)
     label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
     # Asked for no user, `person_user` answers the handle rather than refusing another.
-    if (user := await labels.person_user(ctx, label, "")) and input.user_id != user:
-        raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
-    if label.entries and not await instances.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION):
+    if user := await labels.person_user(ctx, label, ""):
+        if input.user_id != user:
+            raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
+        label = labels.stored_under(label, user)
+    if label.stored_apart and not await instances.fleet_at_cached(
+        label_scope.LABELLED_BLOCKS_MIGRATION
+    ):
         raise machines.rollout_refusal()
-    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    if not label.attributed:
+        await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     return label
 
 
@@ -653,7 +755,11 @@ async def handle_working_memory_set(
     private note, checked the size and stored `label`'s set (`_label`)."""
     char_limit = _set_limit(input)
     row, stored = await _write_block(
-        input, lambda head: (input.content, char_limit), label, keeps_text=False
+        input,
+        lambda head: (input.content, char_limit),
+        label,
+        keeps_text=False,
+        ctx=_context(input, WORKING_MEMORY_SET),
     )
     return _mutation_output(row, stored)
 
@@ -689,7 +795,8 @@ async def handle_working_memory_append(
         _trim_to_limit(content, char_limit)
         return content, char_limit
 
-    row, stored = await _write_block(input, change, label, keeps_text=True)
+    ctx = _context(input, WORKING_MEMORY_APPEND)
+    row, stored = await _write_block(input, change, label, keeps_text=True, ctx=ctx)
     return _mutation_output(row, stored)
 
 
@@ -734,7 +841,8 @@ async def handle_working_memory_replace(
         _trim_to_limit(content, char_limit)
         return content, char_limit
 
-    row, stored = await _write_block(input, change, label, keeps_text=True)
+    ctx = _context(input, WORKING_MEMORY_REPLACE)
+    row, stored = await _write_block(input, change, label, keeps_text=True, ctx=ctx)
     return _mutation_output(row, stored)
 
 
