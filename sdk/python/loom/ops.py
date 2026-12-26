@@ -26781,7 +26781,7 @@ class KnowledgeLinksAuditOutput(TypedDict, total=False):
     upper_bound: NotRequired[Optional[float]]
     floor: Required[float]
     min_labels: Required[int]
-    labels_to_pass: NotRequired[Optional[int]]
+    labels_to_promote: NotRequired[Optional[int]]
     samples: NotRequired[list["LinkAuditSample"]]
 
 
@@ -30159,7 +30159,7 @@ class SourceExtractor(TypedDict, total=False):
     serving: NotRequired[Optional[Literal["strong", "lead"]]]
     labels: NotRequired[Optional[int]]
     lower_bound: NotRequired[Optional[float]]
-    labels_to_pass: NotRequired[Optional[int]]
+    labels_to_promote: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceUnresolved(TypedDict, total=False):

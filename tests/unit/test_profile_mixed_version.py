@@ -217,6 +217,58 @@ async def test_an_apply_keeps_a_later_builds_rule_between_the_rules_around_it(
     assert profile_world.values()["p_facet_middle"] == {**middle, "position": 2}
 
 
+@pytest.mark.parametrize(
+    ("stored", "now", "read"),
+    [
+        # a change that moves nothing keeps every position; a removed rule frees its own
+        ("a X b", "a b", "a@0 X@1 b@2"),
+        ("a X b", "b", "X@1 b@2"),
+        ("a X b", "a", "a@0 X@1"),
+        # a stored rule put after one that follows a later build's rule follows it too
+        ("a X b", "b a", "X@1 b@2 a@3"),
+        ("X a Y b", "b a", "X@0 Y@2 b@3 a@4"),
+        # a new rule follows as many of them as the next stored rule, or all of them
+        ("a X b", "a n b", "a@0 X@1 n@2 b@3"),
+        ("X a", "n a", "X@0 n@1 a@2"),
+        ("X a Y", "a n", "X@0 a@1 Y@2 n@3"),
+        # a later build's rule moves only when a rule before it takes its position
+        ("a X b", "n a b", "n@0 a@1 X@2 b@3"),
+        ("a X _ Y", "n a", "n@0 a@1 X@2 Y@3"),
+        ("a X Y", "n m a", "n@0 m@1 a@2 X@3 Y@4"),
+    ],
+)
+def test_an_encode_keeps_a_later_builds_rules_among_the_rules_it_reads(
+    stored: str, now: str, read: str
+) -> None:
+    """`stored` lists the stored facet rules by position, `_` for a free one: lower case
+    the rules this build reads, upper case a later build's it does not. Fails when an
+    encode of the rules `now` over them moves a later build's rule among the rules read,
+    renumbers one no rule before it displaced, or writes the row of one that keeps its
+    position."""
+
+    def rule(rule_id: str) -> dict[str, Any]:
+        path = {"kind": "field", "path": rule_id}
+        return {"id": rule_id, "field": "team", "type": "keyword", "rule": path}
+
+    at = {rule_id: n for n, rule_id in enumerate(stored.split()) if rule_id != "_"}
+    unread = {
+        profiles.facet_row_id(i): {**rule(i), "rule": {"kind": "later"}, "position": n}
+        for i, n in at.items()
+        if i.isupper()
+    }
+    known = {i: n for i, n in at.items() if i.islower()}
+    p = SourceProfile.model_validate({"facets": [rule(i) for i in now.split()]})
+    kept = profiles.StoredProfile(SourceProfile(), 1, unread_facets=unread, facet_positions=known)
+    rows = {
+        v["id"]: v["position"]
+        for kind, _, v in profiles.encode(p, 2, extra={}, stored=kept)
+        if kind == profiles.FACET_KIND
+    }
+    assert all(rows[i] != at[i] for i in rows if i.isupper())
+    positions = {i: n for i, n in at.items() if i.isupper()} | rows
+    assert " ".join(f"{i}@{n}" for i, n in sorted(positions.items(), key=lambda r: r[1])) == read
+
+
 async def test_an_apply_or_a_preview_refuses_a_later_builds_rule_id_and_counts_its_rules(
     profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

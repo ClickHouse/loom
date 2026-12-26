@@ -8775,9 +8775,9 @@ fn knowledge_links_audit() {
         "knowledge.links.audit:upper_bound"
     );
     assert_eq!(
-        encoded["labels_to_pass"],
+        encoded["labels_to_promote"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.links.audit:labels_to_pass"
+        "knowledge.links.audit:labels_to_promote"
     );
     assert_eq!(
         encoded["samples"],
