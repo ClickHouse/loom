@@ -2165,8 +2165,8 @@ after its copy statement leaves copy rows with no live chunk, as it leaves index
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
 gate: before it applies migration 441, the runner copies the rows each namespace's copy
-lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
-during a rolling upgrade, writes and erases the copy too. Once every live replica of
+lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
+it during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
 `machines.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but

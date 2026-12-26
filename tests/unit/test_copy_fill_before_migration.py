@@ -129,11 +129,41 @@ def test_the_fill_is_the_migration_that_drops_the_vectors() -> None:
     assert name not in prechecks.PRECHECKS
 
 
-def test_the_fill_writes_every_column_a_copy_row_takes() -> None:
-    """A copy row of the fill carries every column a chunk write sets
-    (`vector_copy.COPY_COLUMNS`) and the retention stamps, in the order it selects them."""
+# The copy's columns as migration 441 finds them, which the fill writes. A column a later
+# migration adds is not one: the fill runs before that migration creates it, so the
+# column keeps its default here and that migration fills it.
+AT_441 = (
+    "org",
+    "namespace",
+    "embedding_model",
+    "set_id",
+    "cid",
+    "band",
+    "source_uri",
+    "chunk_idx",
+    "doc_version",
+    "hidden",
+    "agent",
+    "user_id",
+    "session_id",
+    "label_set_id",
+    "reach_removed",
+    "embed_input_sha256",
+    "embedding",
+    "created_at",
+    "retention_days",
+    "org_retention_days",
+    "warm_days",
+)
+
+
+def test_the_fill_writes_the_columns_a_copy_row_takes_at_its_migration() -> None:
+    """A copy row of the fill carries the columns a chunk write sets and the retention
+    stamps as they are at migration 441, in the order it selects them, and none a chunk
+    write no longer sets (`vector_copy.COPY_COLUMNS`)."""
     target = prechecks.FILL_COPY.split("(", 1)[1].split(")", 1)[0]
-    assert tuple(c.strip() for c in target.split(",")) == (*COPY_COLUMNS, *STAMP_COLUMNS)
+    assert tuple(c.strip() for c in target.split(",")) == AT_441
+    assert set(AT_441) <= {*COPY_COLUMNS, *STAMP_COLUMNS}
 
 
 def test_a_namespace_with_no_ready_copy_is_filled_a_mirror_too() -> None:
@@ -363,7 +393,7 @@ async def test_a_failed_postgres_read_refuses_the_run_and_closes_its_connection(
 
 def _chunk(ns: str, uri: str, idx: int, **over: Any) -> dict[str, Any]:
     # A vector of its own for each address, chunk and version.
-    shift = ord(uri[-1]) + 3 * idx + over.get("doc_version", 3)
+    shift = ord(uri[-1] if uri else "-") + 3 * idx + over.get("doc_version", 3)
     vector = [((7 * i + shift) % 13) / 13 for i in range(WIDTH)]
     return {
         "org": "acme",
@@ -404,6 +434,7 @@ _STORED = [
     # An earlier model's vector of another width, which the coded copy refuses.
     _chunk("docs", "doc://w", 0, embedding_model="m-0", embedding_dim=8, embedding=[0.5] * 8),
     _chunk(MIRROR, "doc://m", 0),
+    _chunk(MIRROR, "", 0),  # no address: the walk starts before the first
     _chunk("docs~derived", "doc://s", 0),  # a derived shadow: the copy holds none
     _chunk("held", "doc://h", 0),  # a namespace whose copy is `ready`
 ]
@@ -503,11 +534,17 @@ def _row(
 class _Counted(KeptClient):
     """`KeptClient` whose `command` returns the summary a server's does for an insert into
     the copy: the rows it added to loom.chunk_ivf. It keeps each statement's namespace and
-    last chunk."""
+    last chunk, and the namespace of each read of the walk."""
 
     def __init__(self, path: Path) -> None:
         super().__init__(path)
         self.bounds: list[tuple[str, str, int]] = []
+        self.reads: list[str] = []
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        if sql == prechecks.FILL_UPTO:
+            self.reads.append(parameters["ns"])
+        return super().query(sql, parameters, settings)
 
     def command(  # type: ignore[override]  # a server answers an insert with its summary
         self, stmt: str, parameters: Any = None, settings: Any = None
@@ -546,6 +583,7 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
         _row("docs", "doc://a", 1, hidden=1),
         _row("docs", "doc://b", 0),
         _row(MIRROR, "doc://m", 0),
+        _row(MIRROR, "", 0),
     ]
     order = ("namespace", "embedding_model", "source_uri", "chunk_idx", "doc_version")
     assert await ch.query_all(_COPIED) == sorted(expected, key=lambda r: tuple(r[c] for c in order))
@@ -581,7 +619,8 @@ async def test_a_statement_ends_at_a_chunk_after_so_many_rows(
     runner = _Counted(tmp_path)
     _fill(cast(Any, runner))
     assert [(uri, idx) for ns, uri, idx in runner.bounds if ns == "docs"] == bounds
-    assert len(await ch.query_all(_COPIED)) == 5
+    assert runner.reads.count("docs") == len(bounds)  # none after the short last batch
+    assert len(await ch.query_all(_COPIED)) == 6
 
 
 @local
@@ -604,6 +643,7 @@ async def test_with_no_ready_copy_the_fill_copies_every_model(
         ("docs", "m-1", "doc://b"),
         ("docs", "m-0", "doc://e"),
         (MIRROR, "m-1", "doc://m"),
+        (MIRROR, "m-1", ""),
         ("held", "m-1", "doc://h"),
     }
 

@@ -1291,12 +1291,15 @@ and the index and cluster builds read it.
   ```
 
   `loom migrate --dry-run` says how many namespaces the run copies and how many chunk
-  vectors they hold, and the run prints a line per million rows it copied. A run
-  stopped part way copies only what is still missing when it runs again. Where the
-  copy may pass the startup probe's 15 minutes (`probes.startup`), run the new build's
-  `loom migrate` before it starts, as step 6 of [the full stop](#the-full-stop-from-14)
-  says, or raise `probes.startup.failureThreshold`: a pod the probe stops keeps what it
-  copied, but the rollout waits through its restarts.
+  vectors they hold, and the run prints a line per million rows it copied. More
+  partitions of `loom.chunks` and many small namespaces take longer than the size alone
+  says: a statement reads some rows past its range in every part it reaches, and each
+  namespace takes an insert of its own. A run stopped part way copies only what is still
+  missing when it runs again. Where the copy may pass the startup probe's 15 minutes
+  (`probes.startup`), run the new build's `loom migrate` before it starts, as step 6 of
+  [the full stop](#the-full-stop-from-14) says, or raise
+  `probes.startup.failureThreshold`: a pod the probe stops keeps what it copied, but the
+  rollout waits through its restarts.
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.
