@@ -3181,13 +3181,16 @@ still owed above ClickHouse's row, it reads the `purged` records at that head's 
 A head that carries the document id such a record names, or was committed before the
 record entered `purged` and is not above a version the record holds, is confirmed with a
 sequentially consistent read and, while ClickHouse holds no row of its address, is not
-served and is kept. The two reads of the facts of a head answer it, so its source
-answers as one whose head ClickHouse lacks (above): `knowledge.get` and a metadata edit
-answer no document, and a write or a delete is refused with 409 (`conflict` with
-`expected_revision`) and deletes and records nothing, until the reconcile of the
-Postgres restore deletes the head. Where ClickHouse holds a row of the address the newer
-of the two answers, so a delete not yet published still reads deleted. A read that
-cannot read the records fails.
+served and is kept. ClickHouse's row is the one the read's first statement showed or,
+where a read that must see the caller's own write read the source again (below), the one
+that sequentially consistent read showed. The two reads of the facts of a head answer
+it, so a delete of its source is refused as for a head ClickHouse lacks (above);
+`knowledge.get` and a metadata edit answer no document, and a write is refused at its
+commit. The refusals are a 409 (`conflict` with `expected_revision`) and delete and
+record nothing, and these answers hold until the reconcile of the Postgres restore
+deletes the head. Where ClickHouse holds a row of the address the newer of the two
+answers, so a delete not yet published still reads deleted. A read that cannot read the
+records fails.
 A removal record holds the version of the head its removal read (`removed_version`, 0
 on a record that holds none). A head is such a document's when it
 carries the document id the record names, or when it was committed before the record
@@ -3252,9 +3255,14 @@ sequentially consistent.
 
 With no head still owed above ClickHouse's row, a namespace costs at most four
 ClickHouse statements and two Postgres reads, and a request at most 16 ClickHouse
-statements, 8 of them sequential. The read of the records costs a namespace with such a
-head one more sequential ClickHouse statement, and up to two more Postgres reads where a
-record answers.
+statements, 8 of them sequential. A text read with such a head reads the records up to
+twice: for the heads above the row its first statement showed, and for the heads of the
+sources it read again that are above the row its sequential statement showed. Each of
+the two costs one sequential ClickHouse statement for each slice of addresses (one
+statement for a few hundred heads) and, where a record answers, up to two Postgres
+reads. A head that is matched, gone or at another version is read in the text read's
+sequential statement of `loom.documents`, which is then sent for it even where the read
+found no other source to confirm.
 
 A source with no head that a lagging replica shows absent is not read again and
 answers `missing`, even when it has an earlier live row, and so does one it shows
