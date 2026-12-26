@@ -323,10 +323,10 @@ a proxy in front of a stopped server answered 502, 503 or 504 with no Loom error
 5xx the server marks retryable, is kept in `loom-write-spool-<hash>.writes.jsonl`, one
 file for each server and token, mode 0600. A line holds the request body as it was sent,
 redacted, so it holds prompt and tool text, and the headers except the token and any
-cookie. It holds at most 2,000 writes or 8 MiB, the oldest dropped first. A line is
-never sent once it is 24 hours old, and it leaves the disk at the next replay or session
-start after that, and usually at the next append; a session start also removes the
-expired lines of a file no replay reaches.
+cookie. It holds at most 2,000 writes or 8 MiB; the write that passes a limit cuts it to
+90% of both, the oldest dropped first. A line is never sent once it is 24 hours old, and
+it leaves the disk at the next replay or session start after that, and usually at the
+next append; a session start also removes the expired lines of a file no replay reaches.
 A detached process posts the file again at a session start, or when a later
 `observe.record` or `cost.record_turns` is answered 2xx, with the first send's
 `Idempotency-Key`, and removes each line once the server took or refused it. A line

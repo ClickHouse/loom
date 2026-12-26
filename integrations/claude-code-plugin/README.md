@@ -606,10 +606,10 @@ the hook appends it to an owner-only spool file in the temporary directory,
 `loom-write-spool-<hash>.writes.jsonl`, one for each server and token. A line
 holds the body as sent, redacted before it left the hook, and the headers except
 the token and any cookie. A session off the record writes none, and a token with
-no `jti` has no spool. A spool keeps at most 2,000 writes or 8 MiB and drops the
-oldest first. A line is never sent once it is 24 hours old, and it leaves the
-disk at the next replay or session start after that, and usually at the next
-append. A detached
+no `jti` has no spool. A spool keeps at most 2,000 writes or 8 MiB; the write that
+passes a limit cuts it to 90% of both, the oldest dropped first. A line is never
+sent once it is 24 hours old, and it leaves the disk at the next replay or
+session start after that, and usually at the next append. A detached
 `loom-write-replay` process posts the spool at a session start, or when a later
 `observe.record` or `cost.record_turns` is answered 2xx, each write with the
 `Idempotency-Key` of its first send, so a write the server kept but did not

@@ -337,6 +337,8 @@ for (const [what, extra] of [
       const out = appended(tmp, now, { key: "last", ts_ms: now });
       assert.deepEqual(out, { events: MAX_EVENTS, expired: 0, evicted: 0, rewrote: true });
       assert.equal(lines(tmp).length, MAX_EVENTS);
+      const drops = tmpStatePath("write-spool", `${URL_}|t`, { ext: ".drops.json", tmp });
+      assert.equal(fs.existsSync(drops), false, "nothing was dropped, so no count is written");
     }));
 }
 
@@ -1158,15 +1160,15 @@ test("replay expires a line two minutes before the server's record of its key do
     seed(
       tmp,
       [
-        { key: "nearly", ts_ms: now - MAX_AGE_MS + 90_000 },
-        { key: "past", ts_ms: now - MAX_AGE_MS + 150_000 },
+        { key: "inside-margin", ts_ms: now - MAX_AGE_MS + 90_000 },
+        { key: "before-margin", ts_ms: now - MAX_AGE_MS + 150_000 },
       ].reverse(),
     );
     const s = server();
     const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
     assert.deepEqual(
       s.calls.map((c) => c.key),
-      ["past"],
+      ["before-margin"],
     );
     assert.equal(out.expired, 1);
   }));

@@ -170,8 +170,10 @@ const dropOf = (v) => ({ n: Number(v?.n) || 0, ts: Number(v?.ts) || 0 });
 /** Add `counts` ({reason: n}) to the drop counts of one server and token, each
  *  reason with the time of its last drop. A reason's count older than
  *  MAX_AGE_MS is forgotten, so a doctor warning ends a day after its last drop,
- *  whatever else was dropped since; a reason not in `counts` is left as it was. */
+ *  whatever else was dropped since; a reason not in `counts` is left as it was.
+ *  With nothing to add the file is not touched, so no other hook's count is lost. */
 function addDrops(srv, tid, counts, { tmp, now }) {
+  if (!DROP_KEYS.some((k) => counts[k])) return;
   const file = dropsPath(srv, tid, tmp);
   const old = readJsonFile(file, {});
   const next = {};
