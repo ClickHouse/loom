@@ -190,6 +190,31 @@ async def test_a_mark_writes_the_next_version_with_the_hashes_cleared(ch: KeptCH
     assert again["removed_by"] == E2
 
 
+class _InexactCH(_TypedCH):
+    """A server whose profile turns off FINAL's exact mode for skip indexes: a statement
+    keeps it only by sending it."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        off = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 0}
+        kw["settings"] = {**off, **(kw.get("settings") or {})}
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_a_marked_row_stays_judged_where_the_profile_turns_exact_mode_off(
+    tmp_path: Path,
+) -> None:
+    """A mark clears the person's hashes, so the bloom index skips its granule: without
+    exact mode FINAL reads the older unjudged version, and a later preview would list and
+    judge the row again. Fails when a read by the person's hashes leaves the mode to the
+    server's default."""
+    ch = _InexactCH(tmp_path, ddl("speaker_outside_rows"))
+    await outside_rows.record(ORG, E1, [_left("ops", DECISION_KEY)], ANA, ch=ch)
+    assert await outside_rows.mark_removed(ORG, [("ops", DECISION_KEY, E1)], E2, ch=ch) == 1
+    assert await _found(ch, ANA) == []
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {}
+    assert await outside_rows.listed(ORG, ["ops"], ANA, kinds=KINDS, limit=9, ch=ch) == []
+
+
 async def test_a_record_written_again_at_its_first_version_stays_below_a_later_mark(
     ch: KeptCH,
 ) -> None:

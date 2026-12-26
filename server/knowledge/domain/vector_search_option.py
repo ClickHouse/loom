@@ -117,6 +117,15 @@ REASON_DELETES_PENDING: Final = "deletes_pending"
 # path's `cold`.
 REASON_WARMING: Final = "warming"
 
+# An `ivf` scope read as one cluster, with `{rows}` the rows it waits for: the status
+# names the setting beside them, a dry run's warning carries it apart.
+ONE_CLUSTER: Final = "Read as one cluster until it holds {rows}; it clusters then on its own."
+# The start of a failed `ivf` build's sentence for its unapplied deletes.
+_DELETES_LEFT: Final = (
+    "ClickHouse left the deletes of the rows the build moved into their clusters "
+    "unapplied for an hour (system.mutations says why); "
+)
+
 # One sentence for each reason a scope's status carries. Placeholders: `{serving}`,
 # `{configured}` (methods, through METHOD_WORDS), `{limit}` (the setting that queues or
 # holds a build), `{recall}` and `{floor}` (a recall check's figure and the bar it
@@ -167,10 +176,7 @@ DETAIL: Final[Mapping[str, str]] = {
         "still failed an hour after it was created (system.mutations says why); {serving} "
         "keeps serving. Setting {configured} again builds the graph again."
     ),
-    vi.DELETES_UNAPPLIED: (
-        "ClickHouse left the deletes of the rows the build moved into their clusters "
-        "unapplied for an hour (system.mutations says why); {serving} keeps serving."
-    ),
+    vi.DELETES_UNAPPLIED: _DELETES_LEFT + "{serving} keeps serving.",
     vi.QUEUED: (
         "The build waits for a free slot under {limit}. It starts on its own, oldest "
         "first; {serving} serves until it is ready."
@@ -183,9 +189,7 @@ DETAIL: Final[Mapping[str, str]] = {
         "Graph and cluster indexes are switched off on this deployment "
         f"({VECTOR_BUDGET_SETTING} is 0); {{serving}} serves."
     ),
-    REASON_ONE_CLUSTER: (
-        "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
-    ),
+    REASON_ONE_CLUSTER: ONE_CLUSTER.format(rows="{rows} rows ({setting})"),
     REASON_DEFAULT_NOT_BUILT: (
         "No build begins for a scope that follows the class default, {configured}; "
         "{serving} serves until {configured} is set for it."
@@ -206,10 +210,7 @@ IVF_FAILED: Final[Mapping[str, str]] = {
     vi.RECALL_CHECK_FAILED: (
         "The clusters' recall check measured {recall} (needs {floor}); searches read {read}."
     ),
-    vi.DELETES_UNAPPLIED: (
-        "ClickHouse left the deletes of the rows the build moved into their clusters "
-        "unapplied for an hour (system.mutations says why); searches read {read}."
-    ),
+    vi.DELETES_UNAPPLIED: _DELETES_LEFT + "searches read {read}.",
 }
 # A queued build that names no setting: the set wrote it, and the next pass of the
 # index worker begins it or names the slot it waits for.
@@ -347,8 +348,9 @@ class Facts(NamedTuple):
     """The deployment states that decide whether a graph or cluster index may be set
     for a namespace. None is a fact that could not be read."""
 
-    # An access mirror's or a code store's name: a mirror's searches are filtered for
-    # each reader, and a filtered search reads no index.
+    # An access mirror's or a code store's name, which Loom keeps for its own rows: a
+    # mirror's searches carry each reader's access term, a filter the plan cannot count
+    # before the read.
     namespace_is_reserved: bool
     # The oldest version among ClickHouse's replicas, and the refusal Loom's floor gives
     # it ('' when admitted): a replica below the floor may have joined since the server

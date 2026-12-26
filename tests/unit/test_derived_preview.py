@@ -34,6 +34,7 @@ from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Rows
 from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
 from server.erasure.app import speaker_derived, speaker_outside, speaker_preview
+from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import title_token_sequences
 from server.erasure.store import derived_rows
@@ -406,6 +407,25 @@ async def test_rows_past_the_cap_are_counted_and_recorded(
     assert [r.kind for r in rows.listed] == ["document", "memory"]
     assert rows.more == 1
     assert sorted(_states(rows).values()) == ["listed", "listed", "past_cap"]
+
+
+async def test_the_heads_of_derived_documents_are_read_a_page_at_a_time(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every document a page of items links to is read in one call, so the
+    preview holds more bodies than a page at once."""
+    for i in range(saga.PAGE + 1):
+        fake.page(f"wiki://acme/p{i:02}", f"Page {i}: {SAID}", PLANNING)
+    heads, asked = speaker_documents.derived_heads, []
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
+        asked.append(len(uris))
+        return await heads(org, ns, uris)
+
+    monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
+    rows = await _finish(fake)
+    assert sorted(asked) == [1, saga.PAGE]
+    assert len(rows.listed) == saga.PAGE + 1
 
 
 async def test_the_persons_own_listed_item_is_not_its_own_derived_row(fake: Fake) -> None:

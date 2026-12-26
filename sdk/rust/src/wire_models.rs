@@ -70737,7 +70737,7 @@ pub struct ResolutionActionWire {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum KnowledgeReportDetailTargetDiscussion {
+pub enum KnowledgeReportDetailRemovalItem {
     #[serde(rename = "")]
     Empty,
     #[serde(rename = "meeting")]
@@ -70817,8 +70817,8 @@ pub struct KnowledgeReportDetail {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_detail_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
-    #[serde(default = "default_knowledge_report_detail_target_discussion")]
-    pub target_discussion: KnowledgeReportDetailTargetDiscussion,
+    #[serde(default = "default_knowledge_report_detail_removal_item")]
+    pub removal_item: KnowledgeReportDetailRemovalItem,
     #[serde(default = "default_knowledge_report_detail_target_changed")]
     pub target_changed: bool,
     pub problem: String,
@@ -71041,7 +71041,7 @@ pub enum KnowledgeReportTargetKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum KnowledgeReportTargetDiscussion {
+pub enum KnowledgeReportRemovalItem {
     #[serde(rename = "")]
     Empty,
     #[serde(rename = "meeting")]
@@ -71076,8 +71076,8 @@ pub struct KnowledgeReport {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
-    #[serde(default = "default_knowledge_report_target_discussion")]
-    pub target_discussion: KnowledgeReportTargetDiscussion,
+    #[serde(default = "default_knowledge_report_removal_item")]
+    pub removal_item: KnowledgeReportRemovalItem,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172374,7 +172374,7 @@ fn default_resolution_action_wire_reason() -> String {
 fn default_knowledge_report_detail_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_report_detail_target_discussion() -> KnowledgeReportDetailTargetDiscussion {
+fn default_knowledge_report_detail_removal_item() -> KnowledgeReportDetailRemovalItem {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_report_detail_target_changed() -> bool {
@@ -172485,7 +172485,7 @@ fn default_knowledge_report_remove_what() -> String {
 fn default_knowledge_report_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_report_target_discussion() -> KnowledgeReportTargetDiscussion {
+fn default_knowledge_report_removal_item() -> KnowledgeReportRemovalItem {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
