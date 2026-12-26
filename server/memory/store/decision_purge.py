@@ -1368,8 +1368,9 @@ async def scrub_left(
     version, in both record tables; a field row of a scrubbed text holding a value, or
     below its record's highest version; a conflict row naming one (as
     `redaction.kind_record_scrubs` selects them); an edge with a quote supporting only
-    them; one of the memory versions not redacted; a proposal still stored. One count()
-    each, however many decisions, sequential; a table with none is absent."""
+    them or the deleted proposals; one of the memory versions not redacted; a proposal
+    still stored. One count() each, however many decisions, sequential; a table with none
+    is absent."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -1378,6 +1379,8 @@ async def scrub_left(
         "vers": sorted({(*k[1:], v) for k, v in memory_versions}),
         "props": sorted({(*k[1:], p) for k, p in proposals}),
         "texts": list(SCRUBBED_FIELDS),
+        "stamped": sorted({*record_ids, *(p for _k, p in proposals)}),
+        "stamped_keys": sorted({*keys, *(k[4] for k, _p in proposals)}),
     }
     counts: dict[str, str] = {}
     if record_ids:
@@ -1389,15 +1392,17 @@ async def scrub_left(
         counts["loom.memory_record_conflicts"] = (
             f"SELECT count() AS n FROM loom.memory_record_conflicts WHERE {_UNSETTLED_CONFLICTS}"
         )
+    if params["stamped"]:
         # A quote tagged one, or tagged none on an edge naming only them, as
-        # `decision_sources.stamp_versions` empties them; every state, as it reads them.
-        # Record ids are unique to their key, so one list serves every key.
+        # `decision_sources.stamp_versions` empties them, a deleted proposal's as
+        # `speaker_decisions.delete_proposals` stamps it; every state, as it reads them.
+        # Record and proposal ids are unique to their key, so one list serves every key.
         counts["loom.decision_sources"] = (
             "SELECT count() AS n FROM loom.decision_sources FINAL WHERE"
-            f" {_NS} AND memory_key IN {{keys:Array(String)}} AND arrayExists(q ->"
-            " JSONExtractString(q, 'record_id') IN {rids:Array(String)}"
+            f" {_NS} AND memory_key IN {{stamped_keys:Array(String)}} AND arrayExists(q ->"
+            " JSONExtractString(q, 'record_id') IN {stamped:Array(String)}"
             " OR (JSONExtractString(q, 'record_id') = '' AND notEmpty(record_ids)"
-            " AND hasAll({rids:Array(String)}, record_ids)), JSONExtractArrayRaw(quotes))"
+            " AND hasAll({stamped:Array(String)}, record_ids)), JSONExtractArrayRaw(quotes))"
         )
     if memory_versions:
         for table in ("loom.memory", "loom.memory_versions"):
