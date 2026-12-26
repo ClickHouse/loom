@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 
 import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain.content_seal import (
@@ -24,7 +26,8 @@ from server.knowledge.domain.content_seal import (
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = bytes(range(16))
-PLACE = cs.place("segments", 7, 11, DOC, 1_700_000_000_000_000_000, 3)
+VERSION = 1_700_000_000_000_000_000
+PLACE = cs.place("segments", "enc", 7, 11, DOC, VERSION, 3)
 
 
 def _source() -> SourceKey:
@@ -36,18 +39,48 @@ def test_a_sealed_column_opens_only_at_its_own_place() -> None:
     sealed = cs.seal({"text": "the quarterly numbers"}, key, PLACE)
     assert cs.unseal(sealed, key, PLACE) == {"text": "the quarterly numbers"}
     others = [
-        cs.place("segments", 7, 11, bytes(16), 1_700_000_000_000_000_000, 3),
-        cs.place("segments", 7, 11, DOC, 1_700_000_000_000_000_001, 3),
-        cs.place("segments", 7, 11, DOC, 1_700_000_000_000_000_000, 4),
-        cs.place("segments", 7, 12, DOC, 1_700_000_000_000_000_000, 3),
-        cs.place("segments", 8, 11, DOC, 1_700_000_000_000_000_000, 3),
-        cs.place("heads", 7, 11, DOC, 1_700_000_000_000_000_000, 3),
+        cs.place("segments", "enc", 7, 11, bytes(16), VERSION, 3),
+        cs.place("segments", "enc", 7, 11, DOC, VERSION + 1, 3),
+        cs.place("segments", "enc", 7, 11, DOC, VERSION, 4),
+        cs.place("segments", "enc", 7, 12, DOC, VERSION, 3),
+        cs.place("segments", "enc", 8, 11, DOC, VERSION, 3),
+        cs.place("heads", "enc", 7, 11, DOC, VERSION, 3),
+        cs.place("segments", "enc", 7, 11, DOC, VERSION),
     ]
     for other in others:
         with pytest.raises(SealBroken):
             cs.unseal(sealed, key, other)
     with pytest.raises(SealBroken):
         cs.unseal(sealed, cs.new_document_key(), PLACE)
+
+
+def test_a_value_opens_in_no_other_column_or_row_of_its_version() -> None:
+    """A row with several sealed columns, or a table keyed past (doc_key, content_version),
+    binds the column and the rest of the row key: a parse's sections do not open as its
+    properties, nor one facet item's value as another field's."""
+    key = cs.new_document_key()
+    sections = cs.place("document_parses", "sections_enc", 7, 11, DOC, VERSION)
+    sealed = cs.seal(["Intro"], key, sections)
+    assert cs.unseal(sealed, key, sections) == ["Intro"]
+    with pytest.raises(SealBroken):
+        cs.unseal(sealed, key, cs.place("document_parses", "properties_enc", 7, 11, DOC, VERSION))
+    author = cs.place("document_facet_items", "value_enc", 7, 11, DOC, VERSION, "author", "a1")
+    sealed = cs.seal("alice", key, author)
+    for other in (
+        cs.place("document_facet_items", "value_enc", 7, 11, DOC, VERSION, "owner", "a1"),
+        cs.place("document_facet_items", "value_enc", 7, 11, DOC, VERSION, "author", "a2"),
+        cs.place("document_facet_items", "explain_enc", 7, 11, DOC, VERSION, "author", "a1"),
+    ):
+        with pytest.raises(SealBroken):
+            cs.unseal(sealed, key, other)
+
+
+def test_a_place_encodes_each_part_with_its_length() -> None:
+    """Parts that run together the same way still make different places."""
+    assert cs.place("t", "ab", 1, 2, DOC, 3, "c") != cs.place("t", "a", 1, 2, DOC, 3, "bc")
+    assert cs.place("t", "c", 1, 2, DOC, 3, "x", "") != cs.place("t", "c", 1, 2, DOC, 3, "x")
+    with pytest.raises(ValueError):
+        cs.place("segments", "enc", 7, 11, DOC.hex().encode(), VERSION, 3)
 
 
 def test_a_tag_mismatch_raises_and_returns_nothing() -> None:
@@ -105,6 +138,16 @@ def test_an_original_cut_short_does_not_open() -> None:
     for n in range(len(sealed)):
         with pytest.raises(SealBroken):
             cs.open_original(sealed[:n], sealing_key, at)
+
+
+def test_each_original_is_sealed_under_a_key_of_its_own() -> None:
+    """The sealing subkey derives a key for each original's place, so a namespace's
+    originals never share one key's random nonces."""
+    _, sealing_key = cs.subkeys(_source())
+    at = cs.original_place(7, 11, "uploads/a.pdf")
+    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, at)
+    with pytest.raises(InvalidTag):
+        AESGCM(sealing_key.secret).decrypt(sealed[:12], sealed[12:], at)
 
 
 def test_a_wrapped_document_key_is_40_bytes_and_unwraps_only_under_its_source_key() -> None:

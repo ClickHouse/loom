@@ -4,8 +4,9 @@ statement makes a source key only for a writable namespace and a live source, nu
 past the address's last row; the read statement answers keys by number and makes none; a
 deleted key leaves its rows unopenable, never opened by a newer key; the org's wrap
 retirement re-wraps the source keys, the speaker key and every table of
-`RETIRED_KEY_TABLES` before it deletes the wrap; and a shard's speaker keys are HMACs that
-match only under their own org's key."""
+`RETIRED_KEY_TABLES` before it deletes the wrap; the org's deletion takes the key rows
+before the wraps; and a shard's speaker keys are HMACs that match only under their own
+org's key."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import pytest
 
 from server.core import content_directory, content_keys, content_placement, pg
 from server.core.content_keys import RetiredKeyTable
-from server.erasure.store import key_retirement
+from server.erasure.store import key_retirement, org_scope
 from server.erasure.workers import content_key_retire
 from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, SpeakerKey
@@ -91,12 +92,12 @@ async def _source(org: str, namespace: str, *, live: bool = True) -> uuid.UUID:
     return source_id
 
 
-async def _writer(org: str, *addresses: tuple[str, uuid.UUID]) -> dict[Any, tuple[int, bytes]]:
+async def _writer(org: str, *addresses: tuple[str, uuid.UUID]) -> dict[Any, tuple[int, SourceKey]]:
     async with pg.transaction() as conn:
         return await source_keys.writer_keys(conn, org, addresses)
 
 
-async def _read(org: str, *refs: tuple[str, uuid.UUID, int]) -> dict[Any, bytes]:
+async def _read(org: str, *refs: tuple[str, uuid.UUID, int]) -> dict[Any, SourceKey]:
     async with pg.transaction() as conn:
         return await source_keys.read_keys(conn, org, refs)
 
@@ -110,18 +111,18 @@ async def _rows(org: str) -> list[tuple[str, uuid.UUID, int, int | None]]:
     return [(r["namespace"], r["source_id"], r["key_no"], r["generation"]) for r in found]
 
 
-def _sealed(key: bytes, org_id: int, ns_id: int) -> tuple[bytes, str]:
+def _sealed(key: SourceKey, org_id: int, ns_id: int) -> tuple[bytes, str]:
     """A version's wrapped document key and a segment sealed under it, as a writer stores
     them under the source key `key`."""
-    wrap_key, _ = cs.subkeys(SourceKey(key))
+    wrap_key, _ = cs.subkeys(key)
     document = cs.new_document_key()
-    at = cs.place("segments", org_id, ns_id, DOC, VERSION, 0)
+    at = cs.place("segments", "enc", org_id, ns_id, DOC, VERSION, 0)
     return cs.wrap(wrap_key, document), cs.seal("the quarterly numbers", document, at)
 
 
-def _opened(key: bytes, org_id: int, ns_id: int, wrapped: bytes, sealed: str) -> Any:
-    wrap_key, _ = cs.subkeys(SourceKey(key))
-    at = cs.place("segments", org_id, ns_id, DOC, VERSION, 0)
+def _opened(key: SourceKey, org_id: int, ns_id: int, wrapped: bytes, sealed: str) -> Any:
+    wrap_key, _ = cs.subkeys(key)
+    at = cs.place("segments", "enc", org_id, ns_id, DOC, VERSION, 0)
     return cs.unseal(sealed, cs.unwrap(wrap_key, wrapped), at)
 
 
@@ -135,18 +136,19 @@ async def test_the_writer_makes_a_key_only_for_a_writable_namespace_and_a_live_s
     await _namespace(org, "restoring", "restoring")
     live = await _source(org, "team")
     removed = await _source(org, "team", live=False)
+    moved = await _source(org, "moving")
     asked = [
         ("team", DIRECT),
         ("team", live),
         ("team", removed),
         ("moving", DIRECT),
-        ("moving", live),  # a source's first write during a move
+        ("moving", moved),  # a source's first write during a move
         ("dropping", DIRECT),
         ("restoring", DIRECT),
         ("absent", DIRECT),
     ]
     made = await _writer(org, *asked)
-    assert set(made) == {("team", DIRECT), ("team", live), ("moving", DIRECT), ("moving", live)}
+    assert set(made) == {("team", DIRECT), ("team", live), ("moving", DIRECT), ("moving", moved)}
     assert {n for n, _ in made.values()} == {1}
     assert len({k for _, k in made.values()}) == 4
     # A second batch gets the same keys and makes none.
@@ -166,38 +168,42 @@ async def test_a_deleted_source_key_opens_nothing_and_the_next_key_takes_the_nex
     org = unique_org("keys-delete")
     org_id = await _org(org)
     ns_id = await _namespace(org, "team")
-    other = await _source(org, "team")
-    made = await _writer(org, ("team", DIRECT), ("team", other))
-    (_, direct_key), (_, other_key) = made[("team", DIRECT)], made[("team", other)]
+    await _namespace(org, "mirror")
+    source = await _source(org, "team")
+    made = await _writer(org, ("team", DIRECT), ("team", source), ("mirror", source))
+    (_, direct_key), (_, source_key) = made[("team", DIRECT)], made[("team", source)]
     direct_row = _sealed(direct_key, org_id, ns_id)
-    other_row = _sealed(other_key, org_id, ns_id)
+    source_row = _sealed(source_key, org_id, ns_id)
 
+    # A source's keys go in every namespace that holds them: its own and its mirror's.
     async with pg.transaction() as conn:
-        assert await source_keys.delete_source_keys(conn, org, "team", [DIRECT]) == 1
+        assert await source_keys.delete_source_keys(conn, org, [source]) == 2
     owed = "SELECT owed_since IS NOT NULL FROM loom.content_key_retirements WHERE org = $1"
     assert await pg.fetchval(owed, org)
     # The read finds no key for the deleted number, and makes none.
-    assert await _read(org, ("team", DIRECT, 1)) == {}
-    assert ("team", DIRECT, 1, None) in await _rows(org)
-    # The other source's rows still open.
-    assert _opened(other_key, org_id, ns_id, *other_row) == "the quarterly numbers"
-    # The next direct write's key is number 2; a row sealed under number 1 asks for 1 and
-    # finds none, so it answers as missing, never opened or broken under key 2.
-    again = await _writer(org, ("team", DIRECT))
-    assert again[("team", DIRECT)][0] == 2
-    assert await _read(org, ("team", DIRECT, 1)) == {}
-    new_key = again[("team", DIRECT)][1]
-    assert new_key != direct_key
+    assert await _read(org, ("team", source, 1), ("mirror", source, 1)) == {}
+    assert ("team", source, 1, None) in await _rows(org)
+    # The direct writes' rows still open.
+    assert _opened(direct_key, org_id, ns_id, *direct_row) == "the quarterly numbers"
+    # The source's next key is number 2; a row sealed under number 1 asks for 1 and finds
+    # none, so it answers as missing, never opened or broken under key 2.
+    again = await _writer(org, ("team", source))
+    assert again[("team", source)][0] == 2
+    assert await _read(org, ("team", source, 1)) == {}
+    new_key = again[("team", source)][1]
+    assert new_key != source_key
     with pytest.raises(SealBroken):
-        _opened(new_key, org_id, ns_id, *direct_row)
+        _opened(new_key, org_id, ns_id, *source_row)
 
     async with pg.transaction() as conn:
         assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 2
         assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 0
-    assert await _read(org, ("team", DIRECT, 2), ("team", other, 1)) == {}
-    # Each address keeps only its last row, keyless, as its count.
-    assert await _rows(org) == sorted([("team", DIRECT, 2, None), ("team", other, 1, None)])
-    assert (await _writer(org, ("team", DIRECT)))[("team", DIRECT)][0] == 3
+    assert await _read(org, ("team", DIRECT, 1), ("team", source, 2)) == {}
+    # Each address keeps only its last row, keyless, as its count, and the next direct
+    # write's key takes one past it.
+    team = [r for r in await _rows(org) if r[0] == "team"]
+    assert team == sorted([("team", DIRECT, 1, None), ("team", source, 2, None)])
+    assert (await _writer(org, ("team", DIRECT)))[("team", DIRECT)][0] == 2
 
 
 async def test_a_key_row_whose_wrap_is_gone_is_an_error_not_an_erased_key(cell: str) -> None:
@@ -260,7 +266,7 @@ async def _generations(org: str) -> list[int]:
     return list(found or [])
 
 
-async def _speaker(org: str) -> tuple[bytes | None, int]:
+async def _speaker(org: str) -> tuple[SpeakerKey | None, int | None]:
     async with pg.transaction() as conn:
         key = await source_keys.speaker_key(conn, org)
     wrap = await pg.fetchval("SELECT generation FROM loom.content_speaker_keys WHERE org = $1", org)
@@ -277,7 +283,7 @@ async def test_a_retirement_rewraps_the_source_keys_and_the_speaker_key_then_del
     speaker, wrap = await _speaker(org)
     assert speaker is not None and wrap == 1
     async with pg.transaction() as conn:
-        await source_keys.delete_source_keys(conn, org, "team", [source])
+        await source_keys.delete_source_keys(conn, org, [source])
     assert await _generations(org) == [1]
 
     heap, _ = await key_retirement.heap_order(org)
@@ -321,7 +327,7 @@ async def test_a_stand_in_table_in_the_list_is_rewrapped_and_its_keys_still_open
         f"FROM {content_keys.newest_wrap_sql('$1')} AS w",
         org,
     )
-    stand_in = RetiredKeyTable("loom.content_stand_in_keys", ("hold_no",), "wrapped", "generation")
+    stand_in = RetiredKeyTable("loom.content_stand_in_keys", ("hold_no",))
     monkeypatch.setattr(
         content_keys, "RETIRED_KEY_TABLES", (*content_keys.RETIRED_KEY_TABLES, stand_in)
     )
@@ -421,6 +427,32 @@ async def test_a_held_row_of_a_key_table_is_waited_for_then_rewrapped(cell: str)
     assert await _read(org, ("team", DIRECT, 1)) == {("team", DIRECT, 1): made[("team", DIRECT)][1]}
 
 
+async def test_an_org_deletion_deletes_the_key_rows_before_the_wraps(cell: str) -> None:
+    """The org's deletion takes its source keys and its speaker key before its wraps, so no
+    key row is left to open as other bytes under a first wrap a later statement makes."""
+    org = unique_org("keys-org-delete")
+    await _namespace(org, "team")
+    await _writer(org, ("team", DIRECT))
+    tables = (
+        "loom.content_source_keys",
+        "loom.content_speaker_keys",
+        "loom.content_key_retirements",
+    )
+    for batch in [b for b in org_scope.PG_ORG_BATCHES if b.table in tables]:
+        after = None
+        while True:
+            async with pg.transaction() as conn:
+                _, _, after = await org_scope.delete_pg_batch(conn, org, batch, after, 1)
+            if after is None:
+                break
+    assert await _rows(org) == [] and await _generations(org) == []
+    async with pg.transaction() as conn:
+        await content_keys.lock_for_keys(conn, [org])
+    assert await _generations(org) == [1]
+    assert await _read(org, ("team", DIRECT, 1)) == {}
+    assert await _speaker(org) == (None, None)
+
+
 # -- the speaker keys on a shard ----------------------------------------------------------
 
 
@@ -448,7 +480,7 @@ async def test_a_shards_speaker_keys_match_only_under_their_own_orgs_key(shards:
     for org in (a, b):
         key, _ = await _speaker(org)
         assert key is not None
-        keys[org] = SpeakerKey(key)
+        keys[org] = key
     assert keys[a] != keys[b]
     client = await content_directory.client(shard)
     for org, e in entries.items():

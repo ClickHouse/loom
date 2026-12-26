@@ -111,7 +111,8 @@ ON CONFLICT DO NOTHING
 # Each key unwrapped under its wrap, read apart by the wraps' primary key (`wrap_key_sql`):
 # NULL when the wrap is gone.
 _READ_KEYS = f"""
-SELECT k.org, k.namespace, k.key_id, decrypt(k.key, {wrap_key_sql("k")}, '{WRAP_MODE}') AS key
+SELECT k.org, k.namespace, k.key_id,
+       decrypt(k.key, {wrap_key_sql("k", "wrap")}, '{WRAP_MODE}') AS key
 FROM unnest($1::text[], $2::text[], $3::uuid[]) AS m(org, namespace, key_id)
 JOIN loom.content_keys k
   ON k.org = m.org AND k.namespace = m.namespace AND k.key_id = m.key_id
@@ -155,26 +156,23 @@ async def stored_keys(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
 @dataclass(frozen=True)
 class RetiredKeyTable:
     """A table of keys, beside `loom.content_keys`, that Postgres wraps under the org's wrap
-    key: the retirement of the org's wrap re-wraps its rows before it deletes the wrap."""
+    key: the retirement of the org's wrap re-wraps its rows before it deletes the wrap. Each
+    row holds its key in `wrapped`, under the wrap its `generation` names, both NULL in a
+    row that holds none."""
 
     # The table, schema-qualified, with an `org` column.
     table: str
     # The primary key's columns after `org`.
     ids: tuple[str, ...]
-    # The wrapped key's column, NULL in a row that holds no key.
-    key: str
-    # The column naming the wrap generation the key is under.
-    generation: str
 
 
 # Every table of keys under an org's wrap key but `loom.content_keys`, which the retirement
 # walks apart: a table left out stops opening once a retirement deletes the wrap its keys
-# are under (tests/unit/test_content_source_keys.py checks the migrations against it).
+# are under (tests/unit/test_content_source_keys.py checks the statements that make keys
+# against it).
 RETIRED_KEY_TABLES: tuple[RetiredKeyTable, ...] = (
-    RetiredKeyTable(
-        "loom.content_source_keys", ("namespace", "source_id", "key_no"), "wrapped", "generation"
-    ),
-    RetiredKeyTable("loom.content_speaker_keys", (), "wrapped", "generation"),
+    RetiredKeyTable("loom.content_source_keys", ("namespace", "source_id", "key_no")),
+    RetiredKeyTable("loom.content_speaker_keys", ()),
 )
 
 # The org's speaker key, wrapped under its newest wrap.

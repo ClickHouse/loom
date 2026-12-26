@@ -1,27 +1,8 @@
-"""The sealing of content-shard rows under the Postgres authority (docs/architecture/
-content-shards.md, "Sealing"): the two subkeys a source key yields, a document key's wrap,
-and the seal of a row's sealed columns and of an upload's original. Pure: no I/O, and no key
-kept past the call that took it.
-
-A source key (`loom.content_source_keys`, made by Postgres) yields two subkeys by
-HKDF-SHA-256 under distinct labels: the wrap subkey, which wraps document keys with AES key
-wrap (RFC 3394), and the sealing subkey, which seals upload originals with AES-256-GCM, so
-no key bytes serve two algorithms. Each kind of key is a type of its own, and each function
-refuses the others.
-
-A document key is 32 random bytes per (document, content version), drawn by the writer and
-stored wrapped in the head row: 40 bytes. Key wrap takes no nonce, so the wraps one subkey
-makes never meet AES-GCM's limit of 2^32 random nonces under one key, and its integrity
-check fails an unwrap under another source key's subkey instead of returning other bytes.
-
-A sealed column keeps the format of `server/core/seal.py`, AES-256-GCM over compressed JSON,
-under the document key, with associated data that names the table, the row's (org_id, ns_id,
-doc_key, content_version) and its chunk (`place`), so a ciphertext copied to another row,
-namespace or org does not open.
-
-A speaker key on a content shard is stored as its HMAC-SHA-256 under the org's speaker key
-(`loom.content_speaker_keys`), so a speaker erasure still finds its turns in SQL and the
-same person in another org matches nothing.
+"""The sealing of content-shard rows under the Postgres authority
+(docs/architecture/storage-authority.md, "Content shard keys"): a source key's two subkeys,
+a document key's wrap, and the seal of a sealed column and of an upload's original. Pure: no
+I/O, and no key kept past the call that took it. Each kind of key is a type of its own, and
+each function refuses the others.
 """
 
 from __future__ import annotations
@@ -29,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import struct
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,7 +26,8 @@ from server.core.seal import seal_content, unseal_content
 KEY_BYTES = 32
 # RFC 3394 adds one 8-byte block to the 32-byte key.
 WRAPPED_BYTES = 40
-DOC_KEY_BYTES = 16
+# The length of a row's `doc_key`, the document's address on the shard.
+DOC_ADDRESS_BYTES = 16
 # The `source_id` of a namespace's direct writes and uploads, the design's source 0.
 DIRECT = UUID(int=0)
 _NONCE_BYTES = 12
@@ -93,16 +74,17 @@ def _expect(key: object, kind: type[_Key]) -> None:
         raise TypeError(f"takes a {kind.__name__}, not a {type(key).__name__}")
 
 
-def _derive(secret: bytes, label: bytes) -> bytes:
-    return HKDF(algorithm=hashes.SHA256(), length=KEY_BYTES, salt=None, info=label).derive(secret)
+def _derive(secret: bytes, info: bytes) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=KEY_BYTES, salt=None, info=info).derive(secret)
 
 
 def subkeys(source: SourceKey) -> tuple[WrapKey, SealingKey]:
-    """The wrap subkey and the sealing subkey of `source`."""
+    """The wrap subkey and the sealing subkey of `source`, by HKDF-SHA-256 under distinct
+    labels, so no key bytes serve two algorithms."""
     _expect(source, SourceKey)
-    return WrapKey(_derive(source.secret, _WRAP_LABEL)), SealingKey(
-        _derive(source.secret, _SEALING_LABEL)
-    )
+    wrap_key = WrapKey(_derive(source.secret, _WRAP_LABEL))
+    sealing_key = SealingKey(_derive(source.secret, _SEALING_LABEL))
+    return wrap_key, sealing_key
 
 
 def new_document_key() -> DocumentKey:
@@ -110,7 +92,7 @@ def new_document_key() -> DocumentKey:
 
 
 def wrap(key: WrapKey, document: DocumentKey) -> bytes:
-    """`document` wrapped under `key` by AES key wrap: 40 bytes, no nonce."""
+    """`document` wrapped under `key` by AES key wrap (RFC 3394): 40 bytes, no nonce."""
     _expect(key, WrapKey)
     _expect(document, DocumentKey)
     return aes_key_wrap(key.secret, document.secret)
@@ -126,19 +108,40 @@ def unwrap(key: WrapKey, wrapped: bytes) -> DocumentKey:
         raise SealBroken("a document key did not unwrap under its source key") from None
 
 
+def _fields(*values: int | str | bytes) -> bytes:
+    """`values`, each prefixed by its length, so no two lists encode alike. An int takes 8
+    bytes, big-endian."""
+    out = b""
+    for v in values:
+        if isinstance(v, int):
+            v = v.to_bytes(8, "big")
+        elif isinstance(v, str):
+            v = v.encode()
+        out += len(v).to_bytes(4, "big") + v
+    return out
+
+
 def place(
-    table: str, org_id: int, ns_id: int, doc_key: bytes, content_version: int, chunk: int = 0
+    table: str,
+    column: str,
+    org_id: int,
+    ns_id: int,
+    doc_key: bytes,
+    content_version: int,
+    *row_key: int | str | bytes,
 ) -> bytes:
-    """The associated data of a sealed value: its table, its row's (org_id, ns_id, doc_key,
-    content_version) and its chunk (0 for a row with none, as the head's metadata)."""
-    if len(doc_key) != DOC_KEY_BYTES or "\0" in table:
-        raise ValueError("a place names a table and a 16-byte document key")
-    ids = struct.pack(">QQ", org_id, ns_id)
-    return table.encode() + b"\0" + ids + doc_key + struct.pack(">QQ", content_version, chunk)
+    """The associated data of a value sealed in `column` of a row of `table`: the row's
+    (org_id, ns_id, doc_key, content_version) and the rest of its row key, in the table's
+    key order (a segment's chunk, a facet item's field and value, a turn's revision), so the
+    value opens in no other column, row, namespace or org."""
+    if len(doc_key) != DOC_ADDRESS_BYTES:
+        raise ValueError(f"a place's doc_key is {DOC_ADDRESS_BYTES} bytes")
+    return _fields(table, column, org_id, ns_id, doc_key, content_version, *row_key)
 
 
 def seal(content: Any, key: DocumentKey, at: bytes) -> str:
-    """`content` sealed under `key` for the place `at`, as a sealed column stores it."""
+    """`content` sealed under `key` for the place `at`, as a sealed column stores it:
+    `server/core/seal.py`'s AES-256-GCM over compressed JSON."""
     _expect(key, DocumentKey)
     return seal_content(content, key.secret, at)
 
@@ -153,25 +156,30 @@ def unseal(sealed: str, key: DocumentKey, at: bytes) -> Any:
 
 
 def original_place(org_id: int, ns_id: int, name: str) -> bytes:
-    """The associated data of an upload's original: its namespace and its object name."""
-    return b"original\0" + struct.pack(">QQ", org_id, ns_id) + name.encode()
+    """The place of an upload's original: its namespace and its object name."""
+    return _fields("document_blobs", "data", org_id, ns_id, name)
+
+
+def _original_cipher(key: SealingKey, at: bytes) -> AESGCM:
+    # A key of the original's own, derived from the sealing subkey and its place, so the
+    # random nonces of a namespace's originals never share one key.
+    _expect(key, SealingKey)
+    return AESGCM(_derive(key.secret, at))
 
 
 def seal_original(data: bytes, key: SealingKey, at: bytes) -> bytes:
-    """An upload's original sealed under its namespace's source-0 sealing subkey: a fresh
-    nonce, then the AES-256-GCM ciphertext. A namespace's uploads stay far below the 2^32
-    random nonces one key takes."""
-    _expect(key, SealingKey)
+    """An upload's original sealed under its namespace's source-0 sealing subkey for the
+    place `at`: a fresh nonce, then the AES-256-GCM ciphertext."""
     nonce = os.urandom(_NONCE_BYTES)
-    return nonce + AESGCM(key.secret).encrypt(nonce, data, at)
+    return nonce + _original_cipher(key, at).encrypt(nonce, data, at)
 
 
 def open_original(sealed: bytes, key: SealingKey, at: bytes) -> bytes:
     """What `seal_original` sealed; `SealBroken` under another key or place, or when the
     stored bytes are cut short."""
-    _expect(key, SealingKey)
+    cipher = _original_cipher(key, at)
     try:
-        return AESGCM(key.secret).decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], at)
+        return cipher.decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], at)
     except (InvalidTag, ValueError):
         raise SealBroken("an original did not open under its key and place") from None
 

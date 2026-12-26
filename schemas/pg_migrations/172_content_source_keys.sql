@@ -1,6 +1,6 @@
 -- The keys content shards seal under, under the Postgres authority (docs/architecture/
--- storage-authority.md, "Content shard keys"). Only server/knowledge/store/source_keys.py
--- writes the source keys; server/core/content_keys.py makes the speaker key with its org's
+-- storage-authority.md, "Content shard keys"). server/knowledge/store/source_keys.py makes
+-- the source keys; server/core/content_keys.py makes the speaker key with its org's
 -- directory row. No memory or document content: random keys, wrapped.
 
 -- `loom.content_source_keys`: the keys of each connector source of a content namespace, and
@@ -11,8 +11,8 @@
 -- `generation` (`loom.content_key_wraps`, as `loom.content_keys.key`). Deleting an
 -- address's keys leaves only its last row, keyless, as the address's count, so a key made
 -- after an erasure never takes an earlier key's number. The layout is `loom.content_keys`':
--- hash partitions by org, fillfactor 50 so a retirement's re-wrap stays on its page, and no
--- statistics on the key.
+-- hash partitions by org, fillfactor 50 so a retirement's re-wrap finds room on its page, and
+-- no statistics on the key.
 CREATE TABLE IF NOT EXISTS loom.content_source_keys (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
@@ -39,6 +39,10 @@ END
 $$;
 -- Set on the parent once its partitions exist, which sets every one.
 ALTER TABLE loom.content_source_keys ALTER COLUMN wrapped SET STATISTICS 0;
+-- The keys under each wrap generation, so a retirement's page reads only rows it re-wraps,
+-- never the org's rows it re-wrapped before.
+CREATE INDEX IF NOT EXISTS content_source_keys_by_generation
+    ON loom.content_source_keys (org, generation) WHERE generation IS NOT NULL;
 
 -- `loom.content_speaker_keys`: one row per org with a content directory row, made with it: 32
 -- random bytes wrapped under the org's wrap of generation `generation`, keying the HMACs a

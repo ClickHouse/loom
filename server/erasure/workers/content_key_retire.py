@@ -194,18 +194,18 @@ async def _step(
     r: Retirement, outcome: Counter[str], skipped: set[str], stop_at: float = math.inf
 ) -> None:
     """One page of `r`: of its heap walk while that runs, else of its key pass, and once no
-    row of `loom.content_keys` is left under its generation, of its table pass (`_close`). A
-    walk that ended in the file its claim read goes on to the table pass with no key pass.
-    The file is checked only until the key pass moves its cursor: a rewritten partition
-    never goes back to that file. A held row that waited past its lock timeout leaves the
-    org `skipped`, and the page and its held rows stop at `stop_at` (monotonic): either way
-    the next pass reads the page again."""
+    row of `loom.content_keys` is left under its generation, of its table pass. A walk that
+    ended in the file its claim read goes on to the table pass with no key pass. The file is
+    checked only until the key pass moves its cursor: a rewritten partition never goes back
+    to that file. A held row that waited past its lock timeout leaves the org `skipped`, and
+    the page and its held rows stop at `stop_at` (monotonic): either way the next pass reads
+    the page again."""
     if _stopped(stop_at):
         return
     walking = r.end_block is not None and r.cursor_block < r.end_block
     walk_just_ended = r.end_block is not None and not walking and r.cursor is None
     if walk_just_ended and await key_retirement.walked_in_place(r):
-        await _close(r, outcome, skipped, stop_at)
+        await _table_pass(r, outcome, skipped, stop_at)
         return
     started = await _paced()
     if walking:
@@ -216,7 +216,7 @@ async def _step(
         cost, rows = await key_retirement.key_page(r)
         _spent(cost, started)
         if rows is None:
-            await _close(r, outcome, skipped, stop_at)
+            await _table_pass(r, outcome, skipped, stop_at)
             return
         held = rows
         outcome["key_pages"] += 1
@@ -233,27 +233,26 @@ async def _step(
             return
 
 
-async def _close(
+async def _table_pass(
     r: Retirement, outcome: Counter[str], skipped: set[str], stop_at: float = math.inf
 ) -> None:
-    """Once no row of `loom.content_keys` is left under `r`'s generation: a page of the
-    other tables of keys (`content_keys.RETIRED_KEY_TABLES`), its held rows waited for as a
-    key page's, and once none of their rows is left under it either, the wrap's deletion."""
+    """A page of the table pass, its held rows waited for as a key page's, and once no
+    table holds a row under `r`'s generation, the end of the retirement."""
     if _stopped(stop_at):
         return
     started = await _paced()
-    cost, table, held = await key_retirement.table_page(r)
-    _spent(cost, started)
-    if table is None:
+    page = await key_retirement.table_page(r)
+    _spent(page.cost, started)
+    if page.table is None:
         if await key_retirement.finish(r):
             outcome["retired"] += 1
         return
     outcome["table_pages"] += 1
-    if not held or _stopped(stop_at):
+    if not page.only_held or _stopped(stop_at):
         return
     started = await _paced()
     try:
-        _spent(await key_retirement.rewrap_held_rows(r, table), started)
+        _spent(await key_retirement.rewrap_held_rows(r, page.table), started)
     except key_retirement.LockWaited:
         outcome["rows_waited"] += 1  # a delete in flight still holds a row
         skipped.add(r.org)
