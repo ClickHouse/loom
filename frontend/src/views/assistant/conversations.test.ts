@@ -200,7 +200,7 @@ describe("stored conversations", () => {
   });
 
   /** A chart whose spec holds `kb` KB. */
-  const chartOf = (title: string, kb: number) => ({
+  const sizedChart = (title: string, kb: number) => ({
     title,
     mark: "bar" as const,
     x: "month",
@@ -214,7 +214,10 @@ describe("stored conversations", () => {
 
   it("drops the oldest answers' charts before any turn when it is over its size, and counts them", () => {
     // Six answers, each with one chart of about 60 KB: over the stored size with every chart kept.
-    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({ ...turn(i), charts: [chartOf(`chart ${i}`, 60)] }));
+    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({
+      ...turn(i),
+      charts: [sizedChart(`chart ${i}`, 60)],
+    }));
     saveConversation(conv("big", charted));
     const back = readConversation("big", alice)?.turns ?? [];
     // Every turn is kept; the two oldest answers' charts went, counted, and the rest stayed.
@@ -226,7 +229,7 @@ describe("stored conversations", () => {
 
   it("measures each answer's charts once, serialising the conversation at most three times", () => {
     // Twenty answers of about 20 KB of charts each: eight answers' charts must go.
-    const charted: Turn[] = Array.from({ length: 20 }, (_, i) => ({ ...turn(i), charts: [chartOf(`c${i}`, 20)] }));
+    const charted: Turn[] = Array.from({ length: 20 }, (_, i) => ({ ...turn(i), charts: [sizedChart(`c${i}`, 20)] }));
     const serialised = vi.spyOn(JSON, "stringify");
     try {
       saveConversation(conv("long", charted));
@@ -244,7 +247,7 @@ describe("stored conversations", () => {
   });
 
   it("drops the charts of a conversation's one answer when they alone are over its size", () => {
-    saveConversation(conv("one", [{ ...turn(0), charts: [chartOf("big", 300)] }]));
+    saveConversation(conv("one", [{ ...turn(0), charts: [sizedChart("big", 300)] }]));
     const back = readConversation("one", alice)?.turns ?? [];
     expect(back.map((t) => t.id)).toEqual(["t0"]);
     expect(back[0].chartsNotKept).toBe(1);
