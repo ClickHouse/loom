@@ -16,8 +16,9 @@ import pytest
 from conftest import Backend, eventually
 from core.turns import both_passes, put
 from fake_loom import ABSENT, FakeLoom
-from loom_chat_app import feedback, intake, metrics
+from loom_chat_app import feedback, intake, inventory, metrics
 from loom_chat_app.adapters.base import PlatformEvent, Target
+from loom_chat_app.adapters.slack import blocks
 from loom_chat_app.adapters.testing import MemoryPlatform, MemoryPost, member
 from loom_chat_app.feedback import Feedback
 from loom_chat_app.lifecycle import Runner
@@ -191,6 +192,36 @@ async def test_a_thumbs_down_opens_the_dialog_then_records_unsure(
     assert counted == {"correct": 1, "unsure": 1}
 
 
+@pytest.mark.parametrize(
+    ("first", "then", "kept"),
+    [
+        ("fb_down", {"choice": "wrong", "note": NOTE}, "wrong"),
+        ("fb_up", "fb_down", "unsure"),
+    ],
+)
+async def test_a_label_given_while_the_last_is_slow_to_land_is_the_one_kept(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    first: str,
+    then: str | dict[str, str],
+    kept: str,
+) -> None:
+    runner = make_runner()
+    post = await answered(store, platform, runner, fake_loom)
+    # The first label takes a while to land, as a submit that waits out a rate limit.
+    fake_loom.feedback_delays_s = [0.5]
+    votes = Feedback(runner)
+    clicked = asyncio.create_task(votes.handle(click(post, first)))
+    await eventually(lambda: bool(fake_loom.feedback_asked))
+    second = sent(platform, then) if isinstance(then, dict) else click(post, then)
+    await asyncio.gather(clicked, votes.handle(second))
+    # The second waited for the first to land, so Loom keeps the second.
+    assert len(fake_loom.feedback_asked) == 2
+    assert fake_loom.labels == {("run-1", f"{VOTER}@example.com"): kept}
+
+
 async def test_the_dialog_opens_within_the_trigger_window_while_the_owner_read_is_slow(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
@@ -277,6 +308,14 @@ async def test_buttons_follow_whether_the_answer_takes_a_label(
     off = make_runner(feedback={"enabled": False})
     switched_off = await answered(store, platform, off, fake_loom, key="m4")
     assert list(buttons(switched_off)) == ["delete"]
+
+
+def test_the_slack_thumbs_carry_their_names_in_words() -> None:
+    ref = '{"t":"t1","r":"run-1"}'
+    doc = inventory.document("answer_actions", {"up": ref, "down": ref, "delete": ref})
+    up, down, delete = blocks.render(doc).body["blocks"][0]["elements"]
+    named = [(b["text"]["text"], b.get("accessibility_label")) for b in (up, down, delete)]
+    assert named == [("👍", "Helpful"), ("👎", "Not helpful"), ("Delete", None)]
 
 
 async def test_a_note_bound_of_zero_opens_a_dialog_with_no_note(

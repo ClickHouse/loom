@@ -303,6 +303,9 @@ def check_spec(chart: AssistantChart) -> _Model:
 
 
 def _cut(text: str, chars: int) -> str:
+    """`text` on one line, each run of white space one space, cut to `chars`: Pillow
+    refuses a top or bottom anchor on text that breaks a line."""
+    text = " ".join(text.split())
     return text if len(text) <= chars else text[: chars - 1] + "…"
 
 
@@ -579,7 +582,7 @@ def alt_text(chart: AssistantChart) -> str:
     """What the image shows, in words: the mark, the axes and the points, as the
     dashboard names the same chart, at most `ALT_CHARS`."""
     words = inventory.words("chart_alt")
-    n = chart.points or len((chart.spec.get("data") or {}).get("values") or ())
+    n = chart.points or len(_values(chart))
     vars = {
         "mark": words.get(chart.mark, chart.mark),
         "y": chart.y,
@@ -598,8 +601,7 @@ def rows_table(chart: AssistantChart, limit: int = ROWS_SHOWN) -> tuple[ir.Table
     try:
         model = check_spec(chart)
     except ChartError:
-        values = (chart.spec.get("data") or {}).get("values")
-        rows = [v for v in values if isinstance(v, Mapping)] if isinstance(values, list) else []
+        rows = [v for v in _values(chart) if isinstance(v, Mapping)]
         keys = ("x", "y", *(("color",) if chart.color else ()))
         header = (chart.x, chart.y, *((chart.color,) if chart.color else ()))
         cells = [tuple(_plain(row.get(k)) for k in keys) for row in rows]
@@ -611,6 +613,14 @@ def rows_table(chart: AssistantChart, limit: int = ROWS_SHOWN) -> tuple[ir.Table
         for p, y in zip(model.points, model.texts, strict=True)
     ]
     return ir.Table(header, tuple(cells[:limit])), max(len(cells) - limit, 0)
+
+
+def _values(chart: AssistantChart) -> list[Any]:
+    """The spec's inline values as written, whatever their shape; empty when its data
+    holds no list of them."""
+    data = chart.spec.get("data")
+    values = data.get("values") if isinstance(data, Mapping) else None
+    return values if isinstance(values, list) else []
 
 
 def _plain(value: object) -> str:

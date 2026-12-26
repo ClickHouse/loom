@@ -498,7 +498,10 @@ feedback:
   drawn by the app from the chart's own values, with alt text that names the chart.
   Off, each chart posts as a table of its first 20 rows. A chart the app cannot check,
   draw within 5 seconds or upload posts its rows too, and a chart Loom left out adds a
-  line to the answer saying why. On by default.
+  line to the answer saying why. The app draws at most 8 series in one chart, one
+  colour each; a chart over more, which Loom allows while
+  `LOOM_ASSISTANT_CHART_MAX_SERIES` is above 8, posts as rows in chat and draws in the
+  dashboard. On by default.
 - `feedback.enabled`: an answer offers thumbs up and down. A vote is recorded in Loom
   as the voter's label of the answer's run (`correct`; a thumbs-down records `unsure`
   and opens a dialog offering `wrong` or `partly_correct` and a note), so it shows on

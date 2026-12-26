@@ -816,14 +816,19 @@ the answer went, in the order Loom sent them (`charts.post_charts`):
 1. `check_spec` reads the shape the server writes and nothing else, the dashboard's
    whitelist (`frontend/src/views/assistant/AnswerChart.tsx`): one mark of `bar`,
    `line`, `point` or `arc`, inline values only, no data URL, named dataset or
-   transform, at most 10,000 values, at most 8 series (an arc's categories), and a `y`
-   that is a number or a number written as text.
+   transform, at most 10,000 values, and a `y` that is a number or a number written as
+   text. The app also refuses more than 8 series (an arc's categories), the slots of
+   its own palette, so no two series share a colour. The dashboard cycles its colours
+   instead, and Loom allows up to `assistant_chart_max_series` (at most 20), so a chart
+   over 9 to 20 series draws in the dashboard and posts as rows in chat.
 2. `layout` places one point per value row, in data order, with nothing aggregated,
    sorted or folded: bars side by side within a band, a line per series broken at a gap,
-   a pie clockwise from the top. `render_png` draws it with Pillow, in process, with no
-   network or file access, in a worker thread bounded at 5 seconds. Series 1 to 3 draw
-   circles and series 4 to 8 a square, triangle, diamond, cross and ring, the
-   dashboard's markers, so colour is never the only cue.
+   a pie clockwise from the top. Each title, axis label and legend name is drawn on one
+   line, its white space folded to single spaces. `render_png` draws it with Pillow, in
+   process, with no network or file access, in a worker thread; the wait for the image
+   is bounded at 5 seconds, and a drawing past it finishes in its thread and is
+   dropped. Series 1 to 3 draw circles and series 4 to 8 a square, triangle, diamond,
+   cross and ring, the dashboard's markers, so colour is never the only cue.
 3. The adapter uploads the image as a file shared with no conversation, its alt text
    the dashboard's accessible name of the chart (`chart_alt`, at most 1,000
    characters). The file is recorded in `marks.posted` (part `chart`) before it shows,
@@ -833,10 +838,11 @@ the answer went, in the order Loom sent them (`charts.post_charts`):
 A chart that does not pass its check, cannot be drawn within the bound or cannot be
 uploaded or posted posts its first 20 rows as a table instead (`chart_failed`,
 `chart_upload_failed`), in the dashboard's column order `x`, `y`, `color`, with the
-count of rows left out. With `charts.enabled` off every chart posts as rows
-(`chart_rows`). `loom.chat_app.chart_fallbacks{reason}` counts each, and a chart never
-fails its answer. A chart Loom left out adds a line to the answer's tail, its reason in
-the dashboard's words.
+count of rows left out; a spec whose data holds no list of rows posts the header alone.
+With `charts.enabled` off every chart posts as rows (`chart_rows`).
+`loom.chat_app.chart_fallbacks{reason}` counts each, and a chart never fails its answer.
+A chart Loom left out adds a line to the answer's tail, its reason in the dashboard's
+words.
 
 ## Feedback and delete
 
@@ -853,8 +859,13 @@ sent is acknowledged at intake, then handled by `feedback.Feedback` apart from t
   bound, and under `ui.owner_line` names who maintains the home namespace, read within
   a second. A dialog sent with a choice records it, a note alone records `unsure`, and
   neither records nothing. A note Loom refuses as too long, its bound lowered since the
-  answer, gets `feedback_note_too_long`, and any other failure `feedback_failed`. The voter's first recorded vote on a run is
-  thanked privately, once per process.
+  answer, gets `feedback_note_too_long`, and any other failure `feedback_failed`. The
+  voter's first recorded vote on a run is thanked privately, once per process.
+- **Order.** Loom keeps the latest label of each run and voter, so a replica sends one
+  voter's labels of a run in the order their clicks and dialogs came, each once the one
+  before it was handled. A thumbs-down holds its place while its dialog opens, so the
+  dialog's label follows the click's `unsure`. Clicks and dialogs that reach two
+  replicas are not ordered against each other.
 - **A Loom that does not serve the op** (an unknown op, or a 404 with no code) leaves the
   vote in `chat_feedback_fallback`: one value per run and voter, under the voter's
   platform id, a later vote replacing it, and never a note. Retention and `forget`

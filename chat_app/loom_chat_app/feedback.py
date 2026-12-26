@@ -10,7 +10,9 @@ with no note. A thumbs-up records `correct`. A thumbs-down records `unsure` and 
 dialog that offers `wrong` and `partly_correct` and a note up to the answer's own bound;
 it opens before Loom is asked anything slow, since the platform's trigger lasts seconds.
 Each label is recorded acting for the voter, so Loom stores it as theirs, and only a
-person the app maps to Loom may vote. The voter's first recorded vote on a run is
+person the app maps to Loom may vote. Loom keeps the latest label of each run and
+voter, so a process sends a voter's labels of one run in the order they were given; two
+replicas may still send them out of order. The voter's first recorded vote on a run is
 thanked privately, once per process.
 
 Delete removes the answer's messages and its charts, files included, for everyone; only
@@ -23,9 +25,10 @@ No log line or metric carries a voter or a clicker, and no note is logged or sto
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
@@ -134,6 +137,8 @@ class Feedback:
         # The (run, voter) pairs this process thanked: never stored or logged.
         self._thanked: TtlCache[tuple[str, str], bool] = TtlCache(_THANKED_TTL_S, _THANKED_MAX)
         self._handling: set[asyncio.Task[None]] = set()
+        # The last click or dialog of each (run, voter) in line, set once it is handled.
+        self._last: dict[tuple[str, str], asyncio.Event] = {}
 
     def on_event(self, ev: PlatformEvent) -> None:
         """Handle a click on an answer's button, or a sent dialog, after its ack, in a task
@@ -161,13 +166,15 @@ class Feedback:
         ref = _ref(ev.value)
         if ref is None or not ev.requester:
             return
-        vote = await self._vote(ev, ref.run_id, Target(ev.conversation, ev.thread_key))
-        if vote is None:
-            return
-        down = ev.action == "fb_down"
-        if down:
-            await self._open_dialog(ev, ref, vote)
-        await self._submit(vote, "unsure" if down else "correct", None, thank=not down)
+        with self._in_line(ref.run_id, ev.requester) as earlier:
+            vote = await self._vote(ev, ref.run_id, Target(ev.conversation, ev.thread_key))
+            if vote is None:
+                return
+            down = ev.action == "fb_down"
+            if down:
+                await self._open_dialog(ev, ref, vote)
+            value: FeedbackValue = "unsure" if down else "correct"
+            await self._submit(vote, value, None, thank=not down, after=earlier)
 
     async def on_dialog(self, ev: PlatformEvent) -> None:
         """The dialog was sent: its choice, or a note alone, which keeps `unsure`. One with
@@ -182,9 +189,26 @@ class Feedback:
         )
         if value is None:
             return
-        vote = await self._vote(ev, ref.run_id, Target(ref.conversation, ref.thread_key))
-        if vote is not None:
-            await self._submit(vote, value, note, thank=True)
+        with self._in_line(ref.run_id, ev.requester) as earlier:
+            vote = await self._vote(ev, ref.run_id, Target(ref.conversation, ref.thread_key))
+            if vote is not None:
+                await self._submit(vote, value, note, thank=True, after=earlier)
+
+    @contextlib.contextmanager
+    def _in_line(self, run_id: str, user_id: str) -> Iterator[asyncio.Event | None]:
+        """A place in line for the voter's labels of the run, taken on entry, so in the
+        order the events came: it yields the click or dialog before it in line, set once
+        that was handled, None when there is none. A thumbs-down keeps its place while its
+        dialog opens, so the dialog's label reaches Loom after the click's."""
+        key = (run_id, user_id)
+        earlier = self._last.get(key)
+        mine = self._last[key] = asyncio.Event()
+        try:
+            yield earlier
+        finally:
+            mine.set()
+            if self._last.get(key) is mine:
+                del self._last[key]
 
     async def _vote(self, ev: PlatformEvent, run_id: str, target: Target) -> _Vote | None:
         """The vote of the event's person, mapped to Loom; None once they were told why
@@ -238,10 +262,19 @@ class Feedback:
             logs.warning("feedback_dialog_failed", error=e.code, run_id=ref.run_id)
 
     async def _submit(
-        self, vote: _Vote, value: FeedbackValue, note: str | None, *, thank: bool
+        self,
+        vote: _Vote,
+        value: FeedbackValue,
+        note: str | None,
+        *,
+        thank: bool,
+        after: asyncio.Event | None,
     ) -> None:
-        """Record the label in Loom, or locally when Loom does not serve labels, the note
-        dropped; tell the voter when neither took it."""
+        """Record the label in Loom once the one before it in line was handled (`after`),
+        or locally when Loom does not serve labels, the note dropped; tell the voter when
+        neither took it."""
+        if after is not None:
+            await after.wait()
         try:
             await self._loom.feedback(
                 vote.voter, vote.run_id, value, note=note, request_id=vote.request_id

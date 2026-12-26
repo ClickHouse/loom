@@ -471,6 +471,7 @@ class LoomClient:
     ) -> None:
         """Label the answer's run acting for `voter` (a verified email), so the label is
         stored as theirs; `LoomFailure` when Loom refused or could not be reached."""
+        # The SDK's `AssistantClient.feedback` sends no acting-for header or request id.
         body = {"org": self._cfg.org, "run_id": run_id, "label": label}
         await self.call(
             "assistant.feedback.submit",

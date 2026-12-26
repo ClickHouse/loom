@@ -132,6 +132,16 @@ def test_a_chart_renders_a_png_of_its_size_with_no_network(
             assert image.size == (charts.WIDTH, charts.HEIGHT)
 
 
+def test_words_that_break_a_line_draw_on_one() -> None:
+    values = [{"x": "north\nregion", "y": 1, "color": "team\ta"}, {"x": "south", "y": 2}]
+    titled = spec("bar", values, **COLOR) | {"title": "Escalations\r\nper month"}
+    broken = chart(spec=titled, points=len(values))
+    words = [d.text for d in charts.layout(broken).drawn if isinstance(d, charts.Words)]
+    assert {"Escalations per month", "north region", "team a"} <= set(words)
+    assert not any(set(w) & set("\t\r\n") for w in words)
+    assert charts.render_png(broken).startswith(b"\x89PNG")
+
+
 def test_the_alt_text_names_the_mark_the_axes_and_the_points() -> None:
     assert charts.alt_text(chart()) == "Bar chart of count by month, 12 points."
     assert charts.alt_text(of("arc", ARC)) == "Pie chart of escalations by region, 3 points."
@@ -315,6 +325,29 @@ async def test_a_chart_that_cannot_be_drawn_posts_its_rows(
     assert second["more"] == ""
     assert platform.files == []
     assert fallbacks == {"spec": 1, "render": 1}
+
+
+@EMBEDDED
+@pytest.mark.parametrize("data", [["x"], "rows", 7])
+async def test_a_spec_whose_data_is_no_object_posts_an_empty_table_and_the_rest(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    fallbacks: Counter[str],
+    data: object,
+) -> None:
+    in_channel(platform, "public")
+    odd = EVENT["chart"] | {"spec": EVENT["chart"]["spec"] | {"data": data}}
+    fake_loom.charts = [odd, EVENT["chart"]]
+    done = await mention(store, platform, make_runner())
+    assert entries(platform) == [
+        ("answer", THREAD),
+        ("chart_failed", THREAD),
+        ("chart_image", THREAD),
+    ]
+    assert platform.posts[1].payload.vars["rows"] == "month\tcount"
+    assert done.state == "posted" and fallbacks == {"spec": 1}
 
 
 @EMBEDDED

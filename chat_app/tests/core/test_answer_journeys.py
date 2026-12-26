@@ -9,16 +9,17 @@ op's output model."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import T0
+from conftest import READY, T0
 from fake_loom import FakeLoom
-from loom_chat_app import progress
+from loom_chat_app import audience, progress
 from loom_chat_app.adapters.base import ConversationInfo, MessageRef, PlatformEvent, Target
 from loom_chat_app.adapters.testing import (
     MemoryPlatform,
@@ -29,6 +30,7 @@ from loom_chat_app.adapters.testing import (
 )
 from loom_chat_app.feedback import Feedback
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.loom_client import AnswerResult, AskRequest, Final, LoomEvent
 from loom_chat_app.store.base import Store
 
 from core.turns import QUESTION, TTL, both_passes, put, turn
@@ -42,6 +44,9 @@ CASES = Path(__file__).parents[3] / "tests" / "fixtures" / "abstention_lines.jso
 ]
 ANSWERED = "Deploys freeze from Friday noon [1]."
 QUEUED = "I'll answer this after the current question."
+STAFF = "group:staff"
+# A follow-up's tokens: most of its prompt, the earlier exchange, read from the cache.
+CACHED = {"cache_read": 180, "cache_write": 0, "input": 40, "output": 20, "reasoning": None}
 WITHHELD = (
     "Some sources you can read were left out because not everyone here can read them. "
     "Ask me in a direct message to include them."
@@ -132,8 +137,15 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
 ) -> None:
     # Each step's label shows as it comes, with no wait between two updates.
     monkeypatch.setattr(progress, "PROGRESS_MIN_INTERVAL_S", 0.0)
-    # The journey's questions are one person's, more than the default limit allows.
-    runner = make_runner(limits={"per_person": {"questions": 20}})
+    # The journey's questions are one person's, more than the default limit allows. A
+    # public conversation is read under the workspace's group once a count found every
+    # full member in it, and under `everyone` until then; an audience that names a group
+    # needs an owner to alert.
+    runner = make_runner(
+        limits={"per_person": {"questions": 20}},
+        audience={"workspace": STAFF},
+        identity={"owner_contact": "owner-1"},
+    )
     fake_loom.completion = {"feedback_recorded": True, "feedback_note_chars": 500}
     fake_loom.stewards["namespace"] = journey("stewardship_get.json")
     signalled: list[float] = []
@@ -145,6 +157,16 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
         await placed(ref, name)
 
     monkeypatch.setattr(platform, "mark", mark)
+    finals: list[AnswerResult] = []  # each answer the app read, whole
+    streamed = runner.loom.answer
+
+    async def answer_of(req: AskRequest) -> AsyncIterator[LoomEvent]:
+        async for event in streamed(req):
+            if isinstance(event, Final):
+                finals.append(event.answer)
+            yield event
+
+    monkeypatch.setattr(runner.loom, "answer", answer_of)
 
     # A member mentions the app with a question in a public conversation; it is admitted.
     conversation(platform, "channel-1", "public", "member-2")
@@ -168,7 +190,9 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
     assert any(line.startswith("[1] Deploy handbook") and "Mar 2026" in line for line in lines)
     assert list(actions(answer)) == ["fb_up", "fb_down", "delete"]
 
-    # A follow-up in the thread sends the first exchange as labelled history.
+    # A follow-up in the thread sends the first exchange as labelled history, and its
+    # completion reports the cache read the Usage page shows.
+    fake_loom.completion |= {"usage": CACHED}
     await put(
         store,
         platform,
@@ -186,6 +210,8 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
         ("user", QUESTION, "asker"),
         ("assistant", answer.text, "assistant"),
     ]
+    cached = [f.completion.usage.cache_read if f.completion else None for f in finals]
+    assert cached == [0, CACHED["cache_read"]]
 
     # In a direct conversation, a chart question gets one upload and one chart message.
     fake_loom.charts = [json.loads((FIXTURES / "answers" / "chart.json").read_text())["chart"]]
@@ -242,6 +268,21 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
         await runner.run_turn(answering)
     assert fake_loom.questions[-2:] == ["First?", "Second?"]
 
+    # The group count asks Loom whether the workspace's full members are all in the
+    # group, and Loom says they are.
+    platform.people = {p: member(p) for p in ("member-1", "member-2", "member-3")}
+    fake_loom.members_answer = journey("members_in.json")
+    directory = audience.Directory(platform, runner.cfg.audience)
+    count = audience.GroupCheck(
+        runner.cfg.audience, store, directory, runner.loom, holder=runner.holder
+    )
+    await count.run(STAFF, request_id="req-count")
+    assert [(b["group"], b["persons"]) for b in fake_loom.members_asked] == [
+        (STAFF, [f"{p}@example.com" for p in platform.people])
+    ]
+    groups = await count.states()
+    runner.readiness = lambda: dataclasses.replace(READY, groups=groups)
+
     # A member asks where not everyone may read every source: the request carries the
     # conversation's audience, the thread holds only that answer, and the member alone is
     # pointed to a direct message.
@@ -249,7 +290,7 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
     fake_loom.coverage = {"complete": True, "legs": [], "withheld": {"audience": 2}}
     await ask(store, platform, runner, "m8", "channel-5")
     fake_loom.coverage = None
-    assert fake_loom.options[-1]["audience"] == "everyone"
+    assert fake_loom.options[-1]["audience"] == STAFF
     in_five = [
         (p.payload.entry, p.private_to)
         for p in platform.posts

@@ -31,9 +31,10 @@ refusing instead, recording each body and its headers in `catalog_asked`.
 `charts` are sent as `loom.chart` events before the citations event, and `completion`
 replaces fields of the stream's completion (`ABSENT` drops one).
 `/v1/assistant.feedback.submit` records each body and its headers in `feedback_asked`
-and keeps the latest label per run and person acted for in `labels`; it answers the
-next of `feedback_errors` instead while any is left, and as a Loom that predates the op,
-an uncoded 404, while `feedback_served` is False.
+and keeps the latest label per run and person acted for in `labels`, each submit taking
+the next of `feedback_delays_s` first while any is left; it answers the next of
+`feedback_errors` instead while any is left, and as a Loom that predates the op, an
+uncoded 404, while `feedback_served` is False.
 
 `ops` names every op called, in order, the chat route as `assistant.ask`: `/v1/whoami`,
 `/v1/health/ready` and the token endpoint are no ops.
@@ -147,6 +148,7 @@ class FakeLoom:
         self.completion: dict[str, Any] = {}  # fields replacing the completion's
         self.feedback_served = True
         self.feedback_errors: list[tuple[int, dict[str, Any]]] = []  # status, detail
+        self.feedback_delays_s: list[float] = []  # how long each next submit takes
         self.feedback_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
         self.labels: dict[tuple[str, str], str] = {}  # (run, person) -> latest label
         # question -> an error event sent once the stream started
@@ -309,6 +311,8 @@ class FakeLoom:
             self.ops.append("assistant.feedback.submit")
             self.feedback_asked.append((body, sent))
             error = self.feedback_errors.pop(0) if self.feedback_errors else None
+            delay_s = self.feedback_delays_s.pop(0) if self.feedback_delays_s else 0.0
+        await asyncio.sleep(delay_s)
         if not self.feedback_served:
             return JSONResponse({"detail": "Not Found"}, 404)
         if error is not None:
