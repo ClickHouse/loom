@@ -615,6 +615,208 @@ def test_a_past_time_hit_with_no_measured_similarity_stays_behind_a_lead(monkeyp
     assert p[af.HELD_BACK] == {"memory": {"home_fact_leads": 1}}
 
 
+@pytest.mark.parametrize("source", ["fact", "anchor"])
+def test_named_fact_survives_the_calibrated_floor_and_keeps_other_evidence(monkeypatch, source):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    monkeypatch.setattr(af, "precision_floor", lambda: 0.37)
+    key = "accounts/plan"
+    row = dict(memory_key=key, source=source, namespace="team", status="active", similarity=0.12)
+    ref = dict(memory_key="notes", namespace="home", content_excerpt=key, similarity=0.88)
+    near = dict(memory_key="near", namespace="home", content_excerpt=key, similarity=0.18)
+    p = _payload(row, ref, near)
+    p["knowledge"] = {"results": [{"namespace": "other"}]}
+    p["conversations"] = {"results": [1, 2, 3, 4]}
+    named = frozenset({id(p["memory"]["results"][0])})
+    assert af.answer_first(p, "home", named=named).row is None
+    assert p["memory"]["results"] == [row, ref]
+    assert len(p["knowledge"]["results"]) == 1
+    assert len(p["conversations"]["results"]) == 4
+    assert p[af.HELD_BACK] == {"memory": {"below_precision_floor": 1}}
+    p = _payload(row, ref, near)
+    named = frozenset({id(p["memory"]["results"][0])})
+    lead = af.answer_first(p, "home", named=named, explain=True)
+    assert p["memory"]["results"] == [row, ref, near]
+    assert lead.kept_by_explain == {id(p["memory"]["results"][2])}
+
+
+def _search_row(key, text, similarity, *, source="fact", rank=None):
+    from server.memory.api.models_search import _MemorySearchHit
+
+    return _MemorySearchHit(
+        memory_key=key,
+        content_excerpt=text,
+        memory_type="semantic",
+        source=source,
+        namespace="home",
+        status="active",
+        similarity=similarity,
+        distance=1.0 - similarity,
+        rank_score=similarity if rank is None else rank,
+    )
+
+
+def _fuse(query, rows, **kw):
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.ranking import _apply_global_fusion, _pin_identifiers
+
+    req = MemorySearchInput(org="acme", namespace="home", query=query, **kw)
+    ctx = SimpleNamespace(input=req, all_hits=rows, actual_work={})
+    _apply_global_fusion(ctx)
+    _pin_identifiers(ctx)
+    return req
+
+
+@pytest.mark.parametrize(
+    "mark",
+    ["_code_ranked_down", "_upstream_ranked_down", "_kind_ranked_down", "_elsewhere_ranked_down"],
+)
+@pytest.mark.parametrize("places", [0, 3])
+def test_a_named_fact_with_a_spent_mark_cannot_bypass_the_precision_floor(
+    monkeypatch, mark, places
+):
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app.loom_search.fanout import _served_memory
+    from server.memory.app.search.output import move_stale
+    from server.settings import settings
+    from tests.unit._search_plan import section_plan
+
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    monkeypatch.setattr(af, "precision_floor", lambda: 0.37)
+    old = _search_row("retired", "AccountSweep no longer runs at this hour.", 0.21)
+    current = _search_row("current", "Use the controls on the active invoice job.", 0.71)
+    rows = [current, old]
+    req = _fuse("AccountSweep", rows)
+    assert rows[0] is old
+    setattr(old, mark, True)
+    rows = move_stale(rows, req)
+    assert old._code_settled
+    if places:
+        assert rows[0] is current
+    output = MemorySearchOutput(results=rows, embedding_model="unit")
+    output._settled_input = req
+    result = SimpleNamespace(value=output, leg=SimpleNamespace(state="searched"))
+    served = _served_memory(section_plan("memory"), result)
+    assert not served.named
+    payload = {"memory": served.section}
+    af.answer_first(payload, "home", moved=served.moved, named=served.named)
+    assert [r["memory_key"] for r in payload["memory"]["results"]] == ["current"]
+
+
+def test_an_exact_fact_stays_above_a_reference_lifted_over_a_chunk():
+    from server.memory.domain.context_block import assemble_context_block
+
+    key = "accounts/review"
+    wanted = _search_row(key, "The reviewer signs the final balance on Friday.", 0.12, rank=0.012)
+    rows = [
+        _search_row(
+            "chunk:ledger",
+            "Discuss the terms of the annual report.",
+            0.59,
+            source="chunk",
+            rank=0.024,
+        ),
+        _search_row("notes", f"See {key} for the invoice review.", 0.53, rank=0.022),
+        wanted,
+    ]
+    _fuse(key, rows)
+    clean, work = fq.drop_junk_and_restatements(_dedup_redundant_chunks(rows))
+    assert work["fact_first_lift"] >= 1
+    assert assemble_context_block(clean, top_k=1) == [wanted]
+
+
+def test_an_anchor_without_the_fact_filters_has_no_named_lift():
+    other = _search_row("guide", "Use the current procedure.", 0.68)
+    miss = _search_row("a/b", "The old documentation is elsewhere.", 0.08, source="anchor")
+    rows = [other, miss]
+    _fuse("a/b", rows, memory_type="procedural", category="hard", entity_filter=["alice"])
+    assert rows[0] is other
+    assert "named_match" not in miss.score_components
+
+
+def test_a_symbol_cannot_override_a_configured_floor_or_quality_controls(monkeypatch):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    monkeypatch.setattr(af, "precision_floor", lambda: 0.37)
+    row = dict(
+        memory_key="ops",
+        content_excerpt="Check AccountSweep.",
+        source="fact",
+        namespace="team",
+        status="active",
+        similarity=0.21,
+    )
+    p = _payload(
+        row,
+        {**row, "memory_key": "hint:xyz"},
+        {**row, "source": "chunk"},
+        {**row, "status": "proposed"},
+        {**row, "status": "superseded"},
+        {**row, "below_threshold": True},
+        {**row, "content_excerpt": "AccountSweeper"},
+        row,
+    )
+    moved = frozenset([id(p["memory"]["results"][-1])])
+    named = frozenset(
+        id(h) for h in p["memory"]["results"] if h["content_excerpt"] == "Check AccountSweep."
+    )
+    eligible = af.named_facts(p["memory"], named, moved, "AccountSweep", "team")
+    af.answer_first(p, "team", named=eligible, moved=moved)
+    assert p["memory"]["results"] == [row]
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.37)
+    p = _payload(row)
+    named = frozenset({id(p["memory"]["results"][0])})
+    af.answer_first(
+        p, "team", named=af.named_facts(p["memory"], named, moved, "AccountSweep", "team")
+    )
+    assert p["memory"]["results"] == []
+
+
+def test_an_exact_key_keeps_the_threshold_warning_that_drops_a_reference(monkeypatch):
+    from server.memory.app.loom_search.fanout import drop_flagged_hits
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    monkeypatch.setattr(af, "precision_floor", lambda: 0.35)
+    key = "accounts/plan"
+    row = dict(
+        memory_key=key, source="fact", status="active", similarity=0.11, below_threshold=True
+    )
+    p = _payload(row, {**row, "memory_key": "other"}, dict(memory_key="high", similarity=0.61))
+    mem = p["memory"]
+    ids = frozenset(id(h) for h in mem["results"])
+    named = af.named_facts(mem, ids, frozenset(), key, "home")
+    p["memory"] = drop_flagged_hits(mem, named=named)
+    af.answer_first(p, "home", named=named)
+    assert p["memory"]["results"] == [row, dict(memory_key="high", similarity=0.61)]
+    assert p["memory"]["below_threshold_dropped"] == 1
+
+
+def test_a_verified_exact_match_keeps_its_low_similarity_warning(monkeypatch):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    match = dict(
+        source="fact",
+        status="active",
+        memory_key="ops/guide",
+        similarity=0.18,
+        verified=True,
+        below_threshold=True,
+        content_excerpt="TraceIntakeDrift",
+    )
+    p = _payload(match, {**match, "verified": False}, {**match, "status": "superseded"})
+    mem = p["memory"]
+    matches = frozenset(id(h) for h in mem["results"])
+    named = af.named_facts(mem, matches, frozenset(), "TraceIntakeDrift", "home")
+    assert named == {id(mem["results"][0])}
+    af.answer_first(p, "home", named=named)
+    assert mem["results"] == [match]
+
+
 def test_precision_floor_zero_disables():
     p = _payload({"memory_key": "a", "similarity": 0.01})
     assert af.apply_precision_floor(p, "z", floor=0.0) == 0

@@ -178,6 +178,46 @@ async def test_a_page_is_kept_for_the_page_ttl_by_default(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("appears", [True, False])
+async def test_an_immediate_continuation_waits_briefly_for_its_insert(
+    monkeypatch: pytest.MonkeyPatch, appears: bool
+) -> None:
+    content = _encode(1, 2, [search_hit("b", 0.8)])
+    key = sp.page_blob_key(content)
+    ch = BlobClient()
+    delays: list[float] = []
+
+    async def flush(seconds: float) -> None:
+        delays.append(seconds)
+        if appears and len(delays) == 2:
+            ch.blob = content
+
+    monkeypatch.setattr("asyncio.sleep", flush)
+    handle = sp.make_handle(key, 0)
+    page = await sp.read_parked(ch, "o", "n", handle)
+    assert (page is not None) is appears
+    assert len(delays) >= 2 and 0 < sum(delays) <= 1.5
+    assert len(ch.queries) == len(delays) + 1
+    assert all(params == {"org": "o", "ns": "n", "key": key} for _, params in ch.queries)
+
+
+@pytest.mark.asyncio
+async def test_a_page_already_present_or_invalid_does_not_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unexpected(seconds: float) -> None:
+        pytest.fail("only a missing row can still be in the insert buffer")
+
+    monkeypatch.setattr("asyncio.sleep", unexpected)
+    for content in (_encode(1, 2, [search_hit("b", 0.8)]), "bad", '{"v":99}'):
+        key = sp.page_blob_key(content)
+        ch = BlobClient(content)
+        assert await sp.read_parked(ch, "o", "n", "invalid") is None
+        await sp.read_parked(ch, "o", "n", sp.make_handle(key, 0))
+        assert len(ch.queries) == 1
+
+
+@pytest.mark.asyncio
 async def test_load_page_reads_by_namespace_and_rejects_foreign_shapes() -> None:
     good = _encode(1, 2, [search_hit("b", 0.8)])
     ch = BlobClient(good)
@@ -808,7 +848,7 @@ async def test_the_parked_hits_are_served_through_the_cut_next(monkeypatch) -> N
     call, store = await _park(monkeypatch, cut_answer("a", "b", "c", "d"), 2, top_k=4)
     out = await h.handle_memory_search(MemorySearchInput(**call.arguments))
     assert [hit.memory_key for hit in out.results] == ["c", "d"]
-    assert out.next_page == "" and out._page_filters == (False, None, None, None)
+    assert out.next_page == "" and out._page_filters == PageFilters(False, None, None, None, ())
     assert out._reply_cut is True, "the first call recorded these hits as served"
     assert len(store.inserts) == 1, "a page runs no search and parks nothing of its own"
 
@@ -900,12 +940,15 @@ async def test_a_page_cut_again_parks_under_the_page_filters(monkeypatch) -> Non
     page of a reviewed-only search checks its rows' reviews again."""
     out = cut_answer("a", "b", "c")
     window = ["2026-01-01T00:00:00", None]
-    out._page_filters = PageFilters(True, window, [["kind:adr"], "exact_any", []], "account")
+    out._page_filters = PageFilters(
+        True, window, [["kind:adr"], "exact_any", []], "account", ("noise",)
+    )
     _, store = await _park(monkeypatch, out, 1, top_k=3, page="page/0123456789abcdef0123@0")
     page = json.loads(store.inserts[0][1][0]["content"])
     assert page["reviewed_only"] is True and page["date_window"] == window
     assert page["tag_filter"] == [["kind:adr"], "exact_any", []]
     assert page["entity_type"] == "account"
+    assert page["demote_tags"] == ["noise"]
 
 
 @pytest.mark.asyncio

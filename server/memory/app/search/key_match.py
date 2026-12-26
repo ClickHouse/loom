@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import label_scope, tenant_slots
@@ -15,8 +16,15 @@ from server.core.background import create_deferred_task
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app.search.context import SearchContext, entity_names_for
-from server.memory.app.search.filters import leg_input
+from server.memory.app.retrieval.search import speaker_from_tags
+from server.memory.app.search.context import (
+    SearchContext,
+    entity_names_for,
+    reached_namespaces,
+    tiered_read,
+)
+from server.memory.app.search.filters import leg_input, read_filters
+from server.memory.app.search.knobs import tag_demoted
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.scoring import _anchor_rank_score, rows_per_key
 from server.memory.app.search.sql import (
@@ -24,16 +32,24 @@ from server.memory.app.search.sql import (
     key_match_component_sql,
     key_match_precheck_sql,
     key_match_sql,
+    named_gap_sql,
+    named_key_sql,
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.provenance import fenced_class
+from server.memory.domain.query_planner import Lookup, is_key_path, named_lookup, verified_phrase
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import (
+    TAG_DEMOTION,
+    RowKey,
+    SearchQuery,
+    _CHClient,
     hit_row_key,
     row_identity,
     row_key_of,
     row_namespace,
 )
+from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -256,6 +272,50 @@ def key_match_gate(
 _NamespaceRows = list[tuple[str, list[dict[str, Any]], bool]]
 
 
+async def _named_rows(
+    ch: _CHClient, q: SearchQuery, key: str, per_key: int
+) -> list[dict[str, Any]]:
+    """An exact fact can sit outside both ranked windows. Score it directly
+    while publication is pending as well as after it."""
+    from server.memory.app.retrieval.gap_leg import current_rows, gap_source
+
+    sql, params = named_key_sql(q, key, per_key)
+    overlay = q.overlay
+    if overlay is None:
+        return await ch.query_all(sql, params=params)
+
+    # Leave room for every version the overlay can replace or retire.
+    replaced = sum(k[-1] == key for k in overlay.replaced)
+    pending = any(d["memory_key"] == key for d in overlay.documents)
+    if not replaced and not pending:
+        return await ch.query_all(sql, params=params)
+
+    params["per_key"] += replaced
+    params["top_k"] += replaced
+    stored = await ch.query_all(sql, params=params)
+    found: list[dict[str, Any]] = []
+    if pending:
+        source, data = gap_source(overlay.tables, key_axis=False)
+        found = await ch.query_all(named_gap_sql(q, source), params=params, external_data=data)
+    rows = current_rows(overlay, stored, found)
+    rows.sort(
+        key=lambda r: (
+            r.get("status") == "superseded",
+            -float(r["similarity"]),
+            key_in_namespace(r),
+        )
+    )
+    # The same separate bounds for current and superseded facts as named_key_sql.
+    kept: list[dict[str, Any]] = []
+    left = {False: per_key, True: per_key}
+    for row in rows:
+        past = row.get("status") == "superseded"
+        if left[past]:
+            kept.append(row)
+            left[past] -= 1
+    return kept[: q.top_k]
+
+
 async def _key_match_rows(
     ctx: SearchContext, stems: list[str], pool_keys: dict[str, list[str]] | None
 ) -> _NamespaceRows:
@@ -269,19 +329,51 @@ async def _key_match_rows(
     _ch = _get_ch_k()
     limit = max(20, input.top_k * 2)
 
+    async def _read(
+        ns: str,
+        scan: contextlib.AbstractContextManager[None],
+        read: Callable[[], Awaitable[list[dict[str, Any]]]],
+    ) -> tuple[str, list[dict[str, Any]], bool]:
+        try:
+            with scan:
+                return ns, await read(), False
+        except Exception as e:  # noqa: BLE001 — additive arm
+            degradations.partial("memory.search", "key_match_dropped", e)
+            log.warning("key-match arm failed for ns=%s (non-fatal): %s", ns, e)
+            return ns, [], False
+
     async def _rows_for_ns(ns: str) -> tuple[str, list[dict[str, Any]], bool]:
+        label = await label_scope.scope(input.org, [ns])
+        leg = leg_input(input, ns)
+        # A key holds a row per writer and session. Read as many as the window keeps.
+        per_key = rows_per_key(ctx.query_shape) or limit
+        if not stems:
+            query = SearchQuery(
+                org=input.org,
+                namespace=ns,
+                label=label,
+                **read_filters(leg),
+                entity_names=entity_names_for(ctx, ns),
+                embedding_model=ctx.embedder.model_name,
+                query_vec=ctx.query_vec,
+                top_k=limit,
+                overlay=ctx.overlays.get(ns),
+            )
+            return await _read(
+                ns,
+                tenant_slots.vector_scan(input.org),
+                lambda: _named_rows(_ch, query, input.query.strip(), per_key),
+            )
         params: dict[str, Any] = {
             "org": input.org,
             "stems": stems,
             "limit": limit,
-            # a key holds a row per writer and session: as many as the window keeps
-            "per_key": rows_per_key(ctx.query_shape) or limit,
+            "per_key": per_key,
             "qv": ctx.query_vec,
             "model": ctx.embedder.model_name,
             "min_strength": float(_settings_km.memory_search_key_match_min_strength),
         }
-        label = await label_scope.scope(input.org, [ns])
-        where = _key_match_where(leg_input(input, ns), params, label, entity_names_for(ctx, ns))
+        where = _key_match_where(leg, params, label, entity_names_for(ctx, ns))
         names = label_scope.key_sql(label, params, alias="")
         # Key parts are stemmed in ClickHouse with the same Snowball the
         # query side used, so "worktree_path" meets "worktree path". Each
@@ -292,6 +384,7 @@ async def _key_match_rows(
         # Every pass reads under FINAL (a highest-version predicate instead saves bytes but no
         # latency). The tombstone filter sits in `where`, after the merge. The wide scan drops
         # keys sharing no stem in PREWHERE, before their vectors are read (`key_match_sql`).
+        scan: contextlib.AbstractContextManager[None]
         if pool_keys is not None:
             keys = pool_keys.get(ns)
             if not keys:
@@ -302,7 +395,7 @@ async def _key_match_rows(
             sql = label_scope.fill(
                 key_match_component_sql(" AND ".join(where), names), label, params
             )
-            scan: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+            scan = contextlib.nullcontext()
         else:
             # A keys-only pass first (no FINAL; lossless, every version of a row has the
             # same key); the wide statement runs only when some key can qualify. A failed
@@ -322,23 +415,37 @@ async def _key_match_rows(
             # The wide read scans the namespace's vectors, on the request's slot; a
             # refusal drops the namespace's rows, as any error does.
             scan = tenant_slots.vector_scan(input.org)
-        try:
-            with scan:
-                return ns, await _ch.query_all(sql, params=params), False
-        except Exception as e:  # noqa: BLE001 — additive arm
-            degradations.partial("memory.search", "key_match_dropped", e)
-            log.warning("key-match arm failed for ns=%s (non-fatal): %s", ns, e)
-            return ns, [], False
+        return await _read(ns, scan, lambda: _ch.query_all(sql, params=params))
 
-    return await each(_rows_for_ns)(ctx.namespaces)
+    return await each(_rows_for_ns)(reached_namespaces(ctx))
+
+
+def search_lookup(input: MemorySearchInput) -> Lookup | None:
+    """A lookup by name or short phrase. Keep the fast recipe's read budget."""
+    if getattr(input, "_merged_into_parent", False):
+        # A retry answers a rewritten query. The repository decisions pass
+        # abstains on its leading row before the parent merges any evidence.
+        return None
+    # can_promote checks each candidate against a chosen similarity minimum.
+    query = str(getattr(input, "query", "") or "").strip()
+    if is_key_path(query) and (
+        getattr(input, "recipe", "") == "fast" or not key_match_enabled(input)
+    ):
+        return None
+    return named_lookup(query) or verified_phrase(query)
 
 
 def _arm(input: MemorySearchInput) -> tuple[str, list[str]] | None:
-    """The arm's mode and the query's stems; None when the arm does not run (off, the fast
-    recipe, fewer than two stems). The launch and the stage both ask here, so they agree."""
+    """The arm's mode and stems. A path lookup needs no stems. Other reads
+    require two or more. The launch and the stage use the same gate."""
     mode = key_match_mode(input)
     if mode == "off" or getattr(input, "recipe", "") == "fast":
         return None
+    if is_key_path(input.query.strip()):
+        if input._merged_into_parent:
+            return None
+        # A dense pool of references may still lack the row itself.
+        return "always", []
     stems = key_match_query_stems(input.query)
     return (mode, stems) if len(stems) >= 2 else None
 
@@ -349,9 +456,10 @@ def launch_key_match(
     """Start the arm's read beside the vector legs when the pool cannot change whether it
     runs or what it reads: the arm is on outright, or the gate's reason holds before the
     pool (`_reason_before_pool`). None otherwise; `_run_key_match_pool` then reads after
-    the legs, as the gate's other reasons need the pool."""
+    the legs, as the gate's other reasons need the pool and a tiered read needs
+    the list of namespaces the vector legs reached."""
     input = ctx.input
-    if (arm := _arm(input)) is None:
+    if (arm := _arm(input)) is None or tiered_read(ctx):
         return None
     mode, stems = arm
     if mode == "gated" and not _reason_before_pool(
@@ -373,10 +481,11 @@ def launch_key_match(
 
 
 def _key_match_hit(
-    ns: str, row: dict[str, Any], strength: float, pool_floor: float
+    ns: str, row: dict[str, Any], strength: float, pool_floor: float, *, exact_key: bool = False
 ) -> _MemorySearchHit:
-    """A key-matched row of `ns` the pool lacks, as an anchor hit with its `key_match`
-    component and the identity, namespace and hash of the row it was read from."""
+    """A key-matched row the pool lacks. Reading the named key gives the fact
+    itself, subject to the same quality checks as a fact in the vector pool.
+    A stem match contributes supporting evidence."""
     sim = float(row.get("similarity") or 0.0)
     hit = _MemorySearchHit(
         memory_key=str(row.get("memory_key") or ""),
@@ -391,19 +500,79 @@ def _key_match_hit(
         temporal_confidence=float(row.get("temporal_confidence") or 0.0),
         valid_at=_iso_date(str(row.get("valid_at") or "")),
         created_at=str(row.get("created_at") or ""),
-        source="anchor",
+        source="fact" if exact_key else "anchor",
         session_id=str(row.get("session_id") or ""),
+        speaker=speaker_from_tags(row.get("tags")),
+        about_other="about:other" in (row.get("tags") or ()),
         source_resource_id=str(row.get("source_resource_id") or ""),
         source_class=fenced_class(str(row.get("source_class") or "")),
         verified=bool(int(row.get("verified") or 0)),
         namespace=ns,
-        score_components={"key_match": strength},
+        # A full key competes once, at the identifier step, where the
+        # caller's precision and tag requirements are known.
+        score_components={} if exact_key else {"key_match": strength},
     )
     _stamp_row_tags(hit, row.get("tags"))
     hit._row_identity = row_identity(row)
     hit._row_namespace = row_namespace(row)
     hit._row_content_sha256 = hash_text(row.get("content_sha256"))
     return hit
+
+
+def _pooled_keys(seen: dict[tuple[str, str], list[Any]]) -> dict[str, list[str]]:
+    """Keys per namespace for the pass that only scores rows already in the pool."""
+    keys: dict[str, list[str]] = {}
+    for ns, key in sorted(seen):
+        if key:
+            keys.setdefault(ns, []).append(key)
+    return keys
+
+
+def _row_priority(hit: _MemorySearchHit) -> tuple[int, bool]:
+    """The named read can finish before or after the vector legs. For the
+    same version prefer a complete fact over an anchor or a passage."""
+    whole = (
+        hit.source == "fact"
+        and hit._row_chunk is None
+        and "folded_lift" not in hit.score_components
+        and "folded_from_chunk" not in hit.score_components
+    )
+    return hit.version, whole
+
+
+def _merge_named(ctx: SearchContext, rows: _NamespaceRows, floor: float) -> int:
+    from server.memory.app.read_receipts import note_selected
+
+    # A subquery can also have found this writer's row. Keep its slot but
+    # serve the newest version across all the reads, once per identity.
+    slots: dict[RowKey, int] = {}
+    hits: list[_MemorySearchHit] = []
+
+    def keep(hit: _MemorySearchHit) -> None:
+        key = hit_row_key(hit, ctx.input.namespace)
+        slot = slots.setdefault(key, len(hits))
+        if slot == len(hits):
+            hits.append(hit)
+        elif _row_priority(hit) > _row_priority(hits[slot]):
+            hits[slot] = hit
+
+    name = ctx.input.query.strip()
+    for h in ctx.all_hits:
+        if h.memory_key == name and h.source in ("fact", "anchor") and h._row_identity:
+            keep(h)
+        else:
+            hits.append(h)
+    before = len(slots)
+    for ns, named, _ in rows:
+        note_selected(ns, named)
+        for row in named:
+            hit = _key_match_hit(ns, row, 1.0, floor, exact_key=True)
+            if tag_demoted(ctx.input, hit):
+                # The direct read bypasses the fact leg's hard tag penalty.
+                hit.rank_score += TAG_DEMOTION
+            keep(hit)
+    ctx.all_hits = hits
+    return len(slots) - before
 
 
 async def _run_key_match_pool(
@@ -454,22 +623,20 @@ async def _run_key_match_pool(
     seen: dict[tuple[str, str], list[Any]] = {}
     for h in ctx.all_hits:
         seen.setdefault((h.namespace or input.namespace, h.memory_key), []).append(h)
-    pooled = {hit_row_key(h, input.namespace) for h in ctx.all_hits}
     _pool_floor = min(
         (float(h.score_components.get("rank_score_raw", h.rank_score)) for h in ctx.all_hits),
         default=0.0,
     )
     try:
-        pool_keys: dict[str, list[str]] | None = None
-        if component_only:
-            pool_keys = {}
-            for _ns, mk in sorted(seen):
-                if mk:
-                    pool_keys.setdefault(_ns, []).append(mk)
+        pool_keys = _pooled_keys(seen) if component_only else None
         results = await (early if early is not None else _key_match_rows(ctx, stems, pool_keys))
         ctx.actual_work["key_match_precheck_skipped"] = sum(
             1 for (_ns, _rows, skipped) in results if skipped
         )
+        if not stems:
+            ctx.actual_work["key_match_added"] = _merge_named(ctx, results, _pool_floor)
+            return
+        pooled = {hit_row_key(h, input.namespace) for h in ctx.all_hits}
         added = 0
         for ns, rows, _skipped in results:
             for row in rows:

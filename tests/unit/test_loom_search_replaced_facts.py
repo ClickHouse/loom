@@ -110,6 +110,7 @@ async def test_every_memory_search_is_sent_the_field(
         parked=None,
         exclude=loom_plan.seen_refs([]),
         named=None,
+        namespaces=(HOME,),
         knowledge_at=None,
     )
     if at is None:

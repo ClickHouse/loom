@@ -55,16 +55,19 @@ from server.memory.app.loom_search.fanout import (
     search_sections,
 )
 from server.memory.app.loom_search.plan import (
+    Named,
     build_plan,
     continued_order,
     instants_asked,
+    named_set,
+    page_address,
     served_order,
 )
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window, type_check
 from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION, ParkedPage
-from server.memory.domain.search_types import Looked, NotesRead, RecentNote
+from server.memory.domain.search_types import Looked, NotesRead, PageFilters, RecentNote
 from server.observability import metrics
 from server.observability.invocation import call_transport
 from server.operations import read_projection
@@ -84,6 +87,42 @@ def _page_expired(input: SearchInput) -> SearchOutput:
             "abstain_code": "page_expired",
         }
     )
+
+
+async def _continuation(input: SearchInput, named: Named) -> ParkedPage | SearchOutput:
+    """Serve a reply cut or return the ranked tail for the memory search to continue."""
+    address = await page_address(input, named)
+    if address is None:
+        return _page_expired(input)
+    # A reply cut or date listing stays with the request. Its memory leg can
+    # park a ranked page in the team instead. Look up either in one read.
+    if address == input.namespace:
+        found = await parked.read_page("search.query", input.org, address, input.page)
+    else:
+        found = await parked.read_page(
+            "search.query", input.org, address, input.page, reply_namespace=input.namespace
+        )
+    version = found[2].get("v") if found is not None else None
+    if found is None or version not in _PAGE_VERSIONS:
+        return _page_expired(input)
+    _refuse_another_type(input, found)
+    if version == parked.PAGE_VERSION_REFS:
+        page = await parked.search_query_page(input, found)
+        if page is None:
+            return _page_expired(input)
+        return _with_team_part(page, input, searched.Told())
+    if version == parked.PAGE_VERSION_RECENT:
+        page = await parked.search_query_recent_page(input, found)
+        return page if page is not None else _page_expired(input)
+    if found[2].get("op"):
+        # Another op's cut parked it: its hits are that op's items, which only it serves.
+        return _page_expired(input)
+    # The pages above run on their first call's stored arguments, which a setting
+    # lowered since must not refuse; a memory page searches with this call's own.
+    check_search_limits(
+        top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+    )
+    return found
 
 
 async def handle_search(input: SearchInput) -> SearchOutput:
@@ -109,6 +148,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         )
         served = served_order(input)
     memory_page = None
+    named = None
     if input.page.strip():
         # A page reads what is held now: `page` is one of the arguments a time field is
         # refused beside, so this refuses one before the page is read, and returns None
@@ -116,30 +156,13 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         instants_asked(input, served.order)
         # A page of the memory leg's ranked tail continues the fan-out; one of the hits a
         # reply budget cut is served from its parked refs alone.
-        found = await parked.read_page("search.query", input.org, input.namespace, input.page)
-        version = found[2].get("v") if found is not None else None
-        if found is None or version not in _PAGE_VERSIONS:
-            return _page_expired(input)
-        _refuse_another_type(input, found)
-        if version == parked.PAGE_VERSION_REFS:
-            page = await parked.search_query_page(input, found)
-            if page is None:
-                return _page_expired(input)
-            return _with_team_part(page, input, searched.Told())
-        if version == parked.PAGE_VERSION_RECENT:
-            page = await parked.search_query_recent_page(input, found)
-            return page if page is not None else _page_expired(input)
-        if found[2].get("op"):
-            # Another op's cut parked it: its hits are that op's items, which only it serves.
-            return _page_expired(input)
-        # The pages above run on their first call's stored arguments, which a setting
-        # lowered since must not refuse; a memory page searches with this call's own.
-        check_search_limits(
-            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
-        )
-        memory_page = found
+        named = await named_set(input)
+        continuation = await _continuation(input, named)
+        if isinstance(continuation, SearchOutput):
+            return continuation
+        memory_page = continuation
     listed_at = datetime.now(UTC)
-    plan = await build_plan(input, parked=memory_page, served=served)
+    plan = await build_plan(input, parked=memory_page, served=served, named=named)
     expanding = await expanding_for(input, plan)
     payload, cov = await search_sections(plan, BudgetDeadline())
     recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
@@ -171,9 +194,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         )
         memory.keep(out)
         out._live_legs = live_legs
-        out._repo_namespace = plan.repo_namespace
-        out._named = plan.named
-        out._memory_home = memory_home(plan)
+        _continue_plan(out, plan)
         out._recent = recent
         return _with_team_part(
             out, input, await _where(plan, cov, looked, out), team_block, looked["memory"].home
@@ -215,6 +236,16 @@ def _refuse_another_type(input: SearchInput, found: ParkedPage) -> None:
         type_check.refuse_another_type(
             input.entity_type, (blob.get("args") or {}).get("entity_type")
         )
+
+
+def _continue_plan(out: SearchOutput, plan: SearchPlan) -> None:
+    """Keep the scope and ranked memory filters for a cut by reply size."""
+    out._repo_namespace = plan.repo_namespace
+    out._named = plan.named
+    out._memory_home = memory_home(plan)
+    if plan.parked is not None:
+        held = plan.parked[2]
+        out._memory_page = (str(held.get("query") or ""), PageFilters.from_payload(held))
 
 
 def _applied(

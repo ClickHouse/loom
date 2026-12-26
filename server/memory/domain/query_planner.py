@@ -8,6 +8,7 @@ one place.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -71,15 +72,19 @@ def identifier_tokens(query_text: str) -> list[str]:
 
 # The humps after the first are one run: a word splits into humps in many ways, and
 # trying each one is exponential in the word's length.
-_TECH_PASCAL_RE = re.compile(r"\b([A-Z][a-z0-9]++[A-Z][a-zA-Z0-9]++(?:::\w+)?)\b")
-_TECH_CAMEL_RE = re.compile(r"\b([a-z]{2,}[A-Z][A-Za-z0-9]+)\b")
+# A leading acronym can run into a word or a number and a word.
+# A ticket like INC381947 still uses the ordinary identifier search.
+_TECH_PASCAL_RE = re.compile(
+    r"\b((?:[A-Z][a-z0-9]++[A-Z]|[A-Z]{3,}+(?=[a-z])|[A-Z]{2,}+[0-9]++(?=[a-zA-Z]))[a-zA-Z0-9]++(?:::\w+)?)\b"
+)
+_TECH_CAMEL_RE = re.compile(r"\b([a-z]{2}[a-z0-9]*+[A-Z][A-Za-z0-9]+)\b")
 # group 1, read from a path's first word only, so a long path costs one pass
 _TECH_FILE_RE = re.compile(
     r"(?<![\w/.-])[/.-]*+\b([\w/.-]+\.(?:cpp|hpp|cc|cxx|h|py|sql|go|rs|cmake|sh|yml|yaml|reference|xml)"
     r"(?::\d+)?)\b"
 )
 _TECH_QUOTE_RE = re.compile(r"[\"“'‘]([^\"”'’\n]{8,120})[\"”'’]")
-_TECH_SNAKE_RE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+){1,})\b")
+_TECH_SNAKE_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\b")
 # Product and prose words that match the shapes above but name nothing.
 IDENTIFIER_STOP_WORDS = frozenset(
     {
@@ -124,6 +129,58 @@ def technical_identifiers(text: str) -> list[str]:
         for m in pat.finditer(t):
             _add(m.group(1))
     return out[:12]
+
+
+def is_key_path(query: str) -> bool:
+    """A single slash-separated memory key, with no path left to infer from prose."""
+    return bool(re.fullmatch(r"[\w.:-]+(?:/[\w.:-]+)+", query))
+
+
+@dataclass(frozen=True)
+class Lookup:
+    matches: Callable[[str, str], bool]
+    verified_only: bool = False
+    path: bool = False
+
+
+def named_lookup(query: str) -> Lookup | None:
+    """The query names just a key or symbol. A reference to a key is not its row.
+    A longer symbol sharing a prefix is not the symbol named."""
+    name = query.strip()
+    if is_key_path(name):
+        return Lookup(lambda key, _text: key == name, path=True)
+    if not name.isidentifier() or name not in technical_identifiers(name):
+        return None
+    symbol = re.compile(rf"\b{re.escape(name)}\b")
+    return Lookup(lambda key, text: bool(symbol.search(key) or symbol.search(text)))
+
+
+def verified_phrase(query: str) -> Lookup | None:
+    """An exact symptom or component on a verified row. An alert before the
+    phrase can occur elsewhere on the same row and must match case too."""
+    if len(query) > 120:
+        return None
+    first, _, rest = query.partition(" ")
+    symbol = named_lookup(first) if first.isidentifier() else None
+    phrase = rest if symbol else query
+    if not re.fullmatch(r"[A-Za-z]+(?:[ -]+[A-Za-z]+){1,7}", phrase):
+        return None
+    words = re.split(r"[ -]+", phrase)
+    if not 3 <= len(words) + int(symbol is not None) <= 8:
+        return None
+    from server.memory.domain.fact_quality import content_words
+
+    if len(content_words(phrase)) < 2:
+        return None
+    pattern = r"[ -]+".join(words)
+    exact = re.compile(rf"\b{pattern}\b", re.IGNORECASE)
+
+    def matches(key: str, text: str) -> bool:
+        if symbol and not symbol.matches(key, text):
+            return False
+        return bool(exact.search(key) or exact.search(text))
+
+    return Lookup(matches, verified_only=True)
 
 
 @dataclass(frozen=True)
@@ -443,7 +500,13 @@ def bound_component_lift(
     return moved
 
 
-def pin_identifier_hits(hits: list[Any], identifiers: list[str]) -> int:
+def pin_identifier_hits(
+    hits: list[Any],
+    identifiers: list[str],
+    *,
+    lookup: Lookup | None = None,
+    allowed: Callable[[Any, bool], bool] | None = None,
+) -> int:
     """A hit whose text carries one of the query's identifier tokens outranks
     every hit that does not.
 
@@ -453,7 +516,8 @@ def pin_identifier_hits(hits: list[Any], identifiers: list[str]) -> int:
     exact identifier is not one signal among several; it is the answer to
     the question the identifier asks. Matching hits keep their relative
     order and are lifted above the top non-matching score; the component
-    `identifier_match` marks them. Returns how many were lifted. Pure: sorts
+    `identifier_match` marks a token hit, `named_match` a matching fact.
+    Returns how many were lifted. Pure: sorts
     `hits` in place, no I/O.
 
     The lift is bounded: a matching row lands just above the
@@ -464,18 +528,38 @@ def pin_identifier_hits(hits: list[Any], identifiers: list[str]) -> int:
     rides in `identifier_lift`; a row already above every non-match keeps
     its own score (lift 0)."""
     idents = [t.lower() for t in (identifiers or []) if t]
-    if not idents or not hits:
+    if (not idents and lookup is None) or not hits:
         return 0
     matched: list[Any] = []
     rest: list[Any] = []
     for h in hits:
-        text = str(getattr(h, "content_excerpt", "") or "").lower()
-        key = str(getattr(h, "memory_key", "") or "").lower()
-        (matched if any(t in text or t in key for t in idents) else rest).append(h)
+        text = str(getattr(h, "content_excerpt", "") or "")
+        key = str(getattr(h, "memory_key", "") or "")
+        if lookup is not None:
+            # Only a fact read applied the complete set of request filters.
+            eligible = getattr(h, "source", "fact") == "fact" and (
+                not lookup.verified_only
+                or (getattr(h, "verified", False) and getattr(h, "status", "") == "active")
+            )
+            found = eligible and lookup.matches(key, text)
+        else:
+            text, key = text.lower(), key.lower()
+            found = any(t in text or t in key for t in idents)
+        if found and allowed is not None:
+            found = allowed(h, lookup is not None)
+        (matched if found else rest).append(h)
     if not matched:
+        # A missing path may still name a ticket in another row.
+        if lookup and lookup.path and idents:
+            return pin_identifier_hits(hits, identifiers, allowed=allowed)
         return 0
     if not rest:
-        return len(matched)  # every hit matches: nothing to lift over
+        if lookup:
+            # Even a lone fact needs the marker after excerpts are cleared.
+            for h in matched:
+                if isinstance(parts := getattr(h, "score_components", None), dict):
+                    parts["named_match"] = 1.0
+        return len(matched)
     ceiling = max(float(getattr(h, "rank_score", 0.0) or 0.0) for h in rest)
     n = len(matched)
     for i, h in enumerate(matched):
@@ -485,7 +569,7 @@ def pin_identifier_hits(hits: list[Any], identifiers: list[str]) -> int:
         lifted = max(own, ceiling) + (n - i) * 1e-6
         h.rank_score = lifted
         try:
-            h.score_components["identifier_match"] = 1.0
+            h.score_components["named_match" if lookup else "identifier_match"] = 1.0
             h.score_components["identifier_lift"] = lifted - own
             h.score_components["rank_score"] = lifted
         except Exception:  # noqa: BLE001 — a hit without components still moves

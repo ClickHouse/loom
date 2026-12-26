@@ -342,6 +342,154 @@ def test_identifier_rule_yields_to_a_pinned_mode_a_recipe_and_prose() -> None:
     assert lex.search_mode == "lexical" and lex.reason == "caller_lexical"
 
 
+def test_named_lookup_distinguishes_the_key_from_a_note_that_links_to_it() -> None:
+    from types import SimpleNamespace
+
+    from server.memory.domain.query_planner import named_lookup, pin_identifier_hits
+
+    key = "accounts/invoices/review-plan"
+    lookup = named_lookup(f" {key} ")
+    assert lookup is not None
+    assert not lookup.matches("accounts/invoices/other", "Read " + key)
+    assert not lookup.matches(key + "/latest", "")
+    assert not lookup.matches(key.upper(), "")
+    assert lookup.matches(key, "")
+
+    def row(k: str, text: str, score: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            memory_key=k, content_excerpt=text, rank_score=score, score_components={}
+        )
+
+    hits = [row("reference", key, 0.8), row(key, "Invoice policy", 0.2)]
+    assert pin_identifier_hits(hits, [], lookup=lookup) == 1
+    assert [h.memory_key for h in hits] == [key, "reference"]
+    assert hits[0].rank_score > hits[1].rank_score
+    only = row(key, "", 0.1)
+    assert pin_identifier_hits([only], [], lookup=lookup) == 1
+    assert only.score_components["named_match"] == 1.0
+    assert only.rank_score == 0.1
+
+
+def test_absent_path_does_not_displace_an_identifier_lookup() -> None:
+    from types import SimpleNamespace
+
+    from server.memory.domain.query_planner import (
+        identifier_tokens,
+        named_lookup,
+        pin_identifier_hits,
+    )
+
+    key = "tracker/INC381947"
+    hits = [
+        SimpleNamespace(
+            memory_key="other", content_excerpt="", rank_score=0.8, score_components={}
+        ),
+        SimpleNamespace(
+            memory_key="notes",
+            content_excerpt="INC381947 closed",
+            rank_score=0.2,
+            score_components={},
+        ),
+    ]
+    assert pin_identifier_hits(hits, identifier_tokens(key), lookup=named_lookup(key)) == 1
+    assert hits[0].memory_key == "notes"
+    assert hits[0].score_components["identifier_match"] == 1
+    assert "named_match" not in hits[0].score_components
+
+
+def test_alert_and_symptom_must_both_match_the_same_fact() -> None:
+    from server.memory.domain.query_planner import verified_phrase
+
+    both = verified_phrase("AccountSweep spike in inbound logs")
+    assert both is not None and both.verified_only
+    assert both.matches("", "When AccountSweep fires, look for a SPIKE in inbound logs.")
+    assert both.matches("ops/AccountSweep", "A spike in inbound logs indicates a retry.")
+    assert not both.matches("", "AccountSweeper reports a spike in inbound logs.")
+    assert not both.matches("ops/AccountSweep", "A spike in outbound logs indicates a retry.")
+    assert not both.matches("ops/accountsweep", "A spike in inbound logs indicates a retry.")
+    assert verified_phrase("AccountSweep on the") is None
+
+
+def test_named_lookup_matches_only_a_whole_symbol_asked_for_alone() -> None:
+    from server.memory.domain.query_planner import named_lookup
+
+    for query in (
+        "",
+        "today",
+        "Review",
+        "look up AccountSweep",
+        "see accounts/plan",
+        "https://site",
+    ):
+        assert named_lookup(query) is None
+    lookup = named_lookup("AccountSweep")
+    assert lookup is not None
+    assert lookup.matches("alerts/AccountSweep", "")
+    assert lookup.matches("alerts/runbook", "When AccountSweep fires, check the balance.")
+    assert not lookup.matches("alerts/AccountSweeper", "when AccountSweep_old fires")
+    assert not lookup.matches("alerts/accountsweep", "when accountSweep fires")
+
+
+def test_a_key_path_can_reach_outside_the_pool_unless_the_recipe_or_request_forbids_it() -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.key_match import _arm, search_lookup
+
+    inp = MemorySearchInput(org="o", namespace="n", query="a/b/c-d", key_match_mode="gated")
+    assert _arm(inp) == ("always", [])
+    assert search_lookup(inp.model_copy(update={"min_similarity": 0.9})) is not None
+    for update in ({"key_match": False}, {"key_match_mode": "off"}, {"recipe": "fast"}):
+        limited = inp.model_copy(update=update)
+        assert _arm(limited) is None
+        assert search_lookup(limited) is None
+
+
+def test_the_model_cannot_pin_its_retry_query_in_the_original_answer() -> None:
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.key_match import search_lookup
+
+    req = MemorySearchInput(org="o", namespace="n", query="AccountSweep")
+    assert search_lookup(req) is not None
+    retry = req.model_copy(update={"_pass_depth": 1, "_merged_into_parent": True})
+    assert search_lookup(retry) is None
+
+
+def test_only_a_verified_fact_can_answer_a_short_phrase_verbatim() -> None:
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.key_match import search_lookup
+    from server.memory.domain.query_planner import pin_identifier_hits
+
+    def row(text: str, *, verified: bool = True, source: str = "fact") -> SimpleNamespace:
+        return SimpleNamespace(
+            memory_key="alerts/runbook",
+            content_excerpt=text,
+            source=source,
+            verified=verified,
+            status="active",
+            rank_score=0.25,
+            score_components={},
+        )
+
+    text = "If there is a spike in inbound logs, check retries first."
+    first = row(text)
+    rows = [
+        row(text, verified=False),
+        row(text.replace("logs", "logstores")),
+        row(text.replace("inbound", "outbound")),
+        row(text, source="chunk"),
+        first,
+    ]
+    req = MemorySearchInput(org="o", namespace="n", query="Spike in inbound logs")
+    lookup = search_lookup(req)
+    assert pin_identifier_hits(rows, [], lookup=lookup) == 1
+    assert rows[0] is first
+    assert not any(h.score_components for h in rows[1:])
+    assert search_lookup(req.model_copy(update={"min_similarity": 0.97})) is not None
+    for query in ("the", "are you", "what is the", "two + three = five", "a/" * 500):
+        assert search_lookup(req.model_copy(update={"query": query})) is None
+
+
 def test_pin_identifier_hits_lifts_exact_matches_above_every_neighbour() -> None:
     from types import SimpleNamespace
 

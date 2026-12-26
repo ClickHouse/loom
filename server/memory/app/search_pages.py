@@ -13,7 +13,7 @@ store `context.offload` already uses: ZSTD, TTL, namespace-scoped) and the
 response carries `candidates_total` and a `next_page` handle. A later
 `memory.search(page=<handle>)` reads the parked list, serves the next slice
 and hands back the handle for the slice after that. Pages are stable, cost
-one keyed read, and stay inside the read scope the first call resolved.
+one keyed read once the insert has flushed, and stay inside the read scope the first call resolved.
 
 Handle format: `page/<sha256 prefix>@<offset>`. The blob's JSON is
 `{"v": 2, "query": ..., "top_k": ..., "candidates_total": ...,
@@ -36,6 +36,7 @@ every hit of its answer as served, so a page of them records none again.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
     from server.memory.api.models_search import MemorySearchInput, TypeCheck, _MemorySearchHit
 
 PAGE_PREFIX = "page/"
+_PAGE_DIGITS = 20
 # The `memory.search` ranked tail. A search a reply budget cut parks its dropped hits as
 # another version (`loom_search.parked`); a reader of one version answers another as an
 # unknown handle.
@@ -137,6 +139,14 @@ def parked_row(hit: Any) -> dict[str, Any]:
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
+    # A reply cut can park results after their explanations were hidden.
+    # A continuation still needs the basis for the match and its warning.
+    if "score_components" not in out:
+        scores = getattr(hit, "score_components", {}) or {}
+        if marks := {k: scores[k] for k in ("named_match", "below_floor") if k in scores}:
+            out["score_components"] = marks
+    if basis := getattr(hit, "_named_basis", ""):
+        out["named_basis"] = basis
     if out["code_state"] == UNLINKED:
         out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
@@ -185,6 +195,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
     digest = str(r.pop("guidance_content_sha256", "") or "")
+    basis = str(r.pop("named_basis", "") or "")
     try:
         hit = _MemorySearchHit.model_validate(r)
     except Exception as exc:  # noqa: BLE001 — a row this build cannot read is skipped
@@ -202,6 +213,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
     hit._guidance_content_sha256 = digest
+    hit._named_basis = basis
     if unlinked(hit):
         hit.code_state = UNLINKED
     return hit
@@ -262,6 +274,7 @@ def encode_page(
     tag_filter: list[Any] | None = None,
     entity_type: str | None = None,
     type_check: TypeCheck | None = None,
+    demote_tags: Sequence[str] = (),
     reply_cut: bool = False,
     counted_notes: Sequence[str] = (),
     op: str = "",
@@ -309,6 +322,8 @@ def encode_page(
         page["entity_type"] = entity_type
     if type_check is not None:
         page["type_check"] = type_check.model_dump(mode="json")
+    if demote_tags:
+        page["demote_tags"] = list(demote_tags)
     if reply_cut:
         page["reply_cut"] = True
     if counted_notes:
@@ -329,6 +344,7 @@ async def park_cut_hits(
     dropped: Sequence[Any],
     first_page: Sequence[Any],
     input: MemorySearchInput,
+    query: str,
     candidates_total: int,
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
@@ -347,7 +363,7 @@ async def park_cut_hits(
     what a page's checks read: its identity, version and chunk (`parked_row`). The page
     says it holds a cut's hits (`reply_cut`), which the answer's call recorded as served."""
     content = encode_page(
-        query=input.query,
+        query=query,
         top_k=int(input.top_k),
         candidates_total=candidates_total,
         tail=list(dropped),
@@ -360,6 +376,7 @@ async def park_cut_hits(
         tag_filter=filters.tag_filter,
         entity_type=filters.entity_type,
         type_check=type_check,
+        demote_tags=filters.demote_tags,
         reply_cut=True,
         counted_notes=counted_notes,
     )
@@ -403,11 +420,13 @@ def memory_search_parker(
             date_window.parked_window(input),
             output.parked_tag_filter(input),
             input.entity_type,
+            tuple(input.demote_tags),
         )
         return await park_cut_hits(
             dropped=result.results[kept:],
             first_page=result.results[:kept],
             input=input,
+            query=result._page_query if result._page_filters is not None else input.query,
             candidates_total=result.candidates_total,
             namespaces_searched=result.namespaces_searched,
             namespaces_skipped=result.namespaces_skipped,
@@ -559,7 +578,7 @@ def parked_notes(payload: Mapping[str, Any]) -> list[str]:
 
 
 def page_blob_key(content: str) -> str:
-    return PAGE_PREFIX + hashlib.sha256(content.encode("utf-8")).hexdigest()[:20]
+    return PAGE_PREFIX + hashlib.sha256(content.encode("utf-8")).hexdigest()[:_PAGE_DIGITS]
 
 
 def make_handle(blob_key: str, offset: int) -> str:
@@ -578,8 +597,9 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
     return key, int(off)
 
 
-# The fire-and-forget idiom; the page is read seconds later by a caller that
-# already holds the key.
+# Keep the insert off the search path. An agent can follow a handle before
+# the insert buffer flushes. Only a missing page pays for the short wait.
+_PAGE_RETRY_DELAYS = (0.05, 0.15, 0.3, 0.55)
 PARK_INSERT_SETTINGS: dict[str, int] = {"async_insert": 1, "wait_for_async_insert": 0}
 
 
@@ -673,7 +693,14 @@ async def read_parked(ch: Any, org: str, namespace: str, handle: str) -> ParkedP
 
 
 async def read_page(
-    ch: Any, org: str, namespace: str, handle: str, *, version: int | None, op: str
+    ch: Any,
+    org: str,
+    namespace: str,
+    handle: str,
+    *,
+    version: int | None,
+    op: str,
+    reply_namespace: str | None = None,
 ) -> ParkedPage | None:
     """The parked page `handle` names, read through `ch` for `op`, of `version` (None: of
     any version, for a reader that dispatches on it); None when the handle is unknown, not yet
@@ -691,7 +718,13 @@ async def read_page(
     blob_key, offset = parsed
     with sequential_reads() if read_your_writes_enabled() else nullcontext():
         payload = await load_page(
-            ch, org=org, namespace=namespace, blob_key=blob_key, version=version, op=op
+            ch,
+            org=org,
+            namespace=namespace,
+            blob_key=blob_key,
+            version=version,
+            op=op,
+            reply_namespace=reply_namespace,
         )
     if payload is None:
         return None
@@ -703,21 +736,42 @@ async def read_page(
 
 
 async def load_page(
-    ch: Any, *, org: str, namespace: str, blob_key: str, version: int | None, op: str
+    ch: Any,
+    *,
+    org: str,
+    namespace: str,
+    blob_key: str,
+    version: int | None,
+    op: str,
+    reply_namespace: str | None = None,
 ) -> dict[str, Any] | None:
     """The page stored under `blob_key`, of `version` (None: of any version); None when
     there is none live, or it is unreadable (a degradation of `op`) or of another
-    version."""
-    row = await ch.query_one(
-        """
-        SELECT content
+    version. A named search can read a reply from its original namespace and a
+    ranked page from its memory namespace. Each kind stays at its own address."""
+    params = {"org": org, "ns": namespace, "key": blob_key}
+    scope = "namespace = {ns:String}"
+    if reply_namespace is not None:
+        scope = "namespace IN ({ns:String}, {reply_ns:String})"
+        params["reply_ns"] = reply_namespace
+    sql = f"""
+        SELECT namespace, content
         FROM loom.context_blobs FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND blob_key = {key:String}
+        WHERE org = {{org:String}} AND {scope} AND blob_key = {{key:String}}
           AND tombstoned_at IS NULL AND expires_at > now()
         LIMIT 1
-        """,
-        params={"org": org, "ns": namespace, "key": blob_key},
-    )
+    """
+    row = await ch.query_one(sql, params=params)
+    if (
+        not row
+        and blob_key.startswith(PAGE_PREFIX)
+        and len(blob_key) == len(PAGE_PREFIX) + _PAGE_DIGITS
+    ):
+        for delay in _PAGE_RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            row = await ch.query_one(sql, params=params)
+            if row:
+                break
     if not row:
         return None
     try:
@@ -729,4 +783,8 @@ async def load_page(
         return None
     if version is not None and payload["v"] != version:
         return None
+    if reply_namespace is not None:
+        expected = namespace if payload["v"] == PAGE_VERSION else reply_namespace
+        if row.get("namespace") != expected:
+            return None
     return payload
