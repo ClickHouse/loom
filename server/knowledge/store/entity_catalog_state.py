@@ -58,7 +58,9 @@ async def read_state(
     no row. A read that decides a write: its caller holds the state lease and reads
     sequentially. OverloadedError (`state_unreadable`) for a row this build cannot read,
     which a later build may have written: read as a first run's, it would pass every
-    partition through the removal guard and lose the counts that build keeps."""
+    partition through the removal guard and lose the counts that build keeps. The
+    refusal is `retryable`: the read comes before the write it decides, and a server of
+    that build answers the same call."""
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT detail FROM {STATE_TABLE} FINAL "
@@ -74,6 +76,7 @@ async def read_state(
             "this catalogue's state was written in a form this server cannot read; retry shortly",
             retry_after_s=30,
             reason=STATE_UNREADABLE,
+            retryable=True,
         )
     return state
 
