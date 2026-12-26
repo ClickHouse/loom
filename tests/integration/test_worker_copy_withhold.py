@@ -1168,8 +1168,8 @@ async def test_verified_again_every_reader_serves_it(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a read of one document does not answer a copy as it did before its
-    source was withheld, once a turn of the worker ended without an error, or when
-    serving it again moved a chunk row."""
+    source was withheld, but for the time its source last verified it, once a turn of
+    the worker ended without an error, or when serving it again moved a chunk row."""
     base = control_plane_url
     org, worker, uri, source_id = _withheld_copy(
         base, mint_test_token, ch_client, worker_source_org, "withhold-again"
@@ -1184,13 +1184,14 @@ async def test_verified_again_every_reader_serves_it(
     assert not _point_reads(base, reader, org, uri, revision)["outline"][1]["found"]
     assert _verified_again(base, worker, org)["status"] == "ok"
     stamp = served["get"][1]["synced_from"]["synced_at"]
-    checked = datetime.fromisoformat(stamp)
+    verified = _sources(base, worker, org)[0]["notes"]["verified_at"]
+    assert datetime.fromisoformat(verified) > datetime.fromisoformat(stamp)
 
     def served_again() -> bool:
         again = _point_reads(base, reader, org, uri, revision)
         origin = again["get"][1].get("synced_from")
-        # The verified turn moved one value: when the copy was last checked at its source.
-        if not origin or datetime.fromisoformat(origin["synced_at"]) <= checked:
+        # The verified turn moved one value: when the source last verified the copy.
+        if not origin or origin["synced_at"] != verified:
             return False
         origin["synced_at"] = stamp
         return again == served

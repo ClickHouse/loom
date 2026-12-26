@@ -22,6 +22,9 @@ from tests.integration._resources import require_mirrored_sources, seed_namespac
 
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
+HOST = "host-control"
+DIGEST = "ab" * 32
+POLL = {"readers": ["pages"], "profile_digests": [DIGEST]}
 # What a put that stores or keeps a copy counts when it leaves out none of the copy's links
 # or facet values.
 NONE_LEFT_OUT = {
@@ -31,9 +34,6 @@ NONE_LEFT_OUT = {
     "links_capped": 0,
     "facets_dropped": 0,
 }
-HOST = "host-control"
-DIGEST = "ab" * 32
-POLL = {"readers": ["pages"], "profile_digests": [DIGEST]}
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:

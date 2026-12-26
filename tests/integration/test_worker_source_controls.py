@@ -479,7 +479,7 @@ def test_inspect_answers_no_selected_id_to_an_admin_or_a_reader(
     assert _post(base, reader, "knowledge.source.inspect", at).json()["worker"]["status"] is None
 
 
-def test_inspect_answers_the_assignments_fields_to_the_registrant_alone(
+def test_inspect_answers_an_assignments_fields_to_the_registrant_and_its_digest_to_an_admin(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when the connection or generation of an assignment is answered to anyone but
