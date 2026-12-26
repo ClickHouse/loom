@@ -47,9 +47,9 @@ class _CH:
     """The statements the fill sends: the tables present, the `ready` copy rows, the
     models of the chunk vectors, for each model the namespaces whose live chunks hold one
     (`COPY_NAMESPACES`, which leaves out a derived shadow), the copy's codec, the chunk
-    vectors of another width than the codec's, by namespace (`other`), and the fill's walk, whose
-    namespaces hold one address each, whose statement copies `written` rows. Every read
-    of the chunks and every statement of the walk sends `READS`."""
+    vectors of another width than the codec's, by namespace (`other`), and the fill's
+    walk, whose namespaces hold one chunk each, whose statement copies `written` rows.
+    Every read of the chunks and every statement of the walk sends `READS`."""
 
     def __init__(
         self,
@@ -95,7 +95,8 @@ class _CH:
         elif sql == prechecks.FILL_UPTO:
             assert settings == READS
             self.widths.add(params["width"])
-            rows = [("" if params["after"] else f"{params['ns']}/doc",)]
+            assert (params["after"], params["after_idx"]) == ("", -1)  # one statement a scope
+            rows = [(f"{params['ns']}/doc", 0, 1)]
         else:
             assert sql == COPY_NAMESPACES, sql
             assert settings == READS
@@ -106,7 +107,7 @@ class _CH:
     def command(self, sql: str, parameters: dict[str, Any], settings: Any = None) -> Any:
         assert sql == prechecks.FILL_COPY, sql
         assert settings == READS
-        assert parameters["upto"] == f"{parameters['ns']}/doc" and parameters["after"] == ""
+        assert (parameters["upto"], parameters["upto_idx"]) == (f"{parameters['ns']}/doc", 0)
         self.filled.append((parameters["org"], parameters["ns"], parameters["model"]))
         return SimpleNamespace(written_rows=self.written)
 
@@ -389,11 +390,13 @@ def _chunk(ns: str, uri: str, idx: int, **over: Any) -> dict[str, Any]:
     }
 
 
+_EARLIER = datetime(2025, 12, 1, 3, 4, 5)
 _STORED = [
     _chunk("docs", "doc://a", 0),
     _chunk("docs", "doc://a", 1, hidden=1),
     _chunk("docs", "doc://a", 1, hidden=1),  # the same key twice: one copy row
-    _chunk("docs", "doc://a", 0, doc_version=2),  # a retired version, which a restore serves
+    # A retired version, which a restore serves, in an earlier month: another partition.
+    _chunk("docs", "doc://a", 0, doc_version=2, created_at=_EARLIER),
     _chunk("docs", "doc://b", 0),
     _chunk("docs", "doc://c", 0, embedding_dim=0, embedding=[]),  # a stub: no vector
     _chunk("docs", "doc://d", 0, doc_superseded_at=datetime(2026, 1, 3)),  # erased
@@ -464,7 +467,14 @@ async def _store(path: Path, *, ready: bool) -> KeptCH:
 
 
 def _row(
-    ns: str, uri: str, idx: int, *, model: str = "m-1", hidden: int = 0, version: int = 3
+    ns: str,
+    uri: str,
+    idx: int,
+    *,
+    model: str = "m-1",
+    hidden: int = 0,
+    version: int = 3,
+    created_at: datetime = datetime(2026, 1, 2, 3, 4, 5),
 ) -> dict[str, Any]:
     return {
         "namespace": ns,
@@ -483,7 +493,7 @@ def _row(
         "reach_removed": ["r"],
         "embed_input_sha256": f"sha-{uri}-{idx}",
         "width": WIDTH,
-        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+        "created_at": created_at,
         "retention_days": 30,
         "org_retention_days": 90,
         "warm_days": 5,
@@ -492,12 +502,18 @@ def _row(
 
 class _Counted(KeptClient):
     """`KeptClient` whose `command` returns the summary a server's does for an insert into
-    the copy: the rows it added to loom.chunk_ivf."""
+    the copy: the rows it added to loom.chunk_ivf. It keeps each statement's namespace and
+    last chunk."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.bounds: list[tuple[str, str, int]] = []
 
     def command(  # type: ignore[override]  # a server answers an insert with its summary
         self, stmt: str, parameters: Any = None, settings: Any = None
     ) -> SimpleNamespace:
         before = self._copy_rows()
+        self.bounds.append((parameters["ns"], parameters["upto"], parameters["upto_idx"]))
         super().command(stmt, parameters, settings)
         return SimpleNamespace(written_rows=self._copy_rows() - before)
 
@@ -507,7 +523,7 @@ class _Counted(KeptClient):
 
 
 @local
-@pytest.mark.parametrize("rows", [prechecks.FILL_ROWS, 1])
+@pytest.mark.parametrize("rows", [prechecks.FILL_ROWS, 1, 2])
 async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -518,14 +534,14 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     one, in the fresh tier with the chunk's key, identity, labels, hidden flag, stamps and
     vector, a retired version's too: a stub, an erased chunk, a shadow's and a namespace
     whose copy is `ready` get none, and a key held twice gets one. The run says how many
-    it copied. A second run copies nothing more, and a walk of one address a statement
-    copies the same rows."""
+    it copied. A second run copies nothing more, and a walk of one or two chunk rows a
+    statement, across the address's partitions, copies the same rows."""
     monkeypatch.setattr(prechecks, "FILL_ROWS", rows)
     ch = await _store(tmp_path, ready=True)
     runner = cast(Any, _Counted(tmp_path))
     _fill(runner)
     expected = [
-        _row("docs", "doc://a", 0, version=2),
+        _row("docs", "doc://a", 0, version=2, created_at=_EARLIER),
         _row("docs", "doc://a", 0),
         _row("docs", "doc://a", 1, hidden=1),
         _row("docs", "doc://b", 0),
@@ -539,6 +555,33 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     _fill(runner)
     assert len(await ch.query_all(_COPIED)) == len(expected)
     assert "copied 0 copy rows into loom.chunk_ivf" in capsys.readouterr().out
+
+
+@local
+@pytest.mark.parametrize(
+    ("rows", "bounds"),
+    [
+        # The address's first chunk, held in two versions, then its second, held twice.
+        (2, [("doc://a", 0), ("doc://a", 1), ("doc://b", 0)]),
+        # Three rows reach the second chunk, whose two rows go in the same statement.
+        (3, [("doc://a", 1), ("doc://b", 0)]),
+    ],
+)
+async def test_a_statement_ends_at_a_chunk_after_so_many_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: int,
+    bounds: list[tuple[str, int]],
+) -> None:
+    """A statement takes the next `FILL_ROWS` chunk rows and every version of its last
+    chunk, so a long or often revised document is copied over several statements, and a
+    namespace whose last batch is short sends no read after it."""
+    monkeypatch.setattr(prechecks, "FILL_ROWS", rows)
+    ch = await _store(tmp_path, ready=True)
+    runner = _Counted(tmp_path)
+    _fill(cast(Any, runner))
+    assert [(uri, idx) for ns, uri, idx in runner.bounds if ns == "docs"] == bounds
+    assert len(await ch.query_all(_COPIED)) == 5
 
 
 @local

@@ -218,11 +218,10 @@ _OTHER_WIDTHS = (
     f"AND doc_superseded_at IS NULL AND NOT {shadow_name_sql()} "
     "GROUP BY org, namespace, embedding_model, embedding_dim"
 )
-# The chunk rows one statement of the copy fill takes, rounded up to its last address's,
-# however long the documents: few enough that a statement ends well inside the runner's
-# read timeout (at least 300 s) and holds a few hundred MiB, since the insert buffers its
-# rows' vectors, and enough that the granules it reads past its range at each end of each
-# partition are a small share of it.
+# The chunk rows one statement of the copy fill takes, and the other versions of its last
+# chunk: few enough that a statement ends well inside the runner's read timeout (at least
+# 300 s) and holds a few hundred MiB, since the insert buffers its rows' vectors, however
+# long or often revised the documents, and enough that the walk sends few statements.
 # not a setting: a bound on one statement's time and memory, not on the copy
 FILL_ROWS = 20_000
 # The copied vectors between two lines of the fill's progress.
@@ -232,16 +231,28 @@ _FILL_NS = "org = {org:String} AND namespace = {ns:String} AND embedding_model =
 # The chunk rows whose vector the copy can hold: of the width its codec declares, or of
 # any with `{width:UInt16}` 0, for a plain copy.
 _FILL_WIDTH = "embedding_dim > 0 AND ({width:UInt16} = 0 OR embedding_dim = {width:UInt16})"
-_FILL_RANGE = "source_uri > {after:String} AND source_uri <= {upto:String}"
-# The address of the last of the next `{n:UInt32}` chunk rows after `{after:String}` that
-# no erasure stamped (`doc_superseded_at`) and that carry a vector the copy can hold: ''
-# past the last one. It reads along the chunks' key.
-FILL_UPTO = (
-    "SELECT max(source_uri) FROM (SELECT source_uri FROM loom.chunks "
-    f"WHERE {_FILL_NS} AND source_uri > {{after:String}} AND {_FILL_WIDTH} "
-    "AND doc_superseded_at IS NULL ORDER BY source_uri LIMIT {n:UInt32})"
+# The chunks past the walk's last one, `({after:String}, {after_idx:Int64})`, and through
+# the statement's last, `({upto:String}, {upto_idx:Int64})`, along the key's
+# `(source_uri, chunk_idx)`: a statement takes every version of each chunk it reaches, so
+# no copy key spans two statements. The walk starts after `('', -1)`.
+_FILL_AFTER = (
+    "(source_uri > {after:String} "
+    "OR (source_uri = {after:String} AND chunk_idx > {after_idx:Int64}))"
 )
-# The copy rows the chunk rows of one range of addresses lack, copied inside ClickHouse as
+_FILL_RANGE = (
+    f"{_FILL_AFTER} AND (source_uri < {{upto:String}} "
+    "OR (source_uri = {upto:String} AND chunk_idx <= {upto_idx:Int64}))"
+)
+# The address and chunk of the last of the next `{n:UInt32}` chunk rows of the walk that no
+# erasure stamped (`doc_superseded_at`) and that carry a vector the copy can hold, and how
+# many there are: none past the last one. It reads along the chunks' key.
+FILL_UPTO = (
+    "SELECT max(source_uri), argMax(chunk_idx, (source_uri, chunk_idx)), count() "
+    "FROM (SELECT source_uri, chunk_idx FROM loom.chunks "
+    f"WHERE {_FILL_NS} AND {_FILL_AFTER} AND {_FILL_WIDTH} AND doc_superseded_at IS NULL "
+    "ORDER BY source_uri, chunk_idx LIMIT {n:UInt32})"
+)
+# The copy rows the chunk rows of one range of the walk lack, copied inside ClickHouse as
 # a chunk write takes them (`vector_copy.copy_rows`): one a key, of each chunk row no
 # erasure stamped that carries a vector the copy can hold and has no copy row at its key,
 # a retired version's too, which a restore serves again with no copy row of its own
@@ -404,24 +415,26 @@ def _copy_width(ch: Client) -> int | None:
 
 
 def _fill_copy(ch: Client, scope: dict[str, Any], done: int) -> int:
-    """Copy the copy rows one namespace's chunks of one model lack, along its addresses;
+    """Copy the copy rows one namespace's chunks of one model lack, along their key;
     `done` plus the rows copied, with a line at each `FILL_REPORT_EVERY` passed."""
     settings = _fill_settings()
-    after = ""
+    after: tuple[str, int] = ("", -1)
     while True:
-        params = {**scope, "after": after, "n": FILL_ROWS}
-        [(upto,)] = ch.query(FILL_UPTO, parameters=params, settings=settings).result_rows
-        if not upto:
+        params = {**scope, "after": after[0], "after_idx": after[1], "n": FILL_ROWS}
+        [(upto, upto_idx, rows)] = ch.query(
+            FILL_UPTO, parameters=params, settings=settings
+        ).result_rows
+        if not int(rows):
             return done
+        bound = {**params, "upto": str(upto), "upto_idx": int(upto_idx)}
         # A statement that returns no rows answers its summary.
-        summary = cast(
-            "QuerySummary",
-            ch.command(FILL_COPY, parameters={**params, "upto": upto}, settings=settings),
-        )
+        summary = cast("QuerySummary", ch.command(FILL_COPY, parameters=bound, settings=settings))
         copied = done + int(summary.written_rows)
         if copied // FILL_REPORT_EVERY > done // FILL_REPORT_EVERY:
             print(f"    · copied {copied:,} copy rows so far")
-        done, after = copied, str(upto)
+        if int(rows) < FILL_ROWS:
+            return copied  # the last of the walk's chunks
+        done, after = copied, (str(upto), int(upto_idx))
 
 
 PRECHECKS: dict[str, Callable[[Client], None]] = {
