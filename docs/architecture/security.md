@@ -5279,9 +5279,12 @@ held.
   classifier reads, and payment card numbers that pass the Luhn check.
 - **Terms.** An org admin's list (`content.screen_terms.set`), matched literally after
   case folding, at word boundaries only. A term starts and ends with a word character
-  and holds no control character. The list is indexed by each term's first word and
-  then by its length, so a word of the text looks up one slice of it per length its
-  terms have, at most 256, however many terms share the word.
+  and holds no control character. The list is indexed by each term's first word, its
+  terms sorted under it, so a word of the text that starts no term costs one lookup,
+  and one that does is read on one word at a time only while a term starts with what
+  was read, however many terms share the word. The matcher checks the screen's
+  deadline at each such word, so a screen past `outbound_screen_timeout_ms` stops in
+  its thread too.
 - **Actions.** Each detector and each term redacts its span (`[removed: <kind>]`) or
   blocks the answer. Overlapping spans join, and `block` wins.
 - **Classifier.** `outbound_screen_classifier_model` may read the text after the

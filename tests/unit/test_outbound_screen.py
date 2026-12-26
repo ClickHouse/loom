@@ -9,6 +9,7 @@ import asyncio
 import logging
 import random
 import string
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -16,6 +17,10 @@ from typing import Any
 
 import pytest
 from loom.cli_screen_terms import screen_term_id, screen_term_problem
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from server.core import request_work
 from server.knowledge.api.models_content_screen import ContentScreenInput
@@ -32,7 +37,7 @@ from server.knowledge.domain.screen import (
 )
 from server.knowledge.store import screen_terms as store
 from server.llm.customer import ModelCallsDisabled
-from server.observability import event_args
+from server.observability import event_args, genai
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 from tests.unit.schema_ddl import column_names
@@ -204,6 +209,36 @@ def test_a_text_repeating_the_first_word_of_every_term_screens_in_linear_time() 
     assert time.perf_counter() - began < 2.0
 
 
+def test_a_text_repeating_a_first_word_with_terms_of_every_length_screens_in_linear_time() -> None:
+    """Terms of every length up to `TERM_MAX_CHARS` share their first word and the text
+    repeats it: a word is read on only while a term starts with what was read."""
+    terms = _terms(*((f"a {'x' * n}", "redact") for n in range(1, TERM_MAX_CHARS - 1)))
+    text = ("a " * 100_000)[:200_000]
+    began = time.perf_counter()
+    assert screen_outbound(text, terms).verdict == "pass"
+    assert time.perf_counter() - began < 2.0
+
+
+def _nested() -> tuple[Any, str]:
+    """Terms each a longer run of one word, and a text of that word: every word of the text
+    is read through the longest term."""
+    terms = _terms(*((" ".join(["a"] * n) + " b", "redact") for n in range(1, 127)))
+    return terms, ("a " * 100_000)[:200_000]
+
+
+def test_a_screen_past_its_deadline_stops() -> None:
+    terms, text = _nested()
+    began = time.perf_counter()
+    with pytest.raises(TimeoutError):
+        screen_outbound(text, terms, deadline=time.monotonic() + 0.05)
+    assert time.perf_counter() - began < 1.0
+
+
+def test_a_term_matches_text_of_its_own_length_only() -> None:
+    terms = _terms(("Straße", "redact"))
+    assert _found("Die STRASSE und die Straße.", terms) == [("Straße", "term")]
+
+
 # ---- the screen ----
 
 
@@ -335,6 +370,31 @@ async def test_a_stalled_classifier_withholds_at_the_timeout(
     assert time.perf_counter() - began < 5
 
 
+async def test_a_matcher_that_outlasts_the_timeout_withholds_and_stops_in_its_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terms, text = _nested()
+    monkeypatch.setattr(outbound_screen, "terms_for", lambda _org: _ready(terms))
+    monkeypatch.setattr(settings, "outbound_screen_timeout_ms", 100)
+    stopped = threading.Event()
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return screen_outbound(*args, **kwargs)
+        except TimeoutError:
+            stopped.set()
+            raise
+
+    monkeypatch.setattr(outbound_screen, "screen_outbound", watched)
+    out = await outbound_screen.screen("acme", [text])
+    assert (out.verdict, out.reason) == ("unavailable", "timeout")
+    assert await asyncio.to_thread(stopped.wait, 5)
+
+
+async def _ready(terms: Any) -> Any:
+    return terms
+
+
 async def test_a_classifier_reply_that_is_no_clear_verdict_withholds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -379,6 +439,40 @@ async def test_the_classifier_can_block_and_never_passes_a_block(
     _classify(monkeypatch, _Classifier('{"block": true}'))
     out = await outbound_screen.screen("acme", ["Plain text."])
     assert out.verdict == "block" and [k for *_, k in out.spans] == ["classifier"]
+
+
+class _TracedClassifier(_Classifier):
+    """A classifier whose call opens its span and records its text as a provider's does."""
+
+    async def complete(self, **kwargs: Any) -> _Reply:
+        with genai.generation_span(provider="fake", model="judge-1") as gen:
+            reply = await super().complete(**kwargs)
+            gen.record_content(system=kwargs["system"], user=kwargs["user"], output=reply.text)
+        return reply
+
+
+async def test_the_classifier_call_records_no_text_on_its_span(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_a, **_k: provider.get_tracer(name))
+    monkeypatch.setattr(settings, "langfuse_capture_io_level", "all")
+    monkeypatch.setattr(settings, "langfuse_generation_io_max_chars", 2000)
+    _stored(monkeypatch, ROWS)
+    classifier = _TracedClassifier()
+    _classify(monkeypatch, classifier)
+    out = await outbound_screen.screen("acme", ["Project Falcon ships to ada@example.com."])
+    assert out.verdict == "redact" and classifier.calls == 1
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes is not None
+    assert span.attributes["loom.llm.stage"] == "outbound_screen_classify"
+    assert "langfuse.observation.input" not in span.attributes
+    assert "langfuse.observation.output" not in span.attributes
+    # The capture level allows text: the same call outside the screen records it.
+    await classifier.complete(system="s", user="u")
+    assert "langfuse.observation.input" in (exporter.get_finished_spans()[-1].attributes or {})
 
 
 async def test_a_set_through_another_replica_applies_to_the_next_screen(
@@ -558,6 +652,9 @@ async def test_no_log_line_holds_the_screened_text(
     await outbound_screen.screen("acme", ["Project Falcon at ada@example.com"])
     logged = caplog.text + "".join(str(r.__dict__) for r in caplog.records)
     assert "Project Falcon" not in logged and "ada@example.com" not in logged
+    # Each unavailable line names the type of the error behind it.
+    errors = [getattr(r, "error", None) for r in caplog.records]
+    assert errors == ["JSONDecodeError", "RuntimeError"]
 
 
 def test_health_shows_a_screen_that_could_not_run() -> None:

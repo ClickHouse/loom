@@ -3807,6 +3807,20 @@ async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await count_by_namespace(every, **notes)
 
 
+async def _screen_terms(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """An org's outbound screen terms: the probe each screen reads, the whole list it loads
+    when that changed, a page of the list as `content.screen_terms.list` reads it, with or
+    without its search, and a write of a term."""
+    from server.knowledge.store import screen_terms
+
+    await screen_terms.probe(ORG, ch=ch)
+    await screen_terms.load(ORG, 100_004, ch=ch)
+    contains = "falcon" if c["contains"] else ""
+    await screen_terms.page(ORG, after="", limit=101, contains=contains, ch=ch)
+    row = screen_terms.term_row(ORG, "0" * 24, "Falcon", "redact", "human:u1")
+    await screen_terms.write([row], ch=ch)
+
+
 async def _answer_feedback(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """An answer's record and a label on its run as the store builds and inserts them, and
     the run's answer row as `assistant.feedback.submit` reads it."""
@@ -4428,6 +4442,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("assistant_answer_feedback", "server.assistant.store.feedback", _answer_feedback, {})
+    )
+    out.append(
+        Case(
+            "content_screen_terms",
+            "server.knowledge.store.screen_terms",
+            _screen_terms,
+            {"contains": (False, True)},
+        )
     )
     out.append(
         Case(

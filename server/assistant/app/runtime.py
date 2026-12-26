@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 import httpx
 import pydantic
+from annotated_types import MaxLen
+from pydantic.fields import FieldInfo
 
 from server.assistant.api.models import (
     CHART_TITLE_MAX,
@@ -1227,13 +1229,25 @@ def _restrung(value: Any, strings: Iterator[str], numbers: Iterator[str]) -> Any
 
 def _overlaid(value: Any, part: Any) -> Any:
     """`value` with `part`, a dump of some of its fields, put back in place: a model as a
-    copy updated with each field `part` holds, a list of models item by item."""
+    copy updated with each field `part` holds, a string cut to its field's maximum length
+    (a mask can outgrow what it replaced, and the copy is not validated), a list of models
+    item by item."""
     if isinstance(value, pydantic.BaseModel):
-        update = {k: _overlaid(getattr(value, k), v) for k, v in part.items()}
+        fields = type(value).model_fields
+        update = {k: _within(fields[k], _overlaid(getattr(value, k), v)) for k, v in part.items()}
         return value.model_copy(update=update)
     if isinstance(value, list) and value and isinstance(value[0], pydantic.BaseModel):
         return [_overlaid(v, p) for v, p in zip(value, part, strict=True)]
     return part
+
+
+def _within(field: FieldInfo, value: Any) -> Any:
+    """`value` cut to the maximum length `field` declares when it is a string."""
+    if isinstance(value, str):
+        for bound in field.metadata:
+            if isinstance(bound, MaxLen):
+                return value[: bound.max_length]
+    return value
 
 
 async def _ended(

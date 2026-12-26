@@ -1377,7 +1377,7 @@ citation whose key, link or namespace held a redacted span is left out, with its
 chart that held one is left out and listed in `charts_dropped` with the reason
 `screened`; a coverage link or ref stays masked in place.
 A host compares `namespaces_read` and `audience` with what it asked for and does not show
-them, so they are not screened. An answer for the asker alone streams as before.
+them, so they are not screened. An answer for the asker alone streams unscreened.
 
 The screen finds spans with three detectors (email addresses, phone numbers, and payment
 card numbers that pass the Luhn check) and with the org's own terms. A term matches

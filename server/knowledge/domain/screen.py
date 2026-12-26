@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+import time
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -764,14 +765,17 @@ class TermList:
     `redact` unless a row set another action. `revision` names the list a screen ran
     under: the first 12 hex characters of SHA-256 over its sorted `<id>:<action>` lines,
     a detector's included, so an equal list has an equal revision whatever order its rows
-    came in. `index` maps a term's first word, case-folded, to its terms by their length
-    and then by their case-folded text, so a word of a text looks up one slice of it per
-    length its terms have, at most `TERM_MAX_CHARS`, however many terms share the word."""
+    came in. `index` maps a term's first word, case-folded, to the case-folded text of
+    the terms that start with it, sorted, and `folded` maps that text to its term: a
+    word of a text that starts terms is read on, one word at a time, only while some of
+    them start with what was read, however many terms share the word, whatever their
+    lengths."""
 
     terms: tuple[ScreenTerm, ...]
     detectors: Mapping[DetectorKind, Action]
     revision: str
-    index: Mapping[str, Mapping[int, Mapping[str, ScreenTerm]]]
+    index: Mapping[str, tuple[str, ...]]
+    folded: Mapping[str, ScreenTerm]
 
 
 @dataclass(frozen=True, slots=True)
@@ -823,13 +827,14 @@ def build_terms(rows: Sequence[Mapping[str, Any]]) -> TermList:
                 detectors[kind] = action
         elif term := str(row["term"]):
             terms.append(ScreenTerm(tid, term, action))
-    index: dict[str, dict[int, dict[str, ScreenTerm]]] = {}
-    for t in terms:
+    folded = {t.term.casefold(): t for t in terms}
+    by_first: dict[str, list[str]] = {}
+    for fold, t in folded.items():
         if first := _WORD.match(t.term):
-            by_length = index.setdefault(first.group().casefold(), {})
-            by_length.setdefault(len(t.term), {})[t.term.casefold()] = t
+            by_first.setdefault(first.group().casefold(), []).append(fold)
+    index = {first: tuple(sorted(folds)) for first, folds in by_first.items()}
     revision = term_revision(((t.term_id, t.action) for t in terms), detectors)
-    return TermList(tuple(terms), detectors, revision, index)
+    return TermList(tuple(terms), detectors, revision, index, folded)
 
 
 def term_revision(
@@ -848,37 +853,35 @@ NO_TERMS: Final = build_terms(())
 
 
 def screen_outbound(
-    text: str, terms: TermList, *, detectors: Collection[DetectorKind] = DETECTOR_KINDS
+    text: str,
+    terms: TermList,
+    *,
+    detectors: Collection[DetectorKind] = DETECTOR_KINDS,
+    deadline: float | None = None,
 ) -> OutboundVerdict:
     """What `text` may not carry to an audience wider than its asker: the spans of
     `detectors` (`ADDRESS_DETECTORS` for an address, `NUMBER_DETECTORS` for a number),
     then at each word one span over the longest of `terms` that starts there, which
     blocks when any term matched there blocks. A term matches literally after case
-    folding and ends at a word boundary, so `secret` does not match `secretary`. Linear
-    in the text: a word looks up one slice per length of the terms that start with it
-    (`TermList.index`). A term whose folding changes its length (`ß`) matches only text
-    of the same length."""
+    folding and ends at a word boundary, so `secret` does not match `secretary`. A word
+    that starts no term costs one lookup, and one that does at most the words of the
+    longest term that starts with it (`TermList.index`). A term whose folding changes its
+    length (`ß`) matches only text of the same length. Raises `TimeoutError` once
+    `time.monotonic()` passes `deadline` (None: never), checked at each word that starts
+    a term, so a screen past its timeout stops instead of running on in its thread."""
     spans: list[tuple[int, int, SpanKind, Action]] = [
         (s, e, kind, terms.detectors[kind])
         for kind in detectors
         for s, e in _DETECTOR_SPANS[kind](text)
     ]
-    index, size = terms.index, len(text)
-    if index:
+    if index := terms.index:
         for m in _WORD.finditer(text):
-            if not (by_length := index.get(m.group().casefold())):
+            if (folds := index.get(m.group().casefold())) is None:
                 continue
-            start, longest = m.start(), 0
-            action: Action = "redact"
-            for length, by_text in by_length.items():
-                end = start + length
-                if end > size or _WORD_CHAR.match(text, end):
-                    continue
-                if (t := by_text.get(text[start:end].casefold())) is not None:
-                    longest = max(longest, end)
-                    action = "block" if t.action == "block" else action
-            if longest:
-                spans.append((start, longest, "term", action))
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("the outbound screen passed its deadline")
+            if (span := _term_span(text, m.start(), folds, terms.folded)) is not None:
+                spans.append(span)
     merged = _merged(spans)
     if not merged:
         return OutboundVerdict("pass", (), text)
@@ -891,6 +894,29 @@ def screen_outbound(
         prev = e
     parts.append(text[prev:])
     return OutboundVerdict("redact", found, "".join(parts))
+
+
+def _term_span(
+    text: str, start: int, folds: Sequence[str], folded: Mapping[str, ScreenTerm]
+) -> tuple[int, int, SpanKind, Action] | None:
+    """The span of the longest term of `folds` (case-folded, sorted) that starts at `start`
+    in `text` and ends at a word end, blocking when any term matched there blocks, or
+    None. It reads one word more at a time and stops at the first word end where no term
+    starts with the text read: the first term not below that text (`folds[lo]`) does not."""
+    longest, lo = 0, 0
+    action: Action = "redact"
+    for word in _WORD.finditer(text, start):
+        end = word.end()
+        if end - start > TERM_MAX_CHARS:
+            break
+        read = text[start:end].casefold()
+        lo = bisect_left(folds, read, lo)
+        if lo == len(folds) or not folds[lo].startswith(read):
+            break
+        if folds[lo] == read and len((t := folded[read]).term) == end - start:
+            longest = end
+            action = "block" if t.action == "block" else action
+    return (start, longest, "term", action) if longest else None
 
 
 def classifier_block(text: str) -> OutboundVerdict:

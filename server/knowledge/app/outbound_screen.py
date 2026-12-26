@@ -20,8 +20,9 @@ version and count (`store.probe`), so a change made through any replica, this on
 included, applies to the next screen. Concurrent screens of one org whose list changed
 share one read of it, a task of its own: a screen that outlasts its timeout leaves the
 read running, so the list it reads still serves the next screen. Nothing screened is
-stored, cached, traced or logged: the classifier's call skips the response cache and the
-tracer, and a log line names the org and a reason.
+stored, cached, traced or logged: the classifier's call skips the response cache, its
+span records no text (`genai.uncaptured`) and its HTTP request no span, and a log line
+names the org, a reason and an error's type.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections import Counter, OrderedDict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -39,7 +41,6 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 from server.core import request_work
 from server.core.datetimes import utc_now
-from server.core.listed_names import quoted_name
 from server.knowledge.domain.screen import (
     ADDRESS_DETECTORS,
     DETECTOR_KINDS,
@@ -56,8 +57,8 @@ from server.knowledge.domain.screen import (
 from server.knowledge.store import screen_terms as store
 from server.llm import cache as llm_cache
 from server.llm.client import get_llm_client_without_fallback
-from server.llm.customer import ModelCallsDisabled, SwitchUnread, switched_off
-from server.observability import metrics
+from server.llm.customer import ModelCallsDisabled, SwitchUnread, refuse_switched_off
+from server.observability import genai, metrics
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 
@@ -172,7 +173,7 @@ async def terms_for(org: str) -> TermList:
     raced)."""
     try:
         terms = await held(org)
-    except Exception as e:
+    except Exception as e:  # any failed read withholds: an unread list never screens less
         raise ScreenUnavailable("load") from e
     if len(terms.terms) > settings.outbound_screen_terms_max:
         raise ScreenUnavailable("over_limit")
@@ -197,26 +198,27 @@ async def screen(
     if sum(map(len, texts)) > settings.outbound_screen_max_chars:
         return _unavailable(org, "too_long")
     revision = ""
+    timeout_s = settings.outbound_screen_timeout_ms / 1000
+    # The matcher's thread checks the same deadline: a cancelled await does not stop it.
+    deadline = time.monotonic() + timeout_s
     try:
-        async with asyncio.timeout(settings.outbound_screen_timeout_ms / 1000):
+        async with asyncio.timeout(timeout_s):
             if classifier := settings.outbound_screen_classifier_model:
                 await _refuse_switched_off(org)
             terms = await terms_for(org)
             revision = terms.revision
-            verdicts = await asyncio.to_thread(_screened, groups, terms)
+            verdicts = await asyncio.to_thread(_screened, groups, terms, deadline)
             if classifier and all(v.verdict != "block" for v in verdicts):
                 if await _classifier_blocks(classifier, [v.redacted for v in verdicts]):
                     verdicts = [classifier_block(t) for t in texts]
     except TimeoutError:
         return _unavailable(org, "timeout", revision)
     except ScreenUnavailable as e:
-        return _unavailable(org, e.reason, revision)
+        return _unavailable(org, e.reason, revision, e.__cause__)
     except ModelCallsDisabled:
         raise  # the org's own switch refused the classifier: not a fault of the screen
     except Exception as e:  # noqa: BLE001 — a screen that cannot run withholds; it never passes text
-        # The error's type alone: its message could quote what it read.
-        log.warning("outbound screen failed: %s", type(e).__name__, extra={"org": org})
-        return _unavailable(org, "load", revision)
+        return _unavailable(org, "load", revision, e)
     found = tuple((i, s, e, k) for i, v in enumerate(verdicts) for s, e, k in v.spans)
     verdict: Outcome = (
         "block" if any(v.verdict == "block" for v in verdicts) else "redact" if found else "pass"
@@ -236,20 +238,31 @@ def recent_unavailable() -> Reason:
 
 
 def _screened(
-    groups: Sequence[tuple[Sequence[str], Collection[DetectorKind]]], terms: TermList
+    groups: Sequence[tuple[Sequence[str], Collection[DetectorKind]]],
+    terms: TermList,
+    deadline: float,
 ) -> list[OutboundVerdict]:
-    """Each text of `groups` screened under `terms` and its group's detectors, in order."""
-    return [screen_outbound(t, terms, detectors=d) for texts, d in groups for t in texts]
+    """Each text of `groups` screened under `terms` and its group's detectors, in order.
+    Raises `TimeoutError` past `deadline` (monotonic seconds)."""
+    return [
+        screen_outbound(t, terms, detectors=d, deadline=deadline)
+        for texts, d in groups
+        for t in texts
+    ]
 
 
-def _unavailable(org: str, reason: Reason, revision: str = "") -> ScreenOutcome:
-    """A screen that could not run: counted, kept for Health and logged by its org and
-    reason alone."""
+def _unavailable(
+    org: str, reason: Reason, revision: str = "", cause: BaseException | None = None
+) -> ScreenOutcome:
+    """A screen that could not run: counted, kept for Health and logged by its org, its
+    reason and the type of the error behind it, never the error's message, which could
+    quote what it read."""
     global _last_unavailable
     _last_unavailable = (utc_now(), reason)
     metrics.record_outbound_screen_unavailable(reason)
     request_work.note_screen("unavailable", "", revision)
-    log.warning("outbound screen unavailable", extra={"org": org, "reason": reason})
+    error = type(cause).__name__ if cause is not None else ""
+    log.warning("outbound screen unavailable", extra={"org": org, "reason": reason, "error": error})
     return ScreenOutcome("unavailable", (), (), revision, reason)
 
 
@@ -258,23 +271,26 @@ async def _refuse_switched_off(org: str) -> None:
     classifier's call would, so the org is refused whatever its text holds;
     `ScreenUnavailable` (`classifier`) when this process cannot read the switch."""
     try:
-        off = await switched_off(org)
+        await refuse_switched_off(org)
     except SwitchUnread as e:
         raise ScreenUnavailable("classifier") from e
-    if off:
-        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
 
 
 async def _classifier_blocks(model: str, parts: Sequence[str]) -> bool:
     """Whether `model`, `outbound_screen_classifier_model`, blocks an answer of `parts`,
-    each as the detectors and terms left it. Its call skips the response cache and the
-    tracer, so no copy of the text is kept. Raises `ScreenUnavailable` (`classifier`) for
-    a provider error or a reply that is not `{"block": <bool>}`. Lets `ModelCallsDisabled`
-    through: an org whose admin switched its model calls off is refused as every call for
-    it is."""
+    each as the detectors and terms left it. Its call skips the response cache, its span
+    records no text and its HTTP request no span, so no copy of the text is kept. Raises
+    `ScreenUnavailable` (`classifier`) for a provider error or a reply that is not
+    `{"block": <bool>}`. Lets `ModelCallsDisabled` through: an org whose admin switched
+    its model calls off is refused as every call for it is."""
     try:
         client = get_llm_client_without_fallback(model)
-        with llm_cache.bypass(), suppress_instrumentation():
+        with (
+            genai.llm_stage("outbound_screen_classify"),
+            genai.uncaptured(),
+            llm_cache.bypass(),
+            suppress_instrumentation(),
+        ):
             reply = await client.complete(
                 system=_CLASSIFIER_SYSTEM,
                 user="\n\n".join(parts),
@@ -284,7 +300,7 @@ async def _classifier_blocks(model: str, parts: Sequence[str]) -> bool:
         verdict = json.loads(reply.text)
     except ModelCallsDisabled:
         raise
-    except Exception as e:
+    except Exception as e:  # any failure withholds: a classifier that cannot answer never passes
         raise ScreenUnavailable("classifier") from e
     block = verdict.get("block") if isinstance(verdict, dict) else None
     if not isinstance(block, bool):

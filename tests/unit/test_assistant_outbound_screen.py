@@ -9,8 +9,8 @@ a coverage link or ref is read as an address and masked in place, a card number 
 citation's locator is masked while a long offset is kept, a chart whose title, columns or
 values hold a term, or whose numbers hold a card number, is left out whole and listed as
 screened while the titles of the charts the answer left out are masked, a chart of long
-counts is no phone number, and a screen that cannot run withholds. The same answer to its
-asker alone streams as before."""
+counts is no phone number, a masked snippet is cut to its wire bound, and a screen that
+cannot run withholds. The same answer to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import pytest
 from server.assistant.app import ledger_facts, runtime
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain.answer_set import AnswerSet
+from server.assistant.domain.citation_fields import SNIPPET_CHARS
 from server.auth import reach
 from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
@@ -171,6 +172,15 @@ def test_a_term_in_a_search_tag_or_a_citation_tag_is_masked(
         c.tags == ["deploys", "[removed: term]"] for c in answer.citations
     )
     assert "falcon" not in json.dumps(events)
+
+
+def test_a_masked_snippet_is_cut_to_its_wire_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    _terms(monkeypatch, "redact", "z")
+    answer, events = _answer(monkeypatch, tools_answer=_hit(content="z " * SNIPPET_CHARS))
+    assert answer.citations, "the answer cites the hit"
+    for c in answer.citations:
+        assert len(c.snippet) == SNIPPET_CHARS and c.snippet.startswith("[removed: term]")
+    assert all(len(c["snippet"]) <= SNIPPET_CHARS for c in _citations(events))
 
 
 def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
@@ -426,7 +436,7 @@ def test_an_answer_to_its_asker_alone_is_not_screened(monkeypatch: pytest.Monkey
     assert TERM in _text(events) and answer.screen_withheld == ""
 
 
-def test_with_the_screen_off_a_shared_answer_streams_as_before(
+def test_with_the_screen_off_a_shared_answer_streams_unscreened(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _terms(monkeypatch, "block")

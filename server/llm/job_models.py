@@ -167,8 +167,9 @@ JOBS: Final = (
     Job(
         "outbound_screen_classifier_model",
         "The outbound screen's classifier",
-        "Every answer for a shared audience is withheld, and content.screen answers "
-        "screen_unavailable.",
+        # content.screen runs the screen whatever outbound_screen_enabled says.
+        "Each content.screen call answers screen_unavailable, and while "
+        "outbound_screen_enabled is on every answer for a shared audience is withheld.",
         empty="off",
     ),
 )
