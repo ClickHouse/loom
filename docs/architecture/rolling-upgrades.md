@@ -202,6 +202,17 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
+   The dependents scan record (`dependents_scans` in `code_index_state`) holds in N a
+   checkpoint that names the step by its revision and files and lists the lookups the step
+   saved and how many it listed. N writes it at once, an exception to this rule that is safe
+   because neither build reads the other's: N-1 names a step by a hash of its listed
+   lookups, which never equals N's name, so each build starts a step the other checkpointed
+   at its first lookup, repeating lookups and skipping none. N-1's extractor re-chunk does
+   not wait while a step is owed, so until the rollout completes a lookup whose targets its
+   writes change is saved again. N cuts a step's ambiguous targets into other batches than
+   N-1 does, and a cursor either build saves is drained by the other as it is. N's
+   `code.index_status` says that its re-chunk is paused and counts the saved lookups only
+   from a checkpoint N wrote for the owed step; N-1's says neither.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
@@ -16954,13 +16965,18 @@ in ClickHouse as before.
      `CURSOR_INVALID`, as N refuses one N-1 issued for a request that sent a filter, and
      the caller starts the search again. A page N parks holds the filters among the
      call's arguments: N reads its refs again under them, compiled for the documents
-     those refs name, and N-1 drops them as unknown arguments and serves the refs, which
-     the first answer filtered, with no link term. N-1 parks no filter, so N serves the
+     those refs name, and a page of a `search.query` listing by date compiles them over
+     the scope under their bounds for what it lists past its cursor; N-1 drops them as
+     unknown arguments and serves the refs, which the first answer filtered, with no
+     link term. N-1 parks no filter, so N serves the
      pages N-1 parked unfiltered, as N-1 served their first answer. Until every live
      replica runs the link tables' migration (`LINK_STORE_MIGRATION`), `linked_to` keeps
      no document and `not_linked` leaves none out. Nothing is stored, so a rollback
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
-     digest and N's pages; the mixed-version gate does not check this rule.
+     digest, N's pages and that a build without the two fields names them in
+     `ignored_args`. The mixed-version gate does not check this rule: N-1 serves the two
+     fields as it serves any field it does not know (`arg_check.ignored_block`), which
+     that test drives with N's input models less the two fields.
 
 724. **A tracker source's client follows the source's row in every process** (no
      migration; no stored form; no wire change). N builds a source's client again at the
@@ -21381,8 +21397,13 @@ in ClickHouse as before.
      stored item keeps `boards` and the kind options keep `board_rules`, which N-1 reads
      nothing from; the board links stay as written until their item's deletion, since
      N-1's source removal retracts only its rules' rows, and N-1 never reads the board
-     state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
-     mixed-version gate does not check this rule.
+     state row. N's board step leaves a source whose state row a later build wrote, of a
+     version past `source_boards.VERSION` (`written_later`). Rolled back from a build
+     that raises that version, N lists and retracts none of such a source's boards, so a
+     board deselected meanwhile keeps its `member_of` links until that build serves
+     again; a raise keeps the state readable by N or accepts that freeze.
+     `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the mixed-version
+     gate does not check this rule.
 
 878. **The reads of a chunk's vector take it from a complete coded copy** (no
      migration): N's vector scans (at a past time, filtered, brute-force, literal, the
@@ -21517,16 +21538,18 @@ in ClickHouse as before.
      saga has no step for the table, so N writes no row while any live replica has a
      schema version below 442, or no heartbeat has been read. Until then an answer streams
      with no record (its completion's `feedback_recorded` false, counted in
-     `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
-     answers the operation as unknown (404), and a label on a run N-1 answered answers
-     404, since that run has no record. N-1 neither reads nor erases the rows, so before a
-     rollback delete them, and again once every N process has exited
-     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py` and
-     `tests/unit/test_answer_feedback_ops.py` check the gate. The mixed-version gate runs
-     N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503 and
-     N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
-     run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
+     `loom.answer.record_failures`), and `assistant.feedback.submit` and
+     `assistant.feedback.close` answer 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) before they read the run or the label. N-1 answers both
+     operations as unknown (404), and a label on a run N-1 answered answers 404, since
+     that run has no record. N-1 neither reads nor erases the rows, so before a rollback
+     delete them, and again once every N process has exited
+     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py`,
+     `tests/unit/test_answer_feedback_ops.py` and
+     `tests/unit/test_answer_feedback_close.py` check the gate. The mixed-version gate
+     runs N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503
+     and N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for
+     the run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
 
 883. **A namespace's default answer set** (`443_namespace_answer_defaults.sql`, and the
      namespace registry's `173_namespace_answer_defaults.sql` under the Postgres
@@ -21865,17 +21888,24 @@ in ClickHouse as before.
      `tests/unit/test_conversation_embed_repair.py` check N's side; the mixed-version gate
      does not check this rule.
 
-897. **`memory.search` and `search.query` filter by entity type** (no migration; no stored
-     form; `entity_type` added to both inputs and `type_check` to the memory answer). N
-     serves only the memory rows naming an entity of the asked type or a subtype, and
-     `search.query` then searches no other corpus. N-1 does not know the field: it answers
+897. **`memory.search` and `search.query` filter by entity type** (no migration;
+     `entity_type` added to both inputs, `type_check` to the memory answer and to a page it
+     parks). N serves only the memory rows naming an entity of the asked type or a
+     subtype, and `search.query` then searches no other corpus. N-1 does not know the field: it answers
      hits of every type and names `entity_type` in `ignored_args`, which the SDKs raise as
      `NotAppliedError`, `loom memory-search` and the Memories page show as not applied.
-     A page N parked for a typed search holds typed rows only and names the type: N-1
-     serves it as parked, and N refuses a later page sent with another type. A page N-1
-     parked names none, so N refuses a later page of it sent with a type. Nothing is stored
-     in another form, so a rollback needs no step. `tests/unit/test_memory_search_entity_type.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     A page N parked for a typed search holds typed rows only and names the type and its
+     `type_check`: N-1 serves it as parked, without the check, and N answers the check
+     again on each later page and refuses one sent with another type. A page N-1 parked
+     names neither, so N answers no check on it and refuses a later page of it sent with
+     a type. A build that knows the field but parks no check writes a page that names the
+     type and holds no check: N serves it with no `type_check` and accepts a later page of
+     it sent with the same type. The next page call N names in a `search.query` memory
+     section carries the type: N-1 serves that page as parked and names the field in
+     `ignored_args`. A rollback needs no step: N-1 ignores the `type_check` key of a page N
+     parked, and the page expires with its TTL.
+     `tests/unit/test_memory_search_entity_type.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 898. **A document index row carries its chunk's time and retention stamps, and expires
      with it** (`448_vector_index_retention.sql`: `created_at` and the three stamps on
@@ -22084,6 +22114,60 @@ in ClickHouse as before.
      `tests/unit/test_procedure_reads_name_their_class.py` and
      `tests/unit/test_procedure_fork.py` check N's side; the mixed-version gate does not
      check this rule.
+
+906. **Extraction offers an input the types it names first, and the entity extractor types
+     entities** (no migration; no wire field added or removed). N offers an input at most
+     20 entity types and 20 verbs: all of them by name in the system prompt while they
+     fit, else the ones the input names first, at the end of the user prompt. N-1 offers
+     the first 20 by name. N's `entity_extractor` writes `loom.entity_type_rows` rows for
+     the types its answers give, stamped `typed_at` 1970-01-01, which N-1 reads and votes on
+     as it does any type row, and below every writer's typing; a row N-1's extractor tags
+     gets no type. N's `namespace.validate` runs `types_over_offer`, which N-1's report
+     lacks, and the two builds word the `types_over_offer` section warning apart. A
+     rollback keeps the extractor's type rows, which N-1 serves.
+     `tests/unit/test_extraction_offer.py` and `tests/unit/test_entity_extractor_typed.py`
+     check N's side; the mixed-version gate does not check this rule.
+907. **The namespaces' label settings are backed up with the governance group too, under
+     backup layout 1** (no migration; the path tag `-g1`; `backup_groups.MOVES`): N's
+     `loom backup run` backs up `loom.namespace_label_settings` with the governance group
+     as well as the content group, and writes `-g1` after `-m<head>` in every path
+     ([backup layouts](../operations/backup-and-recovery.md#backup-layouts)). N-1 running
+     `loom backup run` on N's schema writes N's head with no tag, and its governance backup
+     lacks the table, which is what a path with no tag means to N's restore: the table
+     comes from the set's governance path where that path is tagged, else from its content
+     path. The tag is the writing build's own, not keyed to a migration head: the head in a
+     path is read from the database, and N-1 on N's schema writes N's, so a head could not
+     tell a restore which lists a backup holds. Every content backup of either build keeps
+     the table, so N restores it from every set of paths of one head, whichever build wrote
+     each. N-1's `loom backup restore` and `loom restore-drill` refuse a tagged path before
+     any statement, since its path pattern does not match it: restore a set that holds one
+     with N or later, also after a rollback, where the database keeps N's schema. N-1's run
+     reads no tagged backup as its base, and takes an older full one or a full backup
+     instead. Until every `loom backup run` is N's, the table's recovery point stays the
+     content group's 24 hours. N's `loom reconcile` replays the table's restrictive records
+     from the earlier of the governance and content points, since `--point` names no layout.
+     N-1's reconcile replays them from the content point alone, which misses a change made
+     after an earlier governance point, so the `loom reconcile` a restore prints runs with a
+     build that reads every restored path: the build that ran the restore, or, after its
+     final migrate was refused, such a build whose newest migration is the backup's head. A
+     rollback leaves the tagged backups, which N restores.
+     `tests/unit/test_backup_groups.py` and `tests/unit/test_backup_cli.py` check N's side
+     and that N-1's path pattern refuses a tagged path; the mixed-version gate does not
+     check this rule.
+
+908. **A verified decision citation carries `decision`** (no migration, nothing stored):
+     N's `assistant.ask` output, whole chat response and `loom.citations` event give a
+     citation of a decision `decision`, with its origin, its source title, its quote's
+     speaker, said time and offset, its decision maker and owner with their bases and the
+     line to show, and take the citation's `title` and `link` from the quote and its
+     `date` from that `said_at`. An N-1 replica's citations lack `decision`, and its
+     citation of a decision has no title or link and is dated by the row's `created_at`.
+     A client reads an answer as the replica that served it wrote it: the Python and
+     TypeScript SDK readers of N read a missing `decision` as none, and older readers
+     ignore it. Which citations verify is the same on both builds. A rollback
+     needs no step. `tests/unit/test_sdk_assistant_client.py` and
+     `sdk/typescript/src/assistant.test.ts` check N's readers against both shapes; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

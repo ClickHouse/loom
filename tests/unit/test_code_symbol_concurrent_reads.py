@@ -142,6 +142,11 @@ class _FakeRepo:
         await self.clock.hold("hashes")
         return {"f1": "sha-f1"}
 
+    async def symbol_stats(self, org, ns, ids):
+        assert ids == ["f1"]
+        await self.clock.hold("fan_in")
+        return {"f1": {"fan_in_name": 42}}
+
     async def pr_history_for(self, org, ns, *, paths=None, symbol_names=None, limit=5):
         await self.clock.hold("pr_history")
         return [
@@ -247,6 +252,24 @@ def test_reads_overlap_and_every_block_still_lands():
     assert d.examples and d.examples[0]["path"] == "src/Use.cpp" and d.examples[0]["test_covered"]
     assert d.lessons == LESSON
     assert out.documented_in and out.documented_in[0]["section"] == "Foo § bar"
+
+
+def test_bodyless_lookup_reads_fan_in_beside_hashes_and_citations():
+    clock = _Clock()
+    out, _wall = _run(
+        clock,
+        lessons=[],
+        include_body=False,
+        include_history=False,
+        include_examples=False,
+        include_lessons=False,
+        lead=False,
+    )
+    assert sorted(clock.calls) == ["edges:reads", "fan_in", "hashes"]
+    assert clock.peak == 3
+    (unit,) = out.definitions
+    assert (unit.body, unit.body_hash, unit.fan_in) == ("", "sha-f1", 42)
+    assert out.documented_in[0]["path"] == "docs/foo.md"
 
 
 def test_a_failing_leg_leaves_the_definition_served():

@@ -350,10 +350,11 @@ def init_domain_metrics(meter: Any) -> None:
         _init_live_instruments(meter)
         _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
-        from server.observability import pg_pipeline, roots
+        from server.observability import inflight, pg_pipeline, roots
 
         pg_pipeline.register(meter)
         roots.register(meter)
+        inflight.register(meter)
         _initialized = True
         log.info("loom domain metrics initialized")
     except Exception as e:  # noqa: BLE001 — metrics init must not stop startup
@@ -1337,7 +1338,10 @@ def _init_run_instruments(meter: Any) -> None:
     # run could not be read or marked. No org or namespace attribute.
     _run_label_refusals = meter.create_counter(
         name="loom.run.label_refusals",
-        description="Content and run.begin calls refused: the run's record was not stored",
+        description=(
+            "Content and run.begin calls refused: the run's record was not stored,"
+            " or a bot's answer held too many items to record"
+        ),
         unit="1",
     )
     # Content calls served after their record failed to store, a person's read or a call
@@ -4369,7 +4373,8 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
 
 @public_only
 def count_run_label_refusal(*, reason: str) -> None:
-    """Count one call refused because its run's record was not stored, by cause."""
+    """Count one call refused because its run's record was not stored, or a bot's answer
+    held too many items to record, by cause."""
     if _run_label_refusals is None:
         return
     try:

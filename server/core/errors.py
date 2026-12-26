@@ -212,8 +212,9 @@ class ValidationError(LoomServerError):
     naming the rule and its part, such as `profile.backports[2].title`, and
     `worker_source_rule` for a strip rule or an extractor with a key output on a source
     assigned to a worker subject, whose put stores the text it was sent; an update
-    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
-    nothing was written.
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`,
+    and `derivation_alone`, with `field` `derivation`, for `derivation` sent beside any
+    other change; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -257,6 +258,11 @@ class ValidationError(LoomServerError):
     `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
     item-time window that is empty or wider than 366 days, and `unknown_source` with
     `source` for a source name the namespace does not hold; nothing was written.
+    `knowledge.suites.decision_label` answers it with `reason` `invalid_labels` and the
+    problems in `lines` for decisions whose spans or pointers do not fit the item's set,
+    or whose `revisions` name no revision of an item they are read from, and
+    `review_in_queue` for a label of a sampled decision, which `decision.review`
+    reviews.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -955,8 +961,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
-    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
-    `narrowed` for a token whose reads are narrower than its namespace,
+    active bot). `assistant.feedback.close` answers it with `reason: note_unreadable` to an
+    admin of the answer's namespace who does not read every namespace the answer read,
+    naming none of them. The assistant answers it with `reason`: `org_wide` for an
+    org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
     `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
@@ -1000,6 +1008,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     table, in a namespace with a field of such a class: they mask no value. A search's
     `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
     facet field of such a class: the items a filter keeps would confirm its value.
+    `knowledge.suites.decision_label` answers it with `reason: person_required` to a
+    credential with no person behind it, and with `reason: not_assigned` for an item the
+    caller holds no claim on, no longer reads, or holds to do something else with (a
+    label of a set held to adjudicate, or the reverse).
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1398,7 +1410,10 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.source.update` with `profile` or `derivation` answers it with `reason:
     "profile_unreadable"` and the `row` of the source's stored link profile that this
     server cannot read (a later release wrote it): nothing was written; send the change
-    from a server of that release.
+    from a server of that release. With `derivation` it answers `reason:
+    "derivation_not_running"` for a `cancel` while the source has no re-derivation to
+    cancel, and `reason: "derivation_not_cancelled"` for a `resume` while it has no
+    cancelled one to resume: nothing was written.
     `knowledge.links.audit` answers it with `reason: "extractor_version_not_current"` for a
     `sample` or a `label` of a version the source's profile no longer runs: audit the
     current one. It answers a `label` with `reason: "audit_sample_stale"` when the sample's
@@ -1416,6 +1431,16 @@ class PreconditionFailedError(LoomServerError):
     its documents back. Nothing was written.
     `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
     open task's `task_id` while the namespace has an open task: close it first.
+    `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
+    action other than `list` while the namespace has no open task, or naming a closed
+    one; `"item_changed"` for a label of an item whose document changed after it was
+    labelled, or, with each pinned revision by item in `revisions`, of an item the label
+    is read from that is pinned at another revision than the one it was read at;
+    `"stale"`, with the current `label_version`, for an `if_version` of another version;
+    `"both_labelled"` for a label that would replace one once the item's other label is
+    in; `"not_disputed"` for an adjudication of an item whose labels agree; and
+    `"not_seated"` for a label or adjudication by a holder of the set past the seats it
+    needs, whose claim earlier claims outrank.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2016,8 +2041,12 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began, and a live source's add, rotate or remove while an erasure of its
-    namespace is."""
+    request began; so is an answer report's close while one that deletes its label is,
+    and a live source's add, rotate or remove while an erasure of its namespace is.
+    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
+    sampled item's namespace or of the person who drew the items is unfinished or
+    finished after the request began, when the action would pin an item again or mark it
+    drifted: that row copies the item row the erasure may have taken."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2687,12 +2716,15 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 
 
 class DerivationPendingError(BackendUnavailableError):
-    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
-    or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
-    person's write from a run that lost reads, into a namespace that labels people's
-    writes (`run_incomplete`): that one passes only from a new run (the message says so),
-    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
+    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
+    built from could not be read (the record of the run's reads, the label state of a
+    namespace the write read, an item it names, a grant to everyone, a personal
+    collection's owner or the writer's reach on a namespace), so the write's label is
+    unknown and nothing was stored. Retryable after `retry_after_s`, but for a person's
+    write, into a namespace that labels people's writes, from a run that lost reads, that
+    continues one or that cites one (`run_incomplete`): that one passes only from a new run
+    that neither continues nor cites such a run (the message says so), so it carries no
+    retry hint and is classed `configuration`, which no SDK resends."""
 
     def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
         if not run_incomplete:
@@ -2701,7 +2733,9 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = "Begin a new run for this write."
+        self.extra["next_step"] = (
+            "Write from a new run that neither continues nor cites a run that lost reads."
+        )
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

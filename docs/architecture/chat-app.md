@@ -211,14 +211,15 @@ asked for. A check that refuses posts the entry named below and settles the turn
 6. **Audience** (`Runner._resolve`, see
    [Audiences and delivery](#audiences-and-delivery)).
    The members of a public conversation, or of a private one whose answer may go
-   elsewhere than to the asker alone, are read (`audience.reads_members`); a failed read,
-   or a membership check the platform did not answer, refuses with `check_failed` (reason
+   elsewhere than to the asker alone, are read (`audience.reads_members`); a failed
+   read, a read that lists no reader (`no_readers`; the asker is one), or a membership
+   check the platform did not answer, refuses with `check_failed` (reason
    `conversation_lookup`). An automation whose answer would go to the asker alone
-   settles `skipped` with the reason `automation_restricted` and no post: a bot cannot be
-   sent a direct message. The admission pass records where the answer goes; an answering
-   pass that finds it would go elsewhere, because a fact changed between the passes,
-   posts `unavailable` where the admission pass said and settles `failed` with the
-   reason `audience_changed`.
+   settles `skipped` with the reason `automation_restricted` and no post: a bot cannot
+   be sent a direct message. The admission pass records where the answer goes; an
+   answering pass that finds it would go elsewhere, because a fact changed between the
+   passes, posts `unavailable` where the admission pass said and settles `failed` with
+   the reason `audience_changed`.
 7. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
 
 The Loom calls among the checks are a mapped private conversation's membership check

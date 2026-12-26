@@ -481,15 +481,11 @@ async def _symbol_bodies(
     return list(await asyncio.gather(*(one(r) for r in head)))
 
 
-def _unit_with_body(
-    r: dict[str, Any], body: tuple[str, list[dict[str, Any]], str, str], hashes: dict[str, str]
-) -> Any:
+def _unit_with_body(r: dict[str, Any], body: tuple[str, list[dict[str, Any]], str, str]) -> Any:
     from server.code.domain.units import unit_from_symbol
 
     text, outline, next_step, granularity = body
     u = unit_from_symbol(r, body=text)
-    if r.get("tier") != OVERLAY_TIER:  # its id can be that of an indexed body
-        u.body_hash = hashes.get(str(r.get("symbol_id") or ""), "")
     if granularity == "skeleton":
         u.outline = outline
         u.granularity = "skeleton"
@@ -1948,20 +1944,21 @@ async def handle_code_symbol(
             bodies = await _symbol_bodies(
                 repo, org, ns, input, head, expected_commit=expected_commit, sent=sent
             )
-        hashes = await legs.hashes
-        units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
+        units = [_unit_with_body(r, b) for r, b in zip(head, bodies, strict=True)]
         if match_witnesses and not all(_matches_source(u, match_witnesses) for u in units):
             legs.cancel()
             return _unverified_clues(input, org, ns, started, op_name)
 
-        # symbol fan-in: one point read on the stats table's ORDER BY; the field rides on
-        # every definition when the weekly stats are enabled, and an explicit filter/sort
-        # asks for it regardless.
+        # Fan-in only needs the ids, so its read can overlap the chunk hashes.
         brief: dict[str, Any] = {}
         brief_stats: dict[str, dict[str, Any]] | None = None
         if legs.brief is not None:
             brief, brief_stats = await legs.brief
         units = await _rank_by_fan_in(repo, org, ns, units, input, brief_stats)
+        hashes = await legs.hashes
+        for unit in units:
+            if unit.tier != OVERLAY_TIER:  # an edit can share an indexed body's id
+                unit.body_hash = hashes.get(unit.unit_id, "")
         legs.drop_lead_unless_served(head, units)
         _apply_enrichment(units, await legs.enrich)  # PRs, examples, lessons
         # the documents that cite the definition, beside it

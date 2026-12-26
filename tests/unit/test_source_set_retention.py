@@ -670,10 +670,13 @@ def test_a_window_save_over_a_row_that_stopped_decoding_under_the_lease_writes_n
     assert (stored["retention_scope"], stored["backfill_days"]) == ("every", None)
 
 
-def test_a_window_alone_over_a_row_that_does_not_decode_writes_nothing(world: World) -> None:
-    """Fails when a save that sends only the window to a source whose controls row does
-    not decode writes the defaults beside it: they would clear the retention, scope and
-    secret policy the row holds. A save that sends the retention too rewrites the row."""
+def test_a_save_without_the_retention_over_a_row_that_does_not_decode_writes_nothing(
+    world: World,
+) -> None:
+    """Fails when a save that sends neither the retention nor `follow_store`, such as the
+    window or the scope alone, to a source whose controls row does not decode writes the
+    defaults beside it: they would clear the retention, scope and secret policy the row
+    holds. A save that sends the retention too rewrites the row."""
     _assigned(world)
     unreadable = store.controls_row(
         world.src, source_controls.defaults("mcp", SID), "", actor="x", version=1
@@ -684,6 +687,8 @@ def test_a_window_alone_over_a_row_that_does_not_decode_writes_nothing(world: Wo
         {"backfill_days": 30},
         {"backfill_all": True},
         {"backfill_days": 30, "dry_run": True},
+        {"retention_scope": "all"},
+        {"retention_scope": "all", "dry_run": True},
     ):
         with pytest.raises(PreconditionFailedError) as e:
             call(**body)

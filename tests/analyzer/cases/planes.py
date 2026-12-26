@@ -3853,7 +3853,7 @@ async def _answer_feedback(ch: RecordingCH, _v: dict[str, Any]) -> None:
     answer = FinishedAnswer(ORG, NS, run_id, "a" * 64, (NS, "n2"), (cited,), "")
     answered = _DT.replace(tzinfo=None)
     record = AnswerRecord(
-        ORG, NS, run_id, answered, "a" * 64, (NS, "n2"), "", "u1", "human:u1", 365
+        ORG, NS, run_id, answered, "a" * 64, (NS, "n2"), (cited,), "", "u1", "human:u1", 365
     )
     who: dict[str, Any] = {"user_id": "u1", "actor": "human:u1"}
     await feedback.insert_rows(

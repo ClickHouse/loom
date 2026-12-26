@@ -372,9 +372,9 @@ async def test_inspect_answers_an_assigned_sources_profile_with_no_re_derivation
     monkeypatch.setattr(source_profile, "read", read)
     monkeypatch.setattr(item_derive, "shown_derivation", shown)
     out = KnowledgeSourceInspectOutput(name="helper", kind="mcp", namespace=NS)
-    await source_ops._fill_profile(ASSIGNED, out, counts=True)
+    await source_ops._fill_inspected_profile(ASSIGNED, out, counts=True)
     assert out.profile is not None and [r.id for r in out.profile.facets] == ["priority"]
     assert (out.profile_version, out.derivation, asked) == (3, None, [])
     none = KnowledgeSourceInspectOutput(name="helper", kind="mcp", namespace=NS)
-    await source_ops._fill_profile(REGISTERED, none)
+    await source_ops._fill_inspected_profile(REGISTERED, none, counts=False)
     assert (none.profile, none.profile_version) == (None, None)
