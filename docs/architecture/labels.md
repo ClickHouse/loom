@@ -429,9 +429,9 @@ with nothing noted as withheld, since the read does not leave that namespace out
 target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
-an org-wide read), so a read in an org with no removal entry tests no label column, but
-for a count kept for every reader (below), and a read that selects the label columns only
-to test them selects none (`LabelScope.reads_labels`). A read of whole rows selects them
+an org-wide read), so a read in an org with no removal entry tests no label column, except
+a count kept for every reader (below), and a read that selects the label columns only to
+test them selects none (`LabelScope.reads_labels`). A read of whole rows selects them
 as it selects every other column: a namespace snapshot selects them so that
 `snapshot_fields` refuses a row that carries one, which its payload cannot hold; the
 report queue reads every column of a report but its search reference; and a keyed read
@@ -495,10 +495,11 @@ plain filter (`LabelScope.plain`), so one reader's rows never serve another. A c
 once per namespace for all its readers, such as the document sets of a catalogue card,
 counts only rows that carry no entry, with `empty(reach_removed)` in every org, one with
 no removal entry too: an entry can lapse while the count is kept, and the count would then
-hold a row that a reader who does not hold the entry is not served. A write that rewrites rows it already holds, or that
-refuses or scrubs by rows a plain read found, reads every row, so each rewrite carries the
-row's label columns and no refusal is skipped; so do a write's draft limits and its check
-that a row every reader of the namespace reads cites no one user's document.
+hold a row that a reader who does not hold the entry is not served. A write that rewrites
+rows it already holds, or that refuses or scrubs by rows a plain read found, reads every
+row, so each rewrite carries the row's label columns and no refusal is skipped; so do a
+write's draft limits and its check that a row every reader of the namespace reads cites
+no one user's document.
 
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone

@@ -375,21 +375,25 @@ async def find_chunks_by_session_date(
     # The session digests hold no label column: they take the namespace names alone, and
     # the chunks they date take the whole condition.
     digests = f"org = {{org:String}} AND {label_scope.key_sql(label, params)}"
-    rows = ["c.tombstoned_at IS NULL", "c.embedding_dim > 0"]
+    chunk_terms = ["c.tombstoned_at IS NULL", "c.embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
-        rows.append("c.agent = {agent:String}")
+        chunk_terms.append("c.agent = {agent:String}")
         params["agent"] = agent
     if user_id is not None:
-        rows.append("c.user_id = {user_id:String}")
+        chunk_terms.append("c.user_id = {user_id:String}")
         params["user_id"] = user_id
     where = [
         "c.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="c"),
-        *rows,
+        *chunk_terms,
         "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
     ]
     # The subquery runs before FINAL: the chunks' names alone, and no digest's date.
-    chunk_where = ["c.org = {org:String}", label_scope.key_sql(label, params, alias="c"), *rows]
+    chunk_where = [
+        "c.org = {org:String}",
+        label_scope.key_sql(label, params, alias="c"),
+        *chunk_terms,
+    ]
     qv = [float(x) for x in (query_embedding or []) if isinstance(x, (int, float))]
     if qv:
         params["qv"] = qv

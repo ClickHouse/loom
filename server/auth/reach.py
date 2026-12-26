@@ -699,8 +699,8 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
-# The mark of the count of what the audience withheld that is open around this read
-# (`counting_uncounted`).
+# Marks partial the count open around this read of what the audience withheld
+# (`counting_uncounted`); None outside one.
 _UNCOUNTED: ContextVar[Callable[[], None] | None] = ContextVar("loom_reach_uncounted", default=None)
 
 

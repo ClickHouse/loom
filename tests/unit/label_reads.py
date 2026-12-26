@@ -369,7 +369,7 @@ def _names_alone(fn: Function, module: Module, index: dict[str, Module]) -> bool
         return index[source].constants.get(original) if source in index else None
 
     texts = list(fn.texts)
-    todo = [n for n in fn.names] + [n for t in fn.texts for n in _FIELD.findall(t)]
+    todo = list(fn.names) + [n for t in fn.texts for n in _FIELD.findall(t)]
     seen: set[str] = set()
     while todo:
         name = todo.pop()

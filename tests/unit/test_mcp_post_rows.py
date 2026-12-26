@@ -18,10 +18,14 @@ from server.transport import post_rows
 
 
 def _op(**kw: Any) -> SimpleNamespace:
-    fields = {"audit_subject": None, "audit_namespace": None, "row_scoped": False, **kw}
-    return SimpleNamespace(
-        name="memory.set", budget_p99_ms=10, audit=True, idempotent=True, **fields
-    )
+    fields = {
+        "name": "memory.set",
+        "audit_subject": None,
+        "audit_namespace": None,
+        "row_scoped": False,
+        **kw,
+    }
+    return SimpleNamespace(budget_p99_ms=10, audit=True, idempotent=True, **fields)
 
 
 def _call(**kw: Any) -> None:
@@ -118,13 +122,21 @@ def test_the_stored_answer_of_a_call_by_id_records_the_namespace_its_handler_not
     assert recorded == ["team", "-", ""]
 
 
-@pytest.mark.parametrize("unknown", [False, True])
-def test_a_call_that_served_an_item_of_an_unread_namespace_stores_no_answer(
-    writes: SimpleNamespace, unknown: bool
+@pytest.mark.parametrize(
+    ("name", "unknown", "stored"),
+    [
+        ("memory.search", False, True),
+        ("memory.search", True, False),
+        ("memory.set", True, True),
+    ],
+)
+def test_a_read_that_served_an_item_of_an_unread_namespace_stores_no_answer(
+    writes: SimpleNamespace, name: str, unknown: bool, stored: bool
 ) -> None:
-    """Fails when the answer of a call whose served namespaces were not all read is
+    """Fails when the answer of a read whose served namespaces were not all read is
     stored: a resend's replay would record the namespaces it keeps as all its call read,
-    under the resend's run, with no marker that the run's record is short."""
+    under the resend's run, with no marker that the run's record is short. Or when a
+    write's answer is not stored then: its resend would apply the write again."""
 
     async def _served() -> None:
         request_work.begin()
@@ -133,7 +145,7 @@ def test_a_call_that_served_an_item_of_an_unread_namespace_stores_no_answer(
             if unknown:
                 request_work.note_served_unknown()
         await post_rows.post_handler_rows(
-            _op(),
+            _op(name=name),
             transport="mcp",
             request_id="r",
             org="o",
@@ -148,7 +160,7 @@ def test_a_call_that_served_an_item_of_an_unread_namespace_stores_no_answer(
         )
 
     asyncio.run(_served())
-    assert ("idem" in writes.rows) is not unknown
+    assert ("idem" in writes.rows) is stored
 
 
 def test_the_stored_answer_records_whether_its_call_touched_a_labelled_row(

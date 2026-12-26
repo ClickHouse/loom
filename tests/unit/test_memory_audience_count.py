@@ -471,28 +471,48 @@ def test_the_memory_leg_reads_searched_only_when_its_fan_out_was_counted(
     assert "2" not in cov.summary and "audience" not in cov.summary
 
 
-@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize(
+    ("noted", "lost"), [("search", True), ("labels", True), ("another_leg", False)]
+)
 def test_a_loom_search_memory_leg_reads_partial_only_for_what_its_own_reads_cost(
-    monkeypatch: pytest.MonkeyPatch, inside: bool
+    monkeypatch: pytest.MonkeyPatch, noted: str, lost: bool
 ) -> None:
     """Fails when the labelled rows the audience cut mark every leg of the request: the
-    memory section counts its own reads, so a cut its search's label scope noted makes it
-    partial, and one another leg's read noted while it ran does not."""
-    from server.auth import reach
+    memory section counts its own reads, so a cut its search's label scope noted, or the
+    scope its hits are labelled from, makes it partial and leaves the count around it
+    unmarked, and one another leg's read noted while it ran does not."""
+    from server.auth import audience_label, reach
+    from server.core import label_scope
+    from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.loom_search import fanout
 
+    hit = _MemorySearchHit(
+        memory_key="k1", memory_type="semantic", content_excerpt="k1", distance=0.1, similarity=0.9
+    )
+    hit._row_identity = ("writer", "-", "-")
+
     async def memory(input: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
-        if inside:
+        if noted == "search":
             reach.note_uncounted()
-        return MemorySearchOutput(results=[], embedding_model="m")
+        return MemorySearchOutput(results=[hit], embedding_model="m")
 
     async def kept(*args: Any) -> None:
         return None
 
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
+        if noted == "labels":
+            reach.note_uncounted()
+        return label_scope.LabelScope(targets=tuple(sorted(targets)))
+
+    async def labels(org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "internal")
+
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", kept)
-    monkeypatch.setattr(fanout, "label_memory_hits", kept)
     monkeypatch.setattr(fanout, "_memory_input", lambda plan: None)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
     plan = SimpleNamespace(
         org="acme",
         namespace="team",
@@ -507,13 +527,14 @@ def test_a_loom_search_memory_leg_reads_partial_only_for_what_its_own_reads_cost
 
     async def answer() -> tuple[coverage_tally.Tally, Any]:
         with coverage_tally.collect() as outer:
-            if not inside:
+            if noted == "another_leg":
                 reach.note_uncounted()
             return outer, await fanout._MemorySection().run(plan)  # type: ignore[arg-type]
 
     outer, result = asyncio.run(answer())
-    assert result.audience_lost is inside
-    assert outer.audience_uncounted is not inside
+    assert hit.audience_label == "internal"
+    assert result.audience_lost is lost
+    assert outer.audience_uncounted is not lost
 
 
 # The store's read itself: every test of the search reads it through a fake.

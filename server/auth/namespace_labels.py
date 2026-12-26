@@ -694,9 +694,9 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
     a row from and reads the plain filter. A read of the removals that fails hides every
     row that carries one (`_removals`); a grant that cannot be read raises, and the request
-    fails. The shadows the scope lets in are noted on the running read
-    (`request_work.note_admitted`), whose reply names their targets, and labelled rows
-    the audience cut on its count (`_note_served`)."""
+    fails. Each read that takes the scope notes the shadows it lets in on the running read
+    (`request_work.note_admitted`), whose reply names their targets, and marks the open
+    count partial when the audience cut labelled rows of it (`_note_served`)."""
     from server.auth import context
 
     auth = context.current_auth()

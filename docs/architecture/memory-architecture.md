@@ -924,11 +924,13 @@ it leaves a locked or pinned one, and one only a person may change
 and the batch path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
 `memory.restore`) never asks, and neither does a keep in review of a session memory in
-the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
-`kept_in_review`): the listing showed the caller every row the keep retires that its
-read scope covers, so its decision names them. A token narrowed below the namespace
-also retires the rows of the capture's writer outside that scope, which it was not
-shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
+the writer's own namespace for each row it replaces that the caller's label scope admits
+(`apply_refines(decided=...)`, recorded as `kept_in_review`): the listing showed the
+caller those rows, so its decision names them. A replaced row the label scope hides was
+never shown: the keep reads its standing, retires it only when that standing does not
+outrank the kept row, and otherwise leaves it live and flags the pair for review. A
+token narrowed below the namespace also retires the rows of the capture's writer outside
+that scope, which it was not shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
 suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
 [link suggestions](#link-suggestions)): the card showed the acceptor both decisions.
 
