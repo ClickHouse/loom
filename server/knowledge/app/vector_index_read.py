@@ -203,7 +203,8 @@ class Report:
     # Each namespace read through its graph whose filtered read the candidate ceiling
     # capped: the candidates it wanted and those it asked for.
     capped: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # What each run of the vector leg read (`search.hybrid_search`).
+    # What each run of the vector leg (`search.hybrid_search`) and of the literal leg
+    # (`search.literal_scan`) read.
     legs: list[leg_work.LegWork] = field(default_factory=list)
 
     def vector_methods(self) -> list[str]:
@@ -211,10 +212,11 @@ class Report:
         return sorted({_LEGACY_METHODS.get(m, m) for m in self.ranked.values()})
 
     def tier(self) -> leg_work.Tier | None:
-        """`cold` when a statement of a vector leg run reached `vector_cold_read_ms`, or a
-        namespace read its scan because its graph was not loaded on every replica or read
-        too slowly (`SKIP_COLD`); `warm` when the runs' statements were measured and
-        neither holds, None when no vector leg ran."""
+        """`cold` when a statement of a vector or literal leg run reached
+        `vector_cold_read_ms`, or a namespace read its scan because its graph was not
+        loaded on every replica or read too slowly (`SKIP_COLD`); `warm` when the runs'
+        statements were measured and neither holds; None when no statement of a run
+        carried its server time and no graph was skipped as cold."""
         graph: leg_work.Tier | None = "cold" if vi.SKIP_COLD in self.skipped.values() else None
         return leg_work.colder([graph, *(work.tier() for work in self.legs)])
 
@@ -871,8 +873,8 @@ async def default_search_skip(
 
 
 def record_leg(work: leg_work.LegWork) -> None:
-    """Keep what a run of the vector leg read in the request's report, for its tier.
-    Nothing outside `reporting()`."""
+    """Keep what a run of the vector or literal leg read in the request's report, for its
+    tier. Nothing outside `reporting()`."""
     report = _report.get()
     if report is not None:
         report.legs.append(work)
