@@ -209,7 +209,10 @@ A name can identify an implementation file. A question such as
 “Where is `read_frame` defined?” uses the same local lookup as
 `read_frame`. The name must contain a capital letter or underscore or
 be qualified, and all matching declarations must belong to one file.
-A condition or follow-up in the question rules out this shortcut.
+A question that asks for an implementation also requires every match
+to be a function. A declaration alone can point to an interface that
+another file implements. A condition or follow-up in the question
+rules out this shortcut.
 Two named endpoints can identify two files. A topic can match a
 module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.

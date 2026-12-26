@@ -618,3 +618,28 @@ def test_a_sql_keyword_is_not_an_extra_location_question():
     )
     query = "Where do filters build the SQL WHERE clause?"
     assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/filters.py",)
+
+
+@pytest.mark.parametrize("kind", ["interface", "trait", "type", "class", "method"])
+def test_a_declaration_cannot_settle_which_file_implements_a_contract(kind):
+    api = _file("src/types.ts", _symbol("FrameReader", "types::FrameReader", kind=kind))
+    concrete = _file("src/bytes.ts", _symbol("ByteReader", "bytes::ByteReader", kind="class"))
+    catalog = _catalog(api, concrete)
+    for query in (
+        "FrameReader",
+        "Where is FrameReader defined?",
+        "Which file declares FrameReader?",
+    ):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ("src/types.ts",)
+    for query in (
+        "Which file implements FrameReader?",
+        "Where is FrameReader implemented?",
+        "Show the implementation of FrameReader",
+    ):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ()
+
+
+def test_implementation_in_a_qualified_name_does_not_change_a_definition_request():
+    api = _file("src/api.ts", _symbol("Reader", "implementation::Reader", kind="interface"))
+    query = "Which file declares implementation.Reader?"
+    assert _catalog(api).shortlist(query, expected_commit=_HEAD) == ("src/api.ts",)

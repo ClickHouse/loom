@@ -111,10 +111,15 @@ _MULTIPLE = re.compile(
 )
 
 
-def definition_name(query: str) -> str:
-    """Only a complete definition request can use the name without its surrounding prose."""
+def definition_reference(query: str) -> tuple[str, bool]:
+    """Return the name and whether the question asks for an implementation."""
     match = _DEFINITION_QUESTION.fullmatch(query)
-    return (match[1] or match[2]).strip("`").removesuffix("()") if match else ""
+    if not match:
+        return query, False
+    # A qualified name can itself contain the word "implementation".
+    start, end = match.span(1 if match[1] else 2)
+    name = query[start:end].strip("`").removesuffix("()")
+    return name, "implement" in (query[:start] + query[end:]).lower()
 
 
 def _digest(term: str) -> bytes:
