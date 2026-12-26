@@ -34,7 +34,7 @@ copy past its source's recheck age, which only a live recheck serves, is not adm
 (`ReadPlan.past_age`). A platform admin sees every state and address; with sign-in off
 the caller is no platform admin. Keep-out entries and exclusion lists are read for every
 address, a mirror copy's included, at the address a write tests against them
-(`_tested_at`), the entries from the home namespace, where an erasure writes them. Every
+(`tested_at`), the entries from the home namespace, where an erasure writes them. Every
 read decides a match or its state, so each is a decision read, with the query condition
 cache off: the mirror's copy stream included, since a row the cache skipped would drop a
 copy from the answer. A failed read, or an access plan that failed or could not be
@@ -661,12 +661,12 @@ async def _holders(view: _View, matches: Sequence[_Match]) -> dict[Pair, tuple[H
     """The active keep-out entries holding each lookup form of `matches`, oldest first,
     by the match's `(namespace, address)`. Every form, a mirror copy's included, is read
     from the home namespace's entries at the address a write tests against them
-    (`_tested_at`): an erasure writes one in each namespace it covers and none in a mirror.
+    (`tested_at`): an erasure writes one in each namespace it covers and none in a mirror.
     Past `erasure_keep_out_max_entries`, or an entry that does not decode: 503."""
     wanted: dict[str, set[Pair]] = {}  # tested address: the match forms it answers for
     for m in matches:
         for address in m.forms:
-            wanted.setdefault(_tested_at(address), set()).add((m.namespace, address))
+            wanted.setdefault(tested_at(address), set()).add((m.namespace, address))
     try:
         held = await speaker_entries.holding(view.org, view.namespace, sorted(wanted))
     except ValueError as e:  # a partial list could answer a held document as free
@@ -674,7 +674,7 @@ async def _holders(view: _View, matches: Sequence[_Match]) -> dict[Pair, tuple[H
     return {pair: h for a, h in held.items() for pair in wanted[a]}
 
 
-def _tested_at(address: str) -> str:
+def tested_at(address: str) -> str:
     """The address a write tests the copy at `address` at, against the keep-out entries
     and the source's exclusion list: a worker copy's address in the namespace, without the
     suffix a mirrored source stores it under (`source_worker_turns._kept_out`,
@@ -866,7 +866,7 @@ def _match(view: _View, m: _Match, found: _Found) -> KnowledgeSourceLocateMatch:
     address = next((a for a in m.forms if _placed_at(m, a, found)), m.forms[0])
     head = found.heads.get((m.namespace, address))
     row = found.unread.get(address)
-    listed = found.excluded.get(_tested_at(address), set())
+    listed = found.excluded.get(tested_at(address), set())
     source = (
         view.name(m.source_id)
         or (_tagged(view, head, address) if head else "")
@@ -897,7 +897,7 @@ def _placed_at(m: _Match, address: str, found: _Found) -> bool:
         pair in found.heads
         or address in found.unread
         or pair in found.holders
-        or _tested_at(address) in found.excluded
+        or tested_at(address) in found.excluded
     )
 
 
@@ -924,7 +924,7 @@ def _state(
     else not seen."""
     if any(h.whole for h in holders) and not _live(head):
         return _State("excluded", "person")
-    names = found.excluded.get(_tested_at(pair[1]))
+    names = found.excluded.get(tested_at(pair[1]))
     if names and (not source or source in names):
         return _State("excluded", "excluded", rule_id=domain.EXCLUDE_LIST_RULE)
     if head is not None and head.deleted:

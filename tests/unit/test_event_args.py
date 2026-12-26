@@ -916,6 +916,20 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     assert "out_marked_sections" not in request_work_columns(bag)
 
 
+def test_a_vector_leg_that_read_a_scan_for_a_cold_graph_reaches_the_ledger() -> None:
+    """Each reason once, comma-joined; a request with none names nothing, and a note
+    outside a request is dropped."""
+    bag = rw.begin()
+    assert "out_vector_fallback" not in request_work_columns(bag)
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("")
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold"
+    for reason in ("a", "b", "c", "d"):
+        rw.note_vector_fallback(reason)
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold,a,b,c"
+
+
 def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     from server.core import idempotency
 

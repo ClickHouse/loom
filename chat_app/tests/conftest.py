@@ -301,8 +301,16 @@ async def bot(delegation_config: ChatAppConfig) -> AsyncIterator[loom.Agent]:
 
 
 @pytest.fixture
-async def loom_client(make_config: Callable[..., ChatAppConfig]) -> AsyncIterator[LoomClient]:
-    client = LoomClient(make_config())
+def loom_seconds() -> Clock:
+    """The Loom client's monotonic clock, which a test moves."""
+    return Clock()
+
+
+@pytest.fixture
+async def loom_client(
+    make_config: Callable[..., ChatAppConfig], loom_seconds: Clock
+) -> AsyncIterator[LoomClient]:
+    client = LoomClient(make_config(), monotonic=loom_seconds)
     yield client
     await client.close()
 
@@ -345,6 +353,8 @@ def make_runner(
             readiness,
             holder=holder,
             clock=clock,
+            # The test's clock ends kept views too, so moving it moves both.
+            monotonic=lambda: clock().timestamp(),
         )
 
     return make

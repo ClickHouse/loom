@@ -325,13 +325,18 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
   if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
-  // The rows not listed are judged the same way, so they count as rows that may go.
+  // The rows not listed are judged the same way, so they count as rows that may go. A row
+  // whose basis rests on copies behind a mirror line the confirmation leaves is kept, and
+  // no listed row says which line it rests on, so a line left makes the count a bound too.
   const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const leavesLine = answer.namespaces.some((b) =>
+    (b.mirrors ?? []).some((m) => choices.leaveMirrors.includes(m.code)),
+  );
   const derived =
     derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length + derivedMore;
   if (derived > 0) {
     lines.push(
-      `${derivedMore > 0 ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
+      `${derivedMore > 0 || leavesLine ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
     );
   }
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);

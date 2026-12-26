@@ -242,6 +242,7 @@ async def test_search_marks_a_disputed_definition_and_notes_the_other_claim_as_s
             "term": NINETY["term"],
             "applies_to": {},
             "body": NINETY["body"],
+            "source_class": finance["source_class"],
         }
         assert other["actor"], "the other claim names its writer"
 

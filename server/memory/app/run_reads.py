@@ -51,7 +51,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn, Protocol
 
 from pydantic import BaseModel
 
@@ -153,10 +153,22 @@ def _item_rewrite_s(key: str) -> int:
     return _identity_rewrite_s() if key.startswith(WRITER_KEY_PREFIX) else _REWRITE_S
 
 
-# An item entry as a process stored it: the org, the run key, the mirror, the item, the
-# context it was read in (the person read as, the delegator, the audience), the reader
-# (`Reader`) and the org's erasure watermark, as `_seen` keys a read row.
-_ItemSeen = tuple[str, str, str, str, str, str, str, Reader, int]
+class _ItemSeen(NamedTuple):
+    """An item entry as a process stored it, as `_seen` keys a read row: the context it was
+    read in (`person` read as, `delegator`, `audience`), the reader and the org's erasure
+    watermark."""
+
+    org: str
+    run_key: str
+    mirror: str
+    item: str
+    person: str
+    delegator: str
+    audience: str
+    reader: Reader
+    erased: int
+
+
 # The monotonic time a process stored each item entry, compared with `_item_rewrite_s` of
 # its key as the setting stands at each lookup, and kept for the longer of the two bounds.
 # Put only once an insert is acknowledged.
@@ -652,11 +664,11 @@ def _indexable(
         return item_rows, []
     kept: list[tuple[_ItemSeen, dict[str, Any]]] = []
     lost: dict[str, None] = {}
-    for pair in item_rows:
-        if run_reads_pg.unindexable_item(pair[1]):
-            lost[pair[1]["run_key"]] = None
+    for seen, row in item_rows:
+        if run_reads_pg.unindexable_item(row):
+            lost[seen.run_key] = None
         else:
-            kept.append(pair)
+            kept.append((seen, row))
     if lost:
         _log_once("unindexable_item", "item reads Postgres cannot index marked lost")
     p, ident = rec.principal, rec.ident
@@ -993,7 +1005,7 @@ def _item_rows(
     out: list[tuple[_ItemSeen, dict[str, Any]]] = []
     for key in keys:
         for ref in items:
-            seen = (
+            seen = _ItemSeen(
                 rec.org,
                 key,
                 ref.mirror,
@@ -1027,7 +1039,7 @@ def _stored_lately(key: _ItemSeen, now: float) -> bool:
     """Whether this process stored the item entry `key` less than `_item_rewrite_s` of its
     run key before `now`."""
     at = _items_seen.get(key)
-    return at is not None and now - at < _item_rewrite_s(key[1])
+    return at is not None and now - at < _item_rewrite_s(key.run_key)
 
 
 def _served_entry(entry: str) -> ServedEntry:

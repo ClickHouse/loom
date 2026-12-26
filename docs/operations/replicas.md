@@ -191,4 +191,8 @@ or fence the exact runtime before the documented
 
 A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
 `LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
-before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)).
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)). While a
+ClickHouse replica is down or restarting, searches read no document vector index graph: each
+is cold until the replica answers and an index build pass has loaded the graph on it, and
+searches scan the namespaces' coded copies meanwhile
+([warm-up after a restart](../features/document-vector-search.md#warm-up-after-a-restart)).

@@ -465,6 +465,7 @@ export interface AssistantFeedbackListInput {
   limit?: number;
   /** next_cursor of the previous page; empty for the first. */
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AnswerFeedbackItem {
@@ -589,6 +590,7 @@ export interface AuditReadsInput {
   source_id?: string | null;
   item?: ItemFilter | null;
   request_id?: string | null;
+  run?: string | null;
   /** The window's start, inclusive; unset: 24 hours before `until`. One earlier than the receipt retention is read from the oldest receipt kept, and the answer's `si */
   since?: string | null;
   until?: string | null;
@@ -5557,7 +5559,7 @@ export interface ConversationAppendOutput {
   stored?: boolean;
   reason?: "" | "duplicate" | "logging_disabled" | "deleted";
   indexed?: boolean;
-  not_indexed?: "" | "embed_failed" | "high_sensitivity" | "role";
+  not_indexed?: "" | "pending" | "embed_failed" | "high_sensitivity" | "role";
 }
 
 export interface ConversationCompactInput {
@@ -8004,6 +8006,9 @@ export interface SuppressionEntryOut {
   documents_dropped: number;
   last_dropped_at?: string | null;
   retitle_later: boolean;
+  documents_held_out?: number | null;
+  limited_to_added_rows?: boolean;
+  limited_line?: string;
 }
 
 export interface SuppressionIdentifierCounts {
@@ -8023,13 +8028,16 @@ export interface ErasureSuppressionsRemoveInput {
   namespace: string;
   /** The entry id from erasure.suppressions_list. */
   entry_id: string;
-  /** The entry id again; required. */
+  /** A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. */
+  address?: string | null;
+  /** The entry id again; with address, the address again, never the entry id: a server a release behind ignores address and would remove the whole entry. */
   confirm?: string;
 }
 
 export interface ErasureSuppressionsRemoveOutput {
   removed: boolean;
   returns: string;
+  address?: string;
 }
 
 export interface TestedHypothesis {
@@ -8352,6 +8360,229 @@ export interface FactsTraverseOutput {
   hubs?: string[];
   identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
+}
+
+export interface DeclassifyItem {
+  /** The row's kind. */
+  kind: "memory" | "working_memory" | "document";
+  /** The row's id, as the labelled lists name it: a memory's memory_id, a document's address hash (the SHA-256 of its source_uri, hex) or a working-memory block's ha */
+  id: string;
+}
+
+export interface DeclassifyFilter {
+  /** Rows carrying every tag. */
+  tags?: string[];
+  /** Rows of this source class. */
+  source_class?: string | null;
+  /** Rows this principal wrote (their actor). */
+  writer?: string | null;
+  /** Rows the run wrote; '' for rows written in no run. */
+  run?: string | null;
+  /** Rows written at or after it. */
+  since?: string | null;
+  /** Rows written before it. */
+  until?: string | null;
+  /** Rows carrying a removal that no longer holds. */
+  lapsed?: boolean;
+  /** With lapsed: only removals of this rule. */
+  lapsed_rule?: "default_label" | "public" | "everyone" | "org_readable" | null;
+}
+
+export interface GovernanceDeclassifyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  /** The org. */
+  org: string;
+  /** The target the rows belong to. */
+  namespace: string;
+  /** The rows, by id. */
+  items?: DeclassifyItem[];
+  /** The rows this run wrote; '' for rows written in no run. */
+  run?: string | null;
+  /** The rows that match. */
+  filter?: DeclassifyFilter | null;
+  /** The namespaces to remove; empty only with filter.lapsed, which then drops the lapsed namespaces whose declassify role you hold. */
+  drop_namespaces?: string[];
+  /** Why, for the audit row. */
+  reason?: string;
+  /** With run alone: mark the target's Declared complete writes of that run ('' for those written in no run) reviewed, which rewrites nothing. */
+  reviewed?: boolean;
+  /** Answer what the call would do; true by default. */
+  dry_run?: boolean;
+  /** The dry run's preview_sha256, to confirm. */
+  preview_sha256?: string | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface DeclassifyTitle {
+  /** The row's kind. */
+  kind: "memory" | "working_memory" | "document";
+  /** The row's id, as `items` takes it. */
+  id: string;
+  /** The row's title. */
+  title: string;
+}
+
+export interface UnreadableGroup {
+  /** Label namespaces of each row you do not read. */
+  unreadable_namespaces: number;
+  /** The rows. */
+  rows: number;
+}
+
+export interface GovernanceDeclassifyOutput {
+  audience?: string | null;
+  /** True when nothing was changed. */
+  dry_run: boolean;
+  /** The rows selected. */
+  count: number;
+  /** The selected rows you read whole, at most 50. */
+  titles?: DeclassifyTitle[];
+  /** More readable rows than titles. */
+  titles_truncated?: boolean;
+  /** The other rows, by how many of their label namespaces you do not read. */
+  unreadable?: UnreadableGroup[];
+  /** The namespaces removed, sorted. */
+  dropped_namespaces?: string[];
+  /** Send it back with dry_run false to confirm. */
+  preview_sha256: string;
+  /** A confirm's rows rewritten. A row that changed after the confirm's selection was read is left as it was and not counted: run the dry run again for it. */
+  declassified?: number;
+  /** A confirm's rows whose label emptied, now rows of the target. */
+  moved_to_target?: number;
+}
+
+export interface GovernanceLabelledListInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  /** The org. */
+  org: string;
+  /** rows, removal_lapsed: the label namespace; namespaces: the page's namespace; the others: the target. */
+  namespace: string;
+  /** What to list. */
+  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content";
+  /** external_content: one writer's rows. */
+  writer?: string | null;
+  /** external_content: one day's rows. */
+  day?: string | null;
+  /** Writes at or after it: 30 days back by default, at most 90. */
+  since?: string | null;
+  /** Rows per page. */
+  limit?: number;
+  /** next_cursor of the previous page. */
+  cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface LabelledNamespace {
+  /** The namespace. */
+  namespace: string;
+  /** Why it is listed to you. */
+  role: "declassify" | "target_admin" | "target_declassify";
+  /** What waits for your review there: a label namespace's runs of labelled rows, a target's runs of Declared complete writes; null where none can wait. */
+  pending?: number | null;
+}
+
+export interface LabelledRow {
+  /** The row's kind. */
+  kind: "memory" | "working_memory" | "document";
+  /** The row's id, as declassify's items take it; it never names its content. */
+  id: string;
+  /** The target the row belongs to. */
+  target: string;
+  /** The row's title; null unless you read every label namespace. */
+  title?: string | null;
+  /** The label namespaces you read. */
+  label_namespaces?: string[];
+  /** Label namespaces you do not read. */
+  unreadable_namespaces?: number;
+  /** Its removals that no longer hold. */
+  lapsed?: LapsedEntry[];
+  /** The run that wrote it; '' for none. */
+  run?: string;
+  /** Who wrote it. */
+  writer?: string;
+  /** When it was written. */
+  written_at: string; // date-time
+  /** The items its write cited that you read. */
+  derived_from?: DerivedItem[];
+  /** Its write's other cited items: unreadable to you, deleted or never stored. */
+  derived_from_unreadable?: number;
+}
+
+export interface LapsedEntry {
+  /** The namespace the removal named. */
+  namespace: string;
+  /** Why the removal no longer holds. */
+  reason: "namespace_erased" | "default_label_narrowed" | "audience_public_dropped" | "public_revoked" | "target_public" | "everyone_revoked" | "org_readable_cleared";
+}
+
+export interface DerivedItem {
+  /** The cited item's kind. */
+  kind: "memory" | "knowledge";
+  /** Its namespace. */
+  namespace: string;
+  /** Its memory key, or its source_uri. */
+  id: string;
+  /** Its title. */
+  title: string;
+}
+
+export interface LabelledCount {
+  /** The target. */
+  target: string;
+  /** Its labelled rows whose label names a namespace you do not read. */
+  unreadable_rows: number;
+  /** Its rows carrying a lapsed removal of a namespace you do not read. */
+  lapsed_rows: number;
+}
+
+export interface DeclaredRow {
+  /** The row's kind. */
+  kind: "memory" | "working_memory" | "document";
+  /** The row's id, as declassify's items take it; it never names its content. */
+  id: string;
+  /** Its title, when you read the row. */
+  title?: string | null;
+  /** Who wrote it. */
+  writer: string;
+  /** When. */
+  written_at: string; // date-time
+  /** The run it was written in. */
+  run?: string;
+  /** Namespaces its runs read that its label leaves out, of those you read. */
+  excluded_namespaces?: string[];
+  /** The others, which you do not read. */
+  excluded_unreadable?: number;
+  /** Its label's namespaces whose declassify role you hold: what Declassify drops. */
+  declassifiable?: string[];
+}
+
+export interface ExternalCount {
+  /** The writer. */
+  writer: string;
+  /** The day (UTC). */
+  day: string; // date
+  /** Its writes of external content that day. */
+  writes: number;
+}
+
+export interface GovernanceLabelledListOutput {
+  audience?: string | null;
+  /** The view answered. */
+  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content";
+  /** namespaces. */
+  namespaces?: LabelledNamespace[];
+  /** rows, removal_lapsed. */
+  rows?: LabelledRow[];
+  /** target_counts. */
+  counts?: LabelledCount[];
+  /** declared_complete, and external_content's drill-down. */
+  declared?: DeclaredRow[];
+  /** external_content. */
+  external?: ExternalCount[];
+  /** Send as cursor for the next page. */
+  next_cursor?: string | null;
 }
 
 export interface GrantsAcceptInviteInput {
@@ -10955,6 +11186,15 @@ export interface Fresh {
   rows_cut?: boolean;
 }
 
+export interface LabelView {
+  /** The label's namespaces: a reader must read each one to be served the row. */
+  namespaces?: string[];
+  /** The label holds a person's entry: the row is that person's. */
+  person_only?: boolean;
+  /** Removals that no longer hold, of namespaces you read: the row is hidden from readers without them. */
+  lapsed?: LapsedEntry[];
+}
+
 export interface SyncedFrom {
   name?: string;
   kind?: string;
@@ -11132,6 +11372,7 @@ export interface FetchItemOut {
   source_class?: string | null;
   author_kind?: string | null;
   evidence_class?: string | null;
+  label?: LabelView | null;
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
@@ -11276,6 +11517,7 @@ export interface KnowledgeGetOutput {
   source_class?: string | null;
   author_kind?: string | null;
   evidence_class?: string | null;
+  label?: LabelView | null;
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
@@ -17837,9 +18079,17 @@ export interface ScopeStatus {
   budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
+  replicas?: ReplicaWarmth[];
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
+}
+
+export interface ReplicaWarmth {
+  replica: string;
+  warm: boolean;
+  warmed_at?: string | null;
+  warmup_seconds?: number | null;
 }
 
 export interface VectorIvfStatus {
@@ -18104,6 +18354,10 @@ export interface LiveCallResult {
   generated?: boolean;
   rewrite?: Record<string, unknown> | null;
   receipt?: LiveReceipt | null;
+  composite?: CompositeRef | null;
+  params?: Record<string, unknown> | null;
+  coverage?: Coverage | null;
+  parts?: CompositePart[] | null;
 }
 
 export interface LiveCallSource {
@@ -18146,6 +18400,26 @@ export interface LiveReceipt {
   params: Record<string, unknown>;
   params_digest: string;
   rows: number;
+}
+
+export interface CompositeRef {
+  name: string;
+  digest: string;
+  receipt?: string | null;
+}
+
+export interface CompositePart {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+  status: "ok" | "partial" | "cut_off" | "rate_limited" | "refused" | "unavailable" | "not_found" | "skipped";
+  reason?: string | null;
+  rewrite?: Record<string, unknown> | null;
+  coverage: Coverage;
+  receipt?: string | null;
+  elapsed_ms?: number;
+  applied?: Applied[];
+  result?: Record<string, unknown> | null;
+  truncated?: boolean;
 }
 
 export interface LiveQueryOutput {
@@ -19310,6 +19584,7 @@ export interface MemoryGetOutput {
   actor?: string;
   source_class?: string;
   evidence_class?: string;
+  label?: LabelView | null;
   source_trace?: string;
   source_resource_id?: string;
   agent?: string;
@@ -20851,6 +21126,7 @@ export interface MemoryGetByIdOutput {
   sensitivity?: string;
   actor?: string;
   source_class?: string;
+  label?: LabelView | null;
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
@@ -21620,6 +21896,7 @@ export interface MemoryListEntry {
   expired?: boolean;
   valid_at?: string | null;
   tombstoned_at?: string | null;
+  restore_refused?: boolean;
   status?: string;
   pinned?: boolean;
   verified_by?: string;
@@ -21647,6 +21924,7 @@ export interface MemoryListEntry {
   actor?: string;
   source_class?: string;
   valid_to?: string | null;
+  label?: LabelView | null;
   instruction_refs?: InstructionRef[];
 }
 
@@ -30474,6 +30752,8 @@ export type OpName =
   | "facts.path"
   | "facts.related"
   | "facts.traverse"
+  | "governance.declassify"
+  | "governance.labelled_list"
   | "grants.accept_invite"
   | "grants.approve"
   | "grants.cancel_invite"
@@ -31093,6 +31373,8 @@ export interface OpMap {
   "facts.path": { input: FactsPathInput; output: FactsPathOutput };
   "facts.related": { input: FactsRelatedInput; output: FactsRelatedOutput };
   "facts.traverse": { input: FactsTraverseInput; output: FactsTraverseOutput };
+  "governance.declassify": { input: GovernanceDeclassifyInput; output: GovernanceDeclassifyOutput };
+  "governance.labelled_list": { input: GovernanceLabelledListInput; output: GovernanceLabelledListOutput };
   "grants.accept_invite": { input: GrantsAcceptInviteInput; output: GrantsAcceptInviteOutput };
   "grants.approve": { input: GrantsApproveInput; output: GrantsApproveOutput };
   "grants.cancel_invite": { input: GrantsCancelInviteInput; output: GrantsCancelInviteOutput };
@@ -31712,6 +31994,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"neighbor_type": "", "reply_offset": "", "audience": "audience"} },
   { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"} },
+  { name: "governance.declassify", group: "governance", method: "declassify", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, clientTimeoutMs: 120000, appliedFields: {"audience": "audience"} },
+  { name: "governance.labelled_list", group: "governance", method: "labelledList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, replays: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

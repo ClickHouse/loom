@@ -882,6 +882,15 @@ keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the 
 of them and refuses each one past them `labelled_entries_over_limit` on its own result:
 send those again in another call.
 
+What a bot declares is reviewed by a person. A labelled row waits in the Review queue's
+**Labelled outputs** tab for a holder of each namespace's declassify role, who
+declassifies it after a dry run (`governance.declassify`, or `loom compliance declassify`).
+A write declared complete with `derived_from_complete: true` is listed to the target's
+admins under **Declared complete**, and a `labels: []` write under **External content**,
+by writer and day; with `declassify_review` set on the target, each run's Declared
+complete writes wait there until someone marks them reviewed. A bot's token can call
+neither operation: a declassify role is a person's.
+
 ### Ingest writes and derived sources
 
 A source worker's upload (`knowledge.source.worker.put`) is an ingest write: it stores

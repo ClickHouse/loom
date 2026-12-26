@@ -2463,7 +2463,7 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations by question, behavior or identifier using `query`.
+Find implementations with `query`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 

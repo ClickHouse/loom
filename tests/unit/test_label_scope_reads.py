@@ -790,6 +790,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.namespace_census:bench_gc_candidates",
             "server.knowledge.store.conversations:opening_turns",
             "server.knowledge.store.conversations:titler_candidates",
+            "server.knowledge.store.conversations:turns_to_embed",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
             "server.memory.app.session_outcomes:distil_contrasts",
@@ -817,6 +818,28 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _JUDGED_VERSIONS,
     ),
+    **dict.fromkeys(
+        ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
+    ),
+    "server.memory.store.declassify:page": (
+        "a labelled list's page of the rows a declassify role answers for: it reads every "
+        "row of the target and its shadow, and the caller gives a title only for a row its "
+        "own scope admits"
+    ),
+    **dict.fromkeys(
+        ("server.memory.store.declassify:select", "server.memory.store.declassify:_select_pg"),
+        (
+            "a declassification's selection of the rows it rewrites: it reads every row of "
+            "the target and its shadow that carries a dropped entry, and the caller gives a "
+            "title only for a row its own scope admits"
+        ),
+    ),
+    "server.memory.store.declassify:write_heads": (
+        "the rows a declared list's writes stored, read by the ids their audit rows name: "
+        "the caller gives a title only for a row its own scope admits"
+    ),
+    "server.memory.store.declassify:target_counts": _STATISTICS,
+    "server.memory.store.declassify:waiting_runs": _STATISTICS,
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:
     # every row is read, each write carries its title's removals, and the request path
     # (`thread_heads`) applies `admits` to what it serves.
@@ -987,6 +1010,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
+    ),
+    "server.knowledge.store.documents:uris_at_address_sha256": (
+        "locates the addresses at the hashes its caller names and serves none of them: "
+        "`document_state.stored_at` reads each one's head again under the condition "
+        "(`documents.admitted_heads`), so a hidden document answers as one not stored"
     ),
     **dict.fromkeys(
         (
@@ -1263,6 +1291,14 @@ async def through_constant(ch, org):
     return await ch.query_all(f"SELECT 1 FROM {TABLE} FINAL WHERE org = {{org:String}}", {})
 
 
+DESCRIBED = {"document": Described(table="loom.documents", live="superseded_at IS NULL")}
+
+
+async def through_described(ch, org):
+    t = DESCRIBED["document"]
+    return await ch.query_all(f"SELECT 1 FROM {t.table} FINAL WHERE {t.live}", {})
+
+
 async def converted(ch, org, ns):
     params = {"org": org}
     names = await label_scope.where(params, org=org, targets=[ns])
@@ -1406,11 +1442,11 @@ def test_the_check_finds_a_plain_filter_and_a_hand_built_scope() -> None:
 
 def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     """Fails when the check passes a read of a labelled table that takes no condition
-    (named directly, through a constant, or through a statement builder it hands the
-    plain namespace term), filters by the names alone (`key_sql` over a computed
-    `scope`, or a `filled` statement whose only place is `/*key*/`), or calls a parameter
-    named as a guarded nested function or method; or a
-    converted read that keeps its own namespace term; or fails one that takes the
+    (named directly, through a constant, through a constant built of calls that each name a
+    table, or through a statement builder it hands the plain namespace term), filters by
+    the names alone (`key_sql` over a computed `scope`, or a `filled` statement whose only
+    place is `/*key*/`), or calls a parameter named as a guarded nested function or method;
+    or a converted read that keeps its own namespace term; or fails one that takes the
     condition itself, through a condition builder, a labelled org scope or a nested
     function, or hands it to a statement builder, or keeps a namespace term on a table
     without labels read beside it; or passes a term left in a statement that joins a
@@ -1421,6 +1457,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     assert set(reads) == {
         "unguarded",
         "through_constant",
+        "through_described",
         "converted",
         "names_alone",
         "filled_names_alone",
@@ -1440,6 +1477,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     assert {name for name, fn in reads.items() if not fn.guarded} == {
         "unguarded",
         "through_constant",
+        "through_described",
         "names_alone",
         "filled_names_alone",
         "org_wide_unlabelled",

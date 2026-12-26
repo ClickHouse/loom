@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from server.core.read_envelope import Applied
 
 _MAX_SKIPPED = 16
+_MAX_VECTOR_FALLBACKS = 4  # not a setting: the reasons one ledger row names
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
 _MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
 _SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
@@ -120,6 +121,10 @@ class RequestWork:
     # Schema guard: tables a pending migration creates that a
     # leg of this request tried to read; the leg continued without them.
     schema_skipped: list[str] = field(default_factory=list)
+    # Why a vector leg read a namespace's scan in place of the graph its method names
+    # (`note_vector_fallback`): `cold`, a graph not loaded on every replica or read too
+    # slowly. Each reason once.
+    vector_fallback: list[str] = field(default_factory=list)
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -1233,6 +1238,16 @@ def note_injected(*, facts: int = 0, chunks: int = 0) -> None:
         return
     bag.injected_facts += max(0, int(facts))
     bag.injected_chunks += max(0, int(chunks))
+
+
+def note_vector_fallback(reason: str) -> None:
+    """Note that a vector leg of the request read a scan in place of a graph, for
+    `reason`; nothing outside a request."""
+    bag = current()
+    if bag is None or not reason or reason in bag.vector_fallback:
+        return
+    if len(bag.vector_fallback) < _MAX_VECTOR_FALLBACKS:
+        bag.vector_fallback.append(reason)
 
 
 def note_schema_skipped(table: str) -> None:

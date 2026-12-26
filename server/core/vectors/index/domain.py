@@ -199,6 +199,9 @@ ADMITTED_PHASES: Final = frozenset({PHASE_MATERIALIZE, PHASE_VERIFY, PHASE_REPLA
 STAGING: Final = "staging"
 SERVING: Final = "serving"
 GRAPH: Final = "graph"
+# The key of a `build` row's `detail` that holds, per ClickHouse replica, when the build
+# last found the index's graphs loaded there (`server/core/vectors/index/warm.py`).
+WARM: Final = "warm"
 
 # Why an index is built again.
 RESET_ERASURE: Final = "erasure"
@@ -317,14 +320,27 @@ VERIFY_READ_SECONDS: Final = 60
 # The fewest candidates a search's read through an index asks for, whatever its page:
 # `vector_hnsw_rescore_multiplier` per row of the page sets the rest.
 CANDIDATE_FLOOR: Final = 60
-# The time limit of a search's candidate read.
+# The longest time limit a search's candidate read can have: the upper bound of
+# `vector_index_read_timeout_ms` (tests/unit/test_vector_index_warm.py checks that the
+# search hold covers the setting's bound).
+# not a setting: every wait for searches to leave an index is derived from it.
+SEARCH_READ_MAX_SECONDS: Final = 5
+# How much longer than ClickHouse's own limit this process waits for a search's
+# candidate read, so the server's timeout, not the client's, ends a slow read.
+# not a setting: a margin over the setting's limit.
+SEARCH_READ_MARGIN_SECONDS: Final = 0.25
+# The time limit of a search's read through a namespace's clusters or its coded copy,
+# which loads no graph: within the longest limit of a graph read.
 # not a setting: a search that passes it is answered by the scan.
 SEARCH_READ_SECONDS: Final = 1
 # How long after a state row stops vouching for an index a search may still read it:
 # the search's state can be one cache period old, and its candidate read runs its time
-# limit. A drop of partitions a search may trust waits this long after that row.
-# not a setting: the two bounds it is derived from give it.
-SEARCH_HOLD_SECONDS: Final = STATE_CACHE_SECONDS + SEARCH_READ_SECONDS
+# limit, at most the setting's bound and the margin. A drop of partitions a search may
+# trust waits this long after that row.
+# not a setting: the bounds it is derived from give it.
+SEARCH_HOLD_SECONDS: Final = (
+    STATE_CACHE_SECONDS + SEARCH_READ_MAX_SECONDS + SEARCH_READ_MARGIN_SECONDS
+)
 # How long a process ranks a namespace by brute force after a read of its index failed.
 # not a setting: it bounds the searches a broken index slows.
 INDEX_SKIP_SECONDS: Final = 30.0
@@ -354,6 +370,9 @@ SKIP_VERSION_RESOLVED: Final = "version_resolved"
 # The label removals the request does not hold leave too small a share of the
 # namespace's rows for the graph, or a read under them alone came back short.
 SKIP_PERMISSION: Final = "permission"
+# A replica has not loaded the graph since it started, or missed it in its cache since it
+# was loaded, or a read of the graph passed `vector_index_read_timeout_ms`.
+SKIP_COLD: Final = "cold"
 SKIP_REASONS: Final = (
     SKIP_BUILDING,
     SKIP_MERGING,
@@ -364,6 +383,7 @@ SKIP_REASONS: Final = (
     SKIP_FAILED,
     SKIP_VERSION_RESOLVED,
     SKIP_PERMISSION,
+    SKIP_COLD,
 )
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})

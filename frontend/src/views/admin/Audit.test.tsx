@@ -144,6 +144,19 @@ describe("Audit rows", () => {
     expect(screen.getByText("webhook.rotate")).toBeTruthy();
   });
 
+  it("says what a declassify changed, and what marking a run reviewed did", () => {
+    expect(summarize("governance.declassified", { target: "eng", dropped: ["legal", "hr"], count: 12 })).toBe(
+      "Declassified 12 rows in eng (dropped legal, hr)",
+    );
+    expect(summarize("governance.declassified", { target: "eng", run: "r1", reviewed: true, count: 3 })).toBe(
+      "Marked the Declared complete writes of run r1 in eng reviewed",
+    );
+    // The writes made in no run, named as the Labelled outputs tab names them.
+    expect(summarize("governance.declassified", { target: "eng", run: "", reviewed: true, count: 3 })).toBe(
+      "Marked the Declared complete writes of no run in eng reviewed",
+    );
+  });
+
   it("tells a revoke's dry run from the revoke", () => {
     const grant = { subject: "everyone", namespace: "col-handbook" };
     expect(summarize("grants.revoke", { ...grant, dry_run: true })).toBe(

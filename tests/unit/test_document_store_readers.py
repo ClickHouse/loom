@@ -116,6 +116,7 @@ READS: dict[str, frozenset[str]] = {
             "shared_document_count",
             "shared_document_exists",
             "tags_of",
+            "uris_at_address_sha256",
             "written_outside",
             "written_since",
         }
@@ -241,10 +242,10 @@ NOT_READS: dict[str, frozenset[str]] = {
             "commit",
             "complete",
             "complete_own",
+            "content_key",  # a claimed delivery's key read again: no document
             "decode_row",
             "delete_pg_knowledge_by_uris",
-            "delete_revision_copies",
-            "delete_revision_deliveries",
+            "delete_revisions",
             "drop_purged",
             "drop_unbacked",
             "drop_version",
@@ -259,6 +260,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "refuse_unstorable_keys",
             "release",
             "release_held",
+            "rotate_keys",  # a purge's seal again of a source's rows under its new key: a write
             "sweep_erasure_evidence",
             "sweep_settled",
         }
@@ -374,8 +376,11 @@ APPLIES = frozenset(
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.declassify.Reader.admits",
+        "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "memory.app.labelled_list._derived",
         "tracker.app.loom_gate.read_scope",
     }
 )
@@ -455,6 +460,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
+    # whether the namespace stores a live document at each hash a keep-out entry holds, for
+    # its count of documents kept out whole: a flag per hash its caller names, naming no
+    # document, and a withheld copy is stored all the same
+    "knowledge.app.document_state.stored_at": "count",
     # a github source's board step, in a sync worker's turn: each member link and tombstone
     # copies its owner head's revision and label columns, and a withheld copy is still
     # stored; a links read serves none of its links (`item_links_read.visible`). Its live
@@ -549,6 +558,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
+    # a declassify's move of a document whose label emptied, read by its head
+    "knowledge.app.move.relabel": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
@@ -848,7 +859,18 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/chunk_vector_clear.py": "text",
     "server/knowledge/workers/retired_purge.py": "text",
+    # A declassify and the labelled lists name the document table to tell a row's kind;
+    # their statements are the store's below.
+    "server/memory/app/declassify.py": "text",
+    "server/memory/app/declassify_places.py": "text",
+    "server/memory/app/labelled_list.py": "text",
     "server/memory/store/curator.py": "count",
+    # A declassify's selection, the lists' pages and a Declared complete write's head serve
+    # a document's title only when `Reader.admits` finds its address served; a cited
+    # document's head is read only for the addresses `_derived` kept. A confirm reads the
+    # heads it rewrites, and the counts, runs and label sets name no document.
+    "server/memory/store/declassify.py": "writer, count, "
+    "through: memory.app.declassify.Reader.admits, through: memory.app.labelled_list._derived",
     # The decision cascade reads whether each edge's document is stored live, a withheld
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.

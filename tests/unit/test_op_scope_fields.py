@@ -111,6 +111,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
         "run_namespaces",
     ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
+    # each dropped namespace is read by the caller, else 404, and its declassify role held
+    ("governance.declassify", "drop_namespaces"): "server.memory.app.declassify.authorize_drop",
     # each named namespace passes row_reach at admin; `["*"]` needs an org admin and
     # reads only what its org-wide view may (`_org_wide_scope`)
     ("knowledge.legal_hold.list", "namespaces"): "server.knowledge.app.legal_holds._named_scope",

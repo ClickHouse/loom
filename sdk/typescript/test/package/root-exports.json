@@ -22,6 +22,7 @@
   "IdempotentInProgress",
   "LOG_LEVELS",
   "LOOM_TOOL_SPECS",
+  "LabelRefused",
   "Locked",
   "LoomClient",
   "LoomError",

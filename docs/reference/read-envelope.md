@@ -117,7 +117,9 @@ leads, and `dropped` when it failed; it is absent when neither applied
 ([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)). Its
 `tier` says how its vector reads ran: `cold` when one of their statements took
 `LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, as a read whose vectors are
-not in memory does, else `warm`; it is absent when no vector read ran or none was measured
+not in memory does, or when a namespace's vector index was passed over for its scan
+because a ClickHouse replica had not loaded the index's graphs or a read of them was too
+slow, else `warm`; it is absent when no vector read ran or none was measured
 ([document vector search method](../features/document-vector-search.md#warm-and-cold-reads)).
 
 | State          | Meaning                                         |
@@ -163,6 +165,9 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
 | `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
+| `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
+| `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
+| `policy`                  | An access rule denies the leg.                                                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
