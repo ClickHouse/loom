@@ -145,9 +145,11 @@ A WebVTT file is read exactly as a recording source reads a meeting store's tran
 so the same file gives the same text and turns either way:
 
 - A cue's speaker is its `<v Name>` span, or a leading `Name: ` when most cues start that
-  way. WhisperX writes `[SPEAKER_00]: `, and the brackets around such a label are
-  dropped, so its `.vtt` file names the speakers its JSON names. Any other name keeps its
-  brackets: a meeting participant named `[Guest]` is matched by that name.
+  way. Zoom writes the display name, which may carry an organisation
+  (`Ana Ruiz (Example Corporation): `), and the speaker is that name as written.
+  WhisperX writes `[SPEAKER_00]: `, and the brackets around such a label are dropped, so
+  its `.vtt` file names the speakers its JSON names. Any other name keeps its brackets: a
+  meeting participant named `[Guest]` is matched by that name.
 - A cue with no text is dropped and counted in the job's warnings; a cue whose timing
   cannot be read is skipped.
 - A cue's times are its offsets in the recording, with or without leading zeros
@@ -157,7 +159,14 @@ so the same file gives the same text and turns either way:
   skipped. Cues are laid out in the order of their start, so cues that overlap follow
   each other.
 - Cues in a row with one speaker, or with none, are one turn: a file that names no
-  speakers, as Whisper writes it, has one turn per five-minute section.
+  speakers, as Whisper writes it or as a Teams recording's transcript downloads without
+  speaker names, has one turn per five-minute section.
+
+Loom's tests read a real Zoom transcript and a real Teams transcript, each cut to a few
+cues, besides files in each format's documented shape (`tests/fixtures/transcripts/`).
+No real Meet export is among them: Meet writes its transcript as a Google Docs file,
+which the Drive source reads, and the tests hold no copy of one under a licence they can
+use.
 
 ## Low-confidence words
 
