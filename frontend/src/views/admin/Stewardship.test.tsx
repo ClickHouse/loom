@@ -285,6 +285,37 @@ describe("the Stewardship tab", () => {
     expect(picker).toHaveValue("group:ops");
   });
 
+  it.each([true, false])("does not submit when the highlighted group disappears (assigned %s)", async (assigned) => {
+    seed("admin");
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: [{ subject: "group:ops", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+    });
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue(
+      assigned ? { found: true, item: item("refund-window") } : { found: false },
+    );
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    if (assigned) await waitFor(() => expect(picker).toHaveValue("ana@example.com"));
+    await userEvent.click(picker);
+    await userEvent.clear(picker);
+    const group = await screen.findByRole("option", { name: /group:ops/ });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(picker).toHaveAttribute("aria-activedescendant", group.id);
+    await act(async () => land({ ...LIST, items: [item("old", { steward: "group:ops", problem: "group_inactive" })] }));
+    expect(group).not.toBeInTheDocument();
+    expect(picker).not.toHaveAttribute("aria-activedescendant");
+    await userEvent.keyboard("{Enter}");
+    expect(assignStewardship).not.toHaveBeenCalled();
+    expect(picker).toHaveFocus();
+  });
+
   it("reuses the visible groups in the queue when changing an owner", async () => {
     seed("admin");
     vi.mocked(getStewardship).mockResolvedValue({

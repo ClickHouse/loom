@@ -130,9 +130,11 @@ export function OwnerPicker({
       event.stopPropagation();
       close();
     }
-    if (event.key === "Enter" && open && matches[active]) {
+    if (event.key === "Enter" && expanded && highlight !== null) {
+      // A late response can remove the option. Enter must not submit the form.
       event.preventDefault();
-      pick(matches[active]);
+      if (matches[active]) pick(matches[active]);
+      return;
     }
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
