@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from live_fakes import ID_PARAMETERS, http_op
-from loom_source_worker.mapping import HttpCall, LiveOp, fill, fill_typed
+from loom_source_worker.mapping import HttpCall, LiveOp, fill
 from loom_source_worker.mapping_read import placeholder_text, request_target
 
 
@@ -19,8 +19,8 @@ def _load(op: dict[str, Any]) -> LiveOp:
 def test_a_typed_parameter_goes_in_as_it_is_and_only_none_drops_it() -> None:
     template = {"limit": {"$param": "limit"}, "flags": [{"$param": "archived"}, {"$param": "q"}]}
     values = {"limit": 0, "archived": False, "q": ""}
-    assert fill_typed(template, values) == {"limit": 0, "flags": [False, ""]}
-    assert fill_typed(template, {"limit": None}) == {"flags": []}
+    assert fill(template, values, "$param") == {"limit": 0, "flags": [False, ""]}
+    assert fill(template, {"limit": None}, "$param") == {"flags": []}
     # A sync call's placeholder still drops an empty value.
     assert fill({"cursor": {"$value": "cursor"}}, {"cursor": ""}) == {}
 
@@ -39,10 +39,13 @@ def test_a_typed_query_value_goes_in_as_it_is_and_only_none_leaves_it_out() -> N
         json.dumps({"path": ["v1", {"$param": "id"}], "query": query})
     )
     params = {"id": "a/b", "q": "", "n": 0}
-    assert request_target(call, params, "$param", keep_empty=True) == "/v1/a%2Fb?q=&n=0"
-    assert request_target(call, {**params, "q": None}, "$param", keep_empty=True) == "/v1/a%2Fb?n=0"
+    assert request_target(call, params, "$param") == "/v1/a%2Fb?q=&n=0"
+    assert request_target(call, {**params, "q": None}, "$param") == "/v1/a%2Fb?n=0"
     # A sync call's placeholder leaves an empty value out.
-    assert request_target(call, params, "$param") == "/v1/a%2Fb?n=0"
+    sync = HttpCall.model_validate_json(
+        json.dumps({"path": ["v1", "items"], "query": {"cursor": {"$value": "cursor"}}})
+    )
+    assert request_target(sync, {"cursor": ""}) == "/v1/items"
 
 
 def test_an_operation_keeps_its_defaults_unless_it_names_others() -> None:

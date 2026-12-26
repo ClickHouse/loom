@@ -320,6 +320,27 @@ async def test_the_grant_signs_the_bodys_digest_the_operation_and_its_mode() -> 
     }
 
 
+async def test_a_cell_of_its_columns_type_or_null_is_kept() -> None:
+    kinds = ("string", "integer", "number", "number", "boolean", "datetime", "json")
+    cells = ["open", 2, 1.5, 3, False, "2026-03-01T10:00:00Z", '{"a":1}']
+    columns = [{"name": f"c{n}", "type": kind} for n, kind in enumerate(kinds)]
+    rows = [cells, [None] * len(cells)]
+    worker = _Worker(
+        lambda claims: {
+            "status": "ok",
+            "request_id": claims["request_id"],
+            "columns": columns,
+            "rows": rows,
+        }
+    )
+    channel = worker.channel()
+    try:
+        reply = await channel.live_op(worker.scope(), {"id": "api"}, require_current=_always)
+    finally:
+        await channel.close()
+    assert reply.rows == rows
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -337,6 +358,21 @@ async def test_the_grant_signs_the_bodys_digest_the_operation_and_its_mode() -> 
         },
         {"status": "ok", "rows": [["a", "b"]], "columns": [{"name": "a", "type": "string"}]},
         {"status": "ok", "rows": [[{"nested": 1}]], "columns": [{"name": "a", "type": "json"}]},
+        *(
+            {"status": "ok", "rows": [[cell]], "columns": [{"name": "a", "type": kind}]}
+            for kind, cell in (
+                ("integer", "x"),
+                ("integer", True),
+                ("integer", 1.5),
+                ("number", False),
+                ("number", "1"),
+                ("boolean", 1),
+                ("string", 3),
+                ("datetime", 1767225600),
+                ("json", [1]),
+                ("json", 1),
+            )
+        ),
         {"status": "ok", "rate": {"retry-after": "x" * 65}},
         {"status": "ok", "document": None},
     ],

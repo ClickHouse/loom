@@ -382,6 +382,11 @@ request whose path and query pass 2,048 characters once percent-encoded is refus
 `param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
 `false` and `""` are sent, and only an absent or null one is left out.
 
+An HTTP answer is read as a read mapping reads it: a `json` call's body parsed as JSON,
+and a `text` call's decoded in the character set its `Content-Type` declares, bytes that
+do not decode replaced and a character set the worker does not decode being
+`unavailable: upstream_error`.
+
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its
 JSON type is the column's type, and null otherwise. A `json` cell holds the compact JSON
