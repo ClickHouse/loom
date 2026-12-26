@@ -8760,9 +8760,10 @@ class StorageSettings(BaseModel):
     # so one org's backlog delays only itself.
     retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Seconds between the restamp runs of a table restamped by rewriting its parts
-    # (memory_embeddings and chunks, a table without the block-number columns, or every
-    # table where lightweight updates are off); one such run does the daily and the hold
-    # work together.
+    # (memory_embeddings, chunks and chunk_ivf, a table without the block-number
+    # columns, every table where lightweight updates are off, and every table on
+    # ClickHouse 26.12 and later, which refuses a lightweight update of a column a TTL
+    # reads); one such run does the daily and the hold work together.
     retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
     # Seconds between the hold restamps of a table, which restamp the namespaces whose
     # retention was lengthened and empty its hold list. One starts early, never within
