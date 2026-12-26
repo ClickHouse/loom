@@ -169,6 +169,27 @@ and reads that cannot confirm freshness use regular database queries.
 Loom computes vector scores when requested and verifies excerpts against
 the indexed source.
 
+## List declarations across files
+
+Use `await agent.code.files(glob="**", limit=500, include_declarations=True)`
+to request declarations in the current code namespace. The glob includes files at
+the repository root. Use a narrower glob such as `**/*.py` to limit the listing
+to Python files. The default listing contains file metadata only.
+
+Each file's `declarations` list gives the `kind`, `qualified_name`, `name`,
+`start_line`, `end_line` and `tier` of each indexed declaration. The kinds are
+function, method, fixture, class, struct, interface, enum, type, trait and record.
+The tier identifies the source of the line span. An empty list means the index has
+no declaration of those kinds for that file. Each span belongs to the file's
+`indexed_commit`, which can predate the repository head for an unchanged file.
+
+Loom omits `declarations` from every file if the listing is truncated, an index
+error affects any listed file, or freshness or line spans cannot be confirmed.
+The listing must fit the reply budget, a 2 MiB serialized size limit and a total
+of 8,192 declaration rows across both tiers before duplicates are combined.
+Check that the response is complete and every file has the field before using
+the declarations. A filtered listing says nothing about files outside the filter.
+
 ## Read bounded results
 
 The returned JSON contains `op`, `request_id`, `scope` and the server's `data`. Request IDs

@@ -21906,8 +21906,11 @@ in ClickHouse as before.
      type and holds no check: N serves it with no `type_check` and accepts a later page of
      it sent with the same type. The next page call N names in a `search.query` memory
      section carries the type: N-1 serves that page as parked and names the field in
-     `ignored_args`. A rollback needs no step: N-1 ignores the `type_check` key of a page N
-     parked, and the page expires with its TTL.
+     `ignored_args`. A `search.query` page of the hits a reply budget cut from a typed
+     answer holds the check beside its memory rows: a build that knows the field but parks
+     no check on such a page serves the rows without it, and N answers no check on a page
+     that build parked. A rollback needs no step: N-1 ignores
+     the `type_check` key of a page N parked, and the page expires with its TTL.
      `tests/unit/test_memory_search_entity_type.py` checks N's side; the mixed-version gate
      does not check this rule.
 
@@ -22193,11 +22196,19 @@ in ClickHouse as before.
      writes the mining agent as a maker, before or after the people mark: it stores a mined
      decision's people only once `decision_gates.people_ready` holds, and before it stores
      no decision maker either; once it holds, a decision N restates gains the people its
-     quotes state. N-1 writes the mining agent as the maker of what it mines until it stops,
-     and a read serves that value as no one (`read_people`). A rollback keeps the column: a
-     list stored stays, and an N-1 `namespace.register` during the rollback resets it; set
-     it again after rolling forward. `tests/unit/test_decision_extract_discussion.py` checks
-     the gate's call, and the mixed-version gate does not check this rule.
+     quotes state. A `decision.record` sent under the mining agent's own name stores no
+     maker in its place either. N-1 writes the mining agent as the maker of what it mines
+     until it stops, and a read serves that value as no one (`read_people`). From the mark,
+     N's lineage worker empties the mining agent from the maker of every record an older
+     build mined (`decision_backfill.maker_leg`); before it the backfill reads nothing,
+     since an N-1 replica would mine the agent again behind its cursor. N-1 serves an
+     emptied maker as no one, as N serves the agent, and a decision N-1 mines during a
+     rollback names the agent until the next round, a day after the last. A rollback keeps
+     the column: a list stored stays, and an N-1 `namespace.register` during the rollback
+     resets it; set it again after rolling forward.
+     `tests/unit/test_decision_extract_discussion.py` checks the gate's call and
+     `tests/unit/test_decision_backfill.py` the backfill's, and the mixed-version gate does
+     not check this rule.
 
 910. **An ontology file plans and applies, and the scope records the version it applied**
      (`453_ontology_files.sql`: `loom.ontology_files`, one row per
@@ -22266,6 +22277,34 @@ in ClickHouse as before.
      or an erasure drops the namespace's index. `tests/unit/test_vector_index_worker.py`
      checks N's sweep and `tests/unit/test_vector_methods.py` its reading of N-1's row;
      the mixed-version gate does not check this rule.
+
+913. **The vector classes code, conversations, entities, tracker and other take a graph
+     index** (`454_class_index_tables.sql`: `loom.<class>_hnsw`,
+     `loom.<class>_hnsw_staging` and `loom.<class>_vector_state` for each;
+     `classes.CLASS_INDEX_MIGRATION`, every class's `IndexSpec.migration` and
+     `staging_migration`): N's workers `<class>_vector_index` build a namespace's graph
+     of a class once its `method` row there says `hnsw`, N's writers of the classes'
+     base tables send the index rows of a namespace whose `build` row names a model and
+     a width, N's searches read a ready graph's candidates, and N's erasure drops the
+     tables' partitions. N-1 knows none of the tables: its writers send no index row,
+     its searches scan every class, and its erasure drops none of them. So N begins no
+     class build while `loom.instances` holds a live process below migration 454, as
+     rule 886 says of the staging tables: until then no `build` row names a model, no
+     writer sends an index row and every search of the classes scans, and
+     `knowledge.vector_search_set` refuses to queue a class graph (`rollout_incomplete`).
+     N keeps each class's `method` and `build` rows in the class's own state table, where
+     N-1 keeps them in `loom.chunk_vector_state` under `method/<class>/<scope>` and
+     `build/<class>/<scope>`, and no step copies them: during the roll neither build
+     reads the other's rows, so a scope reads its own build's override or its class
+     default, a scan on both, since N-1 serves no graph of these classes and N builds
+     none yet. Once the roll is done, an admin sets again each override N-1 wrote; its
+     row stays in `loom.chunk_vector_state`, where no reader of N looks. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for the class graph tables and
+     their staging tables to hold no row, as rule 886 asks of the other index tables:
+     N-1's writes would leave a ready graph short of their rows, and its erasure would
+     leave their copies. `tests/unit/test_class_index_keys.py` checks that the gate names
+     the migration that creates the tables, and the mixed-version gate does not check
+     this rule.
 
 ## What checks them
 
