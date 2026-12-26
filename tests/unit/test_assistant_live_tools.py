@@ -1217,6 +1217,8 @@ def test_the_chat_route_s_row_counts_the_live_calls_and_holds_no_row(
     played = ScriptedModel([Turn(calls=[(LIVE, asked)]), "One ticket is open."])
     monkeypatch.setattr(tools.Tools, "_request", request)
     monkeypatch.setattr(models, "model_for", lambda *_: played)
+    # Room for each turn, which the price model reserves whole before it is sent.
+    monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)
     rows: list[dict[str, str]] = []
     monkeypatch.setattr(
         routes,
