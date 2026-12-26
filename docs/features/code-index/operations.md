@@ -955,8 +955,19 @@ for related lessons. Use `bodies: "auto"` to page the ranking.
 To locate implementation files in one namespace, call `code.search` with
 `{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
 The reply takes the first hit per file from the ranked page, up to three
-files in rank order. For a plain question about an implementation, a Python
-function that forwards a call to an earlier method can give up its slot.
+files in rank order. A plain question about an implementation can change
+which files fit.
+
+If all three files are tests and you ask where the code does something,
+Loom keeps the highest-ranked test and looks at the next two distinct files
+on the page. A function that both lexical and vector search found in a
+source file can replace a lower-ranked test if its location fits the budget.
+If one function and two tests already fit, Loom keeps both tests unless
+you ask for two locations, as in `Where does a job enter the queue, and
+where is it dispatched?` Requests for tests or documentation keep their
+ranked files.
+
+A Python function that forwards a call to an earlier method can give up its slot.
 Both must have the same name and matching documentation. The next distinct
 file on the page must contain a method on a class the question names, and
 its location must fit the budget. In that case `retrieval_work.preview_delegates`

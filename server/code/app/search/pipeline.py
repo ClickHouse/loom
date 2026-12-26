@@ -11,8 +11,7 @@ from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.preview import _MAX_FILES
-from server.code.app.search.preview_delegation import preview_terms
+from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
@@ -238,7 +237,7 @@ async def search(
             ),
         )
         if preview:
-            result.preview_terms = preview_terms(st, asked, report)
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
         section_tokens = await _serve_page(
             repo,
             org,
