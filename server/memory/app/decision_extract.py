@@ -60,7 +60,10 @@ the mined revision
 (`server.memory.domain.quote_turns`): the speaker, offsets and time come from the map,
 never from the model, and a meeting or chat decision is recorded with `valid_at` = when
 its outcome quote was said, else the item time; once versions are kept, so is any other
-mined decision.
+mined decision. Once every write and the retire step are done, each decision whose
+lineage the run changed sends its lineage link set (`decision_lineage_links.assert_set`), and a new
+decision that another scope's decision states too is joined to it by `restates` or
+`revises` (`decision_lineage_write.scope_match`).
 
 A merged pull request's description is the second kind of source
 (`server.memory.app.pr_decision_extract.extract_pr`, `loom decisions extract-pr`). Each
@@ -818,7 +821,59 @@ async def extract_source(
         await _record_edges(org, t, source, state, report, may_write)
     if written is not None:
         await _retire(report, own, state, written, t.row_tag, may_write, units)
+    if not dry_run:
+        await _assert_links(org, t, state, report)
     return report
+
+
+# The report actions after which a decision's lineage may hold another source, version
+# or row state than its links do.
+_LINKED_ACTIONS: Final = frozenset(
+    {"written", "revised", "unchanged", "restated", "version", "history"}
+)
+
+
+def _linked_keys(report: ExtractReport) -> set[str]:
+    """The keys of the target namespace whose lineage the run changed: the decisions it
+    wrote, revised, restated or placed a version onto, or found unchanged (a decision
+    mined before its links were kept gains them), and those whose row or source the
+    retire step dropped."""
+    keys = {r.memory_key for r in report.records if r.action in _LINKED_ACTIONS}
+    keys.update(report.retired, report.retired_sources)
+    keys.update(line.split(" -> ", 1)[0] for line in report.replaced)
+    return keys
+
+
+async def _assert_links(org: str, t: Target, state: _Kept, report: ExtractReport) -> None:
+    """Send the lineage link set of each decision whose lineage the run changed
+    (`_linked_keys`), and of each that a new decision's scope link joins, with that link,
+    once every write of the run is done (`decision_lineage_links.assert_set`): each under
+    its decision's review lease, which no write of the run still holds. A set is read
+    from the stores under that lease and needs no hold on the document, so a run whose
+    writes stopped still sends the sets of what it wrote. A set not sent waits for the
+    decision's next lineage event; a scope link whose candidate was not written is not
+    sent."""
+    from server.memory.app import decision_lineage_links
+
+    written = {r.memory_key for r in report.records if r.action == "written"}
+    joined = [m for key, m in state.scope_links.items() if key in written]
+    keys = _linked_keys(report) - {
+        m.owner_key for m in joined if m.owner_namespace == t.rows_namespace
+    }
+    if not (keys or joined):
+        return
+    link, send_set = decision_lineage_links.link_scope, decision_lineage_links.assert_set
+    sends = [
+        *(functools.partial(link, org, m.owner_namespace, m.owner_key, m.link) for m in joined),
+        *(functools.partial(send_set, org, t.rows_namespace, key) for key in sorted(keys)),
+    ]
+    for send in sends:
+        try:
+            await send()
+        except Exception as e:  # noqa: BLE001 — a set not sent waits for its next event
+            log.warning(
+                "decisions extract: lineage links from %s not sent: %s", report.source_uri, e
+            )
 
 
 def _item_type(meta: Mapping[str, Any]) -> str:
@@ -1895,6 +1950,9 @@ class _Kept:
     # key -> the people a conversation's quotes state of the candidate kept under it
     # (`_stated_people`)
     people: dict[str, People] = field(default_factory=dict)
+    # key -> the decision of another scope the candidate written under it states again or
+    # changes (`placing.scope_match`), joined by a link once the run's writes are done
+    scope_links: dict[str, placing.ScopeMatch] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2544,12 +2602,11 @@ async def _reconcile(
     left as it is). The row is this document's when its lineage edge here names it."""
     from server.settings import settings
 
-    namespace = t.rows_namespace
     inp, rec, complete = await _candidate(org, t, source, cand, section, texts, state)
     key = rec.memory_key
     hits = placing.CandidateHits(
         org,
-        namespace,
+        t.rows_namespace,
         inp,
         settings.memory_decision_extract_restatement_top_k,
         rolling=may_be_rolling(source.metadata),
@@ -2558,19 +2615,20 @@ async def _reconcile(
     placed = await _place(org, t, source, inp, key, section, texts, state, hits, names)
     if placed is not None:
         return _placed_report(rec, placed)
-    writer = await live_writer_record(org, namespace, key)
+    writer = await live_writer_record(org, t.rows_namespace, key)
     if writer is None:
-        peer = await _frozen_restatement(org, namespace, key, hits)
+        peer = await _frozen_restatement(org, t.rows_namespace, key, hits)
         if peer is not None:
             rec.action = "already_recorded"
             rec.note = f"already recorded by {peer.agent} under {peer.memory_key}"
             return rec
         people = _people_of(source, state, key, {})
+        await _match_scope(org, t, source, inp, key, section, texts, state)
     else:
         row = await get_by_key(
             Identity(
                 org=org,
-                namespace=namespace,
+                namespace=t.rows_namespace,
                 agent=writer.agent,
                 user_id=writer.user_id,
                 session_id=writer.session_id,
@@ -2697,6 +2755,26 @@ async def _place(
     return await placing.place_candidate(
         ctx, inp, state.quotes.get(key, ()), _people_of(source, state, key, {}), hits, names=names
     )
+
+
+async def _match_scope(
+    org: str,
+    t: Target,
+    source: ExtractSource,
+    inp: DecisionRecordInput,
+    key: str,
+    section: str,
+    texts: list[str],
+    state: _Kept,
+) -> None:
+    """Keep under `key` the decision of another scope the new decision `inp` states again
+    or changes (`placing.scope_match`), for a run that places its candidates: the run
+    joins the two once it wrote `inp` (`_assert_links`)."""
+    if state.classify is None:
+        return
+    ctx = _place_context(org, t, source, section, texts, state, state.classify)
+    if (match := await placing.scope_match(ctx, inp, state.quotes.get(key, ()))) is not None:
+        state.scope_links[key] = match
 
 
 def _place_context(
