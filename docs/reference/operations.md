@@ -167,6 +167,7 @@ its path, and a changelog entry names the route by its path. The routes with a c
 | Route | Contract | Pinned |
 | --- | --- | --- |
 | `/oauth/token` | 1 | response, error |
+| `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `mirrored` |
 | `/v1/whoami` | 1 | response |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: stable_routes -->
@@ -244,7 +245,7 @@ Fields for every `assistant` op: [operations/assistant.md](operations/assistant.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write, no replay | no |  |
+| [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write, no replay | yes |  |
 | [`assistant.feedback.list`](operations/assistant.md#assistantfeedbacklist) | One page of the namespace's labelled answers, newest first. | admin | idempotent, no replay | hidden |  |
 | [`assistant.feedback.submit`](operations/assistant.md#assistantfeedbacksubmit) | Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label. | viewer | idempotent | hidden |  |
 
@@ -787,7 +788,7 @@ Fields for every `live` op: [operations/live.md](operations/live.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`live.catalogue.confirm`](operations/live.md#livecatalogueconfirm) | Confirm a held partition of a live source's entity catalogue. | admin | write | hidden |  |
-| [`live.query`](operations/live.md#livequery) | Run approved live operations and get current rows from a namespace's live sources. | viewer | read | no |  |
+| [`live.query`](operations/live.md#livequery) | Run approved live operations and get current rows from a namespace's live sources. | viewer | read | yes |  |
 | [`live.source.add`](operations/live.md#livesourceadd) | Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a mapped source whose operations the source worker runs, for live reads, or re-add one to change it. | admin | write | hidden | yes |
 | [`live.source.approve`](operations/live.md#livesourceapprove) | Approve a live source's pending spec by its digest. | admin | write | hidden | yes |
 | [`live.source.check`](operations/live.md#livesourcecheck) | Run a live source's checklist again with its stored credential, and store what it found: a passing run keeps the source serving for live_registration_check_max_age_s, a failing one refuses it until a… | admin | write | no | yes |

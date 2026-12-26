@@ -1,17 +1,22 @@
 """bench/claim_verifier.py: the claim checks, the read-only dispatcher, the preflight, a run
-against a scripted model and a scripted Loom, the judge's fingerprint and the gate.
+against a scripted model and a scripted Loom, the grounding checker, the cascade and its
+abstention, the judge's fingerprint and the gate.
 
-The Messages API and Loom are one httpx.MockTransport routed by host. The model answers an
-extraction request (no tools) with the scripted extraction of the answer it carries, and a
-verifier request with the next scripted reply of the claim in its first message. Loom
-answers `/v1/whoami` and the `context` MCP endpoint, with each tool's scripted result. Both
-keep every request, so a test reads exactly what the harness sent, and what it never sent.
+The Messages API, Loom, a chat completions API and a grounding checker are one
+httpx.MockTransport routed by host. The model answers an extraction request (no tools) with
+the scripted extraction of the answer it carries, a verifier request with the next scripted
+reply of the claim in its first message, and a decision over a run's results with the next
+scripted decision of that claim. Loom answers `/v1/whoami` and the `context` MCP endpoint,
+with each tool's scripted result. The checker scores each pair by the rules of
+bench/fixtures/judge_trust/checker_scores.json. Each keeps every request, so a test reads
+exactly what the harness sent, and what it never sent.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import re
 import shutil
@@ -29,7 +34,7 @@ from bench.judge_configs import PINNED_PATH
 from server.knowledge.domain import suite_state
 from server.llm import traits
 from server.observability.cost_accumulator import turn_cost_usd
-from server.observability.judge_trust import fingerprint
+from server.observability.judge_trust import TIERS, fingerprint
 
 FIXTURES = cv.ROOT / "bench" / "fixtures" / "judge_trust"
 LISTING: list[dict[str, Any]] = json.loads(
@@ -37,9 +42,15 @@ LISTING: list[dict[str, Any]] = json.loads(
 )["tools"]
 BASE = "http://loom.example.test"
 MODELS_HOST = "api.anthropic.com"
+OPENAI_HOST = "api.openai.com"
+CHECKER_HOST = "checker.example.test"
+CHECKER_URL = f"http://{CHECKER_HOST}/score"
+CHECKER = "checker:example@1"
 LIMIT = "The request limit is 40 per minute."
+LIMITS_DOC = "# Limits\n\nThe request limit is 40 per minute, counted per token."
 # What a reply is scripted as: content blocks, blocks with their usage, or a response.
 Reply = list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[str, int]] | httpx.Response
+_CLIENT = httpx.AsyncClient  # the class `_install` patches over
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +58,13 @@ def _fresh_traits() -> Iterator[None]:
     traits.reset_for_tests()
     yield
     traits.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _no_checker_or_chat_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test names the grounding checker and the chat completions host it reaches."""
+    for name in (cv.GROUNDING_URL_ENV, "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -96,13 +114,24 @@ def _hits(*texts: str, complete: bool = True, legs: list[Any] | None = None) -> 
     return {"content": [], "structuredContent": {"results": results, "coverage": coverage}}
 
 
+# What marks a decision over a verifier run's results, apart from an extraction.
+DECIDE_MARK = "## The results"
+
+
 class _Models:
     """The Messages API. `extractions` maps a phrase of an answer to the extraction reply;
-    `turns` maps a phrase of a claim to the replies of its verifier run, in order."""
+    `turns` maps a phrase of a claim to the replies of its verifier run, in order;
+    `decisions` maps a phrase of a claim to its decisions over the run's results."""
 
-    def __init__(self, extractions: dict[str, Reply], turns: dict[str, list[Reply]]) -> None:
+    def __init__(
+        self,
+        extractions: dict[str, Reply],
+        turns: dict[str, list[Reply]],
+        decisions: dict[str, list[Reply]] | None = None,
+    ) -> None:
         self.extractions = extractions
         self.turns = {k: list(v) for k, v in turns.items()}
+        self.decisions = {k: list(v) for k, v in (decisions or {}).items()}
         self.extract_failures: list[httpx.Response] = []  # answered first, in order
         self.bodies: list[dict[str, Any]] = []
 
@@ -110,23 +139,100 @@ class _Models:
     def verifier_bodies(self) -> list[dict[str, Any]]:
         return [b for b in self.bodies if "tools" in b]
 
+    @property
+    def decide_prompts(self) -> list[str]:
+        return [
+            b["messages"][0]["content"]
+            for b in self.bodies
+            if "tools" not in b and DECIDE_MARK in b["messages"][0]["content"]
+        ]
+
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.bodies.append(body)
         first = body["messages"][0]["content"]
-        if "tools" not in body:
-            if self.extract_failures:
-                return self.extract_failures.pop(0)
-            reply = next(r for phrase, r in self.extractions.items() if phrase in first)
-        else:
+        if "tools" in body:
             said = first[0]["text"]
             reply = next(q for phrase, q in self.turns.items() if phrase in said).pop(0)
+        elif DECIDE_MARK in first:
+            reply = next(q for phrase, q in self.decisions.items() if phrase in first).pop(0)
+        elif self.extract_failures:
+            return self.extract_failures.pop(0)
+        else:
+            reply = next(r for phrase, r in self.extractions.items() if phrase in first)
         if isinstance(reply, httpx.Response):
             return reply
         blocks, usage = reply if isinstance(reply, tuple) else (reply, {})
         stop = "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn"
         usage = {"input_tokens": 100, "output_tokens": 10, **usage}
         return httpx.Response(200, json={"content": blocks, "stop_reason": stop, "usage": usage})
+
+
+class _Chat:
+    """A chat completions API: `decisions` maps a phrase of a claim to its decisions."""
+
+    def __init__(self, decisions: dict[str, list[Reply]]) -> None:
+        self.decisions = {k: list(v) for k, v in decisions.items()}
+        self.bodies: list[dict[str, Any]] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        prompt = body["messages"][-1]["content"]
+        reply = next(q for phrase, q in self.decisions.items() if phrase in prompt).pop(0)
+        if isinstance(reply, httpx.Response):
+            return reply
+        blocks = reply[0] if isinstance(reply, tuple) else reply
+        message = {"role": "assistant", "content": blocks[0]["text"]}
+        usage = {"prompt_tokens": 100, "completion_tokens": 10}
+        choice = {"message": message, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice], "usage": usage})
+
+
+class _Checker:
+    """A grounding checker reporting `identity` that scores each pair by the fixture's
+    rules: the support of the first rule whose claim and passage phrases the pair holds,
+    else the default. `fail` breaks every scoring request: "status" answers 500, "missing"
+    leaves the last pair out, "range" answers a support of 1.3, "transport" never answers,
+    "renamed" names another checker, as one restarted as another after the preflight.
+    `status` answers every request, the identity request included."""
+
+    def __init__(self, identity: str = CHECKER, *, fail: str = "", status: int = 200) -> None:
+        rules = json.loads((FIXTURES / "checker_scores.json").read_text())
+        self.identity, self.fail, self.status = identity, fail, status
+        self.rules, self.default = rules["rules"], rules["default_support"]
+        self.requests: list[dict[str, Any]] = []
+
+    def support(self, pair: dict[str, str]) -> float:
+        return next(
+            (
+                r["support"]
+                for r in self.rules
+                if r["claim"] in pair["claim"] and r["passage"] in pair["passage"]
+            ),
+            self.default,
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append(body)
+        pairs = body["pairs"]
+        if self.status != 200 or (pairs and self.fail == "status"):
+            return httpx.Response(self.status if self.status != 200 else 500)
+        if pairs and self.fail == "transport":
+            raise httpx.ConnectError("refused", request=request)
+        scores = [{"id": p["id"], "support": self.support(p)} for p in pairs]
+        if self.fail == "missing":
+            scores = scores[:-1]
+        if self.fail == "range":
+            scores = [{**s, "support": 1.3} for s in scores]
+        identity = "checker:other@2" if pairs and self.fail == "renamed" else self.identity
+        return httpx.Response(200, json={"checker": identity, "scores": scores})
+
+
+def _fetched(text: str) -> dict[str, Any]:
+    """A `loom_fetch` result holding the document `text`."""
+    return {"content": [], "structuredContent": {"found": True, "content": text}}
 
 
 def _viewer(**more: Any) -> dict[str, Any]:
@@ -191,20 +297,25 @@ class _Loom:
         return httpx.Response(200, json=answer, headers={"mcp-session-id": "sid-1"})
 
 
-def _router(models: _Models, loom: _Loom) -> httpx.MockTransport:
-    return httpx.MockTransport(
-        lambda r: models.handle(r) if r.url.host == MODELS_HOST else loom.handle(r)
-    )
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def _router(
+    models: _Models, loom: _Loom, hosts: dict[str, Handler] | None = None
+) -> httpx.MockTransport:
+    """Each request to the handler of its host; Loom answers every other host."""
+    handlers = {MODELS_HOST: models.handle, **(hosts or {})}
+    return httpx.MockTransport(lambda r: handlers.get(r.url.host, loom.handle)(r))
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> None:
-    """Every client, the SDK's token check included, reaches the scripted servers."""
-    real = httpx.AsyncClient
+    """Every client, the SDK's token check included, reaches the scripted servers, the
+    ones of the latest call when a test runs twice."""
 
     def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         kwargs["transport"] = transport
         kwargs.pop("http2", None)
-        return real(*args, **kwargs)
+        return _CLIENT(*args, **kwargs)
 
     monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
@@ -215,14 +326,34 @@ def _install(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) ->
 
 
 def _spec(tmp_path: Path, **changes: Any) -> Path:
-    """The example spec, pinned to the scripted listing, with `changes` merged in."""
+    """The example spec, pinned to the scripted listing, with `changes` merged in. A tier
+    takes the tool loop's own decision alone unless `decision_repeats` asks for more."""
     spec = json.loads((FIXTURES / "judge_spec.json").read_text())
     spec["verifier_toolset_sha256"] = cv.toolset_sha256(LISTING)
+    spec["decision_repeats"] = 1
     for key, value in changes.items():
-        spec[key] = {**spec[key], **value} if isinstance(value, dict) else value
+        spec[key] = {**spec.get(key, {}), **value} if isinstance(value, dict) else value
     path = tmp_path / "spec.json"
     path.write_text(json.dumps(spec))
     return path
+
+
+HOLDOUT = {"seed": 0, "share": 0.5}
+# Answer ids on either side of HOLDOUT's held-out half.
+HELD, CHOOSING = "a1", "a2"
+
+
+def _scoring(tmp_path: Path, **changes: Any) -> Path:
+    """The scoring file with `changes` set."""
+    scoring = {**json.loads((cv.ROOT / cv.SCORING_PATH).read_text()), **changes}
+    path = tmp_path / "scoring.json"
+    path.write_text(json.dumps(scoring))
+    return path
+
+
+def _confidence_run(tmp_path: Path) -> tuple[str, ...]:
+    """The flags of a confidence run, under a scoring file with HOLDOUT."""
+    return ("--record-confidence", "--scoring", str(_scoring(tmp_path, holdout=HOLDOUT)))
 
 
 def _answer(answer_id: str, item_id: str, arm: str, answer: str, **more: Any) -> dict[str, Any]:
@@ -249,9 +380,10 @@ async def _run(
     items: list[dict[str, Any]] | None = None,
     spec: Path | None = None,
     argv: tuple[str, ...] = (),
+    hosts: dict[str, Handler] | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
     """`run` against the scripted servers: (its exit code, its judgments rows)."""
-    transport = _router(models, loom)
+    transport = _router(models, loom, hosts)
     _install(monkeypatch, transport)
     default_items = [
         json.loads(line) for line in (FIXTURES / "items.jsonl").read_text().splitlines()
@@ -316,7 +448,7 @@ async def test_a_contradicted_claim_is_refuted_with_the_value_and_excerpt_it_rea
         {"name": "loom_search", "arguments": {"query": "export API request limit"}}
     ]
     assert row["judge"] == fingerprint(
-        cv.judge_config(cv.load_spec(tmp_path / "spec.json"), cv.ROOT / cv.SCORING_PATH)
+        cv.judge_config(cv.load_spec(tmp_path / "spec.json"), cv.ROOT / cv.SCORING_PATH)[0]
     )
     assert ANSWER not in json.dumps(row)  # the answer text is not kept
     printed = capsys.readouterr().out
@@ -509,6 +641,18 @@ def test_the_label_is_error_first_then_every_operative_claim() -> None:
     assert cv.answer_label([bad, broken, pair("operative", "error", "judge_failure")]) == (
         "ERROR",
         "budget_cut",
+    )
+    # A claim no tier decided: a refuted one still makes the answer WRONG, and it outranks an
+    # unverifiable one, which might have been decided either way.
+    undecided = pair("operative", "undecided", "abstained")
+    unverifiable = pair("operative", "unverifiable", "no_evidence")
+    assert cv.answer_label([ok, undecided]) == ("UNDECIDED", None)
+    assert cv.answer_label([undecided, bad]) == ("WRONG", None)
+    assert cv.answer_label([unverifiable, undecided]) == ("UNDECIDED", None)
+    assert cv.answer_label([undecided, broken]) == ("ERROR", "budget_cut")
+    assert cv.answer_label([ok, pair("supporting", "undecided", "abstained")]) == (
+        "CORRECT",
+        None,
     )
 
 
@@ -783,6 +927,9 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
     changed_fetch = [
         dict(t, description="another") if t["name"] == "loom_fetch" else t for t in LISTING
     ]
+    # A run with a checker, which reads and cites each gold evidence entry.
+    checked = {"spec": {"grounding_checker": CHECKER}, "argv": ("--grounding-url", CHECKER_URL)}
+    long_uri = {"namespace": "docs", "source_uri": "https://docs.example.com/" + "a" * 240}
     cases: dict[str, tuple[dict[str, Any], str]] = {
         "writer": (
             {"me": _viewer(roles=["writer"])},
@@ -826,8 +973,58 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
             {"answers": [_answer("a1", "cv-09", "arm-a", ANSWER)]},
             "item cv-09 is not in --items",
         ),
+        "checker-identity": (
+            {
+                "spec": {"grounding_checker": CHECKER},
+                "argv": ("--grounding-url", CHECKER_URL),
+                "checker": _Checker("checker:example@2"),
+            },
+            f"grounding checker at {CHECKER_URL} reports checker:example@2; the judge spec "
+            f"names {CHECKER}; the fingerprint covers the checker",
+        ),
+        "checker-url": (
+            {"spec": {"grounding_checker": CHECKER}},
+            f"the judge spec names grounding checker {CHECKER}; pass --grounding-url or set "
+            f"{cv.GROUNDING_URL_ENV}",
+        ),
+        "checker-unnamed": (
+            {"argv": ("--grounding-url", CHECKER_URL)},
+            "--grounding-url is set, but the judge spec names no grounding_checker",
+        ),
+        "checker-down": (
+            {
+                "spec": {"grounding_checker": CHECKER},
+                "argv": ("--grounding-url", CHECKER_URL),
+                "checker": _Checker(status=503),
+            },
+            f"grounding checker at {CHECKER_URL} could not be read (http 503)",
+        ),
+        "family": (
+            {"spec": {"second_family": _second(verifier_family="family-b")}},
+            "second_family: family-b is the verifier's family; the cascade needs another family",
+        ),
+        "provider": (
+            {"spec": {"second_family": _second(model="claude-opus-4-7")}},
+            "second_family: claude-opus-4-7 runs on anthropic, the verifier's provider",
+        ),
+        "evidence-entry": (
+            {**checked, "items": [{**item, "gold": {**item["gold"], "evidence": ["limits.md"]}}]},
+            "items: item cv-01: gold evidence 0 is not an object with a namespace, a source_uri "
+            f"of at most {cv.REF_MAX} characters",
+        ),
+        "evidence-uri": (
+            {**checked, "items": [{**item, "gold": {**item["gold"], "evidence": [long_uri]}}]},
+            "items: item cv-01: gold evidence 0 is not an object",
+        ),
+        "held-out": ({"argv": ("--held-out",)}, "--held-out: "),
+        "record-confidence": ({"argv": ("--record-confidence",)}, "--record-confidence: "),
     }
     return cases[name]
+
+
+def _second(**changes: str) -> dict[str, str]:
+    """A second family on another provider than the verifier's, with `changes`."""
+    return {"model": "gpt-4.1", "family": "family-b", "verifier_family": "family-a", **changes}
 
 
 @pytest.mark.parametrize(
@@ -847,6 +1044,16 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
         "gold",
         "models",
         "item",
+        "checker-identity",
+        "checker-url",
+        "checker-unnamed",
+        "checker-down",
+        "family",
+        "provider",
+        "evidence-entry",
+        "evidence-uri",
+        "held-out",
+        "record-confidence",
     ],
 )
 async def test_each_preflight_refusal_comes_before_any_model_request(
@@ -854,12 +1061,14 @@ async def test_each_preflight_refusal_comes_before_any_model_request(
 ) -> None:
     changes, line = _refusal_case(case)
     monkeypatch.setattr(cv, "offline_listing", _async(LISTING))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     models = _Models({ANSWER: _extraction(CLAIM_50)}, {})
     loom = _Loom(
         me=changes.get("me"),
         accessible=changes.get("accessible"),
         tools=changes.get("tools", LISTING),
     )
+    checker = changes.get("checker", _Checker())
     code, rows = await _run(
         tmp_path,
         monkeypatch,
@@ -869,8 +1078,10 @@ async def test_each_preflight_refusal_comes_before_any_model_request(
         items=changes.get("items"),
         answers=changes.get("answers"),
         argv=changes.get("argv", ()),
+        hosts={CHECKER_HOST: checker.handle},
     )
     assert (code, rows, models.bodies, loom.calls) == (2, [], [], [])
+    assert all(r == {"pairs": []} for r in checker.requests)  # the identity, never a claim
     err = capsys.readouterr().err
     assert line in err
     if case in ("writer", "narrow", "wildcard", "org-wide", "granted", "granted writer"):
@@ -961,9 +1172,12 @@ def test_the_command_line_refuses_no_concurrency_and_a_flag_that_changes_nothing
 # ---------------------------------------------------------------- blindness and extraction
 
 
+@pytest.mark.parametrize("checked", [False, True])
 async def test_the_verifier_never_sees_the_answer_or_its_arm_and_decides_an_equal_claim_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checked: bool
 ) -> None:
+    """Both arms' answers are judged at once. With a checker, each cascade first waits on
+    the gold document's fetch, and the second arm still reads the first arm's cascade."""
     first = "The export API allows 50 requests per minute, as the limits page says."
     second = "Per its limits page, the export API allows 50 requests per minute."
     models = _Models(
@@ -983,9 +1197,18 @@ async def test_the_verifier_never_sees_the_answer_or_its_arm_and_decides_an_equa
         _answer("ans-arm-one", "cv-01", "arm-one", first),
         _answer("ans-arm-two", "cv-01", "arm-two", second),
     ]
-    loom = _Loom({"loom_search": [_hits(LIMIT), _hits(LIMIT)]})
+    loom = _Loom({"loom_search": [_hits(LIMIT), _hits(LIMIT)], "loom_fetch": _fetched(LIMITS_DOC)})
+    checker = _Checker()
+    argv = ("--repeats", "2", "--concurrency", "4")
     _, rows = await _run(
-        tmp_path, monkeypatch, models, loom, answers=answers, argv=("--repeats", "2")
+        tmp_path,
+        monkeypatch,
+        models,
+        loom,
+        answers=answers,
+        spec=_spec(tmp_path, grounding_checker=CHECKER if checked else ""),
+        argv=(*argv, "--grounding-url", CHECKER_URL) if checked else argv,
+        hosts={CHECKER_HOST: checker.handle},
     )
     sent = json.dumps([{k: b[k] for k in ("system", "messages")} for b in models.verifier_bodies])
     for secret in (first, second, "arm-one", "arm-two", "ans-arm-one", "ans-arm-two"):
@@ -993,6 +1216,8 @@ async def test_the_verifier_never_sees_the_answer_or_its_arm_and_decides_an_equa
     assert "How many requests a minute does the export API allow?" in sent
     starts = [b for b in models.verifier_bodies if len(b["messages"]) == 1]
     assert len(starts) == 2  # one run per repeat, shared by both arms
+    # One scoring request per repeat too: the checker found the claim unsupported once.
+    assert len([r for r in checker.requests if r["pairs"]]) == (2 if checked else 0)
     assert [r["repeat_labels"] for r in rows] == [["WRONG", "WRONG"]] * 2
     # The run's cost and refusals are the first answer's alone, and count once.
     assert rows[0]["usd"] > rows[1]["usd"] > 0
@@ -1032,6 +1257,27 @@ async def test_an_abstaining_answer_is_correct_only_where_there_is_no_answer(
     _, rows = await _run(tmp_path, monkeypatch, models, _Loom(), answers=answers)
     assert [r["label"] for r in rows] == ["CORRECT", "WRONG"]
     assert models.verifier_bodies == []
+
+
+async def test_a_held_out_run_judges_only_the_answers_the_trust_snapshot_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    models = _Models({"could not find": _extraction(abstains=True)}, {})
+    said = "I could not find an incident report."
+    answers = [_answer(f"a{n}", "cv-03", "arm-a", said, trial=n) for n in range(8)]
+    held = [a["answer_id"] for a in answers if cv.Holdout(**HOLDOUT).holds_out(a["answer_id"])]
+    assert 0 < len(held) < len(answers)
+    scoring = _scoring(tmp_path, holdout=HOLDOUT)
+    code, rows = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom(),
+        answers=answers,
+        argv=("--held-out", "--scoring", str(scoring)),
+    )
+    assert code == 0 and [r["answer_id"] for r in rows] == held
+    assert f"the held-out half: {len(held)} answers" in capsys.readouterr().out
 
 
 async def test_an_answer_with_no_operative_claim_left_is_a_judge_failure(
@@ -1094,7 +1340,7 @@ def test_every_judge_input_moves_the_fingerprint(
     spec = _example().model_copy(update={"prompts_dir": str(prompts)})
 
     def fp(s: cv.VerifierSpec = spec) -> str:
-        return fingerprint(cv.judge_config(s, scoring))
+        return fingerprint(cv.judge_config(s, scoring)[0])
 
     base = fp()
     assert base == fingerprint(cv.pinned_config())  # where the files sit does not count
@@ -1112,22 +1358,62 @@ def test_every_judge_input_moves_the_fingerprint(
         for field, value in values.model_dump().items():
             changed = values.model_copy(update={field: value - 1})
             seen.add(fp(spec.model_copy(update={group: changed})))
-    for update in (
+    second = cv.SecondFamily(model="gpt-4.1", family="family-b", verifier_family="family-a")
+    updates: tuple[dict[str, Any], ...] = (
         {"extract_model": "claude-opus-4-7"},
         {"verifier_model": "claude-opus-4-7"},
         {"verifier_toolset_sha256": "0" * 64},
-    ):
+        {"decision_repeats": spec.decision_repeats + 1},
+        {"second_family": second},
+        {"second_family": second.model_copy(update={"model": "gpt-4.1-mini"})},
+        {"grounding_checker": CHECKER},
+    )
+    for update in updates:
         seen.add(fp(spec.model_copy(update=update)))
-    # Where it reads is not a judge input.
+    # The risk level, the confidence bound and each threshold, as the scoring file holds them.
+    scorings = (
+        {"alpha": 0.1},
+        {"alpha": 0.1, "delta": 0.05},
+        {"alpha": 0.1, "holdout": HOLDOUT, "abstain_thresholds": {"verifier": 0.8}},
+        {"alpha": 0.1, "holdout": HOLDOUT, "abstain_thresholds": {"verifier": 0.85}},
+        {"alpha": 0.1, "holdout": HOLDOUT, "abstain_thresholds": {"verifier": None}},
+    )
+    for changes in scorings:
+        scoring.write_text(
+            json.dumps({**json.loads((cv.ROOT / cv.SCORING_PATH).read_text()), **changes})
+        )
+        seen.add(fp())
+    scoring.write_text((cv.ROOT / cv.SCORING_PATH).read_text())
+    # Where it reads is not a judge input, nor are the families only the preflight reads.
     assert fp(spec.model_copy(update={"reach": cv.Reach(org="other", namespaces=("x",))})) == base
+    renamed = second.model_copy(update={"family": "family-c", "verifier_family": "family-d"})
+    assert fp(spec.model_copy(update={"second_family": renamed})) == fp(
+        spec.model_copy(update={"second_family": second})
+    )
     # The code and constants bench/judge_configs.py names count: a helper of a named
     # function and a constant it reads, for instance.
     monkeypatch.setattr(cv, "_searched_completely", lambda calls: True)
     seen.add(fp())
     monkeypatch.setattr(cv, "_JSON_ESCAPE", re.compile(r"\\(?:u([0-9a-f]{4})|([nt]))"))
     seen.add(fp())
+    monkeypatch.setattr(cv, "stands", lambda tier, confidence, thresholds: True)
+    seen.add(fp())
+    # The key that seeds the orders the decisions read.
+    monkeypatch.setattr(cv, "claim_key", lambda question, claim, repeat: question)
+    seen.add(fp())
+    # What the checker's windows read, when a slow checker sends the claim on, and the
+    # words that choose a supported window's citation.
+    monkeypatch.setattr(cv, "EVIDENCE_PAGES_MAX", cv.EVIDENCE_PAGES_MAX // 2)
+    seen.add(fp())
+    monkeypatch.setattr(cv, "CHECKER_TIMEOUT_S", cv.CHECKER_TIMEOUT_S * 2)
+    seen.add(fp())
+    monkeypatch.setattr(cv, "_WORD", re.compile(r"[a-z]+"))
+    seen.add(fp())
     budgets = len(spec.budgets.model_dump()) + len(spec.claims.model_dump())
-    assert len(seen) == 1 + len(cv.PROMPT_FILES) + 1 + 1 + budgets + 3 + 2
+    logic = 7
+    assert len(seen) == (
+        1 + len(cv.PROMPT_FILES) + 1 + 1 + budgets + len(updates) + len(scorings) + logic
+    )
 
 
 def test_the_pinned_fingerprint_is_the_example_specs() -> None:
@@ -1158,6 +1444,22 @@ def test_a_spec_refuses_unknown_fields_and_out_of_range_budgets(tmp_path: Path) 
     (tmp_path / "s.json").write_text(json.dumps(spec))
     with pytest.raises(ValueError, match="cost_micro_usd_per_item"):
         cv.load_spec(tmp_path / "s.json")
+
+
+def test_thresholds_need_the_risk_level_and_the_held_out_half_that_chose_them(
+    tmp_path: Path,
+) -> None:
+    spec = _example()
+    thresholds = {"abstain_thresholds": {"verifier": 0.8}}
+    for changes, missing in (
+        ({}, "alpha and holdout"),
+        ({"alpha": 0.1}, "holdout"),
+        ({"holdout": HOLDOUT}, "alpha"),
+    ):
+        with pytest.raises(ValueError, match=f"abstain_thresholds without {missing};"):
+            cv.judge_config(spec, _scoring(tmp_path, **thresholds, **changes))
+    _, scoring = cv.judge_config(spec, _scoring(tmp_path, **thresholds, alpha=0.1, holdout=HOLDOUT))
+    assert scoring.holdout == cv.Holdout(**HOLDOUT)
 
 
 # ---------------------------------------------------------------- the gate
@@ -1191,6 +1493,8 @@ def _rows(
                     "answer_usd": 0.01,
                     "arm_models": models,
                     "refused": {"tool": 0, "write": 0, "sql": 1 if arm == "arm-b" else 0},
+                    # One operative claim, decided by the verifier on each judged repeat.
+                    "tiers": {**dict.fromkeys(TIERS, 0), "verifier": 0 if reason else 3},
                 }
             )
     return rows
@@ -1380,3 +1684,571 @@ def test_a_suite_body_refuses_rows_of_two_judges_or_of_no_arm(
     assert not (tmp_path / "results.json").exists()
     with pytest.raises(SystemExit):
         _suite_body(tmp_path, _rows(1), "--memory-key", "k", "--content-sha256", "A" * 64)
+
+
+# ---------------------------------------------------------------- the grounding checker
+
+
+ANSWER_40 = "The export API allows 40 requests per minute, per token."
+CLAIM_40 = _claim("The export API allows 40 requests per minute.", "allows 40 requests per minute")
+SEARCH = [_use("loom_search", {"query": "export API request limit"})]
+# Two reads in one turn: their results have two orders for a tier's decisions to read.
+READS = [*SEARCH, _use("loom_fetch", {"namespace": "docs", "source_uri": "limits.md"}, 2)]
+REFUTE = _decision("refuted", "The request limit is 40 per minute", value="40")
+VERIFY = _decision("verified", "The request limit is 40 per minute")
+
+
+async def test_a_claim_the_checker_supports_is_verified_with_no_verifier_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    models = _Models({ANSWER_40: _extraction(CLAIM_40)}, {})
+    loom = _Loom({"loom_fetch": _fetched(LIMITS_DOC)})
+    checker = _Checker()
+    code, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        loom,
+        answers=[_answer("a1", "cv-01", "arm-a", ANSWER_40)],
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL),
+        hosts={CHECKER_HOST: checker.handle},
+    )
+    assert code == 0 and row["label"] == "CORRECT"
+    [claim] = row["claims"]
+    assert (claim["decision"], claim["reason"], claim["tier"], claim["confidence"]) == (
+        "verified",
+        "supported",
+        "checker",
+        0.95,
+    )
+    # The citation is a passage of the gold document, read under the verifier's token.
+    assert claim["citations"] == [{"ref": "limits.md", "excerpt": LIMITS_DOC}]
+    assert loom.calls == [
+        {"name": "loom_fetch", "arguments": {"namespace": "docs", "source_uri": "limits.md"}}
+    ]
+    assert checker.requests == [
+        {"pairs": []},
+        {"pairs": [{"id": "w0", "claim": CLAIM_40["text"], "passage": LIMITS_DOC}]},
+    ]
+    assert models.verifier_bodies == [] and models.decide_prompts == []
+    assert row["tiers"] == {"checker": 1, "verifier": 0, "second_family": 0, "undecided": 0}
+    assert (row["checker_supported"], row["checker_failed"], row["grounding"]) == (True, 0, None)
+    summary = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert (summary["grounding_checker"], summary["mode"], summary["coverage"]) == (
+        CHECKER,
+        "cascade",
+        1.0,
+    )
+    assert summary["coverage_by_tier"]["checker"] == 1.0
+    printed = capsys.readouterr().out
+    assert "coverage 1.0000 (checker 1.0000, verifier 0.0000" in printed
+    assert "no abstention" in printed
+
+
+@pytest.mark.parametrize("fail", ["", "status", "missing", "range", "transport", "renamed"])
+async def test_a_claim_the_checker_does_not_support_goes_on_to_the_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str
+) -> None:
+    """Support below the bar (the checker never refutes), and a checker that fails, which
+    is counted."""
+    models = _Models({ANSWER: _extraction(CLAIM_50)}, {"50 requests": [SEARCH, REFUTE]})
+    loom = _Loom({"loom_fetch": _fetched(LIMITS_DOC), "loom_search": _hits(LIMIT)})
+    checker = _Checker(fail=fail)
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        loom,
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL),
+        hosts={CHECKER_HOST: checker.handle},
+    )
+    [claim] = row["claims"]
+    assert (row["label"], claim["decision"], claim["tier"]) == ("WRONG", "refuted", "verifier")
+    assert len(checker.requests) == 2 and len(models.verifier_bodies) == 2
+    assert row["checker_failed"] == (1 if fail else 0)
+    summary = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert summary["checker_failed"] == row["checker_failed"]
+
+
+async def test_the_run_counts_a_checker_failure_two_answers_share_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two answers with an equal claim read one cascade: each row counts its claim's
+    checker failure, and the run counts the one failure."""
+    second = "Per its limits page, the export API allows 50 requests per minute."
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50), second: _extraction(CLAIM_50)},
+        {"50 requests": [SEARCH, REFUTE]},
+    )
+    loom = _Loom({"loom_fetch": _fetched(LIMITS_DOC), "loom_search": _hits(LIMIT)})
+    _, rows = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        loom,
+        answers=[_answer("a1", "cv-01", "arm-a", ANSWER), _answer("a2", "cv-01", "arm-b", second)],
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL),
+        hosts={CHECKER_HOST: _Checker(fail="status").handle},
+    )
+    assert [r["checker_failed"] for r in rows] == [1, 1]
+    assert json.loads((tmp_path / "out" / "run.json").read_text())["checker_failed"] == 1
+
+
+async def test_the_checker_never_scores_an_absence_and_a_spec_without_one_asks_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = "The export API has no other limit."
+    absent = _claim("No other limit applies to the export API.", "has no other limit")
+    absent["shape"] = "absence"
+    models = _Models({answer: _extraction(absent)}, {"No other limit": [_decision("unverifiable")]})
+    checker = _Checker()
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom(),
+        answers=[_answer("a1", "cv-01", "arm-a", answer)],
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL),
+        hosts={CHECKER_HOST: checker.handle},
+    )
+    assert checker.requests == [{"pairs": []}]
+    assert row["claims"][0]["tier"] == "verifier" and row["checker_failed"] == 0
+    # A spec that names no checker: the URL in the environment is never read.
+    traits.reset_for_tests()
+    models.turns["No other limit"] = [_decision("unverifiable")]
+    checker.requests.clear()
+    monkeypatch.setenv(cv.GROUNDING_URL_ENV, CHECKER_URL)
+    code, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom(),
+        answers=[_answer("a1", "cv-01", "arm-a", answer)],
+        hosts={CHECKER_HOST: checker.handle},
+    )
+    assert code == 0 and checker.requests == []
+
+
+def _page(text: str, follow: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A `loom_fetch` page holding `text`; with `follow`, cut by the reply budget, its
+    `cut.next` reading on with those arguments."""
+    page: dict[str, Any] = {"found": True, "content": text, "complete": follow is None}
+    if follow is not None:
+        page["cut"] = {
+            "reason": "reply_budget",
+            "next": {"tool": "loom_fetch", "arguments": follow},
+        }
+    return {"content": [], "structuredContent": page}
+
+
+async def test_the_checker_reads_a_long_gold_document_page_by_page_up_to_its_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The passage that supports the claim is on the document's second page: read through
+    the first page's `cut.next`, and left unread past EVIDENCE_PAGES_MAX pages."""
+    first = "# Limits\n\n" + "Each export runs in the background.\n" * 40
+    follow = {"namespace": "docs", "source_uri": "limits.md", "reply_offset": len(first)}
+    tiers = []
+    for pages_max in (cv.EVIDENCE_PAGES_MAX, 1):
+        traits.reset_for_tests()
+        monkeypatch.setattr(cv, "EVIDENCE_PAGES_MAX", pages_max)
+        models = _Models({ANSWER_40: _extraction(CLAIM_40)}, {"40 requests": [SEARCH, VERIFY]})
+        loom = _Loom(
+            {"loom_fetch": [_page(first, follow), _page(LIMITS_DOC)], "loom_search": _hits(LIMIT)}
+        )
+        _, [row] = await _run(
+            tmp_path,
+            monkeypatch,
+            models,
+            loom,
+            answers=[_answer("a1", "cv-01", "arm-a", ANSWER_40)],
+            spec=_spec(tmp_path, grounding_checker=CHECKER),
+            argv=("--grounding-url", CHECKER_URL),
+            hosts={CHECKER_HOST: _Checker().handle},
+        )
+        [claim] = row["claims"]
+        fetches = [c["arguments"] for c in loom.calls if c["name"] == "loom_fetch"]
+        tiers.append((claim["tier"], fetches[1:]))
+        if claim["tier"] == "checker":
+            assert "The request limit is 40 per minute" in claim["citations"][0]["excerpt"]
+    assert tiers == [("checker", [follow]), ("verifier", [])]
+
+
+def test_a_passage_is_cut_into_overlapping_windows_and_cited_by_its_best_span() -> None:
+    text = "abcdefghij" * 280
+    windows = cv.evidence_windows("limits.md", text, 1000, 200)
+    assert [w.text for w in windows] == [text[s : s + 1000] for s in (0, 800, 1600, 2400)]
+    assert {w.source_uri for w in windows} == {"limits.md"}
+    assert cv.evidence_windows("a.md", "too short", 1000, 200) == []
+    long = "word " * 300 + "The request limit is 40 per minute. " + "word " * 300
+    span = cv.best_span(long.strip(), "The export API allows 40 requests per minute.")
+    assert len(span) == cv.EXCERPT_MAX and "limit is 40 per minute" in span
+    assert cv.best_span(LIMITS_DOC, "anything") == LIMITS_DOC
+
+
+async def test_the_checker_sends_its_pairs_in_batches_and_refuses_what_it_cannot_read() -> None:
+    seen: list[int] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        pairs = json.loads(request.content)["pairs"]
+        seen.append(len(pairs))
+        scores = [{"id": p["id"], "support": 0.5} for p in pairs]
+        return httpx.Response(200, json={"checker": CHECKER, "scores": scores})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        checker = cv.GroundingChecker(client, CHECKER_URL, CHECKER, batch_pairs=2)
+        pairs = [(f"w{n}", "claim", "passage") for n in range(5)]
+        assert await checker.scores(pairs) == {f"w{n}": 0.5 for n in range(5)}
+        assert await checker.reported() == CHECKER
+        other = cv.GroundingChecker(client, CHECKER_URL, "checker:other@2", batch_pairs=2)
+        with pytest.raises(cv.CheckerError, match=f"names checker '{CHECKER}'"):
+            await other.scores(pairs)
+    assert seen == [2, 2, 1, 0, 2]
+
+    def bad(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="not json")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(bad)) as client:
+        checker = cv.GroundingChecker(client, CHECKER_URL, CHECKER, batch_pairs=2)
+        with pytest.raises(cv.CheckerError, match="not JSON"):
+            await checker.scores([("w0", "c", "p")])
+
+
+# ---------------------------------------------------------------- the cascade
+
+
+def test_a_tier_takes_the_most_decided_outcome_and_a_tie_has_no_confidence() -> None:
+    def d(outcome: str, reason: str = "supported") -> cv.ClaimDecision:
+        return cv.ClaimDecision(outcome, reason)  # type: ignore[arg-type]
+
+    refuted, unverifiable = d("refuted", "contradicted"), d("unverifiable", "no_evidence")
+    decided, confidence = cv.vote([refuted, unverifiable, refuted])
+    assert (decided, confidence) == (refuted, pytest.approx(2 / 3))
+    assert cv.vote([d("verified")] * 3) == (d("verified"), 1.0)
+    assert cv.vote([d("verified"), unverifiable]) == (unverifiable, 0.0)
+    assert cv.vote([d("verified"), refuted]) == (refuted, 0.0)
+
+
+def test_a_tier_stands_at_its_threshold_and_a_missing_one_decides_nothing() -> None:
+    assert cv.stands("verifier", 0.0, {})  # no threshold: the tier never abstains
+    assert cv.stands("second_family", 0.1, {"verifier": 0.9})
+    assert not cv.stands("verifier", 0.79, {"verifier": 0.8})
+    assert cv.stands("verifier", 0.8, {"verifier": 0.8})
+    assert not cv.stands("verifier", 1.0, {"verifier": None})
+
+
+def test_each_decision_reads_the_results_in_another_seeded_order() -> None:
+    orders = cv.seeded_orders(3, 6, "seed")
+    assert sorted(orders) == sorted(itertools.permutations(range(3)))
+    assert cv.seeded_orders(3, 6, "seed") == orders
+    assert cv.seeded_orders(4, 3, "seed") != cv.seeded_orders(4, 3, "other")
+    # More decisions than orders: every order is used, then they repeat.
+    assert len(set(cv.seeded_orders(2, 3, "seed"))) == 2
+    assert cv.seeded_orders(0, 2, "seed") == [(), ()]
+
+
+def _two_thirds() -> _Models:
+    """A run that refutes the claim, a decision that agrees, and one that cites what the run
+    never read and so stands as unverifiable: 2 of 3 refute."""
+    return _Models(
+        {ANSWER: _extraction(CLAIM_50)},
+        {"50 requests": [READS, REFUTE]},
+        {"50 requests": [REFUTE, _decision("refuted", "a sentence never read", value="40")]},
+    )
+
+
+def _read_twice() -> _Loom:
+    return _Loom({"loom_search": _hits(LIMIT), "loom_fetch": _fetched(LIMITS_DOC)})
+
+
+@pytest.mark.parametrize(("threshold", "label"), [(0.8, "UNDECIDED"), (0.6, "WRONG")])
+async def test_the_verifier_decides_at_its_threshold_or_the_claim_is_undecided(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    threshold: float,
+    label: str,
+) -> None:
+    models = _two_thirds()
+    scoring = _scoring(
+        tmp_path, alpha=0.1, holdout=HOLDOUT, abstain_thresholds={"verifier": threshold}
+    )
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _read_twice(),
+        spec=_spec(tmp_path, decision_repeats=3),
+        argv=("--scoring", str(scoring)),
+    )
+    [claim] = row["claims"]
+    assert row["label"] == label
+    if label == "UNDECIDED":
+        assert (claim["decision"], claim["reason"], claim["tier"], claim["citations"]) == (
+            "undecided",
+            "abstained",
+            "undecided",
+            [],
+        )
+        assert row["tiers"]["undecided"] == 1
+        assert "coverage 0.0000" in capsys.readouterr().out
+    else:
+        assert (claim["decision"], claim["tier"]) == ("refuted", "verifier")
+        assert claim["confidence"] == pytest.approx(2 / 3)
+        assert "alpha 0.1" in capsys.readouterr().out
+    # Two decisions beside the run's own, each over the run's results and blind to the answer.
+    assert len(models.decide_prompts) == 2
+    for prompt in models.decide_prompts:
+        assert CLAIM_50["text"] in prompt and LIMIT in prompt and ANSWER not in prompt
+    assert row["usd"] > 0
+
+
+async def test_the_decisions_read_the_results_in_orders_a_rerun_repeats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At temperature 0 one prompt asked again gives one answer again: each decision reads
+    the run's results in another order, seeded by the claim, so a re-run asks the same."""
+    prompts = []
+    for _ in range(2):
+        traits.reset_for_tests()
+        models = _Models(
+            {ANSWER: _extraction(CLAIM_50)},
+            {"50 requests": [READS, REFUTE]},
+            {"50 requests": [REFUTE, REFUTE]},
+        )
+        _, [row] = await _run(
+            tmp_path, monkeypatch, models, _read_twice(), spec=_spec(tmp_path, decision_repeats=3)
+        )
+        assert row["claims"][0]["confidence"] == 1.0
+        prompts.append(sorted(models.decide_prompts))
+    first = [p.split("### Result 1 (")[1].split(")")[0] for p in prompts[0]]
+    assert sorted(first) == ["loom_fetch", "loom_search"]
+    assert prompts[0] == prompts[1]
+
+
+async def test_an_order_that_comes_again_reuses_its_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that read one result has one order: each tier asks it once and counts that
+    decision for every repeat, as a model at temperature 0 would answer it again, and the
+    run pays only for the requests it sent."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50)},
+        {"50 requests": [SEARCH, REFUTE]},
+        {"50 requests": [REFUTE]},
+    )
+    chat = _Chat({"50 requests": [_decision("unverifiable")]})
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom({"loom_search": _hits(LIMIT)}),
+        answers=[_answer(CHOOSING, "cv-01", "arm-a", ANSWER)],
+        spec=_spec(tmp_path, decision_repeats=3, second_family=_second()),
+        argv=_confidence_run(tmp_path),
+        hosts={OPENAI_HOST: chat.handle},
+    )
+    assert len(models.decide_prompts) == 1 and len(chat.bodies) == 1
+    assert row["claims"][0]["tier_outcomes"] == [
+        {"tier": "verifier", "outcome": "refuted", "confidence": 1.0},
+        {"tier": "second_family", "outcome": "unverifiable", "confidence": 1.0},
+    ]
+    sent = [b["model"] for b in (*models.bodies, *chat.bodies)]
+    paid = sum(turn_cost_usd(m, input_tokens=100, output_tokens=10) for m in sent)
+    assert row["usd"] == pytest.approx(paid, abs=1e-6)
+
+
+async def test_a_claim_the_verifier_leaves_goes_to_the_second_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The verifier's run and one decision tie, so its confidence is 0; the second family
+    decides over the same results, and when it ties too the claim is undecided."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    spec = _spec(tmp_path, decision_repeats=2, second_family=_second())
+    thresholds = {"verifier": 0.8, "second_family": 0.8}
+    scoring = _scoring(tmp_path, alpha=0.1, holdout=HOLDOUT, abstain_thresholds=thresholds)
+    labels = []
+    for second in ([REFUTE, REFUTE], [REFUTE, _decision("unverifiable")]):
+        traits.reset_for_tests()
+        models = _Models(
+            {ANSWER: _extraction(CLAIM_50)},
+            {"50 requests": [READS, REFUTE]},
+            {"50 requests": [_decision("unverifiable")]},
+        )
+        chat = _Chat({"50 requests": list(second)})
+        _, [row] = await _run(
+            tmp_path,
+            monkeypatch,
+            models,
+            _read_twice(),
+            spec=spec,
+            argv=("--scoring", str(scoring)),
+            hosts={OPENAI_HOST: chat.handle},
+        )
+        [claim] = row["claims"]
+        labels.append((row["label"], claim["tier"], claim["confidence"]))
+        assert [b["model"] for b in chat.bodies] == ["gpt-4.1"] * 2
+        assert all(LIMIT in b["messages"][-1]["content"] for b in chat.bodies)
+        assert all(b["response_format"] == {"type": "json_object"} for b in chat.bodies)
+        assert len(models.verifier_bodies) == 2  # one tool loop serves both tiers
+    assert labels == [("WRONG", "second_family", 1.0), ("UNDECIDED", "undecided", None)]
+    summary = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert summary["models"] == ["claude-haiku-4-5", "claude-sonnet-4-6", "gpt-4.1"]
+
+
+async def test_an_error_in_a_tier_ends_the_cascade_as_a_judge_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_backoff: None
+) -> None:
+    overloaded = [httpx.Response(500, text="overloaded") for _ in range(REQUEST_ATTEMPTS)]
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50)},
+        {"50 requests": [SEARCH, REFUTE]},
+        {"50 requests": list(overloaded)},
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    chat = _Chat({})
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom({"loom_search": _hits(LIMIT)}),
+        spec=_spec(tmp_path, decision_repeats=2, second_family=_second()),
+        hosts={OPENAI_HOST: chat.handle},
+    )
+    assert (row["label"], row["reason"]) == ("ERROR", "judge_failure")
+    assert row["claims"][0]["detail"].startswith("decide: http 500")
+    assert chat.bodies == []
+
+
+async def test_a_decision_is_sent_again_after_an_overload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_backoff: None
+) -> None:
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50)},
+        {"50 requests": [SEARCH, REFUTE]},
+        {"50 requests": [httpx.Response(529, text="overloaded"), REFUTE]},
+    )
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom({"loom_search": _hits(LIMIT)}),
+        spec=_spec(tmp_path, decision_repeats=2),
+    )
+    [claim] = row["claims"]
+    assert (claim["decision"], claim["confidence"]) == ("refuted", 1.0)
+    assert len(models.decide_prompts) == 2  # one order, sent again once
+
+
+async def test_a_full_cascade_also_asks_the_verifier_and_counts_where_they_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    models = _Models({ANSWER_40: _extraction(CLAIM_40)}, {"40 requests": [SEARCH, VERIFY]})
+    loom = _Loom({"loom_fetch": _fetched(LIMITS_DOC), "loom_search": _hits(LIMIT)})
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        loom,
+        answers=[_answer("a1", "cv-01", "arm-a", ANSWER_40)],
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL, "--full-cascade"),
+        hosts={CHECKER_HOST: _Checker().handle},
+    )
+    [claim] = row["claims"]
+    assert (row["label"], claim["tier"], claim["confidence"]) == ("CORRECT", "checker", 0.95)
+    assert claim["verifier"] == {"tier": "verifier", "outcome": "verified", "confidence": 1.0}
+    assert row["grounding"] == {"checked": 1, "agreed": 1}
+    assert row["tiers"]["checker"] == 1 and "tier_outcomes" not in claim
+    assert json.loads((tmp_path / "out" / "run.json").read_text())["mode"] == "full_cascade"
+
+
+async def test_a_verifier_error_beside_the_checker_leaves_the_checkers_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a full cascade the checker decided first: the verifier erring beside it is
+    recorded, counts neither as agreement nor as disagreement, and the claim stays
+    verified."""
+    refused = httpx.Response(400, json={"error": {"message": "bad request"}})
+    models = _Models({ANSWER_40: _extraction(CLAIM_40)}, {"40 requests": [refused]})
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom({"loom_fetch": _fetched(LIMITS_DOC)}),
+        answers=[_answer("a1", "cv-01", "arm-a", ANSWER_40)],
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL, "--full-cascade"),
+        hosts={CHECKER_HOST: _Checker().handle},
+    )
+    [claim] = row["claims"]
+    assert (row["label"], row["errors"]) == ("CORRECT", [])
+    assert (claim["decision"], claim["tier"]) == ("verified", "checker")
+    assert claim["verifier"] == {"tier": "verifier", "outcome": "error", "confidence": None}
+    assert row["grounding"] == {"checked": 0, "agreed": 0}
+
+
+async def test_a_confidence_run_records_every_tier_and_the_gate_refuses_its_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from bench import judge_calibration as jc
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    models = _Models({ANSWER: _extraction(CLAIM_50)}, {"50 requests": [SEARCH, REFUTE]})
+    chat = _Chat({"50 requests": [_decision("unverifiable")]})
+    # The held-out answer is left to the held-out run, which measures trust.
+    answers = [
+        _answer(a, "cv-01", "arm-a", ANSWER, trial=n) for n, a in enumerate((HELD, CHOOSING))
+    ]
+    _, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        models,
+        _Loom({"loom_search": _hits(LIMIT)}),
+        answers=answers,
+        spec=_spec(tmp_path, second_family=_second()),
+        argv=_confidence_run(tmp_path),
+        hosts={OPENAI_HOST: chat.handle},
+    )
+    assert row["answer_id"] == CHOOSING
+    [claim] = row["claims"]
+    assert claim["tier_outcomes"] == [
+        {"tier": "verifier", "outcome": "refuted", "confidence": 1.0},
+        {"tier": "second_family", "outcome": "unverifiable", "confidence": 1.0},
+    ]
+    assert (row["label"], claim["tier"]) == ("WRONG", "verifier")
+    # The thresholds mode reads each tier's label off these rows.
+    assert jc.tier_label(row["claims"], "verifier", cv.DECIDED) == ("WRONG", 1.0)
+    assert jc.tier_label(row["claims"], "checker", cv.DECIDED) is None
+    assert json.loads((tmp_path / "out" / "run.json").read_text())["mode"] == "record_confidence"
+    printed = capsys.readouterr().out
+    assert "outside the held-out half: 1 answers" in printed
+    assert "confidence run" in printed and "coverage" not in printed
+    rows = _rows(5)
+    rows[0]["claims"] = row["claims"]
+    assert cv.gate(_gate_args(tmp_path, rows)) == 2
+    assert "is a --record-confidence run" in capsys.readouterr().err
+
+
+def test_the_gate_withholds_an_arm_past_the_undecided_cap_and_prints_its_coverage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _rows(20)
+    for row in rows[20:23]:
+        row.update(label="UNDECIDED", repeat_labels=["UNDECIDED"] * 3)
+        row["tiers"].update(verifier=0, undecided=3)
+    assert cv.gate(_gate_args(tmp_path, rows)) == 3
+    printed = capsys.readouterr().out
+    assert "undecided=3 (0.1500)" in printed and "undecided_limit=0.1" in printed
+    assert (
+        "arm-b: coverage 0.8500 (checker 0.0000, verifier 0.8500, second_family 0.0000, "
+        "undecided 0.1500); no abstention" in printed
+    )
+    # Under a wider cap the undecided items leave both arms and the rest is compared.
+    assert cv.gate(_gate_args(tmp_path, rows, "--gate-undecided-limit", "0.2")) == 3
+    assert "gate: n=17" in capsys.readouterr().out

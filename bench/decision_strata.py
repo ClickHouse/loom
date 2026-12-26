@@ -58,8 +58,9 @@ from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain.transcripts import Entry, layout_transcript
 
 ROOT = Path(__file__).resolve().parents[1]
-# The example set; --dataset names another.
-DATASET = ROOT / "bench" / "fixtures" / "decision_strata"
+# The public decision stratum; bench/fixtures/decision_strata/ is the small example set the
+# unit tests run.
+DATASET = ROOT / "bench" / "datasets" / "decision_strata"
 PROVENANCE = ("unverified", *get_args(GoldProvenance))
 BY_MAX = 128  # characters of a verifier's pseudonymous key
 VERIFIED_MINIMUM = 100  # person-verified gold decisions an origin needs before it can pass
