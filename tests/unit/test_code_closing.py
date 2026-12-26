@@ -357,6 +357,23 @@ async def test_a_change_derived_from_its_cut_excerpt_alone_is_read_again_once_it
     assert await closing.catch_up(CFG, world, full) == 0 and world.reads == ["generation"]
 
 
+async def test_a_renamed_entry_derives_only_what_its_remote_confirms(world: World) -> None:
+    """The ledger's rows may be of the repository the entry is named after: PR 1 is the
+    remote's too, 2 is not, 3 is another change there, 4 has no text."""
+    cfg = SimpleNamespace(**{**vars(CFG), "repo": "Original/Widgets"})
+    world.rows = {
+        n: ledger_row(n, text) for n, text in ((1, "Fixes #11"), (2, "Fixes #12"), (3, "Fixes #13"))
+    } | {4: ledger_row(4)}
+    fetched: list[int] = []
+    refetch = _rereads({1: "Fixes #11", 2: None, 3: "Fixes #33"}, fetched)
+    assert await closing.catch_up(cfg, world, None) == 0 and world.batches == []
+    assert await closing.catch_up(cfg, world, refetch) == 4
+    assert sorted(fetched) == [1, 2, 3]
+    links = {o.item.revision - 100: len(_closes(o)) for batch in world.batches for o in batch}
+    assert links == {1: 1, 2: 0, 3: 0, 4: 0}
+    assert await closing.catch_up(cfg, world, refetch) == 0 and len(fetched) == 3
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})
