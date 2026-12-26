@@ -22380,8 +22380,7 @@ in ClickHouse as before.
      answer a row that a newer write kept as deleted. The Keeper fences are the ones both builds take. A rollback needs no step.
      `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
      check N; the mixed-version gate does not check this rule.
-
-918. **A cited ad hoc statement is kept as a proven query only once every live process
+919. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`457_memory_actor_subject_index.sql`, Postgres migrations
      `177_learning_candidates_private_kinds.sql` and
      `178_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
