@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
+import { expect, type Browser, type Locator, type Page, type Route, type TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
  *  outside the e2e project; request bodies and nested values narrow through this, not a cast. */
@@ -21,6 +21,17 @@ export function stringArray(v: unknown): string[] | null {
 /** A Click UI Select's trigger: the button its label (or `triggerProps` aria-label) names. */
 export function selectTrigger(scope: Page | Locator, name: string | RegExp): Locator {
   return scope.getByRole("button", { name, exact: typeof name === "string" });
+}
+
+/** The group moves focus on the next tick. It checks the new radio only while the arrow key is down. */
+export async function arrowTo(page: Page, key: string, radio: Locator): Promise<void> {
+  await page.keyboard.down(key);
+  try {
+    await expect(radio).toBeFocused();
+    await expect(radio).toBeChecked();
+  } finally {
+    await page.keyboard.up(key);
+  }
 }
 
 /** Pick an option in a Click UI Select: open the trigger, click the item by its value (the
