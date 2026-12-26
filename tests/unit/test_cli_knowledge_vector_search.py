@@ -659,8 +659,42 @@ def test_a_fallback_alone_sends_no_method(
         (SET, _body(fallback="exact", dry_run=False)),
     ]
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "Dry run: nothing changed. documents whole namespace: fallback exact."
-    assert COST_LINE in lines
+    # It builds nothing, so the configured method's figures the answer holds are not
+    # printed: the cost line alone.
+    assert lines[:3] == [
+        "Dry run: nothing changed. documents whole namespace: fallback exact.",
+        COST_LINE,
+        "",
+    ]
+    # A cost the server could not read is said to be so, never left out.
+    server.clear()
+    server.answers = [(200, _set_answer(True, dry_run=_dry(fallback_cost=None)))]
+    assert _run("set", "--fallback", "copy") == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "Dry run: nothing changed. documents whole namespace: fallback copy.",
+        "When the graph cannot serve, the coded copy: its cost could not be read.",
+    ]
+
+
+def test_a_cost_figure_prints_whole_from_a_thousand_and_never_in_exponent_form() -> None:
+    """The figures print as the dashboard prints them."""
+    cost = COST | {
+        "searches_per_second": 2_212.6,
+        "cpu_seconds_per_search": 0.000123456,
+        "cpu_seconds_per_second": 1e-7,
+    }
+    assert cli.fallback_cost_line("copy", cost) == (
+        "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, "
+        "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured)."
+    )
+    assert [cli.figure(n) for n in (0, 0.5, 12.34, 999.4, 1_000, 1_234_567.8)] == [
+        "0",
+        "0.5",
+        "12.3",
+        "999",
+        "1,000",
+        "1,234,568",
+    ]
 
 
 def test_a_method_and_a_fallback_go_in_one_call(

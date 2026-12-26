@@ -276,8 +276,10 @@ scan in that request, and the namespace's next searches for 30 seconds read the 
 Only document namespaces read a coded copy this way: every other class takes the exact
 path.
 
-`LOOM_VECTOR_GRAPH_FALLBACK` is the deployment's fallback; a namespace admin sets one for
-a namespace, which wins:
+`LOOM_VECTOR_GRAPH_FALLBACK` is the deployment's fallback. A namespace admin sets one for
+a namespace, which wins and stays: a set takes `copy` or `exact`, so from then on the
+namespace keeps its own choice and no longer follows a change of the deployment setting.
+A set of the fallback alone prints only its cost, or that the cost could not be read:
 
 ```bash
 loom knowledge vector-search set --fallback exact --namespace docs           # dry run: prints what it costs
@@ -286,10 +288,6 @@ loom knowledge vector-search set --fallback exact --namespace docs --apply
 
 ```text
 Dry run: nothing changed. documents whole namespace: fallback exact.
-Partitions: 1; parts: 1; the index table will hold 1,840 of 2,500
-Loaded memory: 1.4 GiB; storage: 20.0 GiB
-Build: 1 h; rebuild: 1 h; cold load: 8 s
-Organization share of loaded memory: 42%
 When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25 CPU seconds each, 0.015 CPU seconds a second (measured).
 Pass --apply to set it.
 ```
@@ -333,21 +331,26 @@ slots: it begins once the copy's daily count reaches the threshold, the same cou
 holds the graph, so every namespace held gets its clusters build. Queued clusters builds
 take freed slots oldest first, beside the `ivf` builds. Until the clusters are verified
 the scan serves, the status answers phase `clustering` and reason `copy_not_clustered`,
-and the fallback reads the whole copy. A namespace below the threshold serves its graph
+a search names the namespace in `vector_index_skipped` with reason `building`, and the
+fallback reads the whole copy. A namespace below the threshold serves its graph
 once it is ready; its copy is read whole, as one cluster, which ranks as the exact path
 does. Once clustered, the copy's writes file each new row into its cluster, and the
 clusters' upkeep (re-centring after an erasure, splits, the fresh tier) is the same as
 for a namespace set to `ivf`.
 
-A graph that grows past the threshold, or that served before this check existed, is
-held the same way: the scan serves it from the copy's next count until its clusters are
-verified. Each clusters build takes a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` and of
+A graph that grows past the threshold is held the same way: the scan serves it from the
+copy's next count until its clusters are verified. The build starts at the count that
+holds the graph, not before it: below the threshold a scan of the whole copy meets the
+search latency bar, so a smaller copy is read whole, as one cluster, with no recall
+check or upkeep, and a copy just past it costs a scan near that bar while it is built.
+Each clusters build takes a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` and of
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`; it trains, moves every copy row into its
-cluster in batches of 4,096 (about 540 for the default threshold's 2.2 million rows) and
-checks recall, and a failed check leaves the scan serving for a day before the build
-begins again. A deployment that upgrades with several such namespaces raises both bounds
-first, so their builds run side by side, and lowers them once no namespace's status
-answers reason `copy_not_clustered`
+cluster in batches of at most 4,096 rows and 4,194,304 vector values (4,096 rows up to
+1,024 dimensions, 1,365 at 3,072), about 540 batches for the default threshold's 2.2
+million rows at 1,024 dimensions and 1,600 at 3,072, and checks recall; a failed check
+leaves the scan serving for a day before the build begins again. A deployment that
+upgrades with several such namespaces raises both bounds first, so their builds run side
+by side, and lowers them once no namespace's status answers reason `copy_not_clustered`
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ## Retention

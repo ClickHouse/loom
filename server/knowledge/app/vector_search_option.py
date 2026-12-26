@@ -958,10 +958,10 @@ async def _fallback_cost(
     `copy` with a verified generation (`MethodState.generation`) the rows a clustered
     read of it probes (`_probed`), and the namespace's searches of the last day; None
     when they cannot be read."""
-    counted = await _read("searches of the last day", repo.fallback_searches(org, namespace))
-    if counted is None:
+    searched = await _read("searches of the last day", repo.fallback_searches(org, namespace))
+    if searched is None:
         return None
-    searches, fell_back = counted
+    searches, fell_back = searched
     read_rows = docs.rows
     if fallback == "copy" and current.generation:
         held = await _read(
@@ -975,7 +975,8 @@ async def _fallback_cost(
         )
         if held is None:
             return None
-        probes, fresh = _probed(*_served({str(r["slot"]): r for r in held})[1:])
+        _, served, counted = _served({str(r["slot"]): r for r in held})
+        probes, fresh = _probed(served, counted)
         read_rows = probes * settings.vector_ivf_target_cluster_rows + fresh
     return reference.fallback_cost(
         fallback,

@@ -209,8 +209,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         upgraded = w.upgraded if spec == DOCUMENT_INDEX else set()
         totals = w.totals if spec == DOCUMENT_INDEX else {}
+        vectors = {key: index_state.SlotVectors(MODEL, n) for key, n in totals.items()}
         return index_state.SlotValues(
-            w.values(spec), w.serving_graphs(spec), upgraded, w.moves(spec), totals
+            w.values(spec), w.serving_graphs(spec), upgraded, w.moves(spec), vectors
         )
 
     async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:

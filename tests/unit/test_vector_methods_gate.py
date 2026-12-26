@@ -39,7 +39,7 @@ def _graph(rows: int, *, generation: str = "", **more: str) -> state.SlotValues:
     }
     if generation:
         held[(NS, methods.GENERATION_SLOT)] = generation
-    return state.SlotValues(held, totals={(NS, methods.COPY_SLOT): rows})
+    return state.SlotValues(held, vectors={(NS, methods.COPY_SLOT): state.SlotVectors("m", rows)})
 
 
 def test_a_large_graph_with_no_generation_serves_the_scan_while_its_copy_clusters() -> None:
@@ -79,7 +79,7 @@ def test_a_graph_not_ready_keeps_its_own_reason() -> None:
 def test_the_gate_reads_no_copy_for_a_class_whose_copy_is_never_clustered() -> None:
     values = state.SlotValues(
         {(NS, "method"): vi.HNSW, (NS, "build"): vi.READY},
-        totals={(NS, methods.slot("copy", "memory")): THRESHOLD * 10},
+        vectors={(NS, methods.slot("copy", "memory")): state.SlotVectors("m", THRESHOLD * 10)},
     )
     assert methods.method_from(values, NS, "memory").serving == vi.HNSW
 

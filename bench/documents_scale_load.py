@@ -27,7 +27,8 @@ into the main schedule and must exit 0 once the replica answers again. The searc
 main schedule starts in the `RESTART_WINDOW_S` from then are the `restart` row, their
 p95 held to `RESTART_P95_MS`, with the share whose answer names a namespace `cold`: a
 search a graph could not serve because a replica has not loaded it since it started. A
-command that fails, or that the run stopped before, withholds the row.
+command that fails, that runs past `RESTART_WINDOW_S` (it is then stopped), or that the
+run stopped before, withholds the row.
 
 Every row ends with a verdict (`bench._gate.VERDICTS`). An entry's bars are judged on its
 answered calls in the sustained segments, each quantile by its confidence interval, and
@@ -54,11 +55,12 @@ import math
 import os
 import random
 import shlex
+import signal
 import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal, get_args
@@ -737,9 +739,11 @@ class Driven:
     spend_unread: str = ""
     started: float = 0.0
     ended: float = 0.0
-    # The restart command's exit status and seconds; None while it has not run.
+    # The restart command's exit status and seconds; None while it has not run, and
+    # with `restart_stopped`, once it ran past `RESTART_WINDOW_S` and was stopped.
     restart_exit: int | None = None
     restart_s: float = 0.0
+    restart_stopped: bool = False
 
 
 @dataclass(frozen=True)
@@ -807,7 +811,9 @@ async def poll_spend(
 
 async def restart_replica(restart: Restart, driven: Driven, stop: asyncio.Event) -> None:
     """Run the restart step's command `restart.at` seconds from now, the main schedule's
-    start, unless the run stops first; record its exit status and how long it ran."""
+    start, unless the run stops first; record its exit status and how long it ran. A
+    command still running `RESTART_WINDOW_S` later is stopped with every process it
+    started, so the run still ends and writes its report."""
     try:
         await asyncio.wait_for(stop.wait(), restart.at)
         return
@@ -815,8 +821,15 @@ async def restart_replica(restart: Restart, driven: Driven, stop: asyncio.Event)
         pass
     t = time.perf_counter()
     command = restart.command.replace("{replica}", shlex.quote(restart.replica))
-    proc = await asyncio.create_subprocess_shell(command)
-    driven.restart_exit = await proc.wait()
+    # A process group of its own, which the stop ends whole.
+    proc = await asyncio.create_subprocess_shell(command, start_new_session=True)
+    try:
+        driven.restart_exit = await asyncio.wait_for(proc.wait(), RESTART_WINDOW_S)
+    except TimeoutError:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        driven.restart_stopped = True
     driven.restart_s = time.perf_counter() - t
 
 
@@ -1049,12 +1062,15 @@ def restart_row(restart: Restart, driven: Driven) -> dict[str, Any]:
     """The restart step's row: the searches the main schedule started in the
     `RESTART_WINDOW_S` from the restart, their p95 judged against `RESTART_P95_MS` by
     `bar_verdict`, and the share whose answer names a namespace `cold`. More than
-    `ERROR_SHARE` of them failing other than by a 429 fails it; a command that failed, or
-    that the run stopped before, withholds it."""
+    `ERROR_SHARE` of them failing other than by a 429 fails it; a command that failed,
+    that ran past the window or that the run stopped before withholds it."""
     figures: dict[str, Any] = {"replica": restart.replica, "at_s": restart.at}
-    if driven.restart_exit is None:
+    if driven.restart_exit is None and not driven.restart_stopped:
         return _row("withheld", "the run stopped before the restart", **figures)
     figures["command_s"] = round(driven.restart_s, 1)
+    if driven.restart_stopped:
+        reason = f"the restart command ran past {RESTART_WINDOW_S:g} s and was stopped"
+        return _row("withheld", reason, **figures)
     if driven.restart_exit:
         return _row("withheld", f"the restart command exited {driven.restart_exit}", **figures)
     searches = [
@@ -1538,7 +1554,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--restart-command",
         help="a shell command that restarts one ClickHouse replica, with {replica} for its "
-        "name, and exits 0 once the replica answers again; run once at --restart-at",
+        f"name, and exits 0 once the replica answers again, within {RESTART_WINDOW_S:g} s "
+        "or it is stopped; run once at --restart-at",
     )
     p.add_argument("--restart-replica", help="the replica --restart-command restarts")
     p.add_argument(

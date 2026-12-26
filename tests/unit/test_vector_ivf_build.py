@@ -110,6 +110,7 @@ class _World:
         self.gens: dict[int, vector_centroids.Generation] = {}
         self.build: dict[str, Any] = {"value": "", "detail": {}, "age_ms": 0}
         self.slots: dict[str, dict[str, Any]] = {}
+        self.slot_reads: list[tuple[list[str], Any]] = []  # (slots, pairs) of each read
         self.reset = 5
         self.writes: list[tuple[str, str, dict[str, Any]]] = []  # (slot, value, detail)
         self.candidate_reads: list[tuple[int, int]] = []  # (multiplier, probed clusters)
@@ -178,7 +179,10 @@ class _World:
     async def build_state(self, spec, org, namespace, *, ch=None):
         return self.state()
 
-    async def read_slots(self, spec, slots, *, org=None, namespace=None, ch=None):
+    async def read_slots(self, spec, slots, *, org=None, namespace=None, pairs=None, ch=None):
+        self.slot_reads.append((list(slots), pairs))
+        if pairs is not None and (ORG, NS) not in pairs:
+            return []
         return [
             {"org": ORG, "namespace": NS, "slot": s, **self.slots[s], "age_ms": 0}
             for s in slots
@@ -857,11 +861,16 @@ async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
 
     first = await ivf_build.run_once(now([w.state(method=vi.HNSW)]))
     assert first == {f"ivf.{w.slots[methods.CLUSTERS_SLOT]['value']}": 1}
+    # The deployment's rows, then the copy count of the graph namespace with no clusters
+    # build alone; once its `clusters` row is written, its count is not read again.
+    assert w.slot_reads[:2] == [(ivf_build._PASS_SLOTS, None), ([COPY], [(ORG, NS)])]
+    w.slot_reads.clear()
     outcomes = [first]
     while outcomes[-1] != {"ivf.ready": 1} and len(outcomes) < 10:
         outcomes.append(await ivf_build.run_once(now([w.state(method=vi.HNSW)])))
 
     assert outcomes[-1] == {"ivf.ready": 1}
+    assert all(pairs is None for _, pairs in w.slot_reads)
     assert w.written("build") == [] and w.build == {"value": vi.READY, "detail": graph, "age_ms": 0}
     phases = {(v, d.get("phase")) for v, d in w.written(methods.CLUSTERS_SLOT)}
     assert {(vi.CLUSTERING, vi.PHASE_TRAIN), (vi.VERIFYING, vi.PHASE_VERIFY)} <= phases
@@ -881,6 +890,13 @@ async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
     method[0] = vi.HNSW
     assert await ivf_build.run_once(now([w.state(method=vi.HNSW)])) == {}
     assert w.writes == []
+    # One serving a generation with no clusters build, as after a move from `ivf`, is its
+    # upkeep's: no turn, and its count is not read.
+    w.slots[COPY]["detail"]["total"] = rows
+    w.slots[GEN] = {"value": "2", "detail": {}}
+    w.slot_reads.clear()
+    assert await ivf_build.run_once(now([w.state(method=vi.HNSW)])) == {}
+    assert w.slot_reads == [(ivf_build._PASS_SLOTS, None)] and w.writes == []
 
 
 async def test_a_queued_clusters_build_takes_its_place_by_when_it_was_queued(

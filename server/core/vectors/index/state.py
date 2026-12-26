@@ -59,7 +59,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.core import instances, naming, pg
 from server.core.ch import decision_reads, own_write_reads
@@ -165,6 +165,10 @@ def write_layered_sql(t: str, slot: str) -> str:
         f"FROM {t} FINAL "
         f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{slot}')"
     )
+
+
+# The narrower scope of a read of the slots of the bound (org, namespace) pairs alone.
+OF_PAIRS: Final = " AND (org, namespace) IN {pairs:Array(Tuple(String, String))}"
 
 
 def read_slots_sql(t: str) -> str:
@@ -643,13 +647,16 @@ async def read_slots(
     *,
     org: str | None = None,
     namespace: str | None = None,
+    pairs: Sequence[tuple[str, str]] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows of `slots`, of the deployment, of one org or of one of its namespaces,
-    read now: each one's org, namespace, slot, value, detail (a dict) and age in
-    milliseconds on the store's clock."""
+    or of the (org, namespace) `pairs` alone, read now: each one's org, namespace, slot,
+    value, detail (a dict) and age in milliseconds on the store's clock."""
+    if pairs is not None and not pairs:
+        return []
     if in_postgres(spec):
-        held, now_ms = await pg_state.read_slots(slots, org=org, namespace=namespace)
+        held, now_ms = await pg_state.read_slots(slots, org=org, namespace=namespace, pairs=pairs)
         return [
             {**r, "detail": _detail_of(r["detail"]), "age_ms": now_ms - int(r["written_ms"])}
             for r in held
@@ -661,6 +668,8 @@ async def read_slots(
         of, params["org"] = " AND org = {org:String}", org
     if namespace is not None:
         of, params["ns"] = of + " AND namespace = {ns:String}", namespace
+    if pairs is not None:
+        of, params["pairs"] = of + OF_PAIRS, list(pairs)
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(read.replace("<of>", of), params=params)
     return [{**r, "detail": _detail_of(r["detail"]), "age_ms": int(r["age_ms"])} for r in rows]
@@ -779,8 +788,9 @@ class SlotValues(dict[tuple[str, str], str]):
     graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`), of each
     `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), the move each
     `build` row checks while the method it moves from serves (`moves`,
-    `domain.row_move`), and the `total` each row's detail records where it records one
-    (`totals`: a coded copy's live rows). None parses the detail of another slot's row."""
+    `domain.row_move`), and what each row's detail says of its vectors where it names
+    their model (`vectors`: a coded copy's model and live rows). None parses the detail
+    of another slot's row."""
 
     def __init__(
         self,
@@ -788,13 +798,13 @@ class SlotValues(dict[tuple[str, str], str]):
         serving_graphs: Iterable[tuple[str, str]] = (),
         by_upgrade: Iterable[tuple[str, str]] = (),
         moves: Mapping[tuple[str, str], Move] | None = None,
-        totals: Mapping[tuple[str, str], int] | None = None,
+        vectors: Mapping[tuple[str, str], SlotVectors] | None = None,
     ) -> None:
         super().__init__(values or {})
         self.serving_graphs = frozenset(serving_graphs)
         self.by_upgrade = frozenset(by_upgrade)
         self.moves: Mapping[tuple[str, str], Move] = moves or {}
-        self.totals: Mapping[tuple[str, str], int] = totals or {}
+        self.vectors: Mapping[tuple[str, str], SlotVectors] = vectors or {}
 
     @classmethod
     def of_rows(cls, rows: Sequence[Mapping[str, Any]], build: str = BUILD) -> SlotValues:
@@ -812,7 +822,11 @@ class SlotValues(dict[tuple[str, str], str]):
             (key for key, row in keyed if keeps_old_graph(row, build)),
             (key for key, row in keyed if by_upgrade(row)),
             moves,
-            {key: int(row["total"]) for key, row in keyed if row.get("total")},
+            {
+                key: SlotVectors(str(model), int(row.get("total") or 0))
+                for key, row in keyed
+                if (model := row.get("model"))
+            },
         )
 
 
@@ -841,18 +855,12 @@ class _State:
             out.setdefault(namespace, {})[slot] = value
         return out
 
-    @functools.cached_property
-    def vectors(self) -> dict[tuple[str, str], SlotVectors]:
+    @property
+    def vectors(self) -> Mapping[tuple[str, str], SlotVectors]:
         """What each `(namespace, slot)` row's detail says of its vectors, where it names
-        their model, built at the first lookup of this read: both stores' reads select
-        it beside the value."""
-        return {
-            (str(r.get("namespace") or ""), str(r.get("slot") or "")): SlotVectors(
-                str(model), int(r.get("total") or 0)
-            )
-            for r in self.rows
-            if (model := r.get("model"))
-        }
+        their model (`SlotValues.vectors`): both stores' reads select it beside the
+        value."""
+        return self.values.vectors
 
 
 class Verified(NamedTuple):
@@ -977,7 +985,7 @@ async def namespace_slots(spec: IndexSpec, org: str, namespace: str) -> dict[str
     return None if state is None else state.by_namespace.get(namespace, {})
 
 
-async def slot_vectors(spec: IndexSpec, org: str) -> dict[tuple[str, str], SlotVectors] | None:
+async def slot_vectors(spec: IndexSpec, org: str) -> Mapping[tuple[str, str], SlotVectors] | None:
     """What the detail of each `(namespace, slot)` row of `org`'s state says of its
     vectors, where it names their model, from the read `slot_values` keeps; None when
     the state cannot be read."""

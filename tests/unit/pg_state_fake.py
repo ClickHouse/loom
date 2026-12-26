@@ -271,6 +271,10 @@ class FakePg:
             return self._raw(
                 [k for k in keys if k[2] in slots and k[: len(scope)] == tuple(scope)], sample
             )
+        if sql == s.PAIR_SLOT_ROWS:
+            slots, sample, orgs, names = args
+            pairs = set(zip(orgs, names, strict=True))
+            return self._raw([k for k in keys if k[2] in slots and k[:2] in pairs], sample)
         raise AssertionError(f"unexpected Postgres read: {sql}")
 
 

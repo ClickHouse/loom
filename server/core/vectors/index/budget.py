@@ -263,16 +263,16 @@ def in_flight(state: IndexState) -> bool:
     if state.move() is not None:
         return False
     if state.method == vi.IVF:
-        return state.build in (vi.CLUSTERING, vi.VERIFYING)
+        return clusters_in_flight(state.build)
     return (
         state.method == vi.HNSW and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
     )
 
 
 def clusters_in_flight(value: str) -> bool:
-    """Whether the clusters build of a namespace whose method is `hnsw` holds a slot, by
-    its `clusters` row's `value`: while it trains, fills or is checked, as an `ivf`
-    build's row does (`in_flight`)."""
+    """Whether a clusters build holds a slot, by the `value` of the row that keeps its
+    progress (an `ivf` build's `build` row, the `clusters` row of a namespace whose
+    method is `hnsw`): while it trains, fills or is checked."""
     return value in (vi.CLUSTERING, vi.VERIFYING)
 
 

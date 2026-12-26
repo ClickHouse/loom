@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
+import { fallbackCostLine, figure } from "./NamespaceVectorSearchControl";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
@@ -187,9 +188,11 @@ const COST_LINE =
 // The dialog runs on the real clients over a fake `fetch`, so a test reads the body the
 // server would receive. `status` is what the status op answers: null answers as a server
 // without the op; a set answers what the server would hold after it, and a dry run the
-// documents class alone with its figures. `ignored` is what the server did not apply.
+// documents class alone with its figures. `ignored` is what the server did not apply, and
+// `cost` what a dry run that names a fallback answers of its cost.
 let status: VectorSearchStatus | null;
 let ignored: string[] = [];
+let cost: VectorFallbackCost | null = COST;
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const respond = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
   if (path === "/v1/namespace.get") return respond({ found: true, ...info });
@@ -215,7 +218,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
     return respond({
       ...held,
       classes: [held.classes[0]],
-      dry_run: fallback ? { ...weighed, fallback_cost: COST } : weighed,
+      dry_run: fallback ? { ...weighed, fallback_cost: cost } : weighed,
       changed: false,
       ignored_args: ignored,
     });
@@ -294,6 +297,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetNamespaceRoleCache();
   ignored = [];
+  cost = COST;
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -645,6 +649,45 @@ describe("NamespaceSettingsDialog document vector search", () => {
     cleanup();
     await open(answer(SCAN));
     expect(screen.queryByLabelText(FALLBACK)).toBeNull();
+  });
+
+  // Fails when a fallback pick whose cost the server could not read shows the configured
+  // method's build figures, as if the pick built something, or no cost line at all.
+  it("a fallback pick whose cost could not be read says so and nothing else", async () => {
+    cost = null;
+    await open(answer({ ...READY, fallback: "copy" }));
+    await userEvent.click(screen.getByLabelText(FALLBACK));
+    const listed = (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+    await userEvent.click(await within(listed).findByText("Exact scan", undefined, WAIT));
+    await settle();
+    expect(
+      within(dryBlock() as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["When the graph cannot serve, the exact scan: its cost could not be read."]);
+  });
+
+  // Fails when a figure the command line prints whole, or without an exponent, reads
+  // otherwise here.
+  it("prints the cost figures as the command line does", () => {
+    const wide = {
+      ...COST,
+      searches_per_second: 2212.6,
+      cpu_seconds_per_search: 0.000123456,
+      cpu_seconds_per_second: 1e-7,
+    };
+    expect(fallbackCostLine("copy", wide)).toBe(
+      "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, " +
+        "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured).",
+    );
+    expect([0, 0.5, 12.34, 999.4, 1000, 1234567.8].map(figure)).toEqual([
+      "0",
+      "0.5",
+      "12.3",
+      "999",
+      "1,000",
+      "1,234,568",
+    ]);
   });
 
   // Fails when a scope set to a method that reads no graph offers the choice: its

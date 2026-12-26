@@ -41,10 +41,10 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.budget import clusters_in_flight
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
     BUILD,
-    CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     HNSW,
@@ -52,7 +52,6 @@ from server.core.vectors.index.domain import (
     METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
-    VERIFYING,
     IndexSpec,
 )
 from server.erasure.app import label_reach
@@ -1769,13 +1768,12 @@ async def _clustered_of(
     since a centroid may hold the vector of a row of the user's the copy's retention TTL
     took."""
     states, rows = state
-    under_way = (CLUSTERING, VERIFYING)
     graphs = {s.namespace for s in states if s.method == HNSW}
-    building = {s.namespace for s in states if s.method == IVF and s.build in under_way} | {
+    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
         str(r["namespace"])
         for r in rows
         if r["slot"] == methods.CLUSTERS_SLOT
-        and r["value"] in under_way
+        and clusters_in_flight(str(r["value"]))
         and r["namespace"] in graphs
     }
     serving = {

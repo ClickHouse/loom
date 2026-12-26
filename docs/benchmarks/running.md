@@ -1796,9 +1796,10 @@ To measure searches while a ClickHouse replica restarts, pass `--restart-command
 shell command that restarts one replica and exits 0 once it answers again, with
 `{replica}` where its name goes, and `--restart-replica`. The run starts it once,
 `--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
-the 10 minutes after it in the `restart` row. A restart whose 10 minutes end past
-`--sustain-s` refuses the setup. The command is the operator's: the harness only runs
-it.
+the 10 minutes after it in the `restart` row. A command still running after those 10
+minutes is stopped, with every process it started, and withholds the row. A restart
+whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
+operator's: the harness only runs it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \

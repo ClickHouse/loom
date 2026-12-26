@@ -237,15 +237,19 @@ function CopyLine({ docs }: { docs: VectorClassStatus }) {
   );
 }
 
-/** A figure to three significant digits, as the command line prints it. */
-const figure = (n: number) => (n >= 1000 ? fmtInt(Math.round(n)) : String(Number(n.toPrecision(3))));
+const _smallFigure = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3, useGrouping: false });
+/** A cost figure as the command line prints it: a whole number with separators from 1,000
+ *  up, else three significant digits, never in exponent form. */
+export const figure = (n: number) => (n >= 1000 ? fmtInt(n) : _smallFigure.format(n));
 
 /** What the searches a graph cannot serve cost through `fallback`, as the command line
- *  prints it. */
-export function fallbackCostLine(fallback: VectorGraphFallback, cost: VectorFallbackCost): string {
+ *  prints it, or with no `cost`, the searches of the last day not read, that it could not
+ *  be read. */
+export function fallbackCostLine(fallback: VectorGraphFallback, cost: VectorFallbackCost | null): string {
+  const head = `When the graph cannot serve, the ${FALLBACK_LABEL[fallback].toLowerCase()}:`;
+  if (!cost) return `${head} its cost could not be read.`;
   return (
-    `When the graph cannot serve, the ${FALLBACK_LABEL[fallback].toLowerCase()}: ` +
-    `${percent(cost.share)} of ${figure(cost.searches_per_second)} searches a second, ` +
+    `${head} ${percent(cost.share)} of ${figure(cost.searches_per_second)} searches a second, ` +
     `${figure(cost.cpu_seconds_per_search)} CPU seconds each, ` +
     `${figure(cost.cpu_seconds_per_second)} CPU seconds a second (${cost.source}).`
   );
@@ -280,7 +284,7 @@ export function dryRunLines(dry: VectorDryRun, fallback: VectorGraphFallback | n
     lines.push(`Deployment share of loaded memory: ${percent(dry.deployment_share)}`);
   }
   if (typeof dry.clusters === "number") lines.push(`Clusters: ${fmtInt(dry.clusters)}`);
-  if (fallback && dry.fallback_cost) lines.push(fallbackCostLine(fallback, dry.fallback_cost));
+  if (fallback) lines.push(fallbackCostLine(fallback, dry.fallback_cost ?? null));
   for (const w of dry.warnings) lines.push(`Warning: ${w.text}${w.setting ? ` (${w.setting})` : ""}`);
   return lines;
 }
@@ -530,8 +534,9 @@ export function NamespaceVectorSearchControl({
           </p>
           {dry.answer.dry_run && (
             <ul className="m-0 list-none space-y-0.5 p-0 text-xs">
-              {(dry.method === null && dry.fallback && dry.answer.dry_run.fallback_cost
-                ? [fallbackCostLine(dry.fallback, dry.answer.dry_run.fallback_cost)]
+              {/* A change of the fallback alone builds nothing: its cost line alone. */}
+              {(dry.method === null && dry.fallback
+                ? [fallbackCostLine(dry.fallback, dry.answer.dry_run.fallback_cost ?? null)]
                 : dryRunLines(dry.answer.dry_run, dry.fallback)
               ).map((line) => (
                 <li key={line}>{line}</li>

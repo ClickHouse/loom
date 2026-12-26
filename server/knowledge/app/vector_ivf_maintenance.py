@@ -949,7 +949,7 @@ def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> boo
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
     if state.method == vi.HNSW:
-        return slots(methods.CLUSTERS_SLOT).get("value") not in (vi.CLUSTERING, vi.VERIFYING)
+        return not budget.clusters_in_flight(str(slots(methods.CLUSTERS_SLOT).get("value") or ""))
     return _kept_by_move(state)
 
 

@@ -2648,7 +2648,8 @@ The run rows:
   a ClickHouse replica restarts under the load, their p95 held to 1,500 ms, with the
   share whose answer names a namespace `cold` in `vector_index_skipped` (its graph not
   yet loaded on every replica, so its fallback answered). A restart command that exits
-  other than 0, or that the run stopped before, withholds the row.
+  other than 0, that runs past those 10 minutes (the run then stops it), or that the run
+  stopped before, withholds the row.
 
 Each op's statements are reported beside them (`system.query_log`): statements, MiB read
 and ClickHouse CPU a call, failed statements, and the largest statement's memory.

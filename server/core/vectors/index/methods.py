@@ -302,7 +302,10 @@ def clustered_enough(values: state.SlotValues, ns: str, cls: VectorClass, scope:
     which the clusters' build writes only once their recall check passed."""
     if "ivf" not in SERVED[cls]:
         return True
-    rows = values.totals.get((ns, slot("copy", cls)), 0)
+    # The count of whatever model the row names: it measures the namespace's size, which
+    # a change of the embedding model leaves as it was until the copy is counted again.
+    counted = values.vectors.get((ns, slot("copy", cls)))
+    rows = counted.total if counted else 0
     if not ivf.wants_clusters(vi.HNSW, rows, scan_rows=thresholds.scan_rows(cls)):
         return True
     return generation_of(values.get((ns, slot("generation", cls, scope)), "")) > 0

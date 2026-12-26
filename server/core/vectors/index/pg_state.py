@@ -277,6 +277,10 @@ _SLOT_ROWS = (
 SLOT_ROWS = _SLOT_ROWS.replace("<of>", "")
 ORG_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3")
 NAMESPACE_SLOT_ROWS = _SLOT_ROWS.replace("<of>", " AND org = $3 AND namespace = $4")
+# Of the namespaces the orgs `$3` and the names `$4` pair, in order.
+PAIR_SLOT_ROWS = _SLOT_ROWS.replace(
+    "<of>", " AND (org, namespace) IN (SELECT * FROM unnest($3::text[], $4::text[]))"
+)
 # The org, namespace and detail's `model` of every row of slot $1 that holds value $2.
 MODELS_HOLDING = (
     "SELECT org, namespace, detail ->> 'model' AS model "
@@ -412,11 +416,20 @@ async def read_slots(
     org: str | None = None,
     namespace: str | None = None,
     sample: str = "",
+    pairs: Sequence[tuple[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Raw rows of these slots, of the deployment, of one org or of one of its
-    namespaces, in no order, and Postgres's clock. A list a detail holds under `sample`
-    comes back cut to its first element, so a read of many rows says whether it is
-    empty without reading it."""
+    namespaces, or of the (org, namespace) `pairs` alone, in no order, and Postgres's
+    clock. A list a detail holds under `sample` comes back cut to its first element, so a
+    read of many rows says whether it is empty without reading it."""
+    if pairs is not None:
+        if org is not None or namespace is not None:
+            raise ValueError("pairs name their own orgs and namespaces")
+        kept = [(o, n) for o, n in pairs if not (pg.unstorable(o) or pg.unstorable(n))]
+        if not kept:
+            return [], 0
+        orgs, names = (list(c) for c in zip(*kept, strict=True))
+        return _raw(await pg.fetch(PAIR_SLOT_ROWS, list(slots), sample, orgs, names))
     if org is None:
         if namespace is not None:
             raise ValueError("a namespace is read within its org")

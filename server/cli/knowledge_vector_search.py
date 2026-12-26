@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from decimal import Decimal
 from typing import Any, Final
 
 from server.cli._client import print_notes, refuse_unapplied, stored_without, unapplied
@@ -41,6 +42,8 @@ _FALLBACKS: Final = ("copy", "exact")
 FALLBACK_WORDS: Final = {"copy": "coded copy", "exact": "exact scan"}
 # A set with neither a method nor a fallback: the server's sentence, with the flag's name.
 _NOTHING: Final = NOTHING_TO_SET.replace("a fallback", "--fallback")
+# A dry run's fallback cost when the server could not read the last day's searches.
+_COST_UNREAD: Final = "its cost could not be read."
 # A scope's phase as the status line prints it.
 PHASE_TEXT: Final = {
     "ready": "ready",
@@ -279,14 +282,25 @@ def _cmd_status(args: argparse.Namespace) -> int:
 # --- The set ---
 
 
-def fallback_cost_line(fallback: str, cost: dict[str, Any]) -> str:
+def figure(n: float) -> str:
+    """A cost figure as the dashboard prints it: a whole number with separators from
+    1,000 up, else three significant digits, never in exponent form."""
+    if n >= 1000:
+        return f"{n:,.0f}"
+    return format(Decimal(f"{n:.3g}"), "f")
+
+
+def fallback_cost_line(fallback: str, cost: dict[str, Any] | None) -> str:
     """`When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25
-    CPU seconds each, 0.015 CPU seconds a second (estimated).`"""
+    CPU seconds each, 0.015 CPU seconds a second (estimated).`, or with no `cost`, the
+    searches of the last day not read, that it could not be read."""
+    head = f"When the graph cannot serve, the {FALLBACK_WORDS.get(fallback, fallback)}:"
+    if cost is None:
+        return f"{head} {_COST_UNREAD}"
     return (
-        f"When the graph cannot serve, the {FALLBACK_WORDS.get(fallback, fallback)}: "
-        f"{cost['share']:.0%} of {cost['searches_per_second']:,.3g} searches a second, "
-        f"{cost['cpu_seconds_per_search']:,.3g} CPU seconds each, "
-        f"{cost['cpu_seconds_per_second']:,.3g} CPU seconds a second ({cost['source']})."
+        f"{head} {cost['share']:.0%} of {figure(cost['searches_per_second'])} searches a "
+        f"second, {figure(cost['cpu_seconds_per_search'])} CPU seconds each, "
+        f"{figure(cost['cpu_seconds_per_second'])} CPU seconds a second ({cost['source']})."
     )
 
 
@@ -323,8 +337,8 @@ def dry_run_lines(dry: dict[str, Any], fallback: str | None = None) -> list[str]
         lines.append(f"Deployment share of loaded memory: {dry['deployment_share']:.0%}")
     if dry.get("clusters") is not None:
         lines.append(f"Clusters: {dry['clusters']:,}")
-    if fallback and dry.get("fallback_cost"):
-        lines.append(fallback_cost_line(fallback, dry["fallback_cost"]))
+    if fallback:
+        lines.append(fallback_cost_line(fallback, dry.get("fallback_cost")))
     for w in dry.get("warnings") or []:
         lines.append(f"Warning: {w['text']}" + (f" ({w['setting']})" if w.get("setting") else ""))
     return lines
@@ -408,7 +422,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
 
 def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str, Any]) -> list[str]:
     """The dry run's header, `Dry run: nothing changed. <class> <scope>: <method>[,
-    fallback <f>].`, naming what the call sends, then its lines. `default` names the
+    fallback <f>].`, naming what the call sends, then its lines: of a set of the
+    fallback alone, which builds nothing, its cost line alone. `default` names the
     method it resolves to."""
     cost = dry.get("dry_run")
     sent = []
@@ -419,4 +434,8 @@ def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str,
         sent.append(f"fallback {fallback}")
     what = ", ".join(sent)
     head = f"Dry run: nothing changed. {_scope_label(args.vector_class, args.scope)}: {what}."
-    return [head, *(dry_run_lines(cost, fallback) if cost else [])]
+    if not cost:
+        return [head]
+    if fallback and not method:
+        return [head, fallback_cost_line(fallback, cost.get("fallback_cost"))]
+    return [head, *dry_run_lines(cost, fallback)]

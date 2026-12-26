@@ -663,6 +663,33 @@ def test_the_restart_row_judges_the_searches_of_its_window() -> None:
     assert (failed["verdict"], failed["reason"]) == ("withheld", "the restart command exited 1")
     unrun = dsl.restart_row(restart, dsl.Driven(calls=calls))
     assert (unrun["verdict"], unrun["reason"]) == ("withheld", "the run stopped before the restart")
+    stopped = dsl.restart_row(
+        restart, dsl.Driven(calls=calls, restart_s=600.0, restart_stopped=True)
+    )
+    assert (stopped["verdict"], stopped["reason"], stopped["command_s"]) == (
+        "withheld",
+        "the restart command ran past 600 s and was stopped",
+        600.0,
+    )
+
+
+async def test_a_restart_command_that_never_exits_is_stopped_at_the_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A command that outlives the restart window is stopped, the processes it started
+    with it, so the run ends and writes its report."""
+    monkeypatch.setattr(dsl, "RESTART_WINDOW_S", 0.2)
+    late = tmp_path / "late"
+    driven = dsl.Driven()
+    # A child of the shell that would write once the window is over.
+    restart = dsl.Restart(f"(sleep 0.6; echo late > {late}) & wait", "ch-2", 0.0)
+
+    await asyncio.wait_for(dsl.restart_replica(restart, driven, asyncio.Event()), 10)
+
+    assert driven.restart_stopped and driven.restart_exit is None
+    assert 0.2 <= driven.restart_s < 10
+    await asyncio.sleep(0.8)
+    assert not late.exists()
 
 
 def test_the_restart_row_counts_toward_the_run_only_when_asked(

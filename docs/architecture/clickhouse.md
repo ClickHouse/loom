@@ -2437,7 +2437,13 @@ namespace whose `method` row says `hnsw` has its copy clustered by the same buil
 the copy's `copy/documents` row counts the threshold's rows: its graph serves only once a
 generation of those clusters passed its recall check (`methods.clustered_enough`, status
 phase `clustering`, reason `copy_not_clustered`), and a search its graph cannot serve
-reads them under the `copy` fallback.
+reads them under the `copy` fallback. The build starts at the count that holds the graph,
+so a graph that grows past the threshold is served by the scan until its clusters are
+verified. The threshold is the size up to which a scan of the copy meets the search
+latency bar (`server/core/vectors/index/thresholds.py`), so that scan costs about the bar
+while the copy is just past it. A start below the threshold would cluster copies the
+threshold reads whole, giving them the clusters' recall floor and upkeep, and would add a
+second count to the build's training and hourly re-check decisions.
 
 **Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,
