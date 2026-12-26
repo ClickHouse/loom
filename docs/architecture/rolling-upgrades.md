@@ -22561,7 +22561,7 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
 
-926. **A document index is placed in one of four graph tables within a part budget**
+927. **A document index is placed in one of four graph tables within a part budget**
      (`461_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
      columns, keys and index of `loom.chunk_vectors`; `IndexSpec.tables_migration`; the
      `graph/documents` slot of `chunk_vector_state`; the live settings
