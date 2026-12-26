@@ -1689,6 +1689,8 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     owed_before: list[dict[str, Any]] = []
 
     async def do_heal(repo_, cfg, head, paths, **k):
+        if k.get("before_write") is not None:
+            await k["before_write"](paths)  # the backfill's round, before its rows
         owed_before.append(_owed(repo_))
         assert d.owed_revision(repo_.state) == head
         for p in paths:
