@@ -3629,7 +3629,11 @@ deleted from Postgres, and both answer not found.
   that token: one that finds another token stops the run (`LeaseLost`), and one that finds
   no row stops it as deleted (`JobGone`): an erasure of its scope or a privacy purge of
   every version of its address deleted the job. A renewal names the token too: one that
-  finds another token or no row ends the run as a lost lease (`LeaseLost`). A run whose
+  finds another token or no row stops the run (`LeaseLost`), and the run then reads its
+  job once and, with no row, ends as a deleted job's. A run that ends on a deleted job
+  deletes the chunk version it saved as its own clock stamp and sent no document row for,
+  with that version's dataset rows, and writes no retirement, under either authority; a
+  version numbered one past the row the run read is left as it is stored. A run whose
   lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
   later taker; between those reads, its chunk and document inserts are guarded by the
   lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
@@ -3639,10 +3643,11 @@ deleted from Postgres, and both answer not found.
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until
   its TTL drops them, and a user erasure copies none of them.
 - **Erasure.** `pg_knowledge.delete` deletes the scope's jobs with its heads and deliveries;
-  a run's next read, save or lease renewal finds no row and stops, and no run takes the copy
-  ClickHouse holds until `documents.tombstone` deletes the ingestion rows. A projection that
-  lands after `documents.tombstone` (an insert that timed out and landed late) is found by
-  the residue census, and the saga runs again.
+  a run's next read, save or lease renewal finds no row and stops, the run deletes the chunk
+  version it saved as its own clock stamp and sent no document row for, and no run takes the
+  copy ClickHouse holds until `documents.tombstone` deletes the ingestion rows. A projection
+  that lands after `documents.tombstone` (an insert that timed out and landed late) is found
+  by the residue census, and the saga runs again.
 - **Expiry.** The knowledge delivery pass deletes a job no run has saved for 30 days, as
   `loom.knowledge_ingestions`' TTL drops it, whether or not the ingest worker runs. Until
   the pass reaches it, the queue neither offers nor waits on such a job, and a take leaves
