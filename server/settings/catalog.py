@@ -1199,9 +1199,13 @@ class ClickHouseSettings(BaseModel):
     # (`sli_minute`), outside the schema so a reader can be granted it alone. A schema
     # outside `loom` names its own: two schemas never share one.
     ch_telemetry_database: Annotated[str, Field(pattern=_DATABASE_NAME)] = "loom_telemetry"
-    # The cluster `clusterAllReplicas` reads to find a stopped Loom process's
-    # queries on every node (`default` on ClickHouse Cloud). A server without
-    # it answers for itself; '' reads only the connected server.
+    # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
+    # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
+    # document vector index's graphs before a search reads them. A server without it
+    # answers for itself; '' reads only the connected server. A ClickHouse of more than
+    # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name
+    # the server does not know the gate checks only the server each read reaches, and a
+    # cluster with a replica that does not answer leaves every graph cold.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -3414,6 +3418,15 @@ class KnowledgeSettings(BaseModel):
         default=50_000, ge=1_000, le=5_000_000
     )
 
+    # Embed the recent user and assistant turns that hold no vector row: an append whose
+    # vector, built after its answer, never landed. false leaves them without one.
+    conversation_embed_repair_enabled: bool = True
+    # Seconds between the conversation embedding repair walk's passes.
+    conversation_embed_repair_interval_seconds: int = 60
+    # How far back the repair walk reaches, in seconds: a turn stored longer ago when the
+    # walk reaches it is left without a vector.
+    conversation_embed_repair_window_seconds: int = Field(default=86_400, ge=600)
+
     # LLM-title untitled threads in namespaces with conversation_logging_enabled
     # (the Record conversations switch on the dashboard's Conversations page is the
     # off-switch).
@@ -3617,6 +3630,9 @@ class KnowledgeSettings(BaseModel):
     # for at most this many. A search whose page needs more is ranked by the scan, and
     # reads no `ivf` namespace's clusters and no namespace's coded copy either.
     vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
+    # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
+    # answered by the scan, and that namespace scans for 30 seconds in this process.
+    vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -11493,8 +11509,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
     # a page at another time reads no link. "private": the caller's own private notes were
     # listed beside the page, cut at 300 ms (`private_notes.READ_S`); priced as the page and
-    # its link read, which the private read runs beside. Not measured.
-    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
+    # its link read, which the private read runs beside. Not measured. "restore_marks": a
+    # `deleted_only` page that read the caller's role and the refusal policy for the
+    # `restore_refused` marks of its deleted rows, two reads cut at 200 ms together
+    # (`restore_marks.PROBE_WITHIN_S`) that run after the link read; priced as the page,
+    # its link read and those reads, which the private read runs beside. Under Postgres a
+    # cut read's connection is given back within the pool's release bound, past that
+    # price. Not measured.
+    "memory.list": {"past_time": 1500, "code_links": 400, "private": 400, "restore_marks": 600},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},
     # "citations": a page whose proposals cite documents, which adds one quote check of at

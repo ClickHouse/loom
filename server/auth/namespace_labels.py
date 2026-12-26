@@ -161,7 +161,8 @@ async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFa
     namespace with no row. Raises `LabelStateUnavailable` when the org's state cannot be
     read."""
     asked = list(dict.fromkeys(names))
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    # `gather_or_cancel` takes awaitables of one type: the results are typed apart instead,
+    # here and in this module's other gathers of mixed reads.
     reads: tuple[Coroutine[Any, Any, Any], ...] = (_state(org), _incarnations(org, asked))
     state: _OrgState
     incarnations: dict[str, int]
@@ -442,12 +443,6 @@ def _keep_verified(
         memo.pop(key, None)
 
 
-async def has_default_label(org: str, namespace: str) -> bool:
-    """Whether `namespace`'s settings carry a default label, from the org's cached settings
-    alone. Raises `LabelStateUnavailable` when the org's state cannot be read."""
-    return bool(await default_label(org, namespace))
-
-
 async def refuse_labelled_source(
     org: str, source: str, destination: str, *, destination_org: str | None = None
 ) -> None:
@@ -461,7 +456,7 @@ async def refuse_labelled_source(
     stays = (destination_org or org, destination) == (org, source)
     if stays or not settings.auth_actually_required():
         return
-    if await has_default_label(org, source):
+    if await default_label(org, source):
         raise ValidationError(
             f"{quoted_scope(org, source)} has a default label, which a fork or a moved "
             "document does not carry: nothing is forked or moved out of it",
@@ -1660,7 +1655,6 @@ async def primitives(org: str, names: Iterable[str]) -> Primitives:
     them. Raises as `_grant_primitives` does, and `LabelStateUnavailable` when the
     incarnations cannot be read."""
     wanted = sorted(set(names))
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
         _grant_primitives(org, wanted),
         _incarnations(org, wanted),
@@ -1681,7 +1675,6 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     from server.auth import authz, sharing
     from server.auth.directory import directory
 
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
         _state(org),
         sharing.tree(org),

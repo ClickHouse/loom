@@ -19721,6 +19721,7 @@ type MemoryListEntry struct {
 	Expired         *bool                    `json:"expired,omitempty"`
 	ValidAt         Optional[string]         `json:"valid_at,omitempty"`
 	TombstonedAt    Optional[string]         `json:"tombstoned_at,omitempty"`
+	RestoreRefused  *bool                    `json:"restore_refused,omitempty"`
 	Status          *string                  `json:"status,omitempty"`
 	Pinned          *bool                    `json:"pinned,omitempty"`
 	VerifiedBy      *string                  `json:"verified_by,omitempty"`
@@ -26469,6 +26470,14 @@ type ReplacesOut struct {
 	Live       *bool   `json:"live,omitempty"`
 }
 
+// ReplicaWarmth is a model used by Loom operations.
+type ReplicaWarmth struct {
+	Replica       string            `json:"replica"`
+	Warm          bool              `json:"warm"`
+	WarmedAt      Optional[string]  `json:"warmed_at,omitempty"`
+	WarmupSeconds Optional[float64] `json:"warmup_seconds,omitempty"`
+}
+
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals struct {
 	Repo      string                  `json:"repo"`
@@ -27811,6 +27820,7 @@ type ScopeStatus struct {
 	BudgetLimit     *string                   `json:"budget_limit,omitempty"`
 	BuiltAt         Optional[string]          `json:"built_at,omitempty"`
 	VerifiedAt      Optional[string]          `json:"verified_at,omitempty"`
+	Replicas        *[]ReplicaWarmth          `json:"replicas,omitempty"`
 	Ivf             Optional[VectorIvfStatus] `json:"ivf,omitempty"`
 	Refused         *map[string]string        `json:"refused,omitempty"`
 	Warnings        *[]ScopeWarning           `json:"warnings,omitempty"`

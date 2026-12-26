@@ -11,6 +11,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, MemorySetFromMessagesOutput
+from server.memory.app import after_write
 from server.memory.app import extraction_queue as queue
 from server.memory.app.provenance import session_owner
 from server.settings import settings
@@ -89,6 +90,7 @@ async def test_append_stamps_the_message_and_its_embedding(monkeypatch) -> None:
     h, rows = _patch_append(monkeypatch, append=append, embed=embed)
     with acting_as(_auth("sa:ana-agent", creator=ANA, reads_as_creator=True)):
         await h.handle_conversation_append(_turn())
+    await after_write.drain(timeout_s=1.0)  # the vector row is stored after the answer
     [msg] = appended
     [row] = rows
     assert msg.writer == row["writer"] == "human:" + ANA
