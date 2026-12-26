@@ -8,8 +8,9 @@ or anything of the caller's: the client lists again with its own token.
 
 The stream holds one of the process's held slots and one of its org's until its last
 frame, and of the process's body pool only its request's bytes, at most
-`LISTEN_BODY_MAX`. It ends after `LISTEN_MAX_S` or when its token expires or is revoked,
-and writes no ledger row. Leaf: it never imports `server.transport.mcp`.
+`LISTEN_BODY_MAX`. It ends after `LISTEN_MAX_S`, when its token expires or is revoked, or
+when a re-read each `RECHECK_S` finds its person no longer provisioned or its delegation
+no longer held, and writes no ledger row. Leaf: it never imports `server.transport.mcp`.
 """
 
 from __future__ import annotations
@@ -25,13 +26,12 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.responses import StreamingResponse
 
-from server.auth.jwt import no_longer_holds
+from server.auth.jwt import TokenError, check_admitted, no_longer_holds
 from server.core import admission, tenant_slots
 from server.core.errors import LoomServerError
 from server.core.hashing import sha256_value
 from server.core.ratelimit import caller_org
 from server.core.ttl_cache import TtlCache
-from server.operations.toolsets import resolve_toolset
 from server.tasks.app.watch_routes import SSE_HEADERS
 from server.transport.mcp_config import (
     INVALID_PARAMS,
@@ -41,8 +41,7 @@ from server.transport.mcp_config import (
     _err,
 )
 from server.transport.mcp_modern import modern_result
-from server.transport.mcp_schemas import resolve_schema_profile
-from server.transport.mcp_tools import private_listing
+from server.transport.mcp_tools import ListingKey, listing_key
 
 # The notices a client may ask for, each with the list it watches.
 _WATCHED = {
@@ -53,6 +52,9 @@ _WATCHED = {
 SUPPORTED = tuple(_WATCHED)
 LISTEN_MAX_S = 600  # not a setting: under the proxy's read timeout, as task.watch's bound
 KEEPALIVE_S = 15  # not a setting: the keep-alive comment's interval
+# Not a setting: how often a stream re-reads its person's provisioning and its delegation,
+# which reads stores, where its token's expiry and revocations are read each tick.
+RECHECK_S = 60
 # Not a setting: a listen request names its notices and its `_meta`, a few hundred bytes,
 # and the request keeps its body, counted in the process's body pool, while it streams.
 LISTEN_BODY_MAX = 16 * 1024
@@ -100,7 +102,7 @@ async def open_stream(
         req_id,
         agreed,
         digest=lambda name: listing_digest(_WATCHED[name], listing, lists, opened),
-        ended=lambda: token_ended(auth),
+        ended=token_watch(auth),
         disconnected=request.is_disconnected,
     )
     return StreamingResponse(frames, media_type="text/event-stream", headers=dict(SSE_HEADERS))
@@ -130,26 +132,22 @@ def _tick_s() -> float:
     return float(min(max(1.0, settings.runtime_overrides_refresh_seconds), KEEPALIVE_S))
 
 
-# The digest of each listing that is alike for every caller (`cacheScope` public), by its
-# list method and the toolset and profile its URL resolves to, kept one tick: the streams
-# that watch one listing build it once a tick between them, not once each.
-_PUBLIC_DIGESTS: TtlCache[tuple[str, str, str], str] = TtlCache(
-    _tick_s, name="transport.mcp_listen_digests"
-)
+# The digest of each listing by what it follows (`listing_key`), kept one tick: the
+# streams that watch one listing build it once a tick between them, not once each.
+_DIGESTS: TtlCache[ListingKey, str] = TtlCache(_tick_s, name="transport.mcp_listen_digests")
 
 
 async def listing_digest(
     method: str, listing: dict[str, str | None], lists: Lists, opened: contextvars.Context
 ) -> str:
     """The digest of ``method``'s answer under the connection's ``listing`` selectors, built
-    in a copy of ``opened``, the context the request opened with. A public listing's is
-    shared for a tick (`_PUBLIC_DIGESTS`), under the toolset and profile the selectors
-    resolve to, so `?toolset=CORE` and no toolset under the default `core` share one. A
-    private one follows the request's headers (`private_listing`), so each stream builds
-    its own and reads no shared one."""
+    in a copy of ``opened``, the context the request opened with. It is shared for a tick
+    (`_DIGESTS`) under the key the selectors and that context's headers give
+    (`listing_key`), so `?toolset=CORE` and no toolset under the default `core` share one,
+    and so do two connections of one private listing whose headers it reads alike."""
     toolset, profile = listing["toolset"], listing["schema_profile"]
-    key = _public_key(method, toolset, profile)
-    if key is not None and (shared := _PUBLIC_DIGESTS.get(key)) is not None:
+    key = opened.run(listing_key, method, toolset, profile)
+    if (shared := _DIGESTS.get(key)) is not None:
         return shared
     started = time.monotonic()
     listed: dict[str, Any] = await asyncio.create_task(
@@ -158,29 +156,9 @@ async def listing_digest(
     taken = sha256_value(listed[method.removesuffix("/list")])
     # A settings change during the read may have made the answer private, or moved the
     # toolset or profile it lists away from the key: then it is not shared under that key.
-    if (
-        key is not None
-        and listed.get("cacheScope") == "public"
-        and key == _public_key(method, toolset, profile)
-    ):
-        _PUBLIC_DIGESTS.put(key, taken, started=started)
+    if key == opened.run(listing_key, method, toolset, profile):
+        _DIGESTS.put(key, taken, started=started)
     return taken
-
-
-def _public_key(
-    method: str, toolset: str | None, profile: str | None
-) -> tuple[str, str, str] | None:
-    """The key a public listing's digest is shared under: its list method and the toolset
-    and profile the selectors resolve to now. None for a private listing."""
-    from server.settings import settings
-
-    if private_listing(method, toolset, profile):
-        return None
-    return (
-        method,
-        resolve_toolset(toolset, settings.mcp_toolset),
-        resolve_schema_profile(profile, settings.mcp_schema_profile),
-    )
 
 
 def token_ended(auth: Any) -> bool:
@@ -188,6 +166,32 @@ def token_ended(auth: Any) -> bool:
     revoked, or unjudgeable because the revocation list is not loaded or is stale (fail
     closed). A request with no token has none to end."""
     return auth is not None and no_longer_holds(auth)
+
+
+def token_watch(
+    auth: Any, clock: Callable[[], float] = time.monotonic
+) -> Callable[[], Coroutine[Any, Any, bool]]:
+    """The stream's ``ended``: whether its token would be refused now. Each tick by its
+    expiry and the revocation list (`token_ended`), and each `RECHECK_S` also by the state
+    its verification read past the token (`jwt.check_admitted`): its person no longer
+    provisioned, or the delegation it reads under no longer held. That state unread ends it
+    too (fail closed)."""
+    read_at = clock()
+
+    async def ended() -> bool:
+        nonlocal read_at
+        if token_ended(auth):
+            return True
+        if auth is None or clock() - read_at < RECHECK_S:
+            return False
+        read_at = clock()
+        try:
+            await check_admitted(auth)
+        except TokenError:  # AuthUnavailable is one: an unread state refuses, as there
+            return True
+        return False
+
+    return ended
 
 
 def _frame(message: dict[str, Any]) -> str:
@@ -199,7 +203,7 @@ async def listen_frames(
     agreed: dict[str, bool],
     *,
     digest: Callable[[str], Awaitable[str]],
-    ended: Callable[[], bool],
+    ended: Callable[[], Awaitable[bool]],
     disconnected: Callable[[], Awaitable[bool]],
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -225,7 +229,7 @@ async def listen_frames(
         if await disconnected():
             return
         now = clock()
-        if now - started >= LISTEN_MAX_S or ended():
+        if now - started >= LISTEN_MAX_S or await ended():
             yield _frame({"jsonrpc": "2.0", "id": req_id, "result": modern_result({"_meta": tag})})
             return
         for name in watched:

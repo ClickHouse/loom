@@ -5904,7 +5904,7 @@
           "default": 1024,
           "minimum": 0,
           "type": "integer",
-          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit."
+          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download, task.pull / task.updates long-polls and MCP subscriptions/listen streams, which hold one until their last frame (up to 10 minutes). Past it a long-poll waits as a request and a listen stream gets 429. 0 = no limit."
         },
         "max_in_flight_requests": {
           "default": 512,
@@ -6015,7 +6015,7 @@
         "mcp_protocol_versions": {
           "default": "",
           "type": "string",
-          "description": "MCP protocol revisions served, comma-separated; empty serves every one this build speaks. A list without 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper."
+          "description": "MCP revisions served, comma-separated; empty serves all this build speaks. Leaving out 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper."
         },
         "mcp_ratelimit_retry_max_wait_s": {
           "default": 2.0,
@@ -9761,7 +9761,7 @@
           "default": 256,
           "minimum": 0,
           "type": "integer",
-          "description": "Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap."
+          "description": "Held calls one org may have in flight at once, deployment-wide: task.watch, knowledge.download, assistant answers, moved task.pull / task.updates long-polls and MCP subscriptions/listen streams, which hold one until their last frame (up to 10 minutes). Each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap."
         },
         "tenant_max_concurrent_requests": {
           "default": 256,

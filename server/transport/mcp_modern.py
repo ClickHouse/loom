@@ -167,14 +167,12 @@ def modern_answer(answer: dict[str, Any]) -> tuple[dict[str, Any], int]:
     return answer, _ERROR_STATUS.get(code, 200) if isinstance(code, int) else 200
 
 
-def declared_run(params: Any, headers: Mapping[str, str]) -> str:
-    """The run a stateless request declares: `_meta.loom.run_id`, else its
-    `X-Loom-Run-Id` header; '' for none."""
+def declared_run(params: Any) -> str:
+    """The run a stateless request declares in its `_meta.loom.run_id`; '' for none."""
     meta = params.get("_meta") if isinstance(params, dict) else None
     loom = meta.get("loom") if isinstance(meta, dict) else None
     run = loom.get("run_id") if isinstance(loom, dict) else None
-    named = clean_run_id(run) if isinstance(run, str) else ""
-    return named or clean_run_id(headers.get("X-Loom-Run-Id"))
+    return clean_run_id(run) if isinstance(run, str) else ""
 
 
 def request_revision(payload: Any, protocol_header: str | None, *, modern: bool) -> str:

@@ -16,7 +16,7 @@ import contextlib
 import contextvars
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -24,7 +24,9 @@ from fastapi.testclient import TestClient
 
 import server.auth.revocation as rev
 import server.transport.mcp as mcp
+from server.auth import consent, login, scim
 from server.auth.jwt import TokenError, mint_token, verify_token
+from server.code.domain.scope import current_code_scope, set_code_scope
 from server.core import admission
 from server.core.hashing import sha256_value
 from server.operations.base import Role
@@ -45,10 +47,12 @@ from server.transport.mcp_listen import (
     KEEPALIVE_S,
     LISTEN_BODY_MAX,
     LISTEN_MAX_S,
+    RECHECK_S,
     listen_frames,
     listing_digest,
     open_stream,
     token_ended,
+    token_watch,
 )
 from server.transport.request_scope import HTTPApplication
 from tests.unit.clock_fake import ManualClock
@@ -114,7 +118,9 @@ class _Clock:
     """A monotonic clock that a sleep moves, running `actions` one per tick; `ended`
     holds once they have all run, or after `ticks` when given."""
 
-    def __init__(self, actions: list[Callable[[], None]] = (), ticks: int | None = None) -> None:
+    def __init__(
+        self, actions: Sequence[Callable[[], None]] = (), ticks: int | None = None
+    ) -> None:
         self.now = 0.0
         self.actions = list(actions)
         self.ticks = len(self.actions) if ticks is None else ticks
@@ -143,12 +149,15 @@ def _frames(
     digest: Callable[[str], Any],
     ended: Callable[[], bool] | None = None,
 ) -> list[Any]:
+    async def ends() -> bool:
+        return clock.ended() if ended is None else ended()
+
     async def collect() -> list[str]:
         stream = listen_frames(
             "sub-1",
             agreed,
             digest=digest,
-            ended=clock.ended if ended is None else ended,
+            ended=ends,
             disconnected=_not_gone,
             clock=clock,
             sleep=clock.sleep,
@@ -329,12 +338,15 @@ def test_a_refresh_interval_under_a_second_ticks_each_second(
     async def same(_name: str) -> str:
         return "same"
 
+    async def ended() -> bool:
+        return clock.t >= 3
+
     async def collect() -> list[str]:
         stream = listen_frames(
             "sub-1",
             {"toolsListChanged": True},
             digest=same,
-            ended=lambda: clock.t >= 3,
+            ended=ended,
             disconnected=_not_gone,
             clock=clock.monotonic,
             sleep=clock.async_sleep,
@@ -345,7 +357,7 @@ def test_a_refresh_interval_under_a_second_ticks_each_second(
     assert clock.sleeps == [1.0, 1.0, 1.0]
 
 
-def test_streams_on_one_public_listing_build_it_once_a_tick_and_a_private_one_each(
+def test_streams_on_one_listing_build_it_once_a_tick_and_a_private_one_by_its_headers(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
     settings_override(
@@ -353,31 +365,49 @@ def test_streams_on_one_public_listing_build_it_once_a_tick_and_a_private_one_ea
     )
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(time, "monotonic", clock.monotonic)
-    built: list[tuple[str | None, str | None]] = []
+    built: list[tuple[str | None, str | None, bool]] = []
 
     async def lists(_method: str, toolset: str | None, profile: str | None) -> dict[str, Any]:
-        built.append((toolset, profile))
-        # A `coding` connection whose URL asks for `compact` lists by the repository header.
-        scope = "private" if (toolset, profile) == ("coding", "compact") else "public"
-        tools = [{"name": f"{toolset}:{profile}"}]
-        return {"tools": tools, "ttlMs": LIST_TTL_MS, "cacheScope": scope}
+        # A `coding` connection whose URL asks for `compact` lists by the repository header:
+        # the code tools alone when it names a repository, every tool when not.
+        private = (toolset, profile) == ("coding", "compact")
+        bound = private and current_code_scope() is not None
+        built.append((toolset, profile, bound))
+        tools = [{"name": f"{toolset}:{profile}:{bound}"}]
+        return {
+            "tools": tools,
+            "ttlMs": LIST_TTL_MS,
+            "cacheScope": "private" if private else "public",
+        }
 
-    def digest(toolset: str | None, profile: str | None = None) -> str:
+    def digest(toolset: str | None, profile: str | None = None, repo: str = "") -> str:
         listing = {"toolset": toolset, "schema_profile": profile}
-        opened = contextvars.copy_context()
-        return asyncio.run(listing_digest("tools/list", listing, lists, opened))
+
+        def opened() -> contextvars.Context:
+            set_code_scope(repo)  # as the request's headers set it
+            return contextvars.copy_context()
+
+        context = contextvars.copy_context().run(opened)
+        return asyncio.run(listing_digest("tools/list", listing, lists, context))
 
     # One listing however the URL names the deployment's toolset.
     assert digest(None) == digest("core") == digest("CORE") == digest("bogus")
-    assert built == [(None, None)]
+    assert built == [(None, None, False)]
     # The deployment's compact profile lists `coding` alike for every caller; a URL that
-    # asks for `compact` lists by its own request and reads no shared digest.
+    # asks for `compact` lists by its headers, alike for every connection bound to a
+    # repository, whichever it names, and for every connection bound to none.
     assert digest("coding") == digest("coding") != digest("coding", "compact")
-    assert digest("coding", "compact") == sha256_value([{"name": "coding:compact"}])
-    assert built[1:] == [("coding", None), ("coding", "compact"), ("coding", "compact")]
+    assert digest("coding", "compact") == sha256_value([{"name": "coding:compact:False"}])
+    bound = digest("coding", "compact", repo="acme/web")
+    assert bound == digest("coding", "compact", repo="acme/api") != digest("coding", "compact")
+    assert built[1:] == [
+        ("coding", None, False),
+        ("coding", "compact", False),
+        ("coding", "compact", True),
+    ]
     clock.advance(10)
     digest("core")
-    assert built[-1] == ("core", None) and len(built) == 5
+    assert built[-1] == ("core", None, False) and len(built) == 5
 
 
 def test_a_listing_read_across_a_toolset_change_is_not_shared_under_the_old_toolset(
@@ -474,3 +504,40 @@ def test_a_token_that_ends_mid_stream_ends_it_with_the_final_result(
     clock = _Clock([lambda: None, revoke], ticks=100)
     frames = _frames({"toolsListChanged": True}, clock, same, ended=lambda: token_ended(held))
     assert frames[1:] == [_FINAL] and clock.slept == 2
+
+
+@pytest.mark.parametrize("refusal", ["deprovisioned", "delegation_ended", "unread"])
+def test_the_stream_rereads_its_persons_state_each_recheck_and_ends_once_refused(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Past the token, as verification judges it: a person no longer provisioned, a
+    delegation no longer held, or that state unread (fail closed) ends the stream at its
+    next re-read, `RECHECK_S` after the last."""
+    held = principal("viewer", token_id="tok-1", issued_at=1, act="sa:helper")
+    clock = ManualClock()
+    reads: list[str] = []
+
+    async def refuses_auth(auth: Any, **_kw: Any) -> bool:
+        reads.append(auth.subject)
+        if len(reads) > 1 and refusal == "unread":
+            raise login.SignInUnavailable("the account store is down")
+        return len(reads) > 1 and refusal == "deprovisioned"
+
+    async def verify(_auth: Any) -> None:
+        if len(reads) > 1 and refusal == "delegation_ended":
+            raise TokenError("the bot is not active", reason="delegation_inactive")
+
+    monkeypatch.setattr(scim, "refuses_auth", refuses_auth)
+    monkeypatch.setattr(consent, "verify", verify)
+    ended = token_watch(held, clock.monotonic)
+    no_token = token_watch(None, clock.monotonic)
+
+    def ends_after(seconds: float) -> bool:
+        clock.advance(seconds)
+        assert not asyncio.run(no_token())
+        return asyncio.run(ended())
+
+    assert not ends_after(RECHECK_S - 1) and reads == []
+    assert not ends_after(1) and reads == ["sa:viewer"]  # read, and still admitted
+    assert not ends_after(RECHECK_S - 1) and len(reads) == 1
+    assert ends_after(1) and len(reads) == 2

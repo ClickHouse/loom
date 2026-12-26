@@ -209,15 +209,16 @@ def answer_run_of(request: Any, toolset: str | None, auth: Any) -> str:
     return clean_run_id(request.headers.get("X-Loom-Run-Id"))
 
 
-def claimed_run_of(request: Any, toolset: str | None) -> str:
-    """The run the `X-Loom-Run-Id` header claims; '' on the assistant toolset, where the
-    header is an answer's id, never a run. An op that takes its run from the header resolves
-    it (`resolve_run`). A `decision.record` that names no run, and a call of an `sdk` caller
-    that names no run or names the claimed one, run under it when it is an active run of
-    the caller (`mcp_call._held_claim`)."""
+def claimed_run_of(request: Any, toolset: str | None, declared: str = "") -> str:
+    """The run a request claims: ``declared``, the one a stateless request names in its
+    `_meta` (`declared_run`), else its `X-Loom-Run-Id` header; '' on the assistant toolset,
+    where the header is an answer's id, never a run. An op that takes its run from the
+    header resolves it (`resolve_run`). A `decision.record` that names no run, and a call
+    of an `sdk` caller that names no run or names the claimed one, run under it when it is
+    an active run of the caller (`mcp_call._held_claim`)."""
     if assistant_connection(toolset):
         return ""
-    return request.headers.get("X-Loom-Run-Id") or ""
+    return declared or request.headers.get("X-Loom-Run-Id") or ""
 
 
 def _listing_params(request: Any) -> dict[str, str | None]:
@@ -1308,14 +1309,6 @@ def _answered(resp: dict[str, Any], response: Response, modern: bool) -> dict[st
     return resp
 
 
-def _stateless_run(payload: dict[str, Any], request: Request, listing: dict[str, Any]) -> str:
-    """The run a stateless request names itself; '' on the assistant toolset, where the
-    header is an answer's id, never a run."""
-    if assistant_connection(listing["toolset"]):
-        return ""
-    return declared_run(payload.get("params"), request.headers)
-
-
 async def _session_end(request: Request, response: Response) -> Any:
     """The Streamable HTTP transport lets a client end its session with
     `DELETE` + `Mcp-Session-Id`. The session's implicit run closes here
@@ -1425,7 +1418,10 @@ def attach(app: FastAPI) -> None:
             toolset=toolset,
             modern=modern,
         )
-        modern_run = _stateless_run(payload, request, listing) if modern else ""
+        claimed = claimed_run_of(
+            request, listing["toolset"], declared_run(payload.get("params")) if modern else ""
+        )
+        stateless_run = clean_run_id(claimed) if modern else ""
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
@@ -1449,8 +1445,8 @@ def attach(app: FastAPI) -> None:
             if (refused := _bound_connection(request, req, method)) is not None:
                 return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
-            set_claimed_run(modern_run if modern else claimed_run_of(request, listing["toolset"]))
-            bind_stateless_run(modern_run)
+            set_claimed_run(claimed)
+            bind_stateless_run(stateless_run)
 
             return await _route_with_recall(
                 req,

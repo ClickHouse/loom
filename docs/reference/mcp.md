@@ -301,7 +301,10 @@ error `-32602`. The answer is a `text/event-stream`:
 4. The final result, `{"resultType": "complete"}` with the subscription id and the
    server identity in its `_meta` as every stateless result, after 600 seconds, or once
    the token has expired, is revoked (an end user's by its id or its user), or cannot be
-   judged because the revocation list is not loaded or is stale.
+   judged because the revocation list is not loaded or is stale. Once a minute the
+   stream also reads again what verification reads beside the token, and ends when the
+   person is no longer provisioned, the delegation a bot reads under no longer holds,
+   or that state cannot be read.
 
 A stream holds one of the process's held slots and one of its org's until its last
 frame; with either pool full the request is HTTP 429 with `Retry-After` and error

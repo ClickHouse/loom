@@ -980,7 +980,6 @@ async def authenticate_token(
     Caller routes supply their configured fallback for an org-less or wildcard bearer;
     the returned token identity remains unchanged.
     """
-    from server.auth import login, scim
     from server.core import cell
 
     org_issuer = None if secret is not None else await _read_ahead(token)
@@ -1000,7 +999,18 @@ async def authenticate_token(
     from server.auth import dpop
 
     dpop.enforce(auth, token)
-    org = fallback_org if auth.org in ("", "*") else None
+    await check_admitted(auth, org=fallback_org if auth.org in ("", "*") else None)
+    return auth
+
+
+async def check_admitted(auth: AuthorizationClaims, *, org: str | None = None) -> None:
+    """Refuse a verified token on the state read past the token itself: its person is not
+    actively provisioned (`scim.refuses_auth`, in ``org`` for a token of no one org), it
+    carries flags this build cannot enforce (`bot_flags.check_enforced`), or the delegation
+    it reads under no longer holds (`consent.verify`). AuthUnavailable when that state
+    cannot be read. For an answer that outlives its request too, beside `no_longer_holds`."""
+    from server.auth import login, scim
+
     try:
         refused = (
             await scim.refuses_auth(auth, org=org)
@@ -1018,7 +1028,6 @@ async def authenticate_token(
         from server.auth import consent
 
         await consent.verify(auth)
-    return auth
 
 
 def _verify_end_user(
@@ -1263,7 +1272,8 @@ def no_longer_holds(auth: AuthorizationClaims) -> bool:
     `sid` or parent chain, which `_verify_end_user` also checks, so a revocation of either
     refuses the token at its next verification and not here. A revocation list that is
     not loaded or is stale refuses, as it does there. For an answer that outlives the
-    request that verified its token."""
+    request that verified its token; it reads no store, so the state verification reads
+    past the token, the person's provisioning and a delegation, is `check_admitted`'s."""
     from server.core.principals import USER, end_user_revocation_subject, principal_id
 
     if auth.expires_at is not None and time.time() >= auth.expires_at:
