@@ -12,10 +12,12 @@ from typing import Any
 from unittest.mock import patch
 
 from server.code.app.index import scip_delta as sd
+from server.core.ch import sequential_reads_active
 
 
 class _Cfg:
     path_prefixes = ("src/",)
+    git_dir = ""  # no mirror here
 
 
 def _delta(n: int) -> sd.ScipDelta:
@@ -98,6 +100,12 @@ class _RoundRepo:
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = value
 
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.state.update(rows)  # the deletion's record
+
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
+
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         return set()
 
@@ -142,6 +150,12 @@ class _PerFileRepo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
+    async def set_states(self, *a: Any, **k: Any) -> None:
+        return None
+
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
+
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         return set()
 
@@ -183,8 +197,13 @@ def test_each_write_phase_runs_inside_the_callers_lease_hook() -> None:
         if not inside[0]:
             outside.append(key)
 
+    async def set_states(org: str, ns: str, rows: dict[str, str]) -> None:
+        if not inside[0]:
+            outside.extend(rows)
+
     repo.insert_rows = insert_rows  # type: ignore[method-assign]
     repo.set_state = set_state  # type: ignore[method-assign]
+    repo.set_states = set_states  # type: ignore[method-assign]
 
     @contextlib.asynccontextmanager
     async def leased() -> AsyncIterator[None]:
@@ -201,3 +220,118 @@ def test_each_write_phase_runs_inside_the_callers_lease_hook() -> None:
     assert outside == []
     # the withdrawal, three rounds of two inserts each, then the stale marks
     assert entered == [0, 0, 2, 4, 6]
+
+
+def _live(path: str, name: str, start: int = 1) -> dict[str, Any]:
+    return {
+        "qualified_name": name,
+        "symbol_id": sd.symbol_id(name, ""),
+        "path": path,
+        "start_line": start,
+        "end_line": start + 1,
+        "name": name.split("::")[-1],
+        "kind": "function",
+        "signature": "",
+        "decl_paths": [],
+        "doc_comment": "",
+        "indexed_commit": "b" * 40,
+    }
+
+
+class _HeldRepo(_RoundRepo):
+    """A round's store whose live rows are `held`, by path, and whose inserts are kept."""
+
+    def __init__(self, held: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__()
+        self.held = held
+        self.rows: list[dict[str, Any]] = []
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        return {p: self.held.get(p, []) for p in paths} if tier == "scip" else {}
+
+    async def insert_rows(self, table, rows):
+        if table == "code_symbols":
+            self.rows += rows
+
+
+def _symbols(*files: tuple[str, list[str]]) -> sd.ScipDelta:
+    return sd.ScipDelta(
+        delta_version=1,
+        commit="c" * 40,
+        files=[
+            sd.ScipFile(
+                path=path,
+                symbols=[sd.ScipSymbol(qualified_name=n, line_start=1, line_end=2) for n in names],
+            )
+            for path, names in files
+        ],
+    )
+
+
+def test_a_symbol_a_round_moves_to_a_file_before_the_one_it_left_keeps_its_row() -> None:
+    """`ns::moved` goes from `src/b.cpp` to `src/a.cpp`, which comes first in the round.
+    The key holds no path, so b's retirement of it, built after a's row, would take the
+    newer version and retire the moved symbol: the round writes a's row alone."""
+    repo = _HeldRepo({"src/b.cpp": [_live("src/b.cpp", "ns::moved")]})
+    delta = _symbols(("src/a.cpp", ["ns::moved"]), ("src/b.cpp", []))
+    with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
+        stats = asyncio.run(sd.apply_delta(repo, "o", "n", delta, tier="clang"))  # type: ignore[arg-type]
+    assert [(r["path"], r["tombstoned_at"] is None) for r in repo.rows] == [("src/a.cpp", True)]
+    assert stats.symbols_tombstoned == 0
+    assert repo.state == {"scip_dropped:clang:src/b.cpp": "c" * 40}  # the build's record
+
+
+def test_a_file_whose_build_only_retires_a_symbol_writes_a_kept_row_again() -> None:
+    """`src/b.cpp` keeps `ns::stay` as it was and loses `ns::gone`. A retirement is no row
+    of the build where the symbol moved to another file, which a merge keeps in its place,
+    so the build writes `ns::stay` again at its commit, as it does for a file it found
+    unchanged."""
+    held = [_live("src/b.cpp", "ns::stay"), _live("src/b.cpp", "ns::gone", 3)]
+    repo = _HeldRepo({"src/b.cpp": held})
+    asyncio.run(
+        sd._apply_round(
+            repo,
+            "o",
+            "n",
+            "c" * 40,
+            _symbols(("src/b.cpp", ["ns::stay"])).files,
+            sd.ScipApplyStats(),
+        )
+    )
+    written = {
+        (r["qualified_name"], r["tombstoned_at"] is None, r["indexed_commit"]) for r in repo.rows
+    }
+    assert written == {("ns::gone", False, "c" * 40), ("ns::stay", True, "c" * 40)}
+
+
+class _ReplicaRepo(_HeldRepo):
+    """A store whose reads see the rows the apply inserted only with sequential
+    consistency, as a replica another worker's statement lands on may not."""
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        if tier != "scip":
+            return {}
+        held = {p: list(rows) for p, rows in self.held.items()}
+        for row in self.rows if sequential_reads_active() else []:
+            key = (row["qualified_name"], row["symbol_id"])
+            for p in held:
+                held[p] = [r for r in held[p] if (r["qualified_name"], r["symbol_id"]) != key]
+            if row["tombstoned_at"] is None:
+                held.setdefault(row["path"], []).append(row)
+        return {p: held.get(p, []) for p in paths}
+
+
+def test_a_symbol_moved_to_a_file_of_an_earlier_round_keeps_its_row() -> None:
+    """A rename: `src/new.cpp` takes `ns::moved` from `src/old.cpp`, which the delta
+    deletes, so the deletion comes in a later round. That round reads the rows the first
+    one wrote, the key's newest at `src/new.cpp`, and retires none."""
+    repo = _ReplicaRepo({"src/old.cpp": [_live("src/old.cpp", "ns::moved")]})
+    delta = _symbols(("src/new.cpp", ["ns::moved"])).model_copy(
+        update={"deleted_files": ["src/old.cpp"]}
+    )
+    with (
+        patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()),
+        patch.object(sd, "APPLY_ROUND_FILES", 1),
+    ):
+        asyncio.run(sd.apply_delta(repo, "o", "n", delta, tier="clang"))  # type: ignore[arg-type]
+    assert [(r["path"], r["tombstoned_at"] is None) for r in repo.rows] == [("src/new.cpp", True)]

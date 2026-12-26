@@ -122,13 +122,17 @@ EXPANDED_UNREAD = "(expanded files unread)"
 
 
 async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
-    """Files any compiler tier holds marked stale in the namespace: a delta skipped their
-    document, so each may hold a call no edge shows, to a seed neither it nor any served
-    edge path names. An incoming answer (callers, an impact radius, the tests linked
-    through callers) is not exact while one is. One bounded read per query (a sample of
-    the marked files, enough to say whether any is and to name a few), never cached: a
-    delta may mark a file at any time. Fail-open to UNPROVEN: a failed read counts as
-    a mark and is named in `degraded`."""
+    """Files any compiler tier holds marked stale in the namespace: a delta skipped
+    their document, the Go watermark moved past a change to them without applying it, or
+    a build found their fast-tier row indexed past its commit with other bytes, or could
+    not tie it to its commit, or an apply its move did not follow wrote them (its tier's
+    `applying_key` names the apply: `UNMOVED_APPLY`), so each may hold a call no edge
+    shows, to a seed neither it nor any served edge path names. An incoming answer
+    (callers, an impact radius, the tests linked through callers) is not exact while one
+    is. Two bounded reads per query (the tiers' keys, then a sample of the marked files,
+    enough to say whether any is and to name a few), never cached: a delta may mark a
+    file at any time. Fail-open to UNPROVEN: a failed read counts as a mark and is named
+    in `degraded`."""
     try:
         return await repo.scip_stale_sample(org, ns)
     except Exception as e:  # noqa: BLE001 — a freshness read must not fail the answer
@@ -275,19 +279,20 @@ _CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
     The compiler tier says so while a full index converted with its source claims it
-    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws) and no
-    C++ file is marked stale (the `clang` tier's marks: the constructor scan is the C++
-    converter's), since a file whose document a run skipped may hold the only factory
-    call and has no edge to show it.
-    When the cached probe saw the claim, the claim's row and then the marks are read on
-    every call, outside the cache: a full run may withdraw the claim and a delta may mark
-    a file at any time, and a cached yes would outlive either. A cached no only lowers an
-    answer, so it is kept the hour. Both reads are every request's, so they run outside a
-    best-effort block, as `_ctor_state` does: a full lane would otherwise refuse them and
-    report incomplete coverage for a namespace that claims it. A failed read of either
-    says no, for that call only, and is named in `degraded`; a failed state read in
-    `_ctor_state` says no to both and is named in `degraded` on every answer that serves
-    it."""
+    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws), no C++
+    file is marked stale (the `clang` tier's marks: the constructor scan is the C++
+    converter's), and the C++ tier's `applying_key` names no apply its move did not
+    follow (`UNMOVED_APPLY`): a file whose document a run skipped, or whose rows no
+    watermark vouches for, may hold the only factory call and have no edge to show it.
+    When the cached probe saw the claim, the claim's row and then the C++ tier's key, and
+    its marks while the key names none, are read on every call, outside the cache: a full
+    run may withdraw the claim and a delta may mark a file at any time, and a cached yes
+    would outlive either. A cached no only lowers an answer, so it is kept the hour. The
+    reads are every request's, so they run outside a best-effort block, as `_ctor_state`
+    does: a full lane would otherwise refuse them and report incomplete coverage for a
+    namespace that claims it. A failed read of any says no, for that call only, and is
+    named in `degraded`; a failed state read in `_ctor_state` says no to both and is
+    named in `degraded` on every answer that serves it."""
     from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
 
     cached_claim, ts_ok = await _ctor_state(repo, org, ns)

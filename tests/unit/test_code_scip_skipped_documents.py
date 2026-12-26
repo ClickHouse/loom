@@ -15,7 +15,10 @@ import pytest
 
 from server.code.app.index import compiler_tier, sandbox, scip_delta
 from server.code.app.index.output_mask import Unmasked
-from server.code.app.index.scip_delta import ScipDelta, ScipFile
+from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
+
+# a symbol each document holds: a document with none writes the record of an empty build
+_SYM = ScipSymbol(qualified_name="f", line_start=1, line_end=2)
 
 
 def _warning(path: str) -> str:
@@ -84,7 +87,7 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
     repo.scip_stale_marks.return_value = {"src/a.cpp", "src/gone.cpp", "src/other.cpp"}
     delta = ScipDelta(
         commit="c" * 40,
-        files=[ScipFile(path="src/a.cpp")],
+        files=[ScipFile(path="src/a.cpp", symbols=[_SYM])],
         deleted_files=["src/gone.cpp"],
         skipped_files=["src/bad.cpp", "src/k.cu", "contrib/x.cpp", "src/conf.env.h"],
     )
@@ -99,6 +102,8 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            # deleted: a late delta reads it as this build's
+            "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
 
@@ -161,7 +166,7 @@ async def test_a_mark_the_entry_no_longer_keeps_is_emptied(
     )
     repo = AsyncMock()
     repo.scip_stale_marks.return_value = {"vendor/old.cpp", "src/conf.env.h", "src/kept.cpp"}
-    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp", symbols=[_SYM])])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
     repo.set_states.assert_awaited_once_with(
         "o",
@@ -184,7 +189,10 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
     repo.scip_stale_marks.return_value = {"src/b.cpp", "src/gone.cpp"}
     delta = ScipDelta(
         commit="c" * 40,
-        files=[ScipFile(path="src/both.cpp"), ScipFile(path="src/b.cpp")],
+        files=[
+            ScipFile(path="src/both.cpp", symbols=[_SYM]),
+            ScipFile(path="src/b.cpp", symbols=[_SYM]),
+        ],
         deleted_files=["src/gone.cpp", "src/lost.cpp"],
         skipped_files=["src/both.cpp", "src/lost.cpp"],
     )
@@ -199,6 +207,8 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
             "scip_stale:clang:src/lost.cpp": "c" * 40,
             "scip_stale:clang:src/b.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            # deleted: a late delta reads it as this build's
+            "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
 
@@ -210,9 +220,38 @@ async def test_an_apply_that_marks_and_clears_nothing_writes_nothing(
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     repo = AsyncMock()
     repo.scip_stale_marks.return_value = {"src/other.cpp"}
-    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp", symbols=[_SYM])])
     await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
     repo.set_states.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("document", ["empty", "deleted-with-rows", "deleted-with-none"])
+async def test_an_empty_document_or_a_deletion_is_recorded_whether_its_file_holds_rows_or_not(
+    monkeypatch: pytest.MonkeyPatch, document: str
+) -> None:
+    """A document with no symbol or edge writes no row, and the build records it as it does
+    a deletion (`scip_dropped:`), so a late batch of an older commit leaves the file,
+    with no read of the file's rows. A deletion is recorded where the file holds rows,
+    which the apply retires, as a retirement is no record where the file's last row moved
+    to another file (a merge can leave that row alone), and where it holds none, which
+    the apply leaves out."""
+    applied = AsyncMock()
+    monkeypatch.setattr(scip_delta, "_apply_files", applied)
+    repo = AsyncMock()
+    repo.scip_stale_marks.return_value = set()
+    repo.scip_rowed_paths.return_value = {"src/a.cpp"} if document == "deleted-with-rows" else set()
+    if document == "empty":
+        delta = ScipDelta(commit="c" * 40, files=[ScipFile(path="src/a.cpp")])
+    else:
+        delta = ScipDelta(commit="c" * 40, deleted_files=["src/a.cpp"])
+    await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")
+    if document == "empty":
+        repo.scip_rowed_paths.assert_not_awaited()
+    applies = [f.path for call in applied.await_args_list for f in call.args[4]]
+    assert applies == ([] if document == "deleted-with-none" else ["src/a.cpp"])
+    dropped = {"scip_dropped:clang:src/a.cpp": "c" * 40}
+    repo.set_states.assert_awaited_once_with("o", "n", dropped)
 
 
 class _State:
@@ -222,6 +261,9 @@ class _State:
     def __init__(self, rows: dict[str, str]) -> None:
         self.rows = rows
         self.read = asyncio.Barrier(2)
+
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         prefix = f"scip_stale:{tier}:"
@@ -241,8 +283,16 @@ async def test_a_cpp_delta_beside_a_python_one_keeps_the_python_marks(
     are not its own, so it neither reads nor writes them."""
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
     state = _State({"scip_stale:python:pkg/a.py": "a" * 40})
-    cpp = ScipDelta(commit="b" * 40, files=[ScipFile(path="src/x.cpp")], deleted_files=["pkg/a.py"])
-    py = ScipDelta(commit="c" * 40, files=[ScipFile(path="pkg/c.py")], skipped_files=["pkg/b.py"])
+    cpp = ScipDelta(
+        commit="b" * 40,
+        files=[ScipFile(path="src/x.cpp", symbols=[_SYM])],
+        deleted_files=["pkg/a.py"],
+    )
+    py = ScipDelta(
+        commit="c" * 40,
+        files=[ScipFile(path="pkg/c.py", symbols=[_SYM])],
+        skipped_files=["pkg/b.py"],
+    )
     await asyncio.gather(
         scip_delta.apply_delta(state, "o", "n", cpp, tier="clang"),  # type: ignore[arg-type]
         scip_delta.apply_delta(state, "o", "n", py, tier="python"),  # type: ignore[arg-type]
@@ -279,6 +329,9 @@ class _Uploads:
     async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, object]]:
         return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
 
+    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, object]:
+        return (await self.pending_scip_batches())[0]  # read again after the parts
+
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: object) -> None:
         self.statuses.append(f"{kw['status']}: {kw.get('error', '')}")
 
@@ -288,10 +341,14 @@ class _Uploads:
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.marks.update(rows)
 
-    async def set_state(
-        self, org: str, ns: str, key: str, value: str, detail: str = "", at: object = None
-    ) -> None:
+    async def set_state(self, org: str, ns: str, key: str, value: str, **_: object) -> None:
         self.states[key] = value
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.states.get(key, "")
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        return {"value": self.states[key], "detail": ""} if key in self.states else None
 
 
 @pytest.mark.asyncio
@@ -324,7 +381,8 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     else:
         assert repo.statuses == ["applied: "]
         assert repo.marks == {"scip_stale:clang:src/bad.cpp": "c" * 40}
-        assert repo.states == {"scip_commit": "c" * 40}
+        # named before its apply, and given up once it is recorded applied
+        assert repo.states == {"scip_commit_applying": "", "scip_commit": "c" * 40}
 
 
 def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:

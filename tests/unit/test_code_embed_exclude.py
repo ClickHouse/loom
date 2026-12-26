@@ -185,7 +185,14 @@ def test_the_round_prefetch_is_not_given_an_embed_excluded_file(
     async def show_file(*_: Any, **__: Any) -> bytes:
         return SOURCE
 
-    reads = SimpleNamespace(hits=0, misses=0, prefetch=nothing, flush=nothing)
+    class _Reads(SimpleNamespace):
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    reads = _Reads(hits=0, misses=0, prefetch=nothing, flush=nothing)
     monkeypatch.setattr(settings, "code_ingest_round_files", 10)
     monkeypatch.setattr(round_reads, "RoundReads", lambda *_: reads)
     monkeypatch.setattr(pass_commit, "_prefetch_round_models", prefetch_models)

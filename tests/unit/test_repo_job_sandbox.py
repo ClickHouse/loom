@@ -19,7 +19,7 @@ import pytest
 from server.code.app.index import bootstrap, gitrepo, sandbox
 from server.code.app.index.output_mask import Unmasked
 from tests.fixtures.bpf import run_bpf
-from tests.unit.code_fixtures import ample_disk_space, git_config, repo_config
+from tests.unit.code_fixtures import ample_disk_space, entries_from_state, git_config, repo_config
 
 EPERM = sandbox.SECCOMP_RET_ERRNO_EPERM
 KILL = sandbox.SECCOMP_RET_KILL_PROCESS
@@ -982,7 +982,7 @@ async def test_scip_full_runs_its_harness_as_a_gated_repository_job(
     monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
     monkeypatch.setattr(settings, "code_sandbox_required", required)
     monkeypatch.setattr(sandbox, "_available", False)
-    repo = AsyncMock()
+    repo = entries_from_state(AsyncMock())
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
@@ -1016,7 +1016,7 @@ async def test_scip_full_runs_in_the_clang_tree_when_clang_is_an_extra_tier(
     (tmp_path / "scip-clang").touch()
     monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
     monkeypatch.setattr(sandbox, "_available", True)
-    repo = AsyncMock()
+    repo = entries_from_state(AsyncMock())
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
@@ -1182,7 +1182,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     monkeypatch.setattr(settings, "code_scip_clang_path", str(tmp_path / "scip-clang"))
     monkeypatch.setattr(settings, "code_sandbox_required", False)
     monkeypatch.setattr(sandbox, "_available", False)
-    repo = AsyncMock()
+    repo = entries_from_state(AsyncMock())
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     move = AsyncMock()

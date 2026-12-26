@@ -7,11 +7,13 @@ this worker an operator runs `scripts/scip_harness/run_python_delta.sh` against 
 server with a writer token by hand. For a repository entry whose `scip_producer` is
 "python" (explicit, or inferred from its manifests) this worker compares `git_head` with
 `scip_commit_py` and, when the head has moved, runs scip-python over the Python files
-the window touched and the files they import, directly or through other files (a first
-run indexes the whole tree), converts the index to a delta of the touched files in
-DELTA_OUT mode, then applies it in process — the TypeScript worker's shape without an
-install step: scip-python reads the repository's own modules from the tree and
-third-party packages from an environment file the operator may leave empty.
+the window touched and the files they import, directly or through other files, and
+converts the index to a delta of the touched files in DELTA_OUT mode; a first run, and a
+window that changed the root config scip-python reads, index the whole tree, and the
+latter's delta carries the whole index. It then applies the delta in process — the
+TypeScript worker's shape without an install step: scip-python reads the repository's
+own modules from the tree and third-party packages from an environment file the operator
+may leave empty.
 """
 
 from __future__ import annotations
@@ -35,11 +37,14 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_binary,
     resolve_checkout,
+    restamp_current,
     run_harness,
     run_tier,
+    target_stamp,
 )
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.sandbox import tool_mounts
@@ -88,15 +93,26 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResult) -> None:
+    from server.code.app.index.scip_delta import (
+        apply_delta,
+        move_after_full_run,
+        move_watermark,
+        settle_file_rows,
+    )
+
+    stamp = target_stamp()  # before the target: the stamp a current pass restamps to
     target = await compiler_target(repo, cfg)
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return
-    scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
-    if target == scip_commit or await refusal_held(
-        repo, cfg, WATERMARK, scip_commit, target, result, {}
-    ):
-        return  # compiler tier is current, or its delta at target was refused
+    scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
+    if target == scip_commit:
+        # the stamp moves past rows of the target the fast tier wrote after the build's move
+        await settle_file_rows(cfg.org, cfg.namespace)
+        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
+        return  # compiler tier is current
+    if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, {}):
+        return  # its delta at target was refused
     checkout, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
@@ -115,6 +131,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         target,
         timeout_s=fetch_s,
     )
+
     with tempfile.TemporaryDirectory(prefix="scip_py_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"
         await _run_harness(checkout, scip_commit or "--full", target, delta_path, cfg=cfg)
@@ -123,20 +140,22 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no Python file changed
             logger.info("code_scip_py_delta: %s no Python changes in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
             return
-        from server.code.app.index.scip_delta import apply_delta
 
         if not scip_commit:
             # A full run sees the whole tree; a document with live
-            # compiler rows the new index does not emit is gone — retire it
+            # compiler rows, a symbol or an edge alone, the new index does not emit is
+            # gone — retire it
             delta.deleted_files = gone_documents(
-                await repo.live_scip_paths(cfg.org, cfg.namespace),
+                await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
                 delta,
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    # a full run waits out a held fence: the next pass would index the whole tree again
+    move = move_watermark if scip_commit else move_after_full_run
+    await move(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_py_delta: %s %s..%s applied %s",

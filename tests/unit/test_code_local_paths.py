@@ -1631,9 +1631,11 @@ def _by_path_defaulted() -> list[str]:
     return sorted(found)
 
 
-# The reads of a remote: those functions but the git helper and the two that give a
+# The git helpers: `_git` and `_git_bytes`, which it reads through.
+_GIT = ("_git", "_git_bytes")
+# The reads of a remote: those functions but the git helpers and the two that give a
 # mount, which the census reads by rules of their own.
-_REMOTE_READS = [name for name in _by_path_defaulted() if name not in ("_git", *_MOUNTS)]
+_REMOTE_READS = [name for name in _by_path_defaulted() if name not in (*_GIT, *_MOUNTS)]
 
 
 def test_the_reads_of_a_remote_are_the_functions_that_take_by_path_with_a_default() -> None:
@@ -1641,7 +1643,7 @@ def test_the_reads_of_a_remote_are_the_functions_that_take_by_path_with_a_defaul
     function of `gitrepo` that takes `by_path` with a default: a read added with one
     would have callers nobody checks. Fails too when a read has no arguments for that
     case, or when the list does not hold the reads this change gave the keyword."""
-    assert {"_git", *_MOUNTS} <= set(_by_path_defaulted())
+    assert {*_GIT, *_MOUNTS} <= set(_by_path_defaulted())
     assert set(_REMOTE_READS) >= {
         "fetch", "fetch_many", "remote_branches", "fetch_branches", "fetch_shas",
         "remote_pull_heads", "fetch_pull_heads",
@@ -1940,8 +1942,8 @@ _GITREPO = "server.code.app.index.gitrepo"
 def _remote_reads(source: str) -> tuple[dict[str, bool], list[str]]:
     """Of the module text `source`: ({line and name of each call that reads a remote
     through `gitrepo`: whether it passes `by_path`}, the imports this census cannot
-    follow to such a call). A call is one of the module's fetches or listings, or its
-    `_git` with a `remote`, spelled through the module under its own name
+    follow to such a call). A call is one of the module's fetches or listings, or a git
+    helper of it (`_GIT`) with a `remote`, spelled through the module under its own name
     (`gitrepo.<name>(...)`, or a dotted path that ends in it, such as
     `index.gitrepo.<name>(...)`), or `job_access(...)` for a job of the caller's own,
     which asks `remote_access(...)`. An import is not followed where it gives the module
@@ -1961,7 +1963,7 @@ def _remote_reads(source: str) -> tuple[dict[str, bool], list[str]]:
             if (
                 (through and name in _REMOTE_READS)
                 or name in _MOUNTS
-                or (name == "_git" and "remote" in passed)
+                or (name in _GIT and "remote" in passed)
             ):
                 found[f"{node.lineno} {name}"] = "by_path" in passed
         elif isinstance(node, ast.Import):
@@ -1975,7 +1977,7 @@ def _remote_reads(source: str) -> tuple[dict[str, bool], list[str]]:
             for a in node.names:
                 renamed = a.name == "gitrepo" and _GITREPO.startswith(module) and a.asname
                 by_name = module.endswith("gitrepo") and (
-                    a.name in (*_REMOTE_READS, "_git") or (a.name in _MOUNTS and a.asname)
+                    a.name in (*_REMOTE_READS, *_GIT) or (a.name in _MOUNTS and a.asname)
                 )
                 if (renamed and a.asname != "gitrepo") or by_name:
                     unfollowed.append(f"{node.lineno} from {module} import {a.name}")
@@ -2017,6 +2019,9 @@ def test_every_read_of_a_remote_in_the_server_says_whether_its_entry_was_added_b
         ("gitrepo._git(d, 'ls-remote', remote=r)", {"1 _git": False}, []),
         ("await _git(d, 'fetch', remote=r, by_path=p)", {"1 _git": True}, []),
         ("gitrepo._git(d, 'gc')", {}, []),
+        ("gitrepo._git_bytes(d, 'ls-remote', remote=r)", {"1 _git_bytes": False}, []),
+        ("await _git_bytes(d, 'fetch', remote=r, by_path=p)", {"1 _git_bytes": True}, []),
+        ("gitrepo._git_bytes(d, 'cat-file', '--batch')", {}, []),
         (f"import {_GITREPO} as git", {}, [f"1 import {_GITREPO} as git"]),
         (
             "from server.code.app.index import gitrepo as git",
@@ -2027,6 +2032,7 @@ def test_every_read_of_a_remote_in_the_server_says_whether_its_entry_was_added_b
         (f"from {_GITREPO} import fetch_shas", {}, [f"1 from {_GITREPO} import fetch_shas"]),
         (f"from {_GITREPO} import fetch as get", {}, [f"1 from {_GITREPO} import fetch"]),
         (f"from {_GITREPO} import _git", {}, [f"1 from {_GITREPO} import _git"]),
+        (f"from {_GITREPO} import _git_bytes", {}, [f"1 from {_GITREPO} import _git_bytes"]),
         ("from .gitrepo import remote_branches", {}, ["1 from gitrepo import remote_branches"]),
         (
             f"from {_GITREPO} import job_access as access",

@@ -7,16 +7,20 @@ and that a failed configure fails the run."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
+import posixpath
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
 
 from server.code.app.index.delta_file import open_delta
+from server.code.domain.index.compiler_tiers import SUFFIXES
 from server.code.domain.index.tier_health import classify
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
@@ -212,6 +216,99 @@ def test_a_delete_only_window_tombstones_without_indexing(tmp_path: Path, tier: 
     delta = w.run(head, [w.path("a")])
     assert delta is not None and not w.indexed
     assert delta["files"] == [] and delta["deleted_files"] == [w.path("b")]
+
+
+@pytest.mark.parametrize("tier", ["python", "typescript"])
+def test_a_changed_file_the_index_leaves_out_is_retired(tmp_path: Path, tier: str) -> None:
+    """The window edits a and b, and the index holds a document for b alone, as when the
+    project excludes the unimported a. The rows an older build wrote for a describe bytes
+    no build compiles, and the fast tier's row for a names the window's head, so no mark
+    would read them as stale: the delta lists a as deleted. The Go worker marks such a
+    file stale instead, since another platform's build may compile it (`_left_out` in
+    `scip_go_delta.py`)."""
+    w = _Window(tmp_path, tier)
+    for name in ("a", "b"):
+        (w.repo / w.path(name)).write_text(f"x_{name} = 2\n")
+    head = _commit(w.repo, "edit a and b")
+    delta = w.run(head, [w.path("b")])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [w.path("b")]
+    assert delta["deleted_files"] == [w.path("a")]
+    assert delta["skipped_files"] == []
+
+
+@pytest.mark.parametrize("config", ["scip-pyrightconfig.json", "pyrightconfig.json"])
+def test_a_python_config_change_converts_the_whole_index_and_retires_what_it_left_out(
+    tmp_path: Path, config: str
+) -> None:
+    """The window changes only a config scip-python reads at the root, which now excludes
+    a, an unchanged file. The index is the whole tree's and holds b alone: the delta
+    carries b, and lists a as deleted, since no build compiles it now and its rows would
+    read current under the watermark's move."""
+    w = _Window(tmp_path, "python")
+    (w.repo / config).write_text('{"exclude": ["src/a.py"]}\n')
+    head = _commit(w.repo, f"exclude a in {config}")
+    delta = w.run(head, [w.path("b")])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [w.path("b")]
+    assert delta["deleted_files"] == [w.path("a")]
+    assert delta["skipped_files"] == []
+
+
+@pytest.mark.parametrize("config", ["scip-pyrightconfig.json", "pyrightconfig.json"])
+def test_a_python_config_that_is_a_link_converts_the_whole_index_when_its_target_changes(
+    tmp_path: Path, config: str
+) -> None:
+    """The root config links to `configs/pyright.json`, and the window changes only that
+    target, which now excludes a: scip-python reads through the link, so the window
+    converts the whole index and lists a as deleted."""
+    w = _Window(tmp_path, "python")
+    (w.repo / "configs").mkdir()
+    (w.repo / "configs" / "pyright.json").write_text("{}\n")
+    (w.repo / config).symlink_to("configs/pyright.json")
+    w.base = _commit(w.repo, "link the config")
+    (w.repo / "configs" / "pyright.json").write_text('{"exclude": ["src/a.py"]}\n')
+    head = _commit(w.repo, "exclude a through the link")
+    delta = w.run(head, [w.path("b")])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [w.path("b")]
+    assert delta["deleted_files"] == [w.path("a")]
+
+
+@pytest.mark.parametrize("config", ["pyproject.toml", "src/pyrightconfig.json"])
+def test_a_python_config_scip_python_does_not_read_rebuilds_nothing(
+    tmp_path: Path, config: str
+) -> None:
+    """scip-python reads its config at the root only, and a `pyproject.toml` only when the
+    root holds no config, and the harness writes a `pyrightconfig.json` when the tree lacks
+    one: a window that changes another changes no file of the index, and writes no
+    delta."""
+    w = _Window(tmp_path, "python")
+    (w.repo / config).write_text('[tool.pyright]\nexclude = ["src/a.py"]\n')
+    head = _commit(w.repo, f"change {config}")
+    assert w.run(head, [w.path("a"), w.path("b")]) is None
+    assert not w.indexed
+
+
+@pytest.mark.parametrize(
+    ("tier", "suffix"),
+    [
+        (t, spell(s))
+        for t in sorted(_TIERS)
+        for s in SUFFIXES[t]
+        for spell in (str, str.upper, str.title)
+    ],
+)
+def test_a_window_reads_every_file_its_tier_owns(tmp_path: Path, tier: str, suffix: str) -> None:
+    # the tier's watermark vouches for every file `SUFFIXES` gives it, in upper or lower
+    # case (`owns_path`, `scip_stale_paths`)
+    w = _Window(tmp_path, tier)
+    path = f"src/c{suffix}"
+    (w.repo / path).write_text("x_c = 1\n")
+    head = _commit(w.repo, f"add {path}")
+    delta = w.run(head, [path])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [path]
 
 
 @pytest.mark.parametrize("tier", sorted(_TIERS))
@@ -585,6 +682,45 @@ def test_a_cpp_file_with_a_non_ascii_name_is_retired_under_its_own_name(tmp_path
     assert delta is not None and delta["deleted_files"] == ["src/größe.cpp"]
 
 
+@pytest.mark.parametrize(
+    ("tool", "failing", "edited"),
+    [
+        ("grep", "-zc", "a.cpp"),
+        ("grep", "\\.(cpp|cc|cxx)$", "a.cpp"),
+        ("grep", "\\.(h|hpp|inl|ipp)$", "h.h"),
+        ("git", "grep", "h.h"),
+    ],
+    ids=["count", "translation units", "headers", "includers"],
+)
+def test_a_failed_search_for_the_window_s_translation_units_fails_the_run(
+    tmp_path: Path, tool: str, failing: str, edited: str
+) -> None:
+    """The window's translation units are its changed `.cpp` files and the includers of
+    its changed headers, found with `grep` and `git grep`, then counted with `grep -c`.
+    Each exits 1 for no match and above 1 on an error. Read as no match, a failed search
+    left them out, and a window of nothing else wrote no delta while the worker moved
+    past it; read as 0, a failed count let any number of them past `MAX_TUS`. The run
+    fails instead, indexing nothing and writing no delta. The stub `tool` fails the call
+    that holds the argument `failing` and runs every other."""
+    import shutil
+
+    w = _CppWindow(tmp_path)
+    (w.repo / "src" / edited).write_text("int edited();\n")
+    head = _commit(w.repo, f"edit {edited}")
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    (fakes / tool).write_text(
+        "#!/usr/bin/env bash\n"
+        f'for a in "$@"; do [[ "$a" == "$FAILING" ]] && exit {128 if tool == "git" else 2}; done\n'
+        f'exec {shutil.which(tool)} "$@"\n'
+    )
+    (fakes / tool).chmod(0o755)
+    path = f"{fakes}{os.pathsep}{w.env['PATH']}"
+    proc = w.run_unchecked(head, ["src/b.cpp", "src/h.h"], PATH=path, FAILING=failing)
+    assert proc.returncode != 0, proc.stdout
+    assert not w.delta.exists() and w.compdbs == []
+
+
 def test_a_window_without_cpp_changes_writes_no_delta(tmp_path: Path) -> None:
     w = _CppWindow(tmp_path)
     (w.repo / "README.md").write_text("docs\n")
@@ -616,10 +752,342 @@ def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path)
         text=True,
     )
 
-    out = tmp_path / "out" / f"{module}.json"
+    out = tmp_path / "out" / "line%0A.json"
     assert out.exists(), "the module under a name ending in a newline was skipped"
     delta = json.loads(out.read_text())
     assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
+
+
+@pytest.mark.parametrize("name", ["go.mod", "go.sum"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["", "with a deletion"])
+def test_a_go_window_that_changes_the_module_file_indexes_every_document(
+    tmp_path: Path, name: str, deleted: bool
+) -> None:
+    """A changed `go.mod` or `go.sum` can move any edge of the module (a dependency's
+    version, its API), with no Go source changed, and the worker runs the module for it
+    (`modules_for_window`). The module builds and its delta holds every document, so a
+    retry whose window reverted its Go changes but kept the module file's applies them
+    all instead of ending their marks over the old build's edges."""
+    w = _Window(tmp_path, "go")
+    (w.repo / name).write_text("module example.com/m\n\nrequire example.com/dep v1.2.0\n")
+    if deleted:
+        _git(w.repo, "rm", "-q", w.path("b"))
+    head = _commit(w.repo, f"edit {name}")
+    kept = [w.path("a")] if deleted else [w.path("a"), w.path("b")]
+    delta = w.run(head, kept)
+    assert delta is not None and w.indexed, w.output
+    assert [f["path"] for f in delta["files"]] == kept
+    assert delta["deleted_files"] == ([w.path("b")] if deleted else [])
+    assert delta["base"] == w.base
+
+
+def test_a_nested_modules_go_mod_rebuilds_that_module_alone(tmp_path: Path) -> None:
+    """The module file is the module's own: `sub/go.mod` changes `sub`, and the root
+    module, whose window holds no change of its own, writes no delta."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "sub").mkdir()
+    (w.repo / "sub" / "go.mod").write_text("module example.com/sub\n")
+    (w.repo / "sub" / "x.go").write_text("package sub\n")
+    w.base = _commit(w.repo, "add a nested module")
+    (w.repo / "sub" / "go.mod").write_text("module example.com/sub\n\ngo 1.22\n")
+    head = _commit(w.repo, "edit sub/go.mod")
+    w.run(head, ["x.go"])
+    out = tmp_path / "out"
+    assert not (out / ".json").exists(), w.output
+    delta = json.loads((out / "sub.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["sub/x.go"]
+
+
+@pytest.mark.parametrize("name", ["go.work", "go.work.sum"])
+@pytest.mark.parametrize("where", ["", "sub"], ids=["root", "nested"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["added", "deleted"])
+def test_a_go_window_that_changes_a_workspace_file_builds_each_module_below_it_whole(
+    tmp_path: Path, name: str, where: str, deleted: bool
+) -> None:
+    """The go command reads a `go.work` from the module's directory up, and the workspace's
+    modules and `replace` directives can retarget any import of a module with no Go source
+    changed. A window that adds or deletes one, or its `go.work.sum`, builds each module in
+    its directory or below it whole, as a changed `go.mod` does: the nested module `sub`
+    in both places, the root module only for one at the root."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "sub").mkdir()
+    (w.repo / "sub" / "go.mod").write_text("module example.com/sub\n")
+    (w.repo / "sub" / "x.go").write_text("package sub\n")
+    workspace = w.repo / where / name
+    if deleted:
+        workspace.write_text("go 1.22\n\nuse .\n")
+    w.base = _commit(w.repo, "add a nested module")
+    if deleted:
+        workspace.unlink()
+    else:
+        workspace.write_text("go 1.22\n\nuse .\n")
+    head = _commit(w.repo, f"change {where}/{name}")
+    w.run(head, ["x.go"])
+    out = tmp_path / "out"
+    delta = json.loads((out / "sub.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["sub/x.go"], w.output
+    assert delta["base"] == w.base
+    assert (out / ".json").exists() == (where == ""), w.output
+
+
+@pytest.mark.parametrize("name", ["go.mod", "go.sum"])
+@pytest.mark.parametrize("workspace", ["", "sub", None], ids=["root", "nested", "none"])
+def test_a_go_window_that_changes_a_module_file_in_a_workspace_builds_each_module_of_it(
+    tmp_path: Path, name: str, workspace: str | None
+) -> None:
+    """In a workspace the go command runs MVS over the requirements of every module the
+    `go.work` uses, so a change to another module's `go.mod` or `go.sum` can move this
+    module's edges. The window changes only `sub/x/go.mod` or its `go.sum`: below a root
+    `go.work` the root module builds whole too, and its delta holds every document; below
+    `sub/go.work`, or with no `go.work`, the root module, above that workspace, has no
+    change of its own and writes no delta."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "sub" / "x").mkdir(parents=True)
+    (w.repo / "sub" / "x" / "go.mod").write_text("module example.com/x\n")
+    (w.repo / "sub" / "x" / "x.go").write_text("package x\n")
+    if workspace is not None:
+        (w.repo / workspace / "go.work").write_text("go 1.22\n\nuse .\n")
+    w.base = _commit(w.repo, "add a module in a workspace")
+    (w.repo / "sub" / "x" / name).write_text(
+        "module example.com/x\n\nrequire example.com/dep v1.1.0\n"
+    )
+    head = _commit(w.repo, f"bump sub/x/{name}")
+    w.run(head, [w.path("a"), w.path("b")])
+    out = tmp_path / "out"
+    assert (out / "sub%2Fx.json").exists(), w.output
+    assert (out / ".json").exists() == (workspace == ""), w.output
+    if workspace == "":
+        delta = json.loads((out / ".json").read_text())
+        assert [f["path"] for f in delta["files"]] == [w.path("a"), w.path("b")]
+
+
+@pytest.mark.parametrize("name", ["go.mod", "go.sum"])
+def test_a_go_window_that_changes_a_module_file_a_workspace_uses_from_outside_builds_it(
+    tmp_path: Path, name: str
+) -> None:
+    """`w/go.work` uses `./a` and `../b`, a module outside its directory, and the window
+    changes only the `replace` in `b/go.mod`, or `b/go.sum`: the workspace's MVS reads
+    them for `w/a` too, which builds whole, its delta holding every document, as no
+    `go.work` is read for the modules it uses. The root module, above no `go.work`, has no
+    change of its own and writes no delta."""
+    w = _Window(tmp_path, "go")
+    for module, path in (("w/a", "example.com/a"), ("b", "example.com/b")):
+        (w.repo / module).mkdir(parents=True)
+        (w.repo / module / "go.mod").write_text(f"module {path}\n")
+        (w.repo / module / "x.go").write_text("package x\n")
+    (w.repo / "w" / "go.work").write_text("go 1.22\n\nuse (\n\t./a\n\t../b\n)\n")
+    w.base = _commit(w.repo, "add a workspace that uses a module outside it")
+    (w.repo / "b" / name).write_text("module example.com/b\n\nreplace example.com/dep => ../v2\n")
+    head = _commit(w.repo, f"change b/{name}")
+    w.run(head, ["x.go"])
+    out = tmp_path / "out"
+    assert (out / "b.json").exists(), w.output
+    assert not (out / ".json").exists(), w.output
+    delta = json.loads((out / "w%2Fa.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["w/a/x.go"], w.output
+
+
+@pytest.mark.parametrize(
+    ("linked", "change", "whole"),
+    [
+        ("a/go.mod", "target", True),
+        ("go.work", "target", True),
+        ("a/go.mod", "other", False),
+        ("a/go.mod", "outside", True),
+    ],
+    ids=["module-file", "workspace-file", "unread-change", "leads-outside"],
+)
+def test_a_go_window_reads_a_linked_module_file_through_what_it_leads_to(
+    tmp_path: Path, linked: str, change: str, whole: bool
+) -> None:
+    """`a/go.mod` is a link to `a/module.txt`, or the root `go.work` one to `work.txt`: a
+    window that changes only the file it leads to moves the `replace` the go command reads
+    for `a`, though no diff of the module's own manifests shows a change, so `a` builds
+    whole, its delta holding every document (`link_reads`). A window that changes nothing
+    such a link reads, here a `README.md`, leaves `a` with nothing to build; a link that
+    leads out of the checkout, whose file no diff shows, builds `a` whole in any window."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "a").mkdir()
+    (w.repo / "a" / "x.go").write_text("package x\n")
+    target = "a/module.txt" if linked == "a/go.mod" else "work.txt"
+    text = "module example.com/a\n" if linked == "a/go.mod" else "go 1.22\n\nuse ./a\n"
+    if linked == "go.work":
+        (w.repo / "a" / "go.mod").write_text("module example.com/a\n")
+    (w.repo / target).write_text(text)
+    if change == "outside":
+        (tmp_path / "outside.mod").write_text(text)
+        (w.repo / linked).symlink_to(tmp_path / "outside.mod")
+    else:
+        (w.repo / linked).symlink_to(posixpath.basename(target))
+    w.base = _commit(w.repo, f"link {linked}")
+    if change == "target":
+        (w.repo / target).write_text(text + "\nreplace example.com/dep => ../v2\n")
+    else:
+        (w.repo / "README.md").write_text("a readme\n")
+    head = _commit(w.repo, f"change {change}")
+    w.env["MODULES"] = "a"
+    w.run(head, ["x.go"])
+    out = tmp_path / "out" / "a.json"
+    assert out.exists() == whole, w.output
+    if whole:
+        delta = json.loads(out.read_text())
+        assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
+
+
+@pytest.mark.parametrize(
+    "change", ["link-to-directory", "inside-directory", "directory-removed", "directory-added"]
+)
+def test_a_go_window_reads_a_directory_on_a_linked_module_file_s_way(
+    tmp_path: Path, change: str
+) -> None:
+    """`a/go.mod` leads to `config/../module.txt` and `a/config` is a link to `../v1/dir`,
+    so the go command reads `v1/module.txt` for `a`. A window that replaces `a/config` with
+    a directory holding `.keep` makes it read `a/module.txt`, whose `replace` differs, and
+    `a` builds whole: the walk passes a directory the base held as a link
+    (`link_reads`), though the window changes none of the links on the way nor the file it
+    ends at. Adding a file in that directory once it is one leaves the read as it was.
+    Where `a/config` holds only `.keep`, deleting it takes the directory away and the read
+    ends at no file, and adding it back makes the read work: `a` builds whole either way."""
+    w = _Window(tmp_path, "go")
+    for d in ("a", "v1/dir"):
+        (w.repo / d).mkdir(parents=True)
+    (w.repo / "a" / "x.go").write_text("package x\n")
+    (w.repo / "v1" / "dir" / ".keep").write_text("")
+    (w.repo / "v1" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v1\n")
+    (w.repo / "a" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v2\n")
+    (w.repo / "a" / "go.mod").symlink_to("config/../module.txt")
+    (w.repo / "a" / "config").symlink_to("../v1/dir")
+    w.base = _commit(w.repo, "a go.mod read through a linked directory")
+    (w.repo / "a" / "config").unlink()
+    (w.repo / "a" / "config").mkdir()
+    (w.repo / "a" / "config" / ".keep").write_text("")
+    head = _commit(w.repo, "replace the link with a directory")
+    if change == "inside-directory":
+        w.base = head
+        (w.repo / "a" / "config" / "note.txt").write_text("a note\n")
+        head = _commit(w.repo, "add a file to the directory")
+    elif change.startswith("directory-"):
+        w.base = head
+        (w.repo / "a" / "config" / ".keep").unlink()
+        (w.repo / "a" / "config").rmdir()
+        head = _commit(w.repo, "remove the directory")
+    if change == "directory-added":
+        w.base = head
+        (w.repo / "a" / "config").mkdir()
+        (w.repo / "a" / "config" / ".keep").write_text("")
+        head = _commit(w.repo, "add the directory back")
+    w.env["MODULES"] = "a"
+    w.run(head, ["x.go"])
+    out = tmp_path / "out" / "a.json"
+    assert out.exists() == (change != "inside-directory"), w.output
+    if out.exists():
+        delta = json.loads(out.read_text())
+        assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
+
+
+def test_a_go_window_reads_a_workspace_sibling_s_linked_go_mod_through_its_target(
+    tmp_path: Path,
+) -> None:
+    """Below the root `go.work`, which uses `./a` and `./b`, `b/go.mod` is a link to
+    `b/module.txt`: a window that changes only `module.txt` moves the requirements the
+    workspace's MVS reads for `a` too, so `a` builds whole, as for a change of any
+    `go.mod` below a `go.work`."""
+    w = _Window(tmp_path, "go")
+    for module in ("a", "b"):
+        (w.repo / module).mkdir()
+        (w.repo / module / "x.go").write_text("package x\n")
+    (w.repo / "a" / "go.mod").write_text("module example.com/a\n")
+    (w.repo / "b" / "module.txt").write_text("module example.com/b\n")
+    (w.repo / "b" / "go.mod").symlink_to("module.txt")
+    (w.repo / "go.work").write_text("go 1.22\n\nuse (\n\t./a\n\t./b\n)\n")
+    w.base = _commit(w.repo, "a workspace with a linked go.mod")
+    (w.repo / "b" / "module.txt").write_text("module example.com/b\n\nrequire dep v1.1.0\n")
+    head = _commit(w.repo, "bump b through its link")
+    w.env["MODULES"] = "a"
+    w.run(head, ["x.go"])
+    delta = json.loads((tmp_path / "out" / "a.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
+
+
+def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
+    """A git failure reading the module's window fails the run: read as no change, the
+    module would be skipped and the worker would move its watermark past the window."""
+    w = _Window(tmp_path, "go")
+    _write_index(w.index, [w.path("a")])
+    proc = subprocess.run(
+        ["bash", str(w.script), str(w.repo), w.base, "f" * 40],
+        env=w.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "git diff of its window failed" in proc.stderr, proc.stdout + proc.stderr
+    assert not w.delta.exists()
+
+
+@pytest.mark.parametrize(
+    ("module", "sibling"),
+    [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
+    ids=["brackets", "star", "question mark", "backslash", "leading colon"],
+)
+@pytest.mark.parametrize("edited", ["pkg/x.go", "go.mod"])
+def test_a_module_directory_is_matched_literally_in_its_window(
+    tmp_path: Path, module: str, sibling: str, edited: str
+) -> None:
+    """The module's window is a Git pathspec: its directory, then a glob for the suffix,
+    or its module file. A directory holding `[`, `*`, `?` or `\\`, or starting with `:`
+    (pathspec magic), is read as written: the window holds the module's own files and no
+    other directory's. Read as a pattern, the window of `svc[old]` misses
+    `svc[old]/pkg/x.go`, so the run skips the module and the worker advances its
+    watermark past the edit."""
+    w = _Window(tmp_path, "go")
+    for d in (module, sibling):
+        (w.repo / d / "pkg").mkdir(parents=True)
+        (w.repo / d / "go.mod").write_text("module example.com/m\n")
+        (w.repo / d / "pkg" / "x.go").write_text("package pkg\n")
+    w.base = _commit(w.repo, "add the modules")
+    out = tmp_path / "out" / f"{urllib.parse.quote(module, safe='')}.json"
+
+    with (w.repo / sibling / edited).open("a") as f:
+        f.write("// edited\n")  # a comment in a .go file or a go.mod
+    head = _commit(w.repo, f"edit {sibling}")
+    w.run(head, ["pkg/x.go"])
+    assert not out.exists(), w.output
+
+    with (w.repo / module / edited).open("a") as f:
+        f.write("// edited\n")  # a comment in a .go file or a go.mod
+    w.base, head = head, _commit(w.repo, f"edit {module}")
+    w.run(head, ["pkg/x.go"])
+    assert out.exists(), w.output
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
+
+
+def test_a_go_delta_keeps_its_directory_s_name_while_the_converter_can_write_it(
+    tmp_path: Path,
+) -> None:
+    """The converter first writes `.<name>.json.partial` beside the delta: a module's delta
+    keeps its directory's own name up to 241 bytes, which makes that file name 255 bytes,
+    and past it is `=` and the directory's SHA-256. A longer name failed the write, and the
+    run with it, on every run."""
+    w = _Window(tmp_path, "go")
+    fits, past = "m" * 241, "m" * 242
+    for d in (fits, past):
+        (w.repo / d).mkdir()
+        (w.repo / d / "go.mod").write_text("module example.com/m\n")
+        (w.repo / d / "x.go").write_text("package m\n")
+    w.base = _commit(w.repo, "add the modules")
+    for d in (fits, past):  # its own go.mod: the module builds, the root does not
+        (w.repo / d / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
+    head = _commit(w.repo, "edit both")
+    w.run(head, ["x.go"])
+    names = {f"{fits}.json": fits, f"={hashlib.sha256(past.encode()).hexdigest()}.json": past}
+    out = tmp_path / "out"
+    assert sorted(p.name for p in out.glob("*.json")) == sorted(names), w.output
+    for name, d in names.items():
+        delta = json.loads((out / name).read_text())
+        assert [f["path"] for f in delta["files"]] == [f"{d}/x.go"]
 
 
 # One name per way a name fails to be UTF-8: a lone continuation byte, a byte no sequence

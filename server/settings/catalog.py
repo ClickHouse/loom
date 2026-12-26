@@ -2155,7 +2155,8 @@ class CodeSettings(BaseModel):
     # capped at three quarters of code_sandbox_memory_mb, each process's data limit there.
     code_scip_ts_node_heap_mb: int = 8192
     # Python compiler-tier deltas: scip-python over an entry with
-    # `scip_producer` "python", over the files the window touched (a first run
+    # `scip_producer` "python", over the files the window touched, or the whole
+    # index when it changed the root config scip-python reads (a first run
     # indexes the tree). Needs node and scip-python.
     code_scip_py_delta_enabled: bool = True
     # Seconds between Python delta passes.

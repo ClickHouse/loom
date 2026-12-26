@@ -22,7 +22,7 @@ import stat
 import struct
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched
 from pathlib import Path
@@ -539,7 +539,34 @@ async def _git(
     (`auth_env`), `proxy_identity` for an operator's git proxy and `by_path` for an
     entry added by path (`job_access`). A local command reads and writes
     `index_file` as its index when given. `timeout_s` defaults to
-    `code_git_timeout_s`."""
+    `code_git_timeout_s`. Its output as UTF-8 text (`_git_bytes`)."""
+    out = await _git_bytes(
+        git_dir,
+        *args,
+        timeout_s=timeout_s,
+        remote=remote,
+        token=token,
+        stdin=stdin,
+        index_file=index_file,
+        proxy_identity=proxy_identity,
+        by_path=by_path,
+    )
+    return out.decode("utf-8", "replace")
+
+
+async def _git_bytes(
+    git_dir: str,
+    *args: str,
+    timeout_s: float | None = None,
+    remote: str = "",
+    token: str = "",
+    stdin: bytes | None = None,
+    index_file: str = "",
+    proxy_identity: str = "",
+    by_path: bool = False,
+) -> bytes:
+    """`_git`'s command and its output as git wrote it, for an answer whose sizes count
+    its bytes."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     if remote:
@@ -579,7 +606,7 @@ async def _git(
     if returncode != 0:
         stderr = _redact(err.decode("utf-8", "replace"), token)[:500]
         raise GitError(f"git {' '.join(args[:3])} rc={returncode}: {stderr}", returncode, stderr)
-    return (out or b"").decode("utf-8", "replace")
+    return out or b""
 
 
 async def _network_git(
@@ -1337,6 +1364,46 @@ async def diff_name_only(
     return nul_fields(out)[:limit]
 
 
+async def diff_raw(
+    git_dir: str, base_sha: str, head_sha: str, *pathspecs: str, diff_filter: str = ""
+) -> list[tuple[str, str, str, str]]:
+    """(old mode, new mode, status letter, path) of each path the range changes, under
+    `pathspecs` where given, renames as D+A: one `diff --raw`, no blob read. A symbolic
+    link's mode is `LINK_MODE`, and an absent end's is `000000`."""
+    out = await _git(
+        git_dir,
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        *([f"--diff-filter={diff_filter}"] if diff_filter else []),
+        "--end-of-options",
+        _rev(base_sha),
+        _rev(head_sha),
+        *(["--", *pathspecs] if pathspecs else []),
+    )
+    fields = out.split("\0")
+    records: list[tuple[str, str, str, str]] = []
+    # `:<old mode> <new mode> <old id> <new id> <status>`, then the path
+    for meta, path in zip(fields[0:-1:2], fields[1::2], strict=True):
+        old_mode, new_mode, *_, status = meta.removeprefix(":").split(" ")
+        records.append((old_mode, new_mode, status, path))
+    return records
+
+
+async def diff_moved(git_dir: str, base_sha: str, head_sha: str) -> tuple[list[str], list[str]]:
+    """(the paths the range adds or deletes, renames as D+A; those it changes where a
+    symbolic link lies at either end, which git reports as `M` or `T`: a link retargeted
+    in place, a file turned into a link or a link into a file). Each can move what a path
+    through it resolves to. One `diff --raw` (`diff_raw`)."""
+    records = await diff_raw(git_dir, base_sha, head_sha, diff_filter="ADMT")
+    moved = [path for _, _, status, path in records if status in ("A", "D")]
+    linked = [
+        p for old, new, status, p in records if status in ("M", "T") and LINK_MODE in (old, new)
+    ]
+    return moved, linked
+
+
 async def missing_commits(
     git_dir: str, shas: list[str], *, timeout_s: float | None = None
 ) -> list[str]:
@@ -1350,6 +1417,56 @@ async def missing_commits(
     out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
+
+
+async def spelled_out(git_dir: str, shas: Iterable[str]) -> dict[str, str]:
+    """Each of `shas` by its full id: one that is full as it stands, lower-cased, held by
+    the clone or not, and an abbreviated one, as an upload may name a commit, as the one
+    commit the clone holds under it. '' where it holds none or more than one, or where the
+    value is no object id. One `cat-file --batch-check` where any is abbreviated, else no
+    read."""
+    ids = {sha: sha.strip().lower() for sha in shas}
+    full = {x: x for x in ids.values() if _SHA40.fullmatch(x)}
+    short = [x for x in dict.fromkeys(ids.values()) if x not in full and _OBJECT_ID.fullmatch(x)]
+    if short:
+        names = "".join(f"{x}^{{commit}}\n" for x in short).encode()
+        out = await _git(git_dir, "cat-file", "--batch-check=%(objectname)", stdin=names)
+        lines = out.splitlines()
+        if (got := len(lines)) != len(short):
+            raise GitError(f"git cat-file --batch-check answered {got} of {len(short)} names")
+        for x, line in zip(short, lines, strict=True):
+            # a ref of that name answers before the commit it abbreviates
+            if _SHA40.fullmatch(line) and line.startswith(x):
+                full[x] = line
+    return {sha: full.get(x, "") for sha, x in ids.items()}
+
+
+async def not_contained(git_dir: str, shas: Iterable[str], tip: str) -> set[str]:
+    """The commits of `shas` that `tip` does not contain (it contains itself and its
+    ancestors): one `cat-file --batch-check` of their types, then the ancestry check of
+    those the clone holds as commits (`commits_outside`). One the clone does not hold as a
+    commit counts as not contained, since the clone cannot show that `tip` holds it; a
+    value that is no sha is left out. `tip` is an object id the clone holds (GitError
+    otherwise)."""
+    tip = _object_id(tip)
+    wanted = [
+        x
+        for x in dict.fromkeys(s.strip().lower() for s in shas)
+        if _SHA40.fullmatch(x) and x != tip
+    ]
+    if not wanted:
+        return set()
+    out = await _git(
+        git_dir,
+        "cat-file",
+        "--batch-check=%(objecttype)",
+        stdin="".join(f"{x}\n" for x in wanted).encode(),
+    )
+    kinds = out.splitlines()
+    if len(kinds) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(kinds)} of {len(wanted)} names")
+    held = [x for x, kind in zip(wanted, kinds, strict=True) if kind == "commit"]
+    return (set(wanted) - set(held)) | await commits_outside(git_dir, tip, held)
 
 
 async def commits_outside(
@@ -2215,28 +2332,68 @@ async def blob_ids_at(
     git_dir: str, shas: Sequence[str], paths: set[str]
 ) -> dict[str, dict[str, str]]:
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
-    of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
-    holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name (`_batch_paths`)."""
-    wanted = _batch_paths(paths)
-    revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
-    pairs = [(revision, path) for revision in revisions for path in wanted]
-    found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
-    if not pairs:
-        return found
-    payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()
-    out = await _git(
-        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
-    )
-    # A name git cannot resolve answers `<name> missing`, path included: split on the
-    # newline alone, which no name holds.
-    lines = out.split("\n")[:-1]
-    if len(lines) != len(pairs):
-        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(pairs)} names")
-    for (revision, path), line in zip(pairs, lines, strict=True):
-        kind, _, oid = line.partition(" ")
-        if kind == "blob" and oid:
-            found[revision][path] = oid
+    of `shas` (`blob_ids_of`, every pair)."""
+    return await blob_ids_of(git_dir, dict.fromkeys(shas, paths))
+
+
+def _followed_answers(out: bytes) -> list[str]:
+    """The one-line answers of a `cat-file --batch-check --follow-symlinks`, as git wrote
+    them: a link it could not follow in the tree answers on two lines, `dangling`, `loop`
+    or `notdir` with the name asked, or `symlink` with the target outside the tree, of the
+    size in bytes the header gives, each read here as ''."""
+    answers: list[str] = []
+    at = 0
+    while at < len(out):
+        end = out.find(b"\n", at)
+        end = len(out) if end < 0 else end
+        line, at = out[at:end].decode("utf-8", "replace"), end + 1
+        kind, _, size = line.partition(" ")
+        if kind in ("dangling", "loop", "notdir"):
+            name_end = out.find(b"\n", at)  # the name asked, which holds no newline
+            at = len(out) if name_end < 0 else name_end + 1
+            line = ""
+        elif kind == "symlink" and size.isdigit():
+            at += int(size) + 1  # the target, which can hold one
+            line = ""
+        answers.append(line)
+    return answers
+
+
+# The `<revision>:<path>` names one `cat-file --batch-check` of `blob_ids_of` asks for at
+# most: a caller's pairs are read in parts, not in one payload and answer of them all.
+_BLOB_NAMES = 10_000
+
+
+async def blob_ids_of(
+    git_dir: str, wanted: Mapping[str, Collection[str]], *, follow: bool = False
+) -> dict[str, dict[str, str]]:
+    """Revision -> {path: blob id} for the exact paths `wanted` names at each revision that
+    hold a blob there: only those pairs, `_BLOB_NAMES` of them per `cat-file
+    --batch-check`, no blob read. A path that holds none at a revision (absent, a
+    directory, a submodule) is left out of its map, as is one the batch input cannot name
+    (`_batch_paths`). With `follow`, a link is read through to the blob it leads to in the
+    tree (`--follow-symlinks`), and one that leads out of it, to nothing or round in a loop
+    maps to '', which no blob id is."""
+    found: dict[str, dict[str, str]] = {_rev(sha): {} for sha in wanted}
+    pairs = ((sha, path) for sha, paths in wanted.items() for path in _batch_paths(paths))
+    for part in batched(pairs, _BLOB_NAMES):
+        payload = "".join(f"{revision}:{path}\n" for revision, path in part).encode()
+        check = "--batch-check=%(objecttype) %(objectname)"
+        if follow:
+            raw = await _git_bytes(git_dir, "cat-file", check, "--follow-symlinks", stdin=payload)
+            lines = _followed_answers(raw)
+        else:
+            # A name git cannot resolve answers `<name> missing`, path included: split on
+            # the newline alone, which no name holds.
+            lines = (await _git(git_dir, "cat-file", check, stdin=payload)).split("\n")[:-1]
+        if len(lines) != len(part):
+            raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(part)} names")
+        for (revision, path), line in zip(part, lines, strict=True):
+            kind, _, oid = line.partition(" ")
+            if kind == "blob" and oid:
+                found[revision][path] = oid
+            elif follow and kind == "":
+                found[revision][path] = ""  # a link that leads to no blob of the tree
     return found
 
 

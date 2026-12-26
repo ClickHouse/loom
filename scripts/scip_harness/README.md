@@ -22,13 +22,13 @@ picks.
 
 Every tier runs the same five steps; only the first is language-specific.
 
-| Step    | What                                                                                                         | Where                                                                                                                         |
-| ------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| window  | `<base>..<head>` of the source checkout: changed files, and deleted ones (a rename's old path included)      | `lib.sh` `window_files`                                                                                                       |
-| index   | the tier's indexer writes one SCIP file; a window of only deletions skips it (an empty index)                | `run_delta.sh` (scip-clang), `run_python_delta.sh`, `run_typescript_delta.sh`, `run_go_monorepo_delta.sh`, `run_jvm_delta.sh` |
-| convert | SCIP file to loom's JSON delta, documents sorted by path                                                     | `scip_to_delta.py`                                                                                                            |
-| deliver | `DELTA_OUT=<file>` (`DELTA_OUT_DIR` for Go) writes the delta; otherwise it is uploaded to `code.scip_ingest` | `lib.sh` `convert_delta`                                                                                                      |
-| apply   | the worker (or `code_scip_apply` for an upload) applies the delta and advances the tier's watermark          | `server/code/workers/scip_*.py`, `server/code/app/index/scip_delta.py`                                                        |
+| Step    | What                                                                                                                                                                         | Where                                                                                                                         |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| window  | `<base>..<head>` of the source checkout: changed files, and deleted ones (a rename's old path included)                                                                      | `lib.sh` `window_files`                                                                                                       |
+| index   | the tier's indexer writes one SCIP file; a window of only deletions skips it (an empty index), but not a TypeScript one that leaves a file of a deleted one's name beside it | `run_delta.sh` (scip-clang), `run_python_delta.sh`, `run_typescript_delta.sh`, `run_go_monorepo_delta.sh`, `run_jvm_delta.sh` |
+| convert | SCIP file to loom's JSON delta, documents sorted by path                                                                                                                     | `scip_to_delta.py`                                                                                                            |
+| deliver | `DELTA_OUT=<file>` (`DELTA_OUT_DIR` for Go) writes the delta; otherwise it is uploaded to `code.scip_ingest`                                                                 | `lib.sh` `convert_delta`                                                                                                      |
+| apply   | the worker (or `code_scip_apply` for an upload) applies the delta and advances the tier's watermark                                                                          | `server/code/workers/scip_*.py`, `server/code/app/index/scip_delta.py`                                                        |
 
 The in-server workers call the scripts by path with
 `<checkout> <base|--full> <head>` and `DELTA_OUT` (`DELTA_OUT_DIR` for Go) set. Exit
@@ -215,7 +215,19 @@ A single-module repository is the case of one `go.mod` at the root: that
 module's directory is `.`, its path prefix is empty, and in `DELTA_OUT_DIR`
 mode its delta is written to `.json`. A module below the root is converted
 with `--path-prefix <dir>`, so the delta's paths are repository-relative like
-the parser tier's and the two tiers fold.
+the parser tier's and the two tiers fold. Its delta is `<dir>.json`, each byte
+of `<dir>` outside `A-Za-z0-9._+@~-` written `%XX` (`a/b` is `a%2Fb.json`,
+`a__b` is `a__b.json`), so the name reads back as the one directory that wrote
+it. A name past 241 bytes, which would not fit a file name beside the
+converter's `.<name>.json.partial`, is `=` and the SHA-256 of `<dir>` instead,
+which the worker reads back against the run's modules. A module skipped with
+nothing to build leaves an empty `<name>.skip` in `DELTA_OUT_DIR` instead, and
+one whose `go mod download` or scip-go fails an empty `<name>.download` or
+`<name>.scip-go` beside its `skip <dir>: … failed: …` line. The worker takes a
+module as built only once it read that delta or `.skip`, not the output's
+`skip <dir> (…)` line: the output it reads holds only the job's last MiB. A
+module it can account for neither way failed, as the step its marker names
+when the output lost its line.
 
 ```bash
 go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7   # the image's version; the module moved from sourcegraph/
@@ -223,9 +235,25 @@ DELTA_OUT_DIR=/tmp/deltas JOBS=4 scripts/scip_harness/run_go_monorepo_delta.sh <
 LOOM_API_KEY=<writer> JOBS=4 scripts/scip_harness/run_go_monorepo_delta.sh <checkout> http://127.0.0.1:7777 <org> <namespace>
 ```
 
+Upload mode runs each module in full at the checkout's `HEAD`. Before it builds
+the first one, it uploads a batch from an empty index that deletes each Go file
+the checkout tracks that no module holds (no `go.mod` in its directory or above
+it, as when a change removed the `go.mod` above it): no build compiles such a
+file, and a module's batch lists only its own files, so the rows the removed
+module's build wrote would read as current once a batch moves `scip_commit_go`.
+A failed upload of that batch fails the run. Under a root module every file is
+in a module, and no such batch is sent. The in-server worker retires those
+files itself, so `DELTA_OUT_DIR` mode writes no such delta.
+
 With a base commit instead of `--full` each module's delta carries only the
 Go files the window changed or deleted, and a module the window did not touch
-is skipped: the shape the in-server `code_scip_go_delta` worker runs per merge
+is skipped. A module with fewer files of its own the Go toolchain compiles than
+`MIN_GO_FILES` (default 1; exactly `.go`, outside any `vendor/` tree and the
+nested modules, so a module holding only `.GO` files has none) is not built: a full run skips it, and a window that
+reaches it, by a change to a Go file in either case of the suffix or by a
+deletion, writes a delta from an empty index that tombstones the Go files it
+deleted, its last one among them, with no `go mod download` or scip-go run. This
+is the shape the in-server `code_scip_go_delta` worker runs per merge
 (settings `code_scip_go_*`). `JOBS` runs modules in parallel; a module whose
 `go mod download` fails is skipped and logged; generated documents are dropped
 by default (`EXCLUDE_GENERATED=0` keeps them).
@@ -343,8 +371,19 @@ file list, never a glob read here; a pass that cannot run that compiler stops
 with a message, because there is no index without it. A delta selects members by
 `select_projects_for_delta`: the member whose directory holds a changed path, every
 member for a shared config or lockfile, and in addition the member whose file
-list holds a changed source that lies in no member's directory. The merge keeps
-a document from the member whose file list holds it.
+list holds a changed source that lies in no member's directory, or a file of an
+added or deleted file's name beside it (`view.tsx` beside a deleted `view.ts`),
+which the compiler's list takes back or leaves out. A config the window changes or
+deletes adds the member whose run emits each project that owns a file at the head
+that the config's project could own at the base (`taken_over`): one the config
+stopped listing, or one of a project a reference it dropped reached. A project whose
+config holds a diagnostic or does not parse is not added, as its run fails: each such
+tracked file it can own is listed as skipped instead (`--refused-file-list`, read by
+the converter as `--failed-unless-indexed`), keeping its rows, marked stale. A member
+with no tsconfig, indexed through a config the harness generates, is added for such a
+file in its directory that no file list holds. The merge keeps a document from the
+member whose file list holds it, and one no list holds from the first emitter by
+name.
 
 Requirements: node 22 or 24, `npm i -g @sourcegraph/scip-typescript@0.4.0`, the
 checkout `install`ed (`pnpm install --frozen-lockfile --ignore-scripts` is
@@ -358,7 +397,8 @@ checkout, where a relative entry would find a file the repository committed.
 `import { f } from "@langfuse/shared"` resolves to nothing. Run
 `scip_ts_paths.py <checkout>` first — it derives `compilerOptions.paths` from
 the workspace packages' `exports` (dist → src) into each consumer's
-`tsconfig.json` (backups beside them; `--restore` puts them back) — or build the
+`tsconfig.json` (backups beside them; `--restore` puts them back; a config that is a
+link is replaced for the run, and the file it leads to is not written) — or build the
 packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 
 ## JVM (Java, Kotlin and Scala)

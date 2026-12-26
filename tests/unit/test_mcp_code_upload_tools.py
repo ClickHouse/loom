@@ -9,7 +9,7 @@ for a namespace that has a repository entry. The setting serves `code.paths_inge
 they are experimental, so no listing names them.
 
 The calls go through the MCP endpoint with no token and the real handlers, against a
-store that keeps the parts in memory.
+store that keeps the parts, and the claim on a new batch's ID, in memory.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from server.operations.toolsets import _MCP_HIDDEN_OPS, MCP_TOOLSETS
 from server.settings import settings
 from server.transport import mcp_op, post_rows
 from server.transport.mcp_tools import _tools_descriptor
+from tests.unit.claims_fake import memory_claims
 
 UPLOAD_OPS = {"code.scip_ingest", "code.scip_status"}
 UPLOAD_TOOLS = {"loom_code_scip_ingest", "loom_code_scip_status"}
@@ -87,6 +88,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         "code_repos_json",
         '[{"org": "acme", "namespace": "code-widgets", "repo": "acme/widgets"}]',
     )
+    memory_claims(monkeypatch)  # the claim on a new batch's ID
     fake = _Store()
     monkeypatch.setattr(ingest, "CodeRepo", lambda: fake)
     monkeypatch.setattr(paths_ingest, "CodeRepo", lambda: fake)

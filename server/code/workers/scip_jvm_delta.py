@@ -63,13 +63,19 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_checkout,
     run_harness,
     run_tier,
 )
 from server.code.app.index.denylist import denylist_for, takes_path
-from server.code.app.index.entry_lock import EntryLockLost
+from server.code.app.index.entry_lock import (
+    EntryLockLost,
+    built_from,
+    check_unmoved,
+    claim_unmoved_apply,
+)
 from server.code.app.index.sandbox import tool_mounts
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.state import written_at
@@ -111,9 +117,10 @@ ROOT_SKIPPED = ">> jvm root skipped: "
 # The state key each pass that succeeds writes: what its skips depend on outside the
 # tree, the watermark it moved to, and whether it left sources out.
 NOTE_INPUTS = f"{WATERMARK}_note"
-# The time of a watermark cleared beside no key that reads: the first second
+# The time of a watermark cleared beside no key that reads: the first second an N-1
 # scip_stale_paths takes as a JVM watermark's, older than every fast-tier row, so no
-# `.java`, `.kt` or `.scala` compiler row reads as current until a full pass moves it.
+# `.java`, `.kt` or `.scala` compiler row reads as current there until a full pass moves
+# it. This build reads a cleared watermark as no run, whatever its time.
 _VOUCHES_FOR_NONE = datetime(1970, 1, 1, 0, 0, 1)
 
 
@@ -326,18 +333,20 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
     if not target or not reached_at:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return None
-    scip_commit = str((state.get(WATERMARK) or {}).get("value") or "")
-    stored = _stored_inputs(state)
+    scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
+    stored = _stored_inputs(state, scip_commit)
     if (
         bool(scip_commit)  # an empty watermark already runs in full: nothing to clear again
         and await asyncio.to_thread(_full_pass_due, stored)
     ):
         # a root the last pass did not build may build now, and no window reads an
         # unchanged root: whatever record stands now, a failure since the note included
-        await _rebuild_every_root(repo, cfg, state, stored)
+        past = await _rebuild_every_root(repo, cfg, state, stored, past)
         scip_commit = ""
     elif target == scip_commit:
-        # current: a note stands until a pass leaves nothing out
+        # current: a note stands until a pass leaves nothing out, and an apply whose move
+        # is owed and that no pass applies again is marked
+        await claim_unmoved_apply(repo, cfg.org, cfg.namespace, WATERMARK)
         return False if _note_stands(state) else None
     if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, {}):
         return None
@@ -370,7 +379,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
             stats = await _apply(repo, cfg, scip_commit, target, dirs.work / "delta.json")
         finally:
             await asyncio.to_thread(_after_pass, dirs, checkout, cfg)
-        await _move_watermark(repo, cfg, target, reached_at)
+        await _move_watermark(repo, cfg, target, reached_at, past)
         if stats is not None:
             result.deltas_applied += 1
             logger.info(
@@ -407,9 +416,10 @@ async def _apply(
     from server.code.app.index.scip_delta import apply_delta
 
     if not scip_commit:
-        # a full run sees the whole tree: a JVM document it does not emit is gone
+        # a full run sees the whole tree: a JVM document with live compiler rows, a symbol
+        # or an edge alone, that it does not emit is gone
         delta.deleted_files = gone_documents(
-            await repo.live_scip_paths(cfg.org, cfg.namespace), delta, PRODUCER
+            await repo.live_scip_rowed_paths(cfg.org, cfg.namespace), delta, PRODUCER
         )
     return await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
 
@@ -596,18 +606,19 @@ def _note_inputs(tools: _Tools, at: str, *, left_out: bool) -> str:
     return json.dumps({"rules": rules, "tools": found, "at": at, "left_out": left_out})
 
 
-def _stored_inputs(state: IndexState) -> _Inputs | None:
+def _stored_inputs(state: IndexState, watermark: str) -> _Inputs | None:
     """The key the last pass that succeeded wrote; None when it is missing, empty or does
-    not read, or when the state contradicts it: its `at` is not the set watermark, which
-    a writer that keeps no key moved, or it says nothing was left out while a note stands,
-    which its pass did not write."""
+    not read, or when the state contradicts it: its `at` is not `watermark`, the commit
+    the pass read the watermark at (`read_watermark`), which a writer that keeps no key
+    moved, also after `state` was read, or it says nothing was left out while a note
+    stands, which its pass did not write."""
     try:
         stored = json.loads(str((state.get(NOTE_INPUTS) or {}).get("value") or ""))
         rules, tools = int(stored["rules"]), frozenset(map(str, stored["tools"]))
         at, left_out = stored["at"], stored["left_out"] is not False
     except (ValueError, TypeError, KeyError):
         return None
-    if at != (state.get(WATERMARK) or {}).get("value") or (not left_out and _note_stands(state)):
+    if at != watermark or (not left_out and _note_stands(state)):
         return None
     return _Inputs(rules, tools, left_out)
 
@@ -641,23 +652,41 @@ def _full_pass_due(stored: _Inputs | None) -> bool:
 
 
 async def _rebuild_every_root(
-    repo: CodeRepo, cfg: RepoConfig, state: IndexState, stored: _Inputs | None
-) -> None:
+    repo: CodeRepo, cfg: RepoConfig, state: IndexState, stored: _Inputs | None, past: int
+) -> int:
     """scip_commit_jvm cleared, as a base-unknown exit clears it, so this pass and, if it
-    fails, the next ones run in full and build every root. Beside a key that reads
-    (`stored`), the watermark is at the commit that key's pass moved it to, and the row
-    keeps its time: a JVM file the fast tier rewrote since still reads as stale. Beside
-    none, a writer that keeps no key, and may have skipped sources, dated the row: it is
-    dated _VOUCHES_FOR_NONE instead, so every JVM file reads as stale. Until a full pass
-    moves the watermark the tier's card reads as before its first pass, with this detail."""
+    fails, the next ones run in full and build every root, and the version of the row
+    the pass then builds from. This build reads the cleared watermark as no run, so every
+    JVM file reads as stale until a full pass moves it (`scip_stale_paths`); the row's
+    time is for an N-1 replica, which reads it. Beside a key that reads (`stored`), the
+    watermark is at the commit that key's pass moved it to, and the row keeps its time:
+    on N-1 a JVM file the fast tier rewrote since still reads as stale. Beside none, a
+    writer that keeps no key, and may have skipped sources, dated the row: it is dated
+    _VOUCHES_FOR_NONE instead, so N-1 reads every JVM file as stale too. Until a full pass
+    moves the watermark the tier's card reads as before its first pass, with this detail.
+    As the Go tier's
+    module-failure clear: a batch that moved the watermark since the pass read it at
+    version `past` keeps it (`check_unmoved` raises `BuildSuperseded`), and the clear
+    lands one version past that row, so one that publishes after the check keeps its own."""
+    await check_unmoved(repo, cfg.org, cfg.namespace)
     at = _VOUCHES_FOR_NONE if stored is None else (state.get(WATERMARK) or {}).get("updated_at")
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="note inputs changed", at=at)
+    cleared = await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        WATERMARK,
+        "",
+        detail="note inputs changed",
+        updated_at=at,
+        past=past,
+    )
+    built_from(WATERMARK, cfg.org, cfg.namespace, cleared, base="")  # the row it builds from
     logger.info(
         "code_scip_jvm_delta: %s note inputs %s: %s cleared for a full run",
         cfg.namespace,
         (state.get(NOTE_INPUTS) or {}).get("value") or "none",
         WATERMARK,
     )
+    return cleared
 
 
 async def _keep_inputs(repo: CodeRepo, cfg: RepoConfig, state: IndexState, inputs: str) -> None:
@@ -668,13 +697,20 @@ async def _keep_inputs(repo: CodeRepo, cfg: RepoConfig, state: IndexState, input
         await repo.set_state(cfg.org, cfg.namespace, NOTE_INPUTS, inputs)
 
 
-async def _move_watermark(repo: CodeRepo, cfg: RepoConfig, target: str, reached_at: int) -> None:
+async def _move_watermark(
+    repo: CodeRepo, cfg: RepoConfig, target: str, reached_at: int, past: int
+) -> None:
     """scip_commit_jvm at `target`, dated when the fast tier reached git_head as this
     pass began: a fast-tier file rewritten for another commit since then reads as stale
-    against it (scip_stale_paths). The one place a freshness model change edits."""
+    against it (scip_stale_paths). One version past `past`, the row the pass read before
+    it built (`read_watermark`), after the pass's claim, also when it applied nothing: a
+    batch that published while it built keeps its watermark (`move_watermark`). The one
+    place a freshness model change edits."""
+    from server.code.app.index.scip_delta import move_watermark
     from server.code.workers.scip_apply import watermark_time
 
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, at=watermark_time(reached_at))
+    stamp = watermark_time(reached_at)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp, past=past)
 
 
 __all__ = [

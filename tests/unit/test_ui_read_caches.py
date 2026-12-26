@@ -358,9 +358,16 @@ async def test_a_published_status_is_dated_from_the_start_of_its_computation(
 
     class _Repo:
         async def set_state(
-            self, org: str, ns: str, key: str, value: str, detail: str = "", at: Any = None
+            self,
+            org: str,
+            ns: str,
+            key: str,
+            value: str,
+            detail: str = "",
+            *,
+            updated_at: Any = None,
         ) -> None:
-            rows.append({"key": key, "value": value, "updated_at": at})
+            rows.append({"key": key, "value": value, "updated_at": updated_at})
 
     async def _slow(cfg: Any):
         clock.advance(10)

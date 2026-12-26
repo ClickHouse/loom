@@ -226,6 +226,7 @@ async def _heal_owing(
     `revision` whose writes it holds, or the commit the index holds for a reconcile's.
     A path this heal writes again keeps the older record, so a name added and removed in
     between would never reach the delta. Until that step has run, nothing is healed."""
+    from server.code.app.index.holds import INGEST_HOLDS
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
     from server.code.app.index.reconcile import heal, owe_dependents, resolve_owed_dependents
     from server.core.ch import own_write_reads
@@ -254,7 +255,13 @@ async def _heal_owing(
         batch = todo[start : start + size]
         await owe_dependents(repo, cfg, owed, batch, sha=head)
         if batch:
-            res = await heal(repo, cfg, head, batch, embedder=embedder)
+            try:
+                res = await heal(repo, cfg, head, batch, embedder=embedder)
+            except INGEST_HOLDS as e:
+                # a held model call or file-row write, as `loom code backfill` stops on one
+                print(f"heal stopped at {start}/{len(todo)}: {e}", file=sys.stderr)
+                stopped = True
+                break  # its record stays for the next run
             healed = {k: n + int(getattr(res, k)) for k, n in healed.items()}
         # A step that ran and failed on some paths queued them and cleared the record;
         # only a step that failed outright stops the run.

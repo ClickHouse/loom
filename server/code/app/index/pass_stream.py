@@ -10,6 +10,7 @@ from typing import Any
 
 from server.auth.context import current_caller
 from server.code.app.index.entry_lock import entry_fenced
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -216,7 +217,7 @@ class CommitStream:
                     on_round=_saved,
                     **self._ctx,
                 )
-        except customer.HOLDS:
+        except INGEST_HOLDS:
             self.index = len(self.commits)  # held, no failure: the watermark stays
             self.result.held(cfg)
             return False

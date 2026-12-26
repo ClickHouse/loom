@@ -217,7 +217,7 @@ class _Repo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+    async def scip_stale_marks(self, org: str, ns: str, tier: str, **_: Any) -> set[str]:
         return set()
 
 

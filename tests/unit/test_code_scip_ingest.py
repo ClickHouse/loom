@@ -18,6 +18,7 @@ from server.code.api.models_ingest import CodeScipIngestInput
 from server.code.app import ingest as h
 from server.core.errors import NotFoundError, ValidationError
 from server.settings import settings
+from tests.unit.claims_fake import memory_claims
 
 BATCH = str(uuid.UUID(int=7))
 SHA = "a" * 40
@@ -48,6 +49,7 @@ class _Repo:
 @pytest.fixture
 def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     monkeypatch.setattr(settings, "code_intel_enabled", True)
+    memory_claims(monkeypatch)  # the claim on a new batch's ID
     fake = _Repo()
     monkeypatch.setattr(h, "CodeRepo", lambda: fake)
     return fake
@@ -93,6 +95,131 @@ def test_a_late_part_never_resets_a_settled_batch_to_pending(repo: _Repo, status
     _ingest(seq=1)
     assert repo.upserts == []
     assert repo.batch["status"] == status
+
+
+@pytest.mark.parametrize("status", ["pending", "applied"])
+@pytest.mark.parametrize(("held", "sent"), [("scip-typescript", "scip-python"), ("", "scip-go")])
+def test_a_part_of_another_tier_is_refused_before_any_write(
+    repo: _Repo, status: str, held: str, sent: str
+) -> None:
+    """A batch's parts name no producer, so the apply reads them as the tier its record
+    names: a part of another tier under its ID is refused."""
+    repo.batch = {"status": status, "created_at": "t0", "total_parts": 2, "producer": held}
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        _ingest(producer=sent)
+    assert repo.parts == {} and repo.upserts == []
+
+
+def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
+    repo.batch = {
+        "status": "pending",
+        "created_at": "t0",
+        "total_parts": 2,
+        "producer": "typescript",
+    }
+    _ingest(producer="scip-typescript")
+    assert repo.upserts[-1]["producer"] == "scip-typescript"
+
+
+def test_two_first_uploads_of_one_batch_id_keep_the_tier_of_the_first(repo: _Repo) -> None:
+    """Two first uploads of one batch ID, of two tiers. The first reserves the batch's tier
+    with its record before it stores its part, so the second, sent while the first is
+    paused after its part, reads that record and is refused before any write. Unreserved,
+    its part would replace the first's under the record the first writes after it, and the
+    apply would read it as the first's tier. The claim the two meet at is the next test's."""
+    stored, resume = asyncio.Event(), asyncio.Event()
+    insert = repo.insert_scip_part
+
+    async def paused(org: str, ns: str, batch_id: str, seq: int, payload: str, digest: str) -> None:
+        await insert(org, ns, batch_id, seq, payload, digest)
+        if payload == '{"ts": 0}':
+            stored.set()
+            await resume.wait()
+
+    repo.insert_scip_part = paused  # type: ignore[method-assign]
+
+    def part(producer: str, payload: str) -> CodeScipIngestInput:
+        return CodeScipIngestInput(
+            org="o",
+            namespace="n",
+            batch_id=BATCH,
+            seq=0,
+            total_parts=1,
+            commit_sha=SHA,
+            payload=payload,
+            producer=producer,
+        )
+
+    async def race() -> None:
+        first = asyncio.create_task(h.handle_code_scip_ingest(part("scip-typescript", '{"ts": 0}')))
+        await stored.wait()
+        try:
+            with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+                await h.handle_code_scip_ingest(part("scip-python", '{"py": 0}'))
+        finally:
+            resume.set()
+        assert (await first).complete is True
+
+    asyncio.run(race())
+    assert repo.parts == {0: ('{"ts": 0}', hashlib.sha256(b'{"ts": 0}').hexdigest())}
+    assert repo.batch is not None and repo.batch["producer"] == "scip-typescript"
+    assert {u["producer"] for u in repo.upserts} == {"scip-typescript"}
+
+
+def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_record_there(
+    repo: _Repo,
+) -> None:
+    """Two first uploads of one batch ID, of two tiers, both read no record before the
+    claim: the first is paused as it writes its record under the claim on the ID. The
+    second waits for that claim, reads the first's record under it, and is refused before
+    any write."""
+    writing, resume, unclaimed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    upsert, get = repo.upsert_scip_batch, repo.get_scip_batch
+    reads: list[dict[str, Any] | None] = []
+
+    async def paused(org: str, ns: str, batch_id: str, **kw: Any) -> None:
+        if kw["producer"] == "scip-typescript" and not writing.is_set():
+            writing.set()
+            await resume.wait()
+        await upsert(org, ns, batch_id, **kw)
+
+    async def read(org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
+        found = await get(org, ns, batch_id)
+        reads.append(found)
+        if len(reads) == 3:  # the first's two reads, then the second's before the claim
+            unclaimed.set()
+        return found
+
+    repo.upsert_scip_batch = paused  # type: ignore[method-assign]
+    repo.get_scip_batch = read  # type: ignore[method-assign]
+
+    def part(producer: str, payload: str) -> CodeScipIngestInput:
+        return CodeScipIngestInput(
+            org="o",
+            namespace="n",
+            batch_id=BATCH,
+            seq=0,
+            total_parts=1,
+            commit_sha=SHA,
+            payload=payload,
+            producer=producer,
+        )
+
+    async def race() -> None:
+        first = asyncio.create_task(h.handle_code_scip_ingest(part("scip-typescript", '{"ts": 0}')))
+        await writing.wait()
+        second = asyncio.create_task(h.handle_code_scip_ingest(part("scip-python", '{"py": 0}')))
+        await unclaimed.wait()
+        await asyncio.sleep(0.05)
+        assert not second.done() and reads[2] is None
+        resume.set()
+        with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+            await second
+        assert (await first).complete is True
+
+    asyncio.run(race())
+    assert repo.parts == {0: ('{"ts": 0}', hashlib.sha256(b'{"ts": 0}').hexdigest())}
+    assert repo.batch is not None and repo.batch["producer"] == "scip-typescript"
 
 
 @pytest.mark.parametrize(

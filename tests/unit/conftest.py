@@ -756,6 +756,56 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
 
 
 @pytest.fixture(autouse=True)
+def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A compiler-tier apply ties the fast tier's rows of the files it applied to its
+    commit (`scip_delta.uncovered_of`), up to the stamp of the tier's watermark
+    (`watermark_stamp`), and so does each watermark move for the rows it reads current
+    (`mark_uncovered`), after ending the marks a row no longer earns (`end_tied_marks`).
+    The unit fakes hold no fast-tier revisions and no mirror, so none of them runs unless
+    a test is marked `revision_marks` and answers them. No `monkeypatch`: requesting it
+    would set it up ahead of the settings guard."""
+    from server.code.app.index import scip_delta
+
+    names = ("uncovered_of", "mark_uncovered", "end_tied_marks", "watermark_stamp")
+    before = {name: getattr(scip_delta, name) for name in names}
+    if not request.node.get_closest_marker("revision_marks"):
+
+        async def _none(*_: Any, **__: Any) -> set[str]:
+            return set()
+
+        async def _skip(*_: Any, **__: Any) -> None:
+            return None
+
+        scip_delta.uncovered_of = _none  # type: ignore[assignment]
+        for name in names[1:]:
+            setattr(scip_delta, name, _skip)
+    yield
+    for name, value in before.items():
+        setattr(scip_delta, name, value)
+
+
+@pytest.fixture(autouse=True)
+def _no_file_rows_fence(request: pytest.FixtureRequest) -> Iterator[None]:
+    """The fast tier's insert of a live file row and each watermark move take the
+    namespace's file-rows fence (`store_base.file_rows_fence`), a `lease_writes`
+    fence. The unit fakes hold no lease store, so the fence admits at once and fences
+    nothing unless a test is marked `file_rows_fence` or replaces it. No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
+    from server.code.store.index import base as store_base
+
+    before = store_base.file_rows_fence
+    if not request.node.get_closest_marker("file_rows_fence"):
+
+        @asynccontextmanager
+        async def _open(*_: Any, **__: Any) -> AsyncIterator[Callable[[bool], None]]:
+            yield lambda _uncertain: None
+
+        store_base.file_rows_fence = _open  # type: ignore[assignment]
+    yield
+    store_base.file_rows_fence = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     """A `knowledge.search` page reads its hits' documents for their title, link and
     date (`hit_documents`). The unit fakes rank chunks and hold no document rows, so
@@ -2476,6 +2526,22 @@ def _dependents_claimed_in_memory() -> Iterator[None]:
     dependents._record_claim = claim  # type: ignore[assignment]
     yield
     dependents._record_claim = before
+
+
+@pytest.fixture(autouse=True)
+def _tier_rows_in_memory(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A native pass's claim and an uploaded batch take their tier's rows lease of the
+    entry (`entry_lock._take_rows`). The unit fakes have no lease table, so it is held in
+    process memory, one holder at a time, unless a test is marked `rows_lease`. No
+    `monkeypatch`, as above."""
+    from server.code.app.index import entry_lock
+    from tests.unit.claims_fake import MemoryLeases
+
+    before = entry_lock._take_rows
+    if not request.node.get_closest_marker("rows_lease"):
+        entry_lock._take_rows = MemoryLeases().take_rows  # type: ignore[assignment]
+    yield
+    entry_lock._take_rows = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

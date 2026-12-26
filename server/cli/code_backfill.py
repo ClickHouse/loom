@@ -31,6 +31,7 @@ from server.cli.code_run import (
     _repo_cfg,
     code_command,
 )
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.store.index.repair_evidence import capture_repair
 from server.core import leases
 from server.core.background import gather_or_cancel
@@ -235,8 +236,8 @@ class _Run:
                     callers_namespace=str(getattr(args, "callers_from", "") or ""),
                     parsed=reads.parsed.get(path),
                 )
-            except customer.HOLDS:
-                raise  # the org's model calls are held: the run stops, its cursor kept
+            except INGEST_HOLDS:
+                raise  # a held model call or file-row write: the run stops, its cursor kept
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 print(f"  ! {path}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -253,7 +254,8 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, or a write of it failed."""
+        run: the org's switch held it, a file-row write of it was held, or a write of it
+        failed."""
         repair = _is_repair(self.args)
         with capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired:
             held = await _held_batch(
@@ -430,9 +432,9 @@ async def _index_phase(
     started: float,
 ) -> str:
     """Run the batches, moving the cursor past each one once every earlier one is
-    written; why one stopped the run (the org's switch held it, or a write of it
-    failed), "" once all are written. A batch written beside that one is counted and
-    the cursor stays, so the next run resumes there."""
+    written; why one stopped the run (the org's switch held it, a file-row write of it was
+    held, or a write of it failed), "" once all are written. A batch written beside that
+    one is counted and the cursor stays, so the next run resumes there."""
     held = ""
     repair = _is_repair(run.args)
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
@@ -1236,8 +1238,9 @@ async def _held_batch(
     reuse_from: str,
 ) -> str:
     """One cursor batch as the org's model calls, so its switch applies to them;
-    "" once written, else why the switch held it (the cursor stays). The rows its
-    failed writes left out are added to `counters` either way."""
+    "" once written, else why the switch held it or a file-row write of it was held (the
+    cursor stays). The rows its failed writes left out are added to `counters` either
+    way."""
     try:
         with customer.for_org(org, namespace=ns):
             await _backfill_batch_rounds(
@@ -1254,7 +1257,7 @@ async def _held_batch(
                 embedding_model=embedding_model,
                 reuse_from=reuse_from,
             )
-    except customer.HOLDS as e:
+    except INGEST_HOLDS as e:
         return str(e)
     return ""
 
@@ -1301,7 +1304,7 @@ async def _backfill_batch_rounds(
     size = round_size()
     with git_text_source(git_dir, head):
         for rnd in rounds(batch_paths, size):
-            found = dict(await asyncio.gather(*(source(p) for p in rnd)))
+            found = dict(await gather_or_cancel(*(source(p) for p in rnd)))
             sources = {p: src for p, src in found.items() if src is not None}
             reads = RoundReads(repo, org, ns)
             try:
@@ -1318,8 +1321,9 @@ async def _backfill_batch_rounds(
                         *(one(reads, p, sources[p]) for p in rnd if p in sources)
                     )
                     # Written here so a failure is printed and counted. `__aexit__` then
-                    # finds nothing buffered; after a hold or a cancellation it is the
-                    # only write, and its failure ends the command.
+                    # finds nothing buffered, and raises a hold a write of the round met
+                    # (`FileRowsHeld`: the batch is held); after a hold or a cancellation it
+                    # is the only write, and its failure ends the command.
                     try:
                         await reads.flush()
                     except Exception as e:  # noqa: BLE001 — counted below; the run reports it

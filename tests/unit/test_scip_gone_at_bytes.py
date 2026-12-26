@@ -40,6 +40,7 @@ LINKED = "src/gone.cc"  # a path a commit holds as a gitlink (mode 160000)
 DDL = (
     "SET enable_quantized_codec = 1",
     clickhouse_local.ddl("code_chunks"),
+    clickhouse_local.ddl("code_files"),
     clickhouse_local.ddl("code_index_state"),
     clickhouse_local.ddl("code_symbols"),
     clickhouse_local.ddl("code_edges"),
@@ -214,3 +215,116 @@ async def test_a_gitlink_at_a_marked_path_is_gone(
     assert b"160000 commit" in _tree(work, second)
     await apply_delta(repo, ORG, NS, ScipDelta(commit=second, files=[_file(second)]), tier="clang")
     assert await _marks(repo) == set()
+
+
+@pytest.mark.parametrize("symbols", [True, False], ids=["symbols", "edges-only"])
+async def test_a_late_batch_of_a_commit_before_the_file_keeps_its_revision_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbols: bool
+) -> None:
+    """The second commit adds `LATE`, and its apply marked the file against it, as a move
+    marks a fast-tier row of a later commit whose bytes the build lacks. A late, empty
+    batch of the first commit, before the file was added, tombstones none of the second's
+    rows: the mark stands while they do, an edge alone included (a file of only
+    `#include` lines holds no symbol), and the deletion that retires them ends it."""
+    from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
+
+    work = _mirror(tmp_path)
+    (work / LATE).unlink()
+    first = _commit(work, "one")
+    (work / LATE).write_text("int z;\n")
+    second = _commit(work, "add late")
+    repo = _world(tmp_path, monkeypatch, work)
+    late = _file(second, LATE)
+    if not symbols:
+        late = late.model_copy(update={"symbols": []})
+    delta = ScipDelta(commit=second, files=[late])
+    await apply_delta(repo, ORG, NS, delta, tier="clang")
+    await repo.set_states(ORG, NS, {f"{SCIP_STALE_PREFIX}clang:{LATE}": REVISION_MARK + second})
+    assert await _marks(repo) == {LATE}
+
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=first), tier="clang")
+    assert await _marks(repo) == {LATE}
+
+    (work / LATE).unlink()
+    third = _commit(work, "delete late")
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=third, deleted_files=[LATE]), tier="clang")
+    assert await _marks(repo) == set()
+
+
+async def test_a_deleted_path_with_no_compiler_row_and_no_mark_is_left_out_of_the_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild lists every tracked file its build leaves out, most of them never built.
+    A deleted path is applied only while it holds a compiler row (`OTHER`) or a mark
+    (`LATE`, a skipped document with no rows): the rows retire and the mark ends, and a
+    path with neither costs its read of the rows and no apply."""
+    work = _mirror(tmp_path)
+    first = _commit(work, "one")
+    repo = _world(tmp_path, monkeypatch, work)
+    delta = ScipDelta(commit=first, files=[_file(first)], skipped_files=[LATE])
+    await apply_delta(repo, ORG, NS, delta, tier="clang")
+    assert await repo.scip_rowed_paths(ORG, NS, [OTHER, LATE]) == {OTHER}
+    assert await _marks(repo) == {LATE}
+
+    gone = ScipDelta(commit=first, deleted_files=[OTHER, LATE, "src/never.cc"])
+    stats = await apply_delta(repo, ORG, NS, gone, tier="clang")
+    assert stats.files == 2
+    assert await repo.scip_rowed_paths(ORG, NS, [OTHER]) == set()
+    assert await _marks(repo) == set()
+
+
+async def test_a_go_file_whose_symbol_row_moved_away_is_a_path_with_rows_by_its_edges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`x_linux.go` and `x_darwin.go` both define `a::f`, each for its platform. A symbol
+    row is keyed by its qualified name and signature across the namespace, so the file
+    applied last holds it and the other keeps only its edges: `live_scip_paths` reads the
+    symbols alone, and a full Go run's paths (`live_scip_rowed_paths`) hold both. Once the
+    edges-only file is retired, the distinct read of the edges still finds its older,
+    unmerged rows, and the point read that confirms them leaves it out."""
+    linux, darwin = "src/x_linux.go", "src/x_darwin.go"
+    work = _mirror(tmp_path)
+    for path in (linux, darwin):
+        (work / path).write_text("package src\n")
+    first = _commit(work, "go")
+    repo = _world(tmp_path, monkeypatch, work)
+    for path in (darwin, linux):
+        delta = ScipDelta(commit=first, files=[_file(first, path)])
+        await apply_delta(repo, ORG, NS, delta, tier="go")
+    assert await repo.live_scip_paths(ORG, NS) == {linux}
+    assert await repo.live_scip_rowed_paths(ORG, NS) == {linux, darwin}
+
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=first, deleted_files=[darwin]), tier="go")
+    assert await repo.live_scip_rowed_paths(ORG, NS) == {linux}
+
+
+async def test_a_typescript_file_with_a_call_and_no_symbol_row_is_retired_by_a_full_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """web/calls.ts holds a compiler call and no symbol row, and a full TypeScript run's
+    index no longer has it: the run retires it from the paths that hold a symbol or an
+    edge (`live_scip_rowed_paths`), which the symbols' own read lacks, and its call is
+    gone."""
+    from server.code.app.index.compiler_tier import gone_documents
+    from server.code.app.index.delta_file import open_delta
+
+    calls = "web/calls.ts"
+    work = _mirror(tmp_path)
+    (work / "web").mkdir()
+    (work / calls).write_text("f();\n")
+    first = _commit(work, "ts")
+    repo = _world(tmp_path, monkeypatch, work)
+    edge = ScipEdge(from_qualified_name="a::f", to_qualified_name="a::g", line=1)
+    delta = ScipDelta(commit=first, files=[ScipFile(path=calls, edges=[edge])])
+    await apply_delta(repo, ORG, NS, delta, tier="typescript")
+    assert await repo.live_scip_paths(ORG, NS) == set()
+
+    written = tmp_path / "full.json"  # the full run's delta, with no document for it
+    written.write_text(ScipDelta(commit=first).model_dump_json())
+    full = open_delta(written)
+    full.deleted_files = gone_documents(
+        await repo.live_scip_rowed_paths(ORG, NS), full, "typescript"
+    )
+    assert full.deleted_files == [calls]
+    await apply_delta(repo, ORG, NS, full, tier="typescript")
+    assert await repo.live_scip_rowed_paths(ORG, NS) == set()

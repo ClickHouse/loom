@@ -68,6 +68,7 @@ from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import CodeRepo, build_row
+from server.code.store.index.base import FileRowsHeld
 from server.llm import customer
 from server.settings import settings
 
@@ -477,6 +478,8 @@ async def read_capped(
                 embedding_model=embedding_model,
                 denylist=denylist,
             )
+        except FileRowsHeld:
+            raise  # a held file-row write holds the entry, not one file
         except Exception as err:  # noqa: BLE001 — per-file, keep going
             logger.warning("%s: recording oversize %s failed: %s", git_dir, path, err)
             return None, False

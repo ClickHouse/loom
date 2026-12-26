@@ -582,6 +582,21 @@ def test_a_full_typescript_conversion_marks_the_full_feature(tmp_path: Path) -> 
     assert "features" not in whole
 
 
+@pytest.mark.parametrize(("producer", "full"), [("scip-typescript", True), ("scip-go", False)])
+def test_a_full_pass_whose_index_holds_no_document_is_full_for_its_typescript_producer(
+    tmp_path: Path, producer: str, full: bool
+) -> None:
+    """A TypeScript rebuild of every member that skipped the last one writes an index
+    with no document, so no symbol names its scheme: the producer the delta goes under
+    does, and the delta stays full, so the worker retires the documents it no longer
+    emits. The Go harness passes --full too, and its empty index claims nothing."""
+    empty = tmp_path / "empty.scip"
+    empty.write_bytes(b"")
+    delta, _ = _convert(tmp_path, empty, "--full", "--producer", producer)
+    assert delta["files"] == [] and delta["deleted_files"] == []
+    assert delta.get("features") == (["full"] if full else None)
+
+
 def _nested_go_fixture(tmp_path: Path, *, project_root: str) -> tuple[Path, Path, Path]:
     """Checkout with a generated and a regular Go file inside services/api, plus a
     non-generated decoy at the repository root sharing the generated file's name."""

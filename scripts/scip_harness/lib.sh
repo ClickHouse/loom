@@ -63,13 +63,21 @@ git_paths() {
   local -a status
   git -c core.quotePath=false "$@" | "$PYTHON" "$HARNESS_DIR/utf8_paths.py" -z
   status=("${PIPESTATUS[@]}")
-  ((status[1] == 0)) || return "${status[1]}"
+  # a failed filter returns past grep's 1 (no match), which a caller may let pass
+  ((status[1] == 0)) || return 125
   return "${status[0]}"
 }
 
-# path_count <file>: the number of NUL-terminated names a git_paths list holds.
+# path_count <file> [<pattern>]: the number of NUL-terminated names a git_paths list
+# holds, or of those that match the grep pattern <pattern>. Fails when grep cannot read
+# the list (exit 2; 1 is a count of 0) or prints no count: read as 0, the count would
+# skip what the list names.
 path_count() {
-  grep -zc '' "$1" 2>/dev/null || true
+  local n rc=0
+  n=$(grep -zc -e "${2-}" "$1") || rc=$?
+  ((rc <= 1)) || return 1
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  echo "$n"
 }
 
 # window_files <out_dir> <base> <head> [pathspec...]: the window's files in the

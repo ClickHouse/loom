@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from server.code.app.index import compiler_tier, disk_reserve
 from server.code.app.index.delta_file import open_delta
-from server.code.app.index.entry_lock import check_held
+from server.code.app.index.entry_lock import BuildSuperseded, check_held
 from server.code.app.index.gitrepo import git_config_env
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
@@ -36,7 +36,9 @@ logger = logging.getLogger("loom.code_index.scip_full")
 HARNESS = SCIP_HARNESS_DIR / "run_delta.sh"
 WATERMARK = "scip_commit"
 # Unix seconds of the last full re-index attempt (its start, or its end when it
-# failed), and of the last one applied.
+# failed), and of the last one applied, or given up because a batch moved the watermark
+# past its build, or waits to move it with its apply begun (`BuildSuperseded`,
+# `BatchPending`): the weekly clock waits from either.
 FULL_AT = "scip_full_at"
 FULL_DONE_AT = "scip_full_done_at"
 PRODUCER = "clang"
@@ -151,13 +153,24 @@ async def full_index(
     """Re-index the entry at `target` in full: the apply's stats and the end of the
     harness output; `FullIndexFailed` on a harness failure, `DiskReserveReached` when a
     filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
-    there before the apply."""
+    there before the apply. The run's move lands one version past the watermark it read
+    first (`read_watermark`), so a batch that publishes while it runs keeps it. A run whose
+    first apply finds the row written since, as such a batch writes it, or a batch whose
+    apply began waiting for its move, applies nothing (`BuildSuperseded`, `BatchPending`),
+    and the next run waits the weekly clock, not the retry window, which would build the
+    tree again within hours while uploads keep landing."""
+    from server.code.app.index.compiler_tier import read_watermark
+
     check_held()
+    past = (await read_watermark(repo, cfg, WATERMARK)).version
     await repo.set_state(cfg.org, cfg.namespace, FULL_AT, str(int(time.time())))
     try:
         return await _index_and_apply(
-            repo, cfg, checkout, bare, scip_clang, target, timeout_s, jobs, keep_delta
+            repo, cfg, checkout, bare, scip_clang, target, timeout_s, jobs, keep_delta, past
         )
+    except BuildSuperseded:
+        await repo.set_state(cfg.org, cfg.namespace, FULL_DONE_AT, str(int(time.time())))
+        raise
     except Exception:
         # the retry window runs from the failure, not from a start hours earlier
         try:
@@ -177,6 +190,7 @@ async def _index_and_apply(
     timeout_s: float,
     jobs: int,
     keep_delta: str,
+    past: int,
 ) -> tuple[ScipApplyStats, str]:
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
@@ -201,7 +215,7 @@ async def _index_and_apply(
         # applied while the file is there: the rounds are read from it
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier="clang")
     check_held()
-    await mark_done(repo, cfg.org, cfg.namespace, target)
+    await mark_done(repo, cfg.org, cfg.namespace, target, past=past)
     return stats, out
 
 
@@ -229,7 +243,13 @@ def _keep(delta_path: Path, keep_delta: str) -> None:
             raise
 
 
-async def mark_done(repo: CodeRepo, org: str, ns: str, commit: str) -> None:
-    """A full index applied at `commit`: the watermark and the weekly clock."""
-    await repo.set_state(org, ns, WATERMARK, commit)
+async def mark_done(
+    repo: CodeRepo, org: str, ns: str, commit: str, *, past: int | None = None
+) -> None:
+    """A full index applied at `commit`: the watermark (`move_after_full_run`, one version
+    past `past`, the watermark's row as the run read it, when it is given) and the weekly
+    clock."""
+    from server.code.app.index.scip_delta import move_after_full_run
+
+    await move_after_full_run(repo, org, ns, "clang", commit, past=past)
     await repo.set_state(org, ns, FULL_DONE_AT, str(int(time.time())))

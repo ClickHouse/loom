@@ -617,15 +617,17 @@ table. Requirements, as the module meets them:
   when the pass's deadline is near. A run that Postgres or ClickHouse did not answer leaves
   the job running, so the namespace's later batches still wait for it, under a lease of 2
   minutes times the run's number, and a third run a store does not answer fails the batch
-  with the store's answer. A batch whose runs stopped three times before they ended fails
-  too. The batch's bytes are capped by `code_scip_max_batch_bytes`.
-  `code_pg_retention_sweep` deletes the jobs 30 days after their enqueue, as the batches'
-  TTL does under the ClickHouse authority, which keeps its tables, and then deletes the
-  prefix each deleted bucket job recorded. The first boot under the Postgres authority
-  carries the batches a ClickHouse-only build left pending or failed into jobs with their
-  creation time (`scip_boot.py`, a one-time step). The carry reads no payload, so their hash
-  rows have no size, and their apply sums those parts' bytes in ClickHouse before reading
-  any and fails a batch past the cap.
+  with the store's answer; a run that fails while its tier's `<watermark>_applying` key
+  names the batch runs again the same way. A run whose batch waits for its tier's rows or
+  its fence keeps the job running under a 2-minute lease, a run the cap does not count. A
+  batch whose runs stopped three times before they ended fails too. The batch's bytes are
+  capped by `code_scip_max_batch_bytes`. `code_pg_retention_sweep` deletes the jobs 30 days
+  after their enqueue, as the batches' TTL does under the ClickHouse authority, which keeps
+  its tables, and then deletes the prefix each deleted bucket job recorded. The first boot
+  under the Postgres authority carries the batches a ClickHouse-only build left pending or
+  failed into jobs with their creation time (`scip_boot.py`, a one-time step). The carry
+  reads no payload, so their hash rows have no size, and their apply sums those parts' bytes
+  in ClickHouse before reading any and fails a batch past the cap.
 - **Shipped indexes.** A `code.paths_ingest` batch is a job of kind `code_paths`
   (`server/code/store/index/pg_paths_jobs.py`), its id `uuid5(batch_id, "code_paths/<ns>")`,
   so it never meets a `code_scip` job of the same batch id, with the namespace as its serial

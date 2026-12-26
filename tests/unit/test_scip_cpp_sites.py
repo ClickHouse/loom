@@ -121,7 +121,10 @@ async def test_delta_apply_merges_and_replaces_call_ranges() -> None:
                 ],
             }
         )
-        return await _diff_edges(None, "org", "ns", "b" * 40, file, ScipApplyStats(), existing, [])
+        rows, _kept, _at_commit = await _diff_edges(
+            None, "org", "ns", "b" * 40, file, ScipApplyStats(), existing, []
+        )
+        return rows
 
     (row,) = await diff(
         [{"site_ranges": [[21, 29]]}, {}, {"site_ranges": [[11, 19], [21, 29]]}], []
@@ -392,7 +395,7 @@ async def test_compiler_confidence_follows_the_overload_set_at_the_same_site(ran
             confidence=confidence,
             site_ranges=ranges,
         )
-        return await _diff_edges(
+        rows, _kept, _at_commit = await _diff_edges(
             None,
             "org",
             "ns",
@@ -402,6 +405,7 @@ async def test_compiler_confidence_follows_the_overload_set_at_the_same_site(ran
             existing,
             [],
         )
+        return rows
 
     (exact,) = await diff(1.0, [])
     (ambiguous,) = await diff(0.8, [exact])

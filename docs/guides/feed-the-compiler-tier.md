@@ -90,9 +90,8 @@ only 'py|pyi' <all.json >deleted.json
 python -m loom scip-upload --delta deleted.json --namespace code-api --producer scip-python
 ```
 
-`only` keeps the deletions of the producer's own language: a deletion removes the compiler rows of
-its path whichever producer sends it, so a late Python delta that names `service.go` would remove
-the rows of a newer Go upload. The other languages:
+`only` keeps the deletions of the producer's own language: the server applies a delta to the files
+of its producer's tier and no others. The other languages:
 
 - `scip-go`: `'go'`
 - `scip-typescript`: `'[cm]?[jt]s|[jt]sx'`
@@ -174,21 +173,23 @@ compiler rows with the parser's by `qualified_name`. The fields that decide what
 | Field           | Meaning                                                                                                                                                             |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `commit`        | The full sha the window ends at. Once applied, the tier's commit.                                                                                                   |
-| `base`          | The sha the window starts at. Recorded, not checked.                                                                                                                |
+| `base`          | The sha the window starts at. Where the tier holds another commit, a server that mirrors the repository marks the files changed between the two stale.              |
 | `files`         | The changed files, each **whole**: `path`, `symbols`, `edges`. A stored row of the file that its entry does not repeat is removed. Files not named are not touched. |
 | `deleted_files` | Repository-relative paths, of the producer's language only, whose rows are removed. A path the tier does not hold is no error.                                      |
 | `skipped_files` | Files the converter failed on: their rows stay, marked stale. Needs `"delta_version": 2`.                                                                           |
 | `features`      | C++ only. `full` says the delta speaks for every file, and with `ctor_calls` that every constructor call is known. Leave both out of a window.                      |
 
-Three mistakes lose data, and the server cannot see any of them:
+Three mistakes lose data, and the server cannot see the first two:
 
 1. **A deleted file that is not named.** Loom goes on answering with its symbols and callers. A rename is a
    deletion and a new file (`git diff --no-renames`).
 2. **A window sent as a full index**: an index of some files sent with `--index`, or `full` in a
    window's `features`. The tier names the new commit while the files left out keep old rows, and in
    C++ a constructor whose callers were left out reads as having none.
-3. **A base that is not what the tier holds.** The commits between the two are in no window. Read
-   the base from `code.index_status` before every run, at least 30 seconds after the last upload.
+3. **A base that is not what the tier holds.** The commits between the two are in no window. A
+   server that mirrors the repository marks the files they changed stale until a delta applies them;
+   without a mirror their old rows can read as current. Read the base from `code.index_status`
+   before every run, at least 30 seconds after the last upload.
 
 ## One sender at a time
 

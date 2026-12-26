@@ -21,7 +21,8 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `register_rows` writes namespace registry rows where the server keeps them, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
-a sync helper.
+a sync helper. `own_scip_batches` keeps a `code_scip_apply` pass to the uploads one org
+staged.
 """
 
 from __future__ import annotations
@@ -638,6 +639,25 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+@contextmanager
+def own_scip_batches(monkeypatch: pytest.MonkeyPatch, org: str) -> Iterator[None]:
+    """A `code_scip_apply` pass run inside takes only the pending batches `org` staged: a
+    pass applies every namespace's, and a test in another worker stages its own in the same
+    ClickHouse, which the pass would apply before that test does."""
+    from server.code.store.index import CodeRepo
+
+    pending = CodeRepo.pending_scip_batches
+
+    async def own(self: CodeRepo, **kw: Any) -> list[Any]:
+        # every namespace's: the pass's cap would count other orgs' batches against `org`
+        everyone = await pending(self, **{**kw, "namespaces": 1_000_000})
+        return [b for b in everyone if b["org"] == org]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "pending_scip_batches", own)
+        yield
 
 
 def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:

@@ -4,9 +4,10 @@ the kind and the namespace (`scip_jobs.job_id`), with a hash row per recorded pa
 (`loom.job_part_hashes`). Its payload is small: the batch's fields, where its parts are
 stored (`parts_in`, with the bucket prefix `parts_at`), how many it has recorded
 (`received`, its hash rows) and their bytes, and how often a run handed it back at a pass's
-end (`handed_back`). The parts' bytes go where the upload placed the job when it created
-it: the job's own prefix in the document bucket (`scip_objects`), each hash row naming the
-put that landed, or ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
+end or held it for its tier's rows or fence (`handed_back`, runs the apply's cap does not
+count). The parts' bytes go where the upload placed the job when it created it: the job's
+own prefix in the document bucket (`scip_objects`), each hash row naming the put that
+landed, or ClickHouse `loom.code_scip_parts`, as under the ClickHouse authority.
 
 Every statement names the kind, so a row of another kind under the id is neither read nor
 written. A job is `ready` and not due (`lease_until` 'infinity') until it has recorded
@@ -22,8 +23,9 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
+from server.code.domain.index.compiler_tiers import watermark_key_for
 from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id
-from server.code.store.index import upload_jobs
+from server.code.store.index import scip_objects, upload_jobs
 from server.core import jobs, pg
 
 _KEEP_S = RETENTION_DAYS * 86400.0
@@ -108,6 +110,27 @@ WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
 RETURNING 1
 """
 
+# A run whose batch waits for its tier's rows or its fence (`scip_apply._apply_held`): still
+# running, so its namespace's later batches stay behind it, and taken again in place once
+# its lease passes, `$5` seconds from now. `handed_back` counts the run, so the wait does
+# not count toward the apply's cap.
+_HOLD = """
+UPDATE loom.jobs j SET last_error = $4,
+    lease_until = clock_timestamp() + make_interval(secs => $5),
+    payload = jsonb_set(j.payload, '{handed_back}',
+        to_jsonb(coalesce((j.payload->>'handed_back')::int, 0) + 1)),
+    updated_at = clock_timestamp()
+WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
+RETURNING 1
+"""
+# The producers of the namespace's batches no run has ended that hold every part, read
+# through `jobs_due`.
+_WAITING_PRODUCERS = """
+SELECT DISTINCT payload->>'producer' AS producer FROM loom.jobs
+WHERE kind = $1 AND org = $2 AND state IN ('ready', 'running') AND namespace = $3
+  AND (payload->>'received')::int >= (payload->>'total_parts')::int
+"""
+
 
 # The jobs of batches a ClickHouse-only build staged, as they were (`scip_boot`): a ready
 # one due at its creation once complete, a failed one ended now. A job already there is
@@ -181,6 +204,14 @@ class OverCap(Exception):
     """The part would take its batch past `code_scip_max_batch_bytes`."""
 
 
+class OtherTier(Exception):
+    """The part's producer names another tier than its job's, `producer`."""
+
+    def __init__(self, producer: str) -> None:
+        super().__init__(producer)
+        self.producer = producer
+
+
 def _id(batch_id: str, namespace: str) -> UUID:
     return job_id(KIND, batch_id, namespace)
 
@@ -226,6 +257,9 @@ async def record_part(
         if found is None or found["state"] == "cancelled":
             return None
         payload = dict(found["payload"])
+        held = str(payload.get("producer") or "")
+        if watermark_key_for(held) != watermark_key_for(batch.producer):
+            raise OtherTier(held)  # its recorded parts are read as the job's tier
         if found["state"] == "ready":
             if batch.total_parts < int(payload["total_parts"]):
                 gone = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)
@@ -272,6 +306,15 @@ async def recorded_parts(job: jobs.Job) -> dict[int, Recorded]:
     return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"], r["put_id"]) for r in rows}
 
 
+async def parts_kept(org: str, namespace: str, batch_id: str, payload: dict[str, Any]) -> int:
+    """How many of the parts a job placed in the bucket recorded, of its batch's
+    `total_parts`, the bucket still holds (`scip_objects.kept`), as `scip_parts_received`
+    counts those `code_scip_parts` holds."""
+    rows = await pg.fetch(_PARTS, org, _id(batch_id, namespace), int(payload["total_parts"]))
+    puts = {int(r["seq"]): r["put_id"] for r in rows if r["put_id"] is not None}
+    return len(await scip_objects.kept(str(payload["parts_at"]), puts))
+
+
 async def carry(conn: Any, batches: list[Carried]) -> int:
     """Insert on `conn`'s transaction the jobs of `batches`, with a hash row per part and
     no sizes, keeping each batch's creation; a job already there is left as it is. How
@@ -306,6 +349,24 @@ async def hand_back(job: jobs.Job, reason: str, *, spared: bool) -> None:
     args = (job.org, job.id, job.token, reason, int(spared))
     if await pg.fetchval(_HAND_BACK, *args) is None:
         raise jobs.JobLost(f"job {job.id} is no longer held under token {job.token}")
+
+
+async def hold(job: jobs.Job, reason: str, lease_s: float) -> None:
+    """Keep the run's job running under a lease of `lease_s` from now, its namespace's
+    later batches behind it, without counting the run toward the apply's cap. JobLost when
+    the run no longer holds the job."""
+    if await pg.fetchval(_HOLD, job.org, job.id, job.token, reason, float(lease_s)) is None:
+        raise jobs.JobLost(f"job {job.id} is no longer held under token {job.token}")
+
+
+async def waiting_producers(org: str, namespace: str) -> set[str]:
+    """The producers of the namespace's batches ready or running with every part recorded:
+    each may have applied its delta already and wait for its move (`scip_apply._publish`),
+    as `pending_scip_producers` reads them under the ClickHouse authority, but from the
+    parts the job recorded, not the parts stored: one whose parts expired reads waiting
+    until its run fails it."""
+    rows = await pg.fetch(_WAITING_PRODUCERS, KIND, org, namespace)
+    return {str(r["producer"] or "") for r in rows}
 
 
 async def sweep(limit: int, after: datetime | None) -> tuple[int, datetime | None]:

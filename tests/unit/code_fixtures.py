@@ -18,6 +18,52 @@ def git_config(env: dict[str, str]) -> dict[str, str]:
     return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(n)}
 
 
+def entries_from_state(repo: Any) -> Any:
+    """Answer an `AsyncMock` repo's `get_state_entry` with what its `get_state` answers
+    when it is called, so a pass that reads its watermark's row (`read_watermark`) reads
+    the fake's state; returns `repo`."""
+
+    async def entry(org: str, ns: str, key: str) -> dict[str, Any] | None:
+        value = await repo.get_state(org, ns, key)
+        return {"value": value} if value else None
+
+    repo.get_state_entry.side_effect = entry
+    return repo
+
+
+def store_behind_replica(rows: Collection[str], edges_only: Collection[str] = ()) -> Any:
+    """A `CodeRepo` whose reads of the paths with compiler rows (`scip_covered_paths`,
+    `scip_rowed_paths`, `live_scip_paths`, `live_scip_rowed_paths`) run as the store makes
+    them, on a ClickHouse replica behind the writes of the tier's rows for `rows`, of them
+    edges alone for `edges_only`: a statement with sequential consistency reads them as
+    `rows` holds them then, and any other reads none. A pass that decided from such a
+    read which files to mark or retire would leave a live row unmarked under its move."""
+    # the class itself: a pass's test patches the package's name with its fake repository
+    from server.code.store.index.repo import CodeRepo
+    from server.core.ch import sequential_reads_active
+
+    class _Behind:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+            if not sequential_reads_active():
+                return []
+            held = set(rows) - set(edges_only) if "loom.code_symbols" in sql else set(rows)
+            if "paths" in params:
+                held &= set(params["paths"])
+            return [{"path": p} for p in sorted(held)]
+
+    return CodeRepo(_Behind())  # type: ignore[arg-type]
+
+
+def rows_behind_replica(repo: Any, rows: Collection[str], edges_only: Collection[str] = ()) -> None:
+    """Answer an `AsyncMock` repo's reads of the paths with compiler rows as
+    `store_behind_replica` answers them: a read without sequential consistency gets none."""
+    store = store_behind_replica(rows, edges_only)
+    repo.scip_covered_paths.side_effect = store.scip_covered_paths
+    repo.scip_rowed_paths.side_effect = store.scip_rowed_paths
+    repo.live_scip_paths.side_effect = store.live_scip_paths
+    repo.live_scip_rowed_paths.side_effect = store.live_scip_rowed_paths
+
+
 def free_leases(monkeypatch: Any) -> None:
     """Every `leases.cluster_lease` held at once, with no lease store: for a command that
     takes the entry's refresh lease, such as `loom code backfill`, on stubbed stores."""

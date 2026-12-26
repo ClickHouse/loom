@@ -27,7 +27,9 @@ def _symbol(**changes: Any) -> sd.ScipSymbol:
     )
 
 
-def _live(symbol: sd.ScipSymbol) -> dict[str, Any]:
+def _live(symbol: sd.ScipSymbol, commit: str = "b" * 40) -> dict[str, Any]:
+    """The symbol's live row, written at `commit`: by default the commit `_reconcile`
+    applies, so a file whose rows are unchanged writes none again."""
     return build_row(
         "code_symbols",
         org="org",
@@ -44,11 +46,12 @@ def _live(symbol: sd.ScipSymbol) -> dict[str, Any]:
         doc_comment=symbol.doc[:2000],
         decl_paths=symbol.decl_paths,
         scip_symbol=symbol.scip_symbol,
-        indexed_commit="a" * 40,
+        indexed_commit=commit,
     )
 
 
 async def _reconcile(live: dict[str, Any], symbol: sd.ScipSymbol) -> sd._RoundSink:
+    """The rows an apply at `b` writes for the file, as a build's apply writes them."""
     sink = sd._RoundSink()
     await sd._apply_file(
         CodeRepo(),
@@ -106,3 +109,84 @@ async def test_provenance_changes_alone_do_not_rewrite_identical_metadata() -> N
 async def test_unstored_documentation_suffix_does_not_rewrite_the_row() -> None:
     live = _live(_symbol(doc="x" * 2000 + "before"))
     assert not (await _reconcile(live, _symbol(doc="x" * 2000 + "after"))).symbols
+
+
+@pytest.mark.asyncio
+async def test_a_file_whose_rows_are_unchanged_writes_one_again_at_the_build_s_commit() -> None:
+    """A build that lists a file and finds every row unchanged writes one of them again at
+    its commit, the row as it was but for its commit and its write's stamps, so a late delta of
+    an older commit reads the file as that build's (`scip_delta._written_past`); a file
+    already at the build's commit writes none."""
+    live = _live(_symbol(), commit="a" * 40)
+    (row,) = (await _reconcile(live, _symbol())).symbols
+    written = {
+        "indexed_commit": "b" * 40,
+        "version": row["version"],
+        "created_at": row["created_at"],
+    }
+    assert row == live | written
+    assert not (await _reconcile(row, _symbol())).symbols
+
+
+async def _apply_rows(
+    symbols: list[sd.ScipSymbol],
+    live: list[dict[str, Any]],
+    edges: list[sd.ScipEdge] | None = None,
+    live_edges: list[dict[str, Any]] | None = None,
+) -> sd._RoundSink:
+    """The rows an apply at `b` writes for `run.cpp` holding `symbols` and `edges`."""
+    sink = sd._RoundSink()
+    await sd._apply_file(
+        CodeRepo(),
+        "org",
+        "code",
+        "b" * 40,
+        sd.ScipFile(path="run.cpp", symbols=symbols, edges=edges or []),
+        sd.ScipApplyStats(),
+        existing=live,
+        existing_edges=live_edges or [],
+        spans=[],
+        fn_symbol_spans=[],
+        sink=sink,
+    )
+    return sink
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_file_applied_again_at_its_commit_writes_no_row_again() -> None:
+    """Of a file whose three rows are unchanged, the apply writes one again at `b`, and an
+    apply of `b` again, which finds that row at `b`, writes none: the file is `b`'s."""
+    symbols = [_symbol(qualified_name=f"project::f{i}") for i in range(3)]
+    live = [_live(s, commit="a" * 40) for s in symbols]
+    (row,) = (await _apply_rows(symbols, live)).symbols
+    assert (row["qualified_name"], row["indexed_commit"]) == ("project::f0", "b" * 40)
+    again = await _apply_rows(symbols, [row, *live[1:]])
+    assert (again.symbols, again.edges) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_file_of_edges_alone_writes_its_first_edge_again() -> None:
+    """A file with no symbol whose edges are all unchanged writes its first edge again at
+    `b`, with every call range the delta's entries for it hold, and none once an edge row of
+    it holds `b`."""
+    ranges = [(3, 9), (12, 18)]
+    edges = [
+        sd.ScipEdge(
+            from_qualified_name="project::run",
+            to_qualified_name="project::g",
+            line=5,
+            site_ranges=[span],
+        )
+        for span in ranges
+    ]
+    fid, tid = sd.symbol_id("project::run", ""), sd.symbol_id("project::g", "")
+    live = sd._edge_row("org", "code", "a" * 40, "run.cpp", edges[0], fid, tid, ranges)
+    sink = await _apply_rows([], [], edges, [live])
+    (row,) = sink.edges
+    assert row == live | {
+        "indexed_commit": "b" * 40,
+        "version": row["version"],
+        "created_at": row["created_at"],
+    }
+    assert sink.symbols == []
+    assert (await _apply_rows([], [], edges, [row])).edges == []

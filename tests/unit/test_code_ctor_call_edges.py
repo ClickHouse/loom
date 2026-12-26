@@ -516,7 +516,7 @@ class _ApplyRepo:
     async def insert_rows(self, table, rows):
         self.rows.setdefault(table, []).extend(rows)
 
-    async def set_state(self, org, ns, key, value, detail="", at=None):
+    async def set_state(self, org, ns, key, value, detail="", *, updated_at=None, past=None):
         self.state.append((key, value, detail))
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
@@ -592,6 +592,10 @@ class _StateApplyRepo(_ApplyRepo):
     async def get_state(self, org, ns, key):
         return next((v for k, v, _ in reversed(self.state) if k == key), "")
 
+    async def get_state_entry(self, org, ns, key):
+        value = await self.get_state(org, ns, key)
+        return {"value": value} if value else None
+
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set()  # no mark: `set_states`, which would write one, is not here
 
@@ -601,6 +605,9 @@ class _StateApplyRepo(_ApplyRepo):
 
     async def scip_parts(self, org, ns, batch_id):
         return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
+
+    async def get_scip_batch(self, org, ns, batch_id):
+        return (await self.pending_scip_batches())[0]  # read again after the parts
 
     async def upsert_scip_batch(self, org, ns, batch_id, **kw):
         self.statuses.append(kw["status"])
@@ -711,6 +718,11 @@ async def test_a_full_delta_records_the_claim_or_withdraws_it(
     assert stats.ctor_calls_recorded is (state == ["1"])
 
 
+# a symbol the document holds: an empty one is first asked of `scip_rowed_paths`, which
+# the fake does not answer, and the round would fail before its read of the file's rows
+_A = {"qualified_name": "a", "line_start": 1, "line_end": 2}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("features", "state"), [(["full"], ["0"]), (["ctor_calls", "full"], [])])
 async def test_a_full_run_that_stops_partway_leaves_no_claim_over_its_rows(
@@ -723,7 +735,11 @@ async def test_a_full_run_that_stops_partway_leaves_no_claim_over_its_rows(
             raise RuntimeError("replica restarting")
 
     delta = scip_delta.ScipDelta.model_validate(
-        {"commit": "c0ffee", "files": [{"path": "src/a.cpp"}], "features": features}
+        {
+            "commit": "c0ffee",
+            "files": [{"path": "src/a.cpp", "symbols": [_A]}],
+            "features": features,
+        }
     )
     repo = _Failing()
     with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
@@ -954,7 +970,7 @@ async def test_a_withdrawal_written_after_the_probe_is_cached_withdraws_exact(in
     reader = _ReadRepo(state={}, scip_paths={"src/A.cpp"})
 
     class _Writer(_ApplyRepo):
-        async def set_state(self, org, ns, key, value, detail="", at=None):
+        async def set_state(self, org, ns, key, value, detail="", **_):
             reader._state[key] = value  # the store both read
 
     async def full_run(features: list[str]) -> None:

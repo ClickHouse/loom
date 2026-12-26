@@ -7,15 +7,25 @@ card, or a "Calls catching up" badge while its own tier is at the tip."""
 
 from __future__ import annotations
 
+import string
 from typing import Any
 
 import pytest
 
 from server.code.app import index_status
 from server.code.domain.index.compiler_tiers import (
+    SUFFIXES,
     TIERS,
+    build_input,
     compiler_tiers,
+    moved_bases_of,
+    moved_detail,
+    moved_detail_of,
     normalize_producer,
+    owned_suffixes,
+    owns_path,
+    path_tier,
+    path_watermark_key,
     primary_producer,
 )
 from server.code.domain.index.repos import RepoConfig
@@ -38,6 +48,67 @@ def test_every_tier_reads_the_key_its_producer_advances() -> None:
     # a key nobody writes
     for t in TIERS:
         assert watermark_key_for(t.tool) == t.watermark_key, t.producer
+
+
+def test_a_file_reads_the_watermark_of_the_tier_that_owns_its_suffix() -> None:
+    # `scip_stale_paths` compares the file's row with this key's last run
+    keys = {t.producer: t.watermark_key for t in TIERS}
+    for tier, suffixes in SUFFIXES.items():
+        for suffix in suffixes:
+            assert path_watermark_key(f"src/a{suffix.upper()}") == keys[tier], suffix
+    assert path_watermark_key("docs/README.md") == "scip_commit"
+
+
+_PATHS = ["src/core.cpp", "src/kernel.CU", "src/main.mm", "include/custom", "web/a.TSX"]
+_PATHS += ["cmd/main.go", "lib/run.py", "lib/api.pyi", "src/A.java", "docs/README.md"]
+# the Kelvin sign: `str.lower` folds it to `k`, ClickHouse's `lower` does not
+_PATHS += ["src/A.\u212at"]
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_one_tier_owns_a_file_for_its_watermark_its_runs_and_the_reads_in_sql(path: str) -> None:
+    """scip-clang emits a document for each file its compile database reaches, whatever
+    its name, so the C++ tier owns every file no other tier's suffix names. The watermark
+    the stale read takes for the file, the tier whose runs write and retire its rows, and
+    the suffix test the store's reads run in SQL (`owned_suffixes`, over ClickHouse's
+    `lower`, which folds ASCII letters only) name that one tier."""
+    tier = path_tier(path)
+    low = path.translate(str.maketrans(string.ascii_uppercase, string.ascii_lowercase))
+    assert path_watermark_key(path) == next(t.watermark_key for t in TIERS if t.producer == tier)
+    for t in TIERS:
+        suffixes, owned = owned_suffixes(t.producer)
+        assert owns_path(t.producer, path) is (t.producer == tier), t.producer
+        assert (low.endswith(suffixes) is owned) is (t.producer == tier), t.producer
+    assert owns_path("cpp", path) is owns_path("scip-clang", path) is (tier == "clang")
+    assert not owns_path("", path) and owned_suffixes("") == ((), True)
+
+
+@pytest.mark.parametrize(
+    ("producer", "inputs", "others"),
+    [
+        (
+            "scip-typescript",
+            ["web/tsconfig.json", "tsconfig.base.json", "jsconfig.json", "pkg/package.json"],
+            ["web/app.ts", "README.md", "go.mod", "web/build.jsonc"],
+        ),
+        # a project's `references` or `extends` names a config by any name
+        ("scip-typescript", ["web/build.json", "config/base.json", "web/locales/en.json"], []),
+        ("scip-typescript", ["yarn.lock", "pnpm-workspace.yaml", "web/bun.lockb"], []),
+        ("scip-go", ["svc/go.mod", "go.sum", "go.work"], ["svc/main.go", "package.json"]),
+        (
+            "scip-python",
+            ["pyrightconfig.json", "scip-pyrightconfig.json"],
+            ["lib/run.py", "pyproject.toml", "lib/pyrightconfig.json"],
+        ),
+        ("scip-clang", ["src/CMakeLists.txt", "cmake/deps.cmake"], ["src/core.cpp", "go.mod"]),
+        ("scip-java", [], ["pom.xml", "build.gradle"]),
+    ],
+)
+def test_a_build_input_is_a_file_its_tiers_harness_reads_beside_its_sources(
+    producer: str, inputs: list[str], others: list[str]
+) -> None:
+    assert all(build_input(producer, p) for p in inputs)
+    assert not any(build_input(producer, p) for p in others)
 
 
 def test_normalize_producer_folds_tool_names() -> None:
@@ -178,3 +249,36 @@ def test_every_tier_names_workers_the_registry_builds() -> None:
         assert set(t.workers) <= built, (t.producer, set(t.workers) - built)
     deltas = {n for n in built if n.startswith("code_scip_") and n.endswith("_delta")}
     assert deltas <= {w for t in TIERS for w in t.workers}
+
+
+def test_a_move_s_detail_records_each_base_that_is_a_full_commit_id() -> None:
+    """A batch's move records its base and, on a late move, the base of the later commit's
+    build, each as a full commit id in lower case; an abbreviated or empty one is left out,
+    as is either key in a detail an earlier release or a native pass wrote, and the ID,
+    digest and later commit read as before."""
+    late = moved_detail("b1", "d1", "c" * 40, base=" " + "A" * 40, past_base="b" * 40)
+    assert moved_detail_of(late) == ("b1", "d1", "c" * 40)
+    assert moved_bases_of(late) == ("a" * 40, "b" * 40)
+    assert moved_bases_of(moved_detail("b1", "d1", base="a" * 7)) == ("", "")
+    for detail in ("b1", "", '{"batch": "b1", "digest": "d1"}', None):
+        assert moved_bases_of(detail) == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("tier", "skipped", "recorded"),
+    [("typescript", [], True), ("typescript", ["web/x.ts"], False), ("go", [], False)],
+    ids=["listed", "skipped", "go"],
+)
+def test_a_move_records_a_base_only_for_a_build_that_listed_every_file_its_window_moved(
+    tier: str, skipped: list[str], recorded: bool
+) -> None:
+    """A batch whose delta skipped a file, of any tier, vouched for none of its rows, and a
+    Go batch holds one module's files: neither move records its base, so a late batch of
+    that base reads its window as no build's."""
+    from server.code.app.index.scip_delta import ScipDelta
+    from server.code.workers.scip_apply import _listed_base
+
+    base = "a" * 40
+    delta = ScipDelta(commit="b" * 40, base=base, skipped_files=skipped)
+    detail = moved_detail("b1", "d1", base=_listed_base(delta, tier))
+    assert moved_bases_of(detail) == ((base if recorded else ""), "")

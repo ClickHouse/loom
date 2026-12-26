@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index.compiler_tier import read_watermark
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.domain.index.state import written_at
 from server.code.store.index import CodeRepo
@@ -24,7 +25,7 @@ from server.code.workers import scip_apply
 from server.code.workers import scip_jvm_delta as w
 from server.core.ch import get_client
 from server.workers import pass_context
-from tests.integration._resources import unique_org
+from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
 A, B, EARLIER = "a" * 40, "b" * 40, "c" * 40
@@ -42,7 +43,11 @@ def _files(ch_client: Any, org: str, ns: str, rows: list[tuple[str, datetime, st
     )
 
 
-async def _upload_and_apply(org: str, ns: str, delta: ScipDelta) -> scip_apply.CodeScipApplyResult:
+async def _upload_and_apply(
+    org: str, ns: str, delta: ScipDelta, monkeypatch: pytest.MonkeyPatch
+) -> scip_apply.CodeScipApplyResult:
+    """Stage `delta` as a batch of one part and run an apply pass over the batches `org`
+    staged: another test's pending batch in the same ClickHouse is not this one's."""
     repo, batch_id = CodeRepo(), str(uuid.uuid4())
     await repo.insert_scip_part(org, ns, batch_id, 0, delta.model_dump_json(), "")
     await repo.upsert_scip_batch(
@@ -50,7 +55,8 @@ async def _upload_and_apply(org: str, ns: str, delta: ScipDelta) -> scip_apply.C
     )
     pass_context.begin("code_scip_apply")
     try:
-        return await scip_apply.run_pass()
+        with own_scip_batches(monkeypatch, org):
+            return await scip_apply.run_pass()
     finally:
         pass_context.clear()
 
@@ -80,14 +86,14 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
             (CHANGED_KT, reached_a, A),
         ],
     )
-    await repo.set_state(org, ns, "git_head", A, at=reached_a)
+    await repo.set_state(org, ns, "git_head", A, updated_at=reached_a)
     # the harness's identity read: the commit to index and when the fast tier reached it
     state = await repo.all_state(org, ns)
     assert state["git_head"]["value"] == A
     indexed_at = written_at(state["git_head"])
     # the fast tier reaches B while the build runs, in that same second
     _files(ch_client, org, ns, [(CHANGED, reached_a, B), (CHANGED_KT, reached_a, B)])
-    await repo.set_state(org, ns, "git_head", B, at=reached_a)
+    await repo.set_state(org, ns, "git_head", B, updated_at=reached_a)
 
     delta = ScipDelta(
         delta_version=3,
@@ -98,7 +104,7 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
             for n, p in enumerate((OLD, SAME, CHANGED, CHANGED_KT))
         ],
     )
-    result = await _upload_and_apply(org, ns, delta)
+    result = await _upload_and_apply(org, ns, delta, monkeypatch)
     assert (result.batches_applied, result.errors) == (1, [])
     state = await repo.all_state(org, ns)
     mark = state["scip_commit_jvm"]
@@ -110,7 +116,7 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
 
     # the build for B applies: every file the fast tier holds is the content it read
     later = ScipDelta(delta_version=3, commit=B, indexed_at=indexed_at + 60, files=[])
-    assert (await _upload_and_apply(org, ns, later)).batches_applied == 1
+    assert (await _upload_and_apply(org, ns, later, monkeypatch)).batches_applied == 1
     assert await repo.scip_stale_paths(org, ns, asked) == set()
 
 
@@ -120,11 +126,11 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, keyed: bool
 ) -> None:
     """The rebuild clears the watermark's commit. Beside a key that reads, written by the
-    noted pass whose rules a release raised, the row keeps its time: a file the fast tier
-    rewrote after that pass's commit still reads as stale, and one it did not rewrite
-    reads as current. Beside none, an upload moved the watermark, maybe past a file it
-    did not build: the row is dated so that every JVM file reads as stale, the unchanged
-    one too, until the rebuild's own delta applies."""
+    noted pass whose rules a release raised, the row keeps its time; beside none, an
+    upload moved the watermark, maybe past a file it did not build, and the row is dated
+    so that it vouches for no JVM file. A cleared watermark is no run
+    (`scip_stale_paths`), so either way every JVM file reads as stale, the unchanged one
+    too, until the rebuild's own delta applies."""
     org, ns = unique_org("scip-jvm-rebuild"), "code-jvm-rebuild"
     cfg = repo_config(org=org, namespace=ns)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
@@ -134,7 +140,7 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     kept = "core/src/main/kotlin/Kept.kt"  # read by the fast tier at A, not built
     reached_a = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=10)
     _files(ch_client, org, ns, [(p, reached_a - timedelta(minutes=1), A) for p in (path, kept)])
-    await repo.set_state(org, ns, "git_head", A, at=reached_a)
+    await repo.set_state(org, ns, "git_head", A, updated_at=reached_a)
     indexed_at = written_at((await repo.all_state(org, ns))["git_head"])
     delta = ScipDelta(
         delta_version=3,
@@ -142,7 +148,7 @@ async def test_a_rebuild_dates_the_cleared_watermark(
         indexed_at=indexed_at,
         files=[ScipFile(path=path, symbols=[ScipSymbol(qualified_name="q", line_start=1)])],
     )
-    assert (await _upload_and_apply(org, ns, delta)).batches_applied == 1
+    assert (await _upload_and_apply(org, ns, delta, monkeypatch)).batches_applied == 1
     assert (await repo.all_state(org, ns))["scip_commit_jvm"]["updated_at"] == reached_a
     if keyed:
         key = {"rules": 1, "tools": ["mvn"], "at": A, "left_out": True}
@@ -151,10 +157,11 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     _files(ch_client, org, ns, [(path, reached_a + timedelta(minutes=5), B)])
     assert await repo.scip_stale_paths(org, ns, [path, kept]) == {path}
 
+    read = await read_watermark(repo, cfg, w.WATERMARK)
     state = await repo.all_state(org, ns)
-    await w._rebuild_every_root(repo, cfg, state, w._stored_inputs(state))
+    stored = w._stored_inputs(state, read.commit)
+    await w._rebuild_every_root(repo, cfg, state, stored, read.version)
     mark = (await repo.all_state(org, ns))["scip_commit_jvm"]
     at = reached_a if keyed else datetime(1970, 1, 1, 0, 0, 1)
     assert (mark["value"], mark["updated_at"]) == ("", at)
-    stale = {path} if keyed else {path, kept}
-    assert await repo.scip_stale_paths(org, ns, [path, kept]) == stale
+    assert await repo.scip_stale_paths(org, ns, [path, kept]) == {path, kept}

@@ -104,12 +104,12 @@ async def test_a_kind_change_rewrites_an_unmoved_symbol():
         return repo_config(path_prefixes=("src/",))
 
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
-        stats = await apply_delta(repo, "org", "ns", delta, tier="clang")
+        stats = await apply_delta(repo, "org", "ns", delta, tier="typescript")
     assert stats.symbols_new == 1 and stats.symbols_tombstoned == 0
     # same lines, same kind: the live row is kept
     repo.live_symbols_for_path.return_value[0]["kind"] = "function"
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
-        stats = await apply_delta(repo, "org", "ns", delta, tier="clang")
+        stats = await apply_delta(repo, "org", "ns", delta, tier="typescript")
     assert stats.symbols_new == 0
 
 
@@ -141,7 +141,7 @@ async def test_paths_the_entry_excludes_are_skipped_too():
         )
 
     with patch("server.code.domain.index.repos.repo_for_namespace", return_value=_Cfg()):
-        stats = await apply_delta(repo, "org", "ns", delta, tier="clang")
+        stats = await apply_delta(repo, "org", "ns", delta, tier="go")
 
     assert stats.files == 1
     assert stats.files_skipped_excluded == 2

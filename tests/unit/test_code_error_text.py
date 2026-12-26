@@ -28,6 +28,9 @@ class _Repo:
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
         self.marked.append(kw)
 
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""  # no batch began its apply (`applying_key`)
+
 
 async def test_a_failed_scip_batch_records_the_kind_only() -> None:
     from server.code.workers import scip_apply

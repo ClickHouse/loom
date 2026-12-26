@@ -400,6 +400,9 @@ _PATH_PARAM_REVIEWED = {
     "prs_merged_after": "PR tables, never written by the ingest",
     "prs_overlapping_paths": "PR tables, never written by the ingest",
     "prs_touching_in_window": "PR tables, never written by the ingest",
+    "scip_stale_marks": "index state rows, which a round never buffers",
+    "scip_stale_paths": "delegates to _stale_of(paths), whose file, symbol and edge reads "
+    "filter on them; the rest is index state",
 }
 
 

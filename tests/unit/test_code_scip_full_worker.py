@@ -22,7 +22,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.workers import crossref, scip_full
 from server.settings import settings
-from tests.unit.code_fixtures import ample_disk_space, repo_config
+from tests.unit.code_fixtures import ample_disk_space, entries_from_state, repo_config
 
 
 @pytest.fixture(autouse=True)
@@ -56,12 +56,12 @@ def _repo(state: dict[tuple[str, str], str]) -> AsyncMock:
     async def get_state(org, ns, key):
         return state.get((ns, key), "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", *, updated_at=None, past=None):
         state[(ns, key)] = value
 
     repo.get_state.side_effect = get_state
     repo.set_state.side_effect = set_state
-    return repo
+    return entries_from_state(repo)
 
 
 async def _full_pass(tmp_path, monkeypatch, state, cfgs) -> tuple[Any, AsyncMock]:
@@ -302,6 +302,38 @@ async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monke
     assert ("code-a", "scip_full_done_at") not in state
 
 
+@pytest.mark.asyncio
+async def test_a_run_a_batch_superseded_waits_the_weekly_clock(tmp_path, monkeypatch) -> None:
+    """A batch moved `scip_commit` while the run built, so its first apply gave the build
+    up (`BuildSuperseded`): the next run waits a week, as after a run that applied, not
+    the retry window, which would build the tree again within hours."""
+    from server.code.app.index.entry_lock import BuildSuperseded
+
+    now = int(time.time())
+    start = now - 8 * 3600
+    state = {("code-a", "git_head"): "b" * 40, ("code-a", "scip_commit"): "b" * 40}
+    superseded = AsyncMock(side_effect=BuildSuperseded("scip_commit moved while the pass built"))
+    monkeypatch.setattr(full_index_app, "_index_and_apply", superseded)
+    ticks = [float(start), float(now)]
+    monkeypatch.setattr(
+        full_index_app.time, "time", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+    )
+    with pytest.raises(BuildSuperseded):
+        await full_index_app.full_index(
+            _repo(state),
+            _cfg(tmp_path, "code-a"),
+            tmp_path,
+            tmp_path,
+            tmp_path,
+            "a" * 40,
+            timeout_s=1,
+        )
+    assert state[("code-a", "scip_full_at")] == str(start)
+    assert state[("code-a", "scip_full_done_at")] == str(now)
+    _, run = await _full_pass(tmp_path, monkeypatch, state, [_cfg(tmp_path, "code-a")])
+    assert run.await_count == 0
+
+
 def test_harness_tools_write_their_temp_files_beside_the_delta(tmp_path) -> None:
     import subprocess
     import sys
@@ -356,7 +388,7 @@ def full_run(tmp_path, monkeypatch):
     monkeypatch.setattr(full_index_app, "mark_done", AsyncMock())
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", disk_usage)
     monkeypatch.setattr(settings, "code_disk_check_interval_s", 0.001)
-    repo = SimpleNamespace(set_state=AsyncMock())
+    repo = SimpleNamespace(set_state=AsyncMock(), get_state_entry=AsyncMock(return_value=None))
     cfg = SimpleNamespace(org="example", namespace="source")
 
     async def run(**kwargs):
@@ -373,6 +405,7 @@ def full_run(tmp_path, monkeypatch):
 
     return SimpleNamespace(
         run=run,
+        repo=repo,
         state=state,
         checkout=checkout,
         scratch=scratch,
@@ -517,6 +550,32 @@ async def test_sufficient_space_publishes_and_keeps_existing_success(full_run):
     full_index_app.mark_done.assert_awaited_once()
     assert full_run.published.read_text() == "candidate generation"
     assert list(full_run.scratch.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_the_full_run_moves_one_version_past_the_watermark_it_read_first(full_run):
+    """The run reads `scip_commit` with its version before it indexes (`read_watermark`),
+    and its move lands past that version, so a batch that publishes while it runs keeps
+    the watermark."""
+    full_run.repo.get_state_entry.return_value = {"value": "w" * 40, "version": 41}
+    assert await full_run.run() == ("applied", "complete")
+    full_index_app.mark_done.assert_awaited_once_with(
+        full_run.repo, "example", "source", "head", past=41
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_full_runs_move_is_written_past_the_version_it_is_given(monkeypatch) -> None:
+    from server.code.app.index import scip_delta
+
+    moves: list[dict[str, Any]] = []
+
+    async def move(repo: Any, org: str, ns: str, tier: str, commit: str, **kw: Any) -> None:
+        moves.append({"tier": tier, "commit": commit, **kw})
+
+    monkeypatch.setattr(scip_delta, "move_watermark", move)
+    await full_index_app.mark_done(AsyncMock(), "o", "n", "c" * 40, past=41)
+    assert moves == [{"tier": "clang", "commit": "c" * 40, "past": 41}]
 
 
 @pytest.mark.asyncio
@@ -691,3 +750,43 @@ async def test_caller_cancellation_during_disk_teardown_waits_for_cleanup(
         if not job.done():
             job.cancel()
         await asyncio.gather(job, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expires", [True, False], ids=["fence-expires", "still-held"])
+async def test_a_full_runs_move_waits_out_a_fence_left_to_expire(
+    monkeypatch: pytest.MonkeyPatch, expires: bool
+) -> None:
+    """The run has applied the whole index, so its move takes the file-rows fence again
+    while it is held, here until a fence an unanswered insert left expires after the
+    lease's lifetime; one held longer fails the run instead of skipping it, as the next
+    run builds the index again."""
+    from server.code.app.index import scip_delta
+    from server.code.store.index.base import FILE_ROWS_FENCE_WAIT_S, FileRowsHeld
+    from server.core import lease_writes, rmt_carry
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    ttl = lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
+    freed_at = clock.t + ttl if expires else float("inf")
+    takes: list[float] = []
+
+    async def move(repo: Any, org: str, ns: str, tier: str, commit: str, **kw: Any) -> None:
+        takes.append(clock.t)
+        if clock.t < freed_at:
+            clock.advance(FILE_ROWS_FENCE_WAIT_S)  # each take waits for the fence first
+            raise FileRowsHeld("the file-rows fence of o/n is held: busy")
+
+    monkeypatch.setattr(scip_delta, "move_watermark", move)
+    monkeypatch.setattr(scip_delta, "time", clock)
+    monkeypatch.setattr(scip_delta, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
+    repo = AsyncMock()
+    if not expires:
+        with pytest.raises(scip_delta.FullMoveHeld, match="the full index at cccccccccccc"):
+            await full_index_app.mark_done(repo, "o", "n", "c" * 40)
+        repo.set_state.assert_not_awaited()  # no weekly clock: the run did not land
+    else:
+        await full_index_app.mark_done(repo, "o", "n", "c" * 40)
+        assert repo.set_state.await_args.args[2] == full_index_app.FULL_DONE_AT
+        assert takes[-1] >= freed_at
+    assert set(clock.sleeps) == {scip_delta.FULL_MOVE_PAUSE_S}

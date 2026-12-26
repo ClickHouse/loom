@@ -342,6 +342,18 @@ def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
     assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
 
 
+def test_a_failed_member_named_by_its_tsconfig_owns_its_files_outside_its_directory() -> None:
+    """A member named by its `tsconfig.json`, `packages/f/tsconfig.json` or the root's, is
+    the project the ownership map names by its directory, `packages/f` or `.`: a path that
+    map gives it, outside the member's directory, is the failed member's."""
+    owner_of = {"shared/s.ts": "packages/f", "src/r.ts": "."}
+    known = ["packages/f/tsconfig.json", "packages/g"]
+    failed = ["packages/f/tsconfig.json"]
+    assert _MOD.owned_by(["shared/s.ts"], failed, known, owner_of=owner_of) == ["shared/s.ts"]
+    assert _MOD.owned_by(["src/r.ts"], ["tsconfig.json"], known, owner_of=owner_of) == ["src/r.ts"]
+    assert _MOD.rebuilt_by(["shared/s.ts"], known, failed, known, owner_of) == []
+
+
 def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> list[str]:
     """Root `tsconfig.app.json` and `tsconfig.node.json`, one indexed, one failed."""
     part = tmp_path / "part.scip"
@@ -417,6 +429,94 @@ def test_a_path_a_sibling_indexed_is_not_failed_in_any_spelling(tmp_path: Path) 
         "src/caf\ufffd.ts".encode(),
         b"src/main.ts",
     ]
+
+
+def test_a_rebuilt_member_speaks_for_the_paths_only_it_can_give_the_merge() -> None:
+    """`src` and `pkg` ran; the nested member `src/infra` did not, so its path is not
+    theirs to retire, though `src`'s index may have emitted it. A path no member owns is
+    in no member's index; a generated target names its directory's scope; a failed
+    member speaks for nothing."""
+    known = ["src", "src/infra", "pkg", "lib"]
+    paths = ["src/main.ts", "src/infra/net.ts", "pkg/a.ts", "lib/b.ts", "x/y.ts"]
+    rebuilt = _MOD.rebuilt_by(paths, ["src", "pkg/tsconfig.scip.json"], [], known)
+    assert rebuilt == ["src/main.ts", "pkg/a.ts", "x/y.ts"]
+    assert _MOD.rebuilt_by(paths, ["src", "pkg"], ["pkg"], known) == ["src/main.ts", "x/y.ts"]
+
+
+def test_a_rebuilt_sibling_tsconfig_speaks_only_for_what_every_sibling_ran_for() -> None:
+    """Sibling tsconfigs share the scope '.': a path is the rebuilt siblings' only when
+    every sibling ran, as the one that did not may still compile it."""
+    known = ["tsconfig.app.json", "tsconfig.node.json"]
+    paths = ["src/main.ts", "vite.config.ts"]
+    assert _MOD.rebuilt_by(paths, ["tsconfig.app.json"], [], known) == []
+    assert _MOD.rebuilt_by(paths, known, [], known) == paths
+    assert _MOD.rebuilt_by(paths, known, ["tsconfig.node.json"], known) == []
+
+
+def test_a_rebuilt_member_does_not_speak_for_a_path_another_projects_file_list_holds() -> None:
+    """`lib`'s compiler file list holds `app/x.ts` (`ownership_of`), so the merge keeps that
+    file's document from `lib` alone: a rebuild of `app` does not retire its rows, and one
+    of both does."""
+    known = ["app", "lib"]
+    paths = ["app/a.ts", "app/x.ts"]
+    owner_of = {"app/x.ts": "lib"}
+    assert _MOD.rebuilt_by(paths, ["app"], [], known, owner_of) == ["app/a.ts"]
+    assert _MOD.rebuilt_by(paths, known, [], known, owner_of) == paths
+    assert _MOD.rebuilt_by(paths, known, ["lib"], known, owner_of) == ["app/a.ts"]
+
+
+def test_a_path_no_compiler_file_list_holds_is_rebuilt_where_its_members_configs_were_read() -> (
+    None
+):
+    """scip-typescript emits a document only for a file of its project's list: `app/x.ts`,
+    which `lib` stopped listing and `app` never listed, is compiled by no build, so a rebuild
+    of `lib` alone retires its rows. `gen` is indexed through a config the harness
+    generated, which the tree did not read, so its unlisted file keeps its rows, as does a
+    listed one whose owner did not run."""
+    known = ["app", "lib", "gen"]
+    paths = ["app/x.ts", "app/a.ts", "gen/g.ts"]
+    owner_of = {"app/a.ts": "app"}
+    parsed = frozenset({"app", "lib"})
+    assert _MOD.rebuilt_by(paths, ["lib"], [], known, owner_of, parsed) == ["app/x.ts"]
+    assert _MOD.rebuilt_by(paths, ["lib"], [], known, owner_of) == []
+    # `app` above `app/sub` runs a generated config the tree did not read: its run can
+    # still compile the file, so the file keeps its rows
+    known = ["app", "app/sub", "lib"]
+    parsed = frozenset({"app/sub", "lib"})
+    assert _MOD.rebuilt_by(["app/sub/gen.js"], ["lib"], [], known, {}, parsed) == []
+
+
+def test_a_path_no_file_list_holds_follows_the_members_whose_configs_the_tree_lacks() -> None:
+    """`pkg` runs a config the harness generates, which the tree did not read, above
+    `pkg/sub`, whose list does not hold `pkg/sub/z.js`: only pkg's run can emit z.js, and a
+    full pass at the head keeps the first document a run emits of a path no list holds. A
+    rebuild in which pkg ran retires z.js's rows where the index lacks it, whether pkg/sub
+    ran or not; one in which pkg did not run keeps them; one in which it failed lists z.js
+    with its failed files."""
+    known = ["app", "pkg", "pkg/sub"]
+    parsed = frozenset({"app", "pkg/sub"})
+    owner_of = {"app/a.ts": "app", "pkg/sub/a.ts": "pkg/sub"}
+    paths = ["pkg/sub/z.js"]
+    gen = "pkg/tsconfig.scip.json"
+    assert _MOD.rebuilt_by(paths, ["app", gen], [], known, owner_of, parsed) == paths
+    assert _MOD.rebuilt_by(paths, ["app", "pkg/sub"], [], known, owner_of, parsed) == []
+    assert _MOD.rebuilt_by(paths, ["app", gen], [gen], known, owner_of, parsed) == []
+    assert _MOD.owned_by(paths, [gen], known, owner_of=owner_of, parsed=parsed) == paths
+
+
+def test_the_rebuilt_paths_are_written_back_nul_separated(tmp_path: Path) -> None:
+    """The merge writes the rebuilt members' paths beside the failed ones, from the same
+    NUL-separated candidate list, a name holding a tab intact."""
+    part = tmp_path / "part.scip"
+    part.write_bytes(_index_with_docs(["app/src/a.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"app/src/a.ts\0app/src/c\td.ts\0lib/b.ts\0")
+    out = tmp_path / "rebuilt.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "app"]
+    args += ["--known-project", "app", "--known-project", "lib", "--rebuilt-project", "app"]
+    args += ["--paths", str(candidates), "--rebuilt-paths", str(out)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert out.read_bytes() == b"app/src/a.ts\0app/src/c\td.ts\0"
 
 
 def test_merge_copies_a_document_whose_strings_are_not_utf8(tmp_path: Path) -> None:
