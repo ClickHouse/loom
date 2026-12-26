@@ -108,6 +108,10 @@ memory_set = Operation(
     stores_content=True,
     contract=1,
     audit=False,
+    # `await_verdict` waited for the per-write judge, which is gone: a call that still
+    # sends it is served and told the key was ignored, never refused as a misspelled
+    # `wait_for_verdict`.
+    discarded_args=frozenset({"await_verdict"}),
 )
 
 memory_pin = Operation(
@@ -120,6 +124,7 @@ memory_pin = Operation(
     required_role=Role.WRITER,
     stores_content=True,
     audit=False,
+    discarded_args=frozenset({"await_verdict"}),  # as memory.set
 )
 
 memory_unpin = Operation(
