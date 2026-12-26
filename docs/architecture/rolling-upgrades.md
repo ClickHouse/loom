@@ -22197,8 +22197,8 @@ in ClickHouse as before.
 
 910. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`453_memory_actor_subject_index.sql`, Postgres migrations
-     `175_learning_candidates_private_kinds.sql` and
-     `176_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
+     `176_learning_candidates_private_kinds.sql` and
+     `177_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
      record is a shared memory row (agent, user and session `-`) of the type
      `proven_query`, which its writer's user erasure finds by its `actor`
      (`memory.proven_query_by_actor`). N-1's user erasure has no such step, its conflict
@@ -22210,8 +22210,8 @@ in ClickHouse as before.
      as private, a later build's proposal of a named operation: N hides it from
      everyone but the namespace's administrators, and refuses its promote 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, a retry after 30 s), since the build that writes the
-     kind approves it. Postgres migration 175 builds the partial index of private
-     candidates over the four kinds online, and 176 drops the index of three: N-1's
+     kind approves it. Postgres migration 176 builds the partial index of private
+     candidates over the four kinds online, and 177 drops the index of three: N-1's
      statements, which spell three, imply the new index's predicate and read through it.
      A rollback below migration 453 keeps the records and the indexes: an N-1 erasure
      leaves a record its user wrote, which a later N's erasure of that user removes.
