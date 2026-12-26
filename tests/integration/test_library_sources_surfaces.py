@@ -32,6 +32,7 @@ from tests.integration.test_access_explain import ADMIN, _body, _http, _mcp
 from tests.integration.test_access_explain import probe as probe  # the fixture
 from tests.integration.test_link_target_checks import _declare, _scoped
 from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
+from tests.integration.test_unresolved_report import AN_HOUR_AGO_NS
 
 # What the dashboard adds to every body it posts: the transport reads it, and no answer
 # names it as ignored.
@@ -66,9 +67,6 @@ def test_explain_access_answers_the_same_codes_to_the_dashboard_call_and_loom_op
     writer = probe.bearer(Principal("wes", ("writer",)))
     refused = _http(probe.base, writer, {**DASHBOARD, **_body(probe, probe.address, READER.email)})
     assert refused.status_code == 403, refused.text[:300]
-
-
-AN_HOUR_AGO_NS = 3600 * 10**9
 
 
 @pytest.mark.usefixtures("ch_target_required", "open_fleet")

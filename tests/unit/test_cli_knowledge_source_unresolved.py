@@ -161,6 +161,22 @@ def test_server_strings_print_on_their_own_line(
     ]
 
 
+def test_an_empty_scheme_or_container_prints_in_words(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a group whose addresses have no scheme or no container prints an empty
+    field between two separators."""
+    tracker = copy.deepcopy(TRACKER)
+    group = tracker["unresolved"]["groups"][0]
+    group["scheme"], group["container"], group["samples"] = "", "", ["/99"]
+    _answers(monkeypatch, 200, {"sources": [tracker]})
+    assert _run(UNRESOLVED) == 0
+    assert capsys.readouterr().out.splitlines()[1:3] == [
+        "  fixed_by · (no scheme) · (no container): 5 unresolved",
+        "    /99",
+    ]
+
+
 @pytest.mark.parametrize("flags", [[], ["--json"]], ids=["plain", "json"])
 def test_without_the_flag_the_list_is_the_answer_as_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: list[str]

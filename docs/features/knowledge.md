@@ -1834,8 +1834,10 @@ tracker: 5 unresolved of 35 links; 30 to schemes declared unresolvable, counted 
 
 A source with no report prints `not reported`. One with no checked link prints
 `no checked links`, or `no links checked yet` while its links are still being walked; a
-source with links adds `still checking` to its line while the walk runs. A group list the
-server cut ends with `more groups than shown`. The command exits 1 with nothing on
+source with links adds `still checking` to its line while the walk runs. A group whose
+addresses have no scheme or no container prints `(no scheme)` or `(no container)` in its
+place, as the dashboard shows it. A group list the server cut ends with
+`more groups than shown`. The command exits 1 with nothing on
 standard output when the server did not apply `unresolved`
 (`not applied by this server: unresolved; try again after the upgrade`) or answered the
 caller no report, which a namespace admin alone reads.

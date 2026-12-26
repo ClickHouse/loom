@@ -709,6 +709,7 @@ export interface UnresolvedGroup {
   relation: string;
   /** `issue`, `https://<host>`, or "" for an address without one. */
   scheme: string;
+  /** The address up to its last `/`: "" for one whose only `/` is its first character. */
   container: string;
   links: number;
   unresolved: number;
@@ -726,7 +727,8 @@ export interface UnresolvedReport {
   groups: UnresolvedGroup[];
   /** More groups than `groups` lists. */
   truncated: boolean;
-  /** When the check last ended a lap of the namespace's links; null before its first. */
+  /** When the check last ended a lap of the namespace's links; null before its first lap
+   *  and for a source with no checked link. */
   checked_at: string | null;
   /** False while the first walk of the namespace's links runs: what it has not reached is
    *  in no count. */

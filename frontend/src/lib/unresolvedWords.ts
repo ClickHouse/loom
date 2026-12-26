@@ -22,6 +22,9 @@ export const CHECKED = "Checked";
 export const STILL_CHECKING = "Still checking links: a link not checked yet is in no count.";
 export const OUT_OF_REACH_NOTE = "A target you cannot read counts as unresolved and is never named.";
 export const GROUPS_CAPTION = "Unresolved references by relation, scheme and container";
+/** In place of an empty scheme or container: the target addresses have none. */
+export const NO_SCHEME = "(no scheme)";
+export const NO_CONTAINER = "(no container)";
 export const TRUNCATED_LINE = "Only the largest groups are listed.";
 export const NO_LINKS = "No checked links.";
 

@@ -12,7 +12,9 @@ import { useStore } from "../../lib/state";
 import {
   ADMIN_ONLY,
   GONE,
+  NO_CONTAINER,
   NO_LINKS,
+  NO_SCHEME,
   NOT_REPORTED,
   OUT_OF_REACH_NOTE,
   STILL_CHECKING,
@@ -187,6 +189,18 @@ describe("Unresolved references", () => {
       .findIndex((h) => h.textContent === "Declared unresolvable");
     expect(within(rows[1]).getAllByRole("cell")[apart]).toHaveTextContent(/30$/);
     expect(text()).not.toMatch(/resolves\./);
+  });
+
+  // Fails when a group whose addresses have no scheme or no container shows an empty cell.
+  it("says so for a group whose addresses have no scheme or container", async () => {
+    await shown(listed({ ...REPORT, groups: [{ ...REPORT.groups[0], scheme: "", container: "", samples: ["/99"] }] }));
+    const table = screen.getByRole("table");
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    const cells = within(within(table).getAllByRole("row")[1]).getAllByRole("cell");
+    expect(cells[headers.indexOf("Scheme")]).toHaveTextContent(NO_SCHEME);
+    expect(cells[headers.indexOf("Container")]).toHaveTextContent(NO_CONTAINER);
   });
 
   // Fails when an older server's plain list reads as a source with nothing unresolved.
