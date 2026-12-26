@@ -469,13 +469,43 @@ def test_other_type_kinds_can_own_the_same_name(kind, owner):
     assert not _catalog(parser, duplicate).shortlist(query, expected_commit=_HEAD)
 
 
-def test_short_action_can_have_a_longer_rival():
-    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
-    query = "Is the packet valid?"
+@pytest.mark.parametrize("owner", ["Packet", "WorkPacket"])
+@pytest.mark.parametrize("query", ["Is the {} valid?", "How does {} validation work?"])
+def test_short_action_can_have_a_longer_rival(owner, query):
+    parser = _packet_methods(
+        "lib/decode.py", "validHeader", "validLength", "validChecksum", owner=owner
+    )
+    query = query.format(owner.lower())
     assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
     for rival in (
-        _file("lib/run_packet_validation.py"),
-        _file("lib/service.py", _symbol("run_packet_validation")),
-        _file("lib/service.go", _symbol("RunPacketValidation")),
+        _file("lib/run_work_packet_validation.py"),
+        _file("lib/service.py", _symbol("run_work_packet_validation")),
+        _file("lib/service.go", _symbol("RunWorkPacketValidation")),
+        _file("lib/service.py", _symbol("run_" + owner.lower() + "_validation")),
     ):
         assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("query", "path", "name"),
+    [
+        ("packet validation", "lib/validation.py", "send_packet"),
+        ("packet valid", "lib/packet.py", "is_valid"),
+    ],
+)
+def test_a_type_and_its_actions_can_compete_with_a_filename(query, path, name):
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    module = _file(path, _symbol(name))
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == (path,)
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for rows in ((parser, module), (module, parser)):
+        assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_method_on_a_different_type_is_not_a_compound_name():
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    other = _packet_methods("lib/imports.py", "valid", owner="PacketReader")
+    query = "How does packet validation work?"
+    assert _catalog(parser, other).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    rival = _file("lib/imports.py", _symbol("PacketReaderValid"))
+    assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
