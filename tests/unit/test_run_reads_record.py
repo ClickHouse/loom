@@ -8,7 +8,7 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +24,7 @@ from server.auth.namespace_labels import (
     ShadowSets,
 )
 from server.core import ch, request_work
+from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
@@ -1768,15 +1769,26 @@ async def test_a_session_runs_reads_join_the_entries_but_record_only_as_a_run_of
 async def test_each_mirror_read_is_answered_with_the_run_that_read_it(store: _CH) -> None:
     """A read row of a mirror, the session run's included, is kept with its run key, so a
     write tells a run that read a mirror without recording an item of it; a read row of
-    any other namespace is not."""
+    any other namespace is not. Those last read within `labels_token_run_window_s` are
+    answered apart too, as a token run's are matched against its writer identity's items."""
     mirror = "acl-" + "ab" * 12
-    for key, names in (("run:r1", (mirror, "team")), ("run:s-1", (mirror,))):
+    now = naive_utc_now_ms()
+    before = now - timedelta(seconds=int(settings.labels_token_run_window_s) + 60)
+    for key, names, at in (("run:r1", (mirror, "team"), now), ("run:s-1", (mirror,), before)):
         store.levels[key] = [
-            {"run_key": key, "kind": "read", "namespace": ns, "incarnation": 0, "audience": ""}
+            {
+                "run_key": key,
+                "kind": "read",
+                "namespace": ns,
+                "incarnation": 0,
+                "audience": "",
+                "last_at": at,
+            }
             for ns in names
         ]
     got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
     assert got.mirror_reads == frozenset({("run:r1", mirror), ("run:s-1", mirror)})
+    assert got.recent_mirror_reads == frozenset({("run:r1", mirror)})
 
 
 def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:

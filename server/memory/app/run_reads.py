@@ -1310,15 +1310,16 @@ async def label_reads(
     """The reads of a run and the runs it continues, as a write's label takes them: one
     statement for each level of the chain, without the begin row and the separate marker
     read `reads_of` adds (`begin` is None, and `incomplete` says only what the levels'
-    rows say). Each mirror read is kept with the run key that read it, and the item
-    entries apart from the other rows, each bounded by `READS_MAX`. `extra_keys` (the MCP
-    session's run, the writer identity key) join the first level's statement: their
-    namespace rows join the entries and their item entries and item markers count. An
-    extra key a `parent` row names is a run of the chain, read once; the others beside the
-    chain neither mark the run incomplete, so a write from a new run is not held for them,
-    nor make it recorded, so a bot whose chain read nothing is labelled from its token
-    run. A writer identity key's rows count only within `labels_token_run_window_s`, which
-    the statements bind. Raises `RunReadsUnavailable`."""
+    rows say). Each mirror read is kept with the run key that read it, those last read
+    within `labels_token_run_window_s` apart too, and the item entries apart from the
+    other rows, each bounded by `READS_MAX`. `extra_keys` (the MCP session's run, the
+    writer identity key) join the first level's statement: their namespace rows join the
+    entries and their item entries and item markers count. An extra key a `parent` row
+    names is a run of the chain, read once; the others beside the chain neither mark the
+    run incomplete, so a write from a new run is not held for them, nor make it recorded,
+    so a bot whose chain read nothing is labelled from its token run. A writer identity
+    key's rows count only within `labels_token_run_window_s`, which the statements bind.
+    Raises `RunReadsUnavailable`."""
     reads = _reads()
     since = _window_start()
     extra = _extra(key, extra_keys)
@@ -1329,6 +1330,7 @@ async def label_reads(
     audiences: set[str] = set()
     items: list[ItemEntry] = []
     mirror_reads: set[tuple[str, str]] = set()
+    recent_mirror_reads: set[tuple[str, str]] = set()
     read_runs: set[str] = set()
     marked_runs: set[str] = set()
     items_incomplete = truncated = items_truncated = False
@@ -1354,6 +1356,8 @@ async def label_reads(
                 read_runs.add(run_key)
                 if naming.is_mirror_name(namespace):
                     mirror_reads.add((run_key, namespace))
+                    if to_naive_utc(r["last_at"]) >= since:
+                        recent_mirror_reads.add((run_key, namespace))
             elif kind == INCOMPLETE:
                 marked_runs.add(str(r["run_key"]))
             elif kind == PARENT and (parent := str(r["namespace"])) not in followed:
@@ -1384,6 +1388,7 @@ async def label_reads(
         items_incomplete=items_incomplete,
         items_truncated=items_truncated,
         mirror_reads=frozenset(mirror_reads),
+        recent_mirror_reads=frozenset(recent_mirror_reads),
     )
 
 

@@ -511,7 +511,9 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     if found.cited and not per_item:
         raise DerivedFromMirrorError(UNCARRIED_ITEMS_TEXT, namespaces=())
     limit = int(settings.write_label_max_namespaces)
-    item_mirrors = frozenset(i.mirror for i in found.cited) if per_item else None
+    # A mirror read gives way to its item entries only once every live replica records
+    # them; until then it refuses as before.
+    item_mirrors = frozenset(i.mirror for i in found.cited) if found.recorded else None
     out = rules.compute(
         ev, facts, p.rule, p.kind, max_namespaces=limit, family=p.family, item_mirrors=item_mirrors
     )
@@ -619,12 +621,15 @@ async def item_evidence(
     too, but for a bot that keeps contexts apart only when it was read for the write's
     delegator and audience (the bot's flags are read only when such an entry is there).
     The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
-    entry under the same run. A token run's are left out: its namespace rows outlive the
-    window that bounds its writer identity's item entries, so they cannot tell a mirror an
-    older build served from one whose item entries aged out, and a bot's write in no run
-    names none."""
+    entry under the same run, and those `token`'s run read within
+    `labels_token_run_window_s` with none under the writer identity key, which holds a
+    token run's items: its namespace rows outlive that window, so an older read says
+    nothing. None while some live replica records no item entries
+    (`run_reads.items_recorded`): no read has one then, and the label rules refuse the
+    mirrors read as before (`rules.compute`)."""
     p = ctx.principal
     key = run_reads.writer_key(p, ctx.auth)
+    token_mirrors = {(key, mirror) for _, mirror in token.recent_mirror_reads}
     records = (run, token, cited)
     items = tuple(e for r in records for e in r.items)
     context: tuple[str, str] | None = None
@@ -637,11 +642,12 @@ async def item_evidence(
         context = (p.delegator, ctx.audience)
     return rules.item_evidence(
         items,
-        run.mirror_reads | cited.mirror_reads,
+        run.mirror_reads | cited.mirror_reads | token_mirrors,
         incomplete=any(r.items_incomplete for r in records),
         truncated=any(r.items_truncated for r in records),
         writer_key=key,
         context=context,
+        recorded=run_reads.items_recorded(),
     )
 
 
@@ -778,7 +784,8 @@ async def _settle(
     if out.outcome in ("kept", "withheld"):
         # A first write is stored as its person's row, under the handle a write files it by
         # (`stored_under`); a revision stays the row it revises.
-        kept_in = (ctx.target, (revising is None and person) or ctx.user_id)
+        owner = person if person and revising is None else ctx.user_id
+        kept_in = (ctx.target, owner)
     return dataclasses.replace(
         out,
         outside=outside,
@@ -874,9 +881,11 @@ async def _routes(ctx: WriteContext, out: Resolved) -> tuple[Route, ...]:
     kept write of a token that reads as its creator, `publish_in_dashboard`."""
     p = ctx.principal
     if out.outcome == "labelled" and not out.person:
-        keeps_apart = p is not None and await isolates_contexts(ctx, p)
-        bot = p is not None and p.rule == "bot"
-        return (*(() if keeps_apart or not bot else ("isolates_contexts",)), "label_person_writes")
+        routes: list[Route] = []
+        if p is not None and p.rule == "bot" and not await isolates_contexts(ctx, p):
+            routes.append("isolates_contexts")
+        routes.append("label_person_writes")
+        return tuple(routes)
     if out.outcome == "kept" and ctx.auth is not None and ctx.auth.reads_as_creator:
         return ("publish_in_dashboard",)
     return ()

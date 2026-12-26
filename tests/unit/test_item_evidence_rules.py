@@ -1,11 +1,14 @@
 """What attributes a write to per-item reads (`labels.item_evidence`): every item entry of
 its records, the cited run's included, and for a bot that keeps contexts apart, an entry
 under its writer identity key only when it was read for the write's delegator and
-audience; an `item_incomplete` marker; and each mirror a run read with no item entry under
-that run. The bot's flags are read only when such an entry is there."""
+audience; an `item_incomplete` marker; and, once every live replica records items, each
+mirror a run read with no item entry under that run, or a bot's token run read within the
+window with none under its writer identity key. The bot's flags are read only when such an
+entry is there."""
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 from typing import Any
 
@@ -36,7 +39,9 @@ def _entry(key: str, delegator: str = "", audience: str = "", item: ItemRef = PL
 
 def test_without_a_context_every_entry_attributes() -> None:
     entries = (_entry(WID, "ana@example.com", "g1"), _entry("run:r1", "bo@example.com"))
-    got = rules.item_evidence(entries, (), incomplete=False, writer_key=WID, context=None)
+    got = rules.item_evidence(
+        entries, (), incomplete=False, writer_key=WID, context=None, recorded=True
+    )
     assert got.entries == entries
 
 
@@ -50,6 +55,7 @@ def test_a_context_keeps_the_identity_entries_of_its_own_and_every_run_entry() -
         incomplete=True,
         writer_key=WID,
         context=("ana@example.com", "g1"),
+        recorded=True,
     )
     assert got.entries == (own, run) and got.incomplete
 
@@ -61,6 +67,7 @@ def test_a_mirror_read_with_no_item_entry_is_named() -> None:
         incomplete=False,
         writer_key=WID,
         context=None,
+        recorded=True,
     )
     assert got.mirror_without_items == (SECOND,)
 
@@ -72,7 +79,12 @@ def test_an_item_read_outside_the_run_covers_no_mirror_the_run_read(key: str) ->
     item says nothing of what the run read."""
     elsewhere = _entry(key)
     got = rules.item_evidence(
-        (elsewhere,), {("run:r1", MIRROR)}, incomplete=False, writer_key=WID, context=None
+        (elsewhere,),
+        {("run:r1", MIRROR)},
+        incomplete=False,
+        writer_key=WID,
+        context=None,
+        recorded=True,
     )
     assert got.entries == (elsewhere,) and got.mirror_without_items == (MIRROR,)
     covered = rules.item_evidence(
@@ -81,6 +93,7 @@ def test_an_item_read_outside_the_run_covers_no_mirror_the_run_read(key: str) ->
         incomplete=False,
         writer_key=WID,
         context=None,
+        recorded=True,
     )
     assert covered.mirror_without_items == ()
 
@@ -109,6 +122,7 @@ def _ctx(auth: AuthInfo, audience: str = "") -> labels.WriteContext:
 @pytest.fixture(autouse=True)
 def _auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
 
 
 def _own_token(isolates: bool) -> AuthInfo:
@@ -205,3 +219,38 @@ async def test_a_cited_runs_items_attribute_and_its_mirrors_are_named() -> None:
     assert got.entries == (read,) and got.incomplete
     # The cited run's item covers its own read of the mirror, not the write's run's.
     assert got.mirror_without_items == (MIRROR, SECOND)
+
+
+TOKEN = "tok:jti-1::"
+
+
+async def test_a_token_runs_mirror_read_in_the_window_is_held_by_its_writer_identitys_items() -> (
+    None
+):
+    """A bot's token run records its items under its writer identity key, and its namespace
+    rows outlive the window that key's entries count in: a mirror it read within
+    `labels_token_run_window_s` with no item entry of it under that key is named, one with
+    such an entry is covered, and an older read names nothing."""
+    ctx = _ctx(_own_token(False))
+    token = _reads(
+        key=TOKEN,
+        mirror_reads=frozenset({(TOKEN, MIRROR), (TOKEN, SECOND)}),
+        recent_mirror_reads=frozenset({(TOKEN, MIRROR)}),
+    )
+    got = await labels.item_evidence(ctx, _reads(), token)
+    assert got.mirror_without_items == (MIRROR,) and got.recorded
+    covered = dataclasses.replace(token, items=(_entry(WID),))
+    assert (await labels.item_evidence(ctx, _reads(), covered)).mirror_without_items == ()
+
+
+async def test_no_mirror_is_named_while_items_are_not_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until every live replica records item entries no read has one: no mirror is named,
+    and the label rules refuse the mirrors a write gathers as before (`recorded` false)."""
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: False)
+    read = frozenset({(TOKEN, MIRROR)})
+    token = _reads(key=TOKEN, mirror_reads=read, recent_mirror_reads=read)
+    run = _reads(mirror_reads=frozenset({("run:r1", MIRROR)}))
+    got = await labels.item_evidence(_ctx(_own_token(False)), run, token)
+    assert got.mirror_without_items == () and not got.recorded

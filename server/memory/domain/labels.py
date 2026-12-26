@@ -270,14 +270,17 @@ class ItemEvidence:
     gathered under lost item reads (`incomplete`), each mirror a run read with no item
     entry of it under that run (`mirror_without_items`: a read a build that records no
     items served), whether a level held more item entries than were read (`truncated`),
-    and the items of what the write's `derived_from` cites, read by the writer as it
-    writes (`cited`): a mirrored copy, and the items a cited row's label carries."""
+    the items of what the write's `derived_from` cites, read by the writer as it writes
+    (`cited`): a mirrored copy, and the items a cited row's label carries, and whether
+    every live replica records item entries (`recorded`): only then do they stand in for
+    the mirrors the write's runs read (`compute`'s `item_mirrors`)."""
 
     entries: tuple[ItemEntry, ...] = ()
     incomplete: bool = False
     mirror_without_items: tuple[str, ...] = ()
     truncated: bool = False
     cited: tuple[ItemRef, ...] = ()
+    recorded: bool = False
 
 
 def item_evidence(
@@ -287,6 +290,7 @@ def item_evidence(
     incomplete: bool,
     writer_key: str,
     context: tuple[str, str] | None,
+    recorded: bool,
     truncated: bool = False,
 ) -> ItemEvidence:
     """The item evidence of a write's item entries and of `mirror_reads`, the `(run key,
@@ -296,8 +300,10 @@ def item_evidence(
     under a run attributes whatever its context. A mirror a run read is without items
     unless a kept entry of it is recorded under that run: the item a read records goes
     under the run that holds its read row, so one read in another run, or under the writer
-    identity key alone, says nothing of what that run read. `truncated`: whether a level of
-    those reads held more item entries than it returned."""
+    identity key alone, says nothing of what that run read. `recorded`: whether every live
+    replica records item entries; until then no read has one, and the mirrors read are
+    left to the label rules, which refuse them (`compute`). `truncated`: whether a level
+    of those reads held more item entries than it returned."""
     kept = tuple(
         e
         for e in items
@@ -305,7 +311,9 @@ def item_evidence(
     )
     held = {(e.key, e.item.mirror) for e in kept}
     bare = {mirror for key, mirror in mirror_reads if (key, mirror) not in held}
-    return ItemEvidence(kept, incomplete, tuple(sorted(bare)), truncated)
+    return ItemEvidence(
+        kept, incomplete, tuple(sorted(bare)) if recorded else (), truncated, recorded=recorded
+    )
 
 
 # --- The outcome of a write drawn from per-item reads ---------------------------------------
@@ -556,10 +564,11 @@ def compute(
     removals, or more than one person; a bot's write that declares no derivation (or
     declares content from outside Loom after reading some). A write that carries per-item
     entries (`item_mirrors`, the mirrors of the items its `derived_from` cites; None for an
-    op that carries none) leaves out the access mirrors its runs read, whose items its item
-    entries carry (`decide`), and refuses only a mirror its `labels` declare or its
-    `derived_from` names with no item of it. `family` is the writer's run family, which a
-    person entry of a bot's write names."""
+    op that carries none, and while not every live replica records item entries) leaves
+    out the access mirrors its runs read, whose items its item entries carry (`decide`),
+    and refuses only a mirror its `labels` declare or its `derived_from` names with no item
+    of it. `family` is the writer's run family, which a person entry of a bot's write
+    names."""
     if ev.complete:
         # Declared complete (the app admitted only a bot registered to declare): its
         # declarations alone; what its runs read is audited, never added.

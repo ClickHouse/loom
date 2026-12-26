@@ -33,7 +33,7 @@ from server.identity.app import readers
 from server.knowledge.app import item_check
 from server.memory.api.models_labels import WITHHELD_ITEMS_MAX, KeptIn
 from server.memory.app import labels, run_reads
-from server.memory.domain.labels import ItemEntry, LabelSet
+from server.memory.domain.labels import ItemEntry, LabelSet, Resolved
 from server.memory.domain.run_reads import BeginRow, RunReads
 from server.memory.store.key_write_lock import KeyBusy
 from server.observability import run_context
@@ -70,6 +70,7 @@ class World:
     def __init__(self) -> None:
         self.records: dict[str, RunReads] = {}
         self.ready = True
+        self.recorded = True
         self.people: frozenset[str] | None = PEOPLE
         self.admitted: frozenset[str] | None = PEOPLE
         self.caller_admitted = True
@@ -166,6 +167,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "removals_ready", yes)
     monkeypatch.setattr(labels.namespace_labels, "items_admitted", items_admitted)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: w.recorded)
     monkeypatch.setattr(readers, "people_reading", people_reading)
     monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
     monkeypatch.setattr(labels.label_item_sets, "retired", retired)
@@ -398,6 +400,35 @@ async def test_a_bots_own_write_is_labelled_and_names_the_admin_routes(
     )
 
 
+CREATOR = _auth(P1, "jti-c", reads_as_creator=True)
+APART = _auth(
+    "sa:helper", "jti-a", is_service_account=True, bot_flags=BotFlags(isolates_contexts=True)
+)
+
+
+@pytest.mark.parametrize(
+    ("auth", "outcome", "person", "routes"),
+    [
+        pytest.param(CREATOR, "kept", P1, ("publish_in_dashboard",), id="creator-kept"),
+        pytest.param(PERSON, "kept", P1, (), id="session-kept"),
+        pytest.param(
+            BOT, "labelled", "", ("isolates_contexts", "label_person_writes"), id="bot-labelled"
+        ),
+        pytest.param(APART, "labelled", "", ("label_person_writes",), id="apart-bot-labelled"),
+        pytest.param(PERSON, "labelled", P1, (), id="person-labelled"),
+        pytest.param(BOT, "withheld", "", (), id="bot-withheld"),
+    ],
+)
+async def test_the_ways_forward_follow_the_outcome_and_the_writer(
+    world: World, auth: AuthInfo, outcome: Any, person: str, routes: tuple[str, ...]
+) -> None:
+    """A kept write of a token that reads as its creator offers the dashboard; a labelled
+    write with no person offers the admin routes, `isolates_contexts` first and only to a
+    bot without the flag; any other outcome offers none."""
+    resolved = Resolved(outcome, (_item(1),), person, "derived_from_mirror")
+    assert await labels._routes(_ctx(auth), resolved) == routes
+
+
 async def test_a_bot_write_past_the_width_is_kept_for_the_bot_alone(
     world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -532,6 +563,40 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
     assert got.entries == ("r1#0",) and got.items == (_item(1),)
     with pytest.raises(DerivedFromMirrorError):
         await _write(BOT, op="memory.copy_to")
+
+
+async def test_a_mirror_read_refuses_as_before_while_items_are_not_recorded(
+    world: World, bot_read: Any
+) -> None:
+    """Fails when a mirror read gives way to item entries before every live replica
+    records them: a bot's token run that read a mirror then holds no item entry of it, so
+    its write would be stored for every reader of the target. It is refused 422
+    `derived_from_mirror`, as a build without per-item writes refuses it, storing nothing."""
+    world.recorded = False
+    bot_read()
+    with pytest.raises(DerivedFromMirrorError):
+        await _write(BOT)
+    assert world.stored_sets == [] and world.counted == []
+
+
+async def test_a_token_runs_mirror_read_in_the_window_with_no_item_holds_the_write(
+    world: World,
+) -> None:
+    """Fails when a mirror the token run read within `labels_token_run_window_s` is dropped
+    though its writer identity holds no item entry of it: a build that recorded no items
+    served that read, so the write would be stored unattributed. It is held 503
+    `derivation_pending`; a read older than the window attributes nothing."""
+    key = "tok:jti-b::"
+    read = frozenset({(key, MIRROR)})
+    world.records[key] = _record(
+        key, entries=("r1", MIRROR), mirror_reads=read, recent_mirror_reads=read
+    )
+    with pytest.raises(DerivationPendingError):
+        await _write(BOT)
+    assert world.stored_sets == []
+    world.records[key] = _record(key, entries=("r1", MIRROR), mirror_reads=read)
+    got = await _write(BOT)
+    assert got.entries == ("r1#0",) and got.resolved is None
 
 
 @pytest.fixture

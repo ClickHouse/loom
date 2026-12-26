@@ -40,13 +40,15 @@ WHERE org = {{org:String}} AND namespace = {{target:String}}
   AND (removed_namespace, incarnation, rule) IN {{keys:Array(Tuple(String, UInt64, String))}}
 LIMIT {_ENTRIES_MAX}
 """
-# The item set each live label set asked by (shadow, id) carries: a primary-key read.
+# The item set each live label set asked by (shadow, id) carries: a primary-key read, one
+# row per key at most.
 _ITEMS_CARRIED_SQL: Final = f"""
 SELECT namespace, label_set_id, item_set_id, item_count
 FROM {SETS} FINAL
 WHERE org = {{org:String}}
   AND (namespace, label_set_id) IN {{keys:Array(Tuple(String, UInt64))}}
   AND removed = 0
+LIMIT {{limit:UInt32}}
 """
 # The live label sets of any shadow that carry one of the item sets asked: few per org,
 # read in the org's range.
@@ -121,8 +123,9 @@ async def items_carried(
     out: dict[tuple[str, int], tuple[int, int]] = {}
     with ch.query_tag("labels.items_carried"), ch.sequential_reads():
         for part in ch_params.chunks(sorted(set(keys))):
+            params = {"org": org, "keys": part, "limit": len(part)}
             rows = await ch.get_client().query_all(
-                _ITEMS_CARRIED_SQL, {"org": org, "keys": part}, settings=ch.decision_settings()
+                _ITEMS_CARRIED_SQL, params, settings=ch.decision_settings()
             )
             for r in rows:
                 key = (str(r["namespace"]), int(r["label_set_id"]))

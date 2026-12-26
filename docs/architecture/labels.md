@@ -1945,11 +1945,15 @@ truncated, and each mirror that a run of the run's or the cited run's record rea
 item entry of that mirror under the same run, a read a build that records no items served.
 An item read in another run, or under the writer identity key alone, does not cover that
 mirror, since a read records its items under the run that holds its read rows. A bot's
-token run is not read for those mirrors: its namespace rows outlive the writer identity
-window that bounds its item entries, so they cannot tell a mirror an older build served
-from one whose item entries aged out of the window. A bot's write in no run therefore
-names no mirror its token run read while no item was recorded, and only its item entries
-within the window attribute it.
+token run is read for those mirrors only within `labels_token_run_window_s`, against the
+item entries under its writer identity key, which hold its items: its namespace rows
+outlive that window, so an older read cannot tell a mirror an older build served from one
+whose item entries aged out. A mirror its token run read within the window with no item
+entry of it under the writer identity key holds the write 503 `derivation_pending`; an
+older one names nothing, and only the item entries within the window attribute the write.
+While some live process records no item entries (`run_reads.items_recorded`) no read has
+one, so no mirror is named this way: the label rules refuse a mirror among what the
+write's label gathers, 422 `derived_from_mirror`, as a build without per-item writes does.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer

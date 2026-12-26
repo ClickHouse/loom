@@ -108,7 +108,17 @@ async def write_labelled(
     label (None for one its label refused). `reinforce`: whether the batch reinforces the
     row that holds a restated or merged fact, and a write alone the row it merges into.
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
-    entries it writes. Every result carries `label_checked` and `input_namespaces`."""
+    entries it writes. Every result carries `label_checked` and `input_namespaces`. The
+    entries' labels and the settle of each entry written alone over the version it revises
+    share one read of the call's evidence, readers and item sets (`labels.one_call`)."""
+    with labels.one_call():
+        return await _write_labelled(input, op=op, dry_run=dry_run, reinforce=reinforce, **batch)
+
+
+async def _write_labelled(
+    input: MemoryBulkSetInput, *, op: str, dry_run: bool, reinforce: bool, **batch: Any
+) -> tuple[MemoryBulkSetOutput, list[LabelSet | None]]:
+    """`write_labelled` inside its call's `one_call`."""
     ctx = labels.WriteContext.current(
         input.org,
         input.namespace,
@@ -126,11 +136,10 @@ async def write_labelled(
         session_id=input.session_id,
     )
     pairs = await labels.key_pairs(identity, keys)
-    with labels.one_call():
-        found = [
-            await labels.entry_label(ctx, _declared(e), replaced=_served(pairs.get(e.memory_key)))
-            for e in input.entries
-        ]
+    found = [
+        await labels.entry_label(ctx, _declared(e), replaced=_served(pairs.get(e.memory_key)))
+        for e in input.entries
+    ]
     results: list[_BulkSetResult | None] = [None] * len(found)
     apart: set[str] = set()
     for i, f in enumerate(found):

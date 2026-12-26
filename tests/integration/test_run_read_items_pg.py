@@ -136,6 +136,7 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
             incomplete=got.items_incomplete,
             writer_key=WID_B,
             context=("z@example.com", ""),
+            recorded=True,
         )
         assert [e.delegator for e in kept.entries] == ["z@example.com"]
 
@@ -179,7 +180,7 @@ async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carr
         p = run_reads.principal(auth)
         assert p is not None
         ctx = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME["memory.set"], auth, p, "")
-        run, own = await labels._run_reads(ctx, p, person_reads=True)
+        run, own = await labels._run_reads(ctx, p, person_reads=True, items=True)
         assert own
         evidence = await labels.item_evidence(ctx, run)
         assert {e.item for e in evidence.entries} == {P} and not evidence.incomplete

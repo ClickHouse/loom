@@ -22639,10 +22639,15 @@ in ClickHouse as before.
      carries items (`rollback_per_item_rows`). N-1 ignores `per_item_outcome`, a top-level
      field of every op that takes it, the bulk ops included, and names it in `ignored_args`; it
      answers no `withheld`, `withheld_from_readers` or `applied`, which N's clients read
-     as absent. A write N-1 serves after a mirror read is refused 422
-     `derived_from_mirror`. `tests/unit/test_per_item_ready.py`,
-     `tests/unit/test_doctor_rollback.py` and `tests/integration/test_per_item_rollout.py`
-     check N's side; the mixed-version gate does not check this rule.
+     as absent. After a mirror read, N-1 refuses 422 `derived_from_mirror` a bot's write
+     and a person's into a target that labels people's writes, and stores a person's write
+     into any other target for every reader of it, where N keeps it for that person unless
+     every reader is admitted. Until every live process runs migration 435 no read records
+     an item entry, so N serves those writes as N-1 does (`run_reads.items_recorded`,
+     `ItemEvidence.recorded`). `tests/unit/test_per_item_ready.py`,
+     `tests/unit/test_doctor_rollback.py`, `tests/unit/test_per_item_write.py` and
+     `tests/integration/test_per_item_rollout.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

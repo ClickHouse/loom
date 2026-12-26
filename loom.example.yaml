@@ -1467,14 +1467,13 @@ settings:
   # (label_too_wide) rather than stored for almost nobody. [live]
   # write_label_max_namespaces: 16
 
-  # Restricted items one write's label may carry and still be stored for its target's
-  # readers that every item's list admits: past it the write is kept in its person's own
-  # scope, or served to a writer with no person alone. Read at write time only. [live]
+  # Restricted items a write's label may carry and stay labelled for the target's
+  # readers; past it the write is kept for its person or its writer alone. Read at write
+  # time only. [live]
   # write_label_max_items: 64
 
-  # Restricted items one kept row's label may carry: past it the write is refused
-  # (per_item_label_over_limit) and nothing is stored. Read at write time only, so a row
-  # stored under a higher value still reads. [live]
+  # Restricted items a kept row's label may carry; past it the write is refused
+  # (per_item_label_over_limit). Read at write time only. [live]
   # kept_label_max_items: 4096
 
   # --- timeouts, budgets and caches ---

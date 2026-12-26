@@ -862,3 +862,37 @@ async def test_the_pair_read_takes_each_key_under_both_names_and_no_value(
     assert k.served is not None and k.served["namespace"] == "c~derived"
     assert [r["namespace"] for r in k.hidden] == ["c"]
     assert j.served is not None and j.hidden == () and set(pairs) == {"k", "j"}
+
+
+async def test_each_write_alone_settles_inside_the_calls_one_read(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the writes alone run outside the call's `one_call`: each one's settle
+    over the version it revises would read the target's readers, the items' checks and
+    their item set again, once per entry, where the entries' labels read them once."""
+    reads: list[str] = []
+
+    async def read_readers() -> frozenset[str]:
+        reads.append("readers")
+        return frozenset()
+
+    entry_label, memory_set = labels.entry_label, write.handle_memory_set
+
+    async def labelled(ctx: Any, declared: labels.Declared, **kw: Any) -> Any:
+        await labels._once(("readers", "acme", "c"), read_readers)
+        return await entry_label(ctx, declared, **kw)
+
+    async def settled(body: Any, **kw: Any) -> Any:
+        await labels._once(("readers", "acme", "c"), read_readers)
+        return await memory_set(body, **kw)
+
+    monkeypatch.setattr(labels, "entry_label", labelled)
+    monkeypatch.setattr(write, "handle_memory_set", settled)
+    await bulk_labels.write_labelled(
+        _input(
+            {"memory_key": "a", "value": "one", "labels": ["r1"]},
+            {"memory_key": "b", "value": "two", "labels": ["r1"]},
+        ),
+        op="memory.bulk_set",
+    )
+    assert [b.memory_key for b in calls.alone] == ["a", "b"] and reads == ["readers"]
