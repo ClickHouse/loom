@@ -18,6 +18,7 @@ import type {
   Identity,
   MemoryDetail,
   MemoryHistoryEntry,
+  MemoryHistoryPage,
   RelatedMemoryRow,
   LineageStep,
   MemoryProvenance,
@@ -38,7 +39,7 @@ import {
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
-import { isDiscussion } from "../lib/decisionWords";
+import { isDiscussion, isMined } from "../lib/decisionWords";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
@@ -77,6 +78,8 @@ import { SkillsLink } from "./SkillsLink";
 import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
+import { DecisionHistory, type DecisionVersionsRead } from "./DecisionHistory";
+import { DecisionPeople } from "./DecisionPeople";
 import { DecisionReviewActions } from "./DecisionReviewActions";
 import {
   ConfirmationLabel,
@@ -99,6 +102,7 @@ import {
   fieldError,
   Loading,
   LoadingSkeleton,
+  SectionHeading,
   Tip,
   UndecidedBadge,
   Unavailable,
@@ -440,6 +444,8 @@ export function MemoryInspector({
 }: InspectorProps) {
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
   const [history, setHistory] = useState<MemoryHistoryEntry[] | null>(null);
+  // A decision's versions by said time, from the first page of the history read.
+  const [decisionVersions, setDecisionVersions] = useState<DecisionVersionsRead>(null);
   // Where the versions older than the loaded ones start; null when none is left.
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [older, setOlder] = useState(OLDER_IDLE);
@@ -717,6 +723,7 @@ export function MemoryInspector({
     setRestoreHold(null);
     setDetail(null);
     setHistory(null);
+    setDecisionVersions(null);
     setHistoryCursor(null);
     setOlder(OLDER_IDLE);
     setDiffVersion(null);
@@ -776,9 +783,11 @@ export function MemoryInspector({
     const total = r.resting_documents_total ?? 0;
     setRestingDocs(total > 0 ? { docs: r.resting_documents ?? [], total } : null);
   };
-  const showHistory = (page: { rows: MemoryHistoryEntry[]; next_cursor?: string | null }) => {
+  const showHistory = (page: MemoryHistoryPage) => {
     setHistory(page.rows || []);
     setHistoryCursor(page.next_cursor ?? null);
+    // A server a release behind serves no decision versions: the list reads as empty.
+    setDecisionVersions(page.decision_versions ?? []);
   };
   // Tick or untick a version for the comparison; a third tick drops the oldest one.
   const tick = (version: string) =>
@@ -808,7 +817,10 @@ export function MemoryInspector({
           if (fresh()) showHistory(page);
         })
         .catch(() => {
-          if (fresh()) setHistory([]);
+          if (fresh()) {
+            setHistory([]);
+            setDecisionVersions("failed");
+          }
         }),
     );
     want("related", () =>
@@ -960,10 +972,10 @@ export function MemoryInspector({
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
   // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
   const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
-  // A conversation's decision with review fields is edited through Edit and confirm…,
-  // which records who stands behind the new text: the drawer's Edit, Delete and Report a
-  // problem… stay off it. A document-origin or recorded decision keeps them.
-  const discussionReviewed = reviewed && isDiscussion(detail?.origin);
+  // A mined decision with review fields is edited through Edit and confirm…, which records
+  // who stands behind the new text: the drawer's Edit, Delete and Report a problem… stay off
+  // it. A recorded decision keeps them beside Edit and confirm….
+  const minedReviewed = reviewed && isMined(detail?.origin);
   // One Mark as wrong… per decision: the review's wherever the read names `reject`, which
   // records who marked it; the drawer's own (memory.reject) elsewhere, never on the
   // decision extractor's rows, which memory.reject refuses.
@@ -1276,8 +1288,21 @@ export function MemoryInspector({
         setOlder(OLDER_IDLE);
         showHistory(page);
       })
-      .catch(() => {});
+      .catch(() => {
+        // A retry of the decision versions cleared them: it fails again. A list on screen stays.
+        if (inspection.current === mine && historyReads.current === read)
+          setDecisionVersions((cur) => (cur === null ? "failed" : cur));
+      });
   };
+  const retryDecisionVersions = () => {
+    setDecisionVersions(null);
+    rereadHistory();
+  };
+  // The memory version's row in History, on screen below the decision versions.
+  const memoryVersionRow = (versionText: string) =>
+    [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-history-row]") ?? [])].find((el) =>
+      (el.dataset.historyRow ?? "").endsWith(`:${versionText}`),
+    ) ?? null;
 
   // The last page removes "Show older versions", which held the focus: the first version it
   // added takes it. The head's button is disabled and takes none.
@@ -1907,7 +1932,7 @@ export function MemoryInspector({
         { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
         { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
         !repository &&
-          !discussionReviewed && {
+          !minedReviewed && {
             label: "Report a problem…",
             icon: "flag",
             reason: reportReason,
@@ -2087,14 +2112,14 @@ export function MemoryInspector({
                 <OutOfDateEvents detail={detail}>
                   {stillTrueButton}
                   {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
-                  {!editing && !renaming && !valueLocked && !discussionReviewed && (
+                  {!editing && !renaming && !valueLocked && !minedReviewed && (
                     <Unavailable reason={setReason}>
                       <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
                         Edit
                       </Button>
                     </Unavailable>
                   )}
-                  {!deleteLocked && !discussionReviewed && (
+                  {!deleteLocked && !minedReviewed && (
                     <Unavailable reason={deleteReason}>
                       <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
                         Delete
@@ -2218,6 +2243,9 @@ export function MemoryInspector({
                       flags={detail.check_flags ?? []}
                     />
                   )}
+                  {!editing && detail.memory_type === "decision" && (
+                    <DecisionPeople people={detail} degraded={detail.degraded} />
+                  )}
                   {!editing && reviewed && detail.memory_id && (
                     <DecisionReviewActions
                       key={detail.memory_id}
@@ -2229,6 +2257,7 @@ export function MemoryInspector({
                       status={detail.status}
                       contentSha256={detail.content_sha256 ?? ""}
                       fields={detail}
+                      revision={detail.proposed_revision ?? null}
                       onReviewed={() => void reread()}
                     />
                   )}
@@ -2254,7 +2283,7 @@ export function MemoryInspector({
                             status={detail.status}
                             sourceGone={detail.source_gone}
                             degraded={detail.degraded}
-                            queue={{ namespace: identity.namespace, memoryKey }}
+                            queue={{ namespace: identity.namespace, memoryKey, kinds: detail.review_kinds }}
                           />
                         )}
                       </dd>
@@ -2690,6 +2719,22 @@ export function MemoryInspector({
                     history && historyCursor === null && history.length > 1 ? versionCount(history.length) : undefined
                   }
                 >
+                  {detail?.memory_type === "decision" && (
+                    <>
+                      <DecisionHistory
+                        read={decisionVersions}
+                        lineageFolded={detail.lineage_folded ?? 0}
+                        onRetry={retryDecisionVersions}
+                        memoryVersionShown={(v) => !!history?.some((h) => h.version_text === v)}
+                        onOpenMemoryVersion={(v) => {
+                          const row = memoryVersionRow(v);
+                          row?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+                          row?.focus();
+                        }}
+                      />
+                      <SectionHeading label="Memory versions" level={4} />
+                    </>
+                  )}
                   <div className="mb-3">
                     <PastTimeControl
                       time={pastTime}
@@ -2972,7 +3017,7 @@ export function MemoryInspector({
               they wrap to two rows on a narrow drawer. */}
           {showActions && (
             <footer className="px-5 py-3 border-t border-border bg-surface flex flex-wrap items-center gap-2 shrink-0">
-              {!editing && !renaming && !valueLocked && !discussionReviewed && (
+              {!editing && !renaming && !valueLocked && !minedReviewed && (
                 <Unavailable reason={setReason}>
                   <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
                     Edit
@@ -3061,7 +3106,7 @@ export function MemoryInspector({
                 </Tip>
               )}
               <div className="flex-1" />
-              {!deleteLocked && !discussionReviewed && (
+              {!deleteLocked && !minedReviewed && (
                 <Unavailable reason={deleteReason}>
                   <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
                     Delete

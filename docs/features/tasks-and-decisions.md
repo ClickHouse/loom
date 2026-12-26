@@ -980,15 +980,24 @@ who did. An id that names no pending revision answers 409 `no_pending_revision`,
 refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
-reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source. In
-the memory drawer the decision shows **Confirm**, with a tooltip saying what a confirm means there, **Edit and
-confirm…** on a conversation's decision, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a
-decision marked wrong); a closed action shows its sentence, and a participant who may not edit gets **Copy link to
-this decision**, its address for someone who can: in the Review queue while it waits there, else in the memory drawer.
-**Confirm** takes the place of **Verify** on every decision that offers review actions, recorded ones included. A
-conversation's decision with review actions is edited only through **Edit and confirm…**: the drawer's **Edit**,
-**Delete** and **Report a problem…** stay off it. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers
-none of these in its drawer. From the command line:
+reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source.
+`memory.get` also serves its `lineage_folded` when a source was folded past the lineage limit. In the memory drawer the
+decision shows **Decision maker**, **Owner** and **Due**, each with its basis as a badge (**From a quote**, **From a
+tracker field · not confirmed**, **Not confirmed**, **Confirmed by a person**, **Recorded in the session that made it**)
+and each role's definition on hover or focus; a read that could not load them says so in their place. It shows
+**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** wherever `review_actions` holds
+`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed
+action shows its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for
+someone who can: in the Review queue while it waits there, else in the memory drawer. **Edit and confirm…** edits the
+outcome, the reasoning, the alternatives and the people fields, each with **Clear**; after a save, each person field
+sent says whether it is linked to a person. **Confirm** takes the place of **Verify** on every decision that offers
+review actions, recorded ones included. A pending proposed revision shows its changes, its quotes, **Accept…** and
+**Decline…**, from the drawer's one `memory.get` read. A mined decision with review actions is edited only through
+**Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps
+them. The drawer's **History** lists a decision's versions by said time first, each with its sources and links to the
+memory versions that hold its text, then the memory versions. A [repository's trunk](./dashboard.md#a-repositorys-trunk)
+offers none of these in its drawer.
+From the command line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -1059,17 +1068,25 @@ and the people a confirm is offered on are that source's, and `total` counts the
 that could not decide the actions, the read of that source among them, offers none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
-In the dashboard the Review queue's **Meetings and chat** tab reads this list, with its count
+In the dashboard the Review queue's **Decisions** tab reads this list, with its count
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
-**Meetings** and **Slack** the origin, and the chips the filters; **Include older than 30 days** lifts the window.
-**All** sends no `origin`, so it lists every row of the default view: decisions of every origin, recorded ones
-included, and each kind but `owner_inactive`. The tab offers confirm, correct, mark wrong and withdraw on each row,
-and names an item whose title the caller cannot read as a meeting, or as a conversation for chat; a proposed revision
-is accepted or declined through `decision.review`, or with `loom review accept` and `loom review decline`. While a
-decision waits, the memory drawer's **Unconfirmed** label and **Copy link to this decision** open the tab on that
-decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers **Show all from** its
-meeting, the decisions of that meeting at every date (`source_uri` in the address). A decision the list leaves out,
-confirmed or with its meeting gone, keeps a plain label, and its Copy link opens it in the memory drawer. A sensitive
+**Meetings**, **Chat**, **Email**, **Issues** and **Documents** the origin, and the chips the filters; **Include older
+than 30 days** lifts the window. **All** sends no `origin`, so it lists every row of the default view: decisions of
+every origin, recorded ones included, and each kind but `owner_inactive`. Each row shows what it waits for: a
+proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a people lead's
+**Owner not confirmed** or **Decision maker not confirmed**, and under the owner-left filter **Owner left:** and the
+owner's name, with **Edit and confirm…** opening on Owner. Above the list, each person who left with open decisions
+they own is one line from `namespace.worklist`'s `decision_owner_inactive` entries, and **Show decisions whose owner
+left** sets the filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**.
+The tab counts `discussion_decision` and `decision_owner_inactive`, each once. The tab offers confirm, correct, mark
+wrong and withdraw on each row, and names an item whose title the caller cannot read by what it is: a meeting, a
+conversation, an email thread, an issue or a document. A sensitive decision's revision names its changed fields
+alone, with the served sentence in place of **Accept…** and **Decline…**: its drawer reads and accepts it. A proposed
+revision is also accepted or declined with `loom review accept` and `loom review decline`. While a decision waits,
+the memory drawer's confirmation label and **Copy link to this decision** open the tab on that decision
+(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner left), whose row
+offers **Show all from** its item, the decisions of that item at every date (`source_uri` in the address). A
+decision the list leaves out keeps a plain label, and its Copy link opens it in the memory drawer. A sensitive
 decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command line,
 which lists every kind and origin ([without the
 dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):

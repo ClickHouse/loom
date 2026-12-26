@@ -3833,8 +3833,8 @@ see. If a count fails, open the list named in the notice. **Reports** and
 can open a queue when work arrives on an empty page. A list you already
 opened stays open.
 
-Conflicts, Duplicates, Definitions and Reports also show history. Meetings and chat lists
-decisions marked wrong and holds the decision sample's Sample mode. While a queue has
+Conflicts, Duplicates, Definitions and Reports also show history. Decisions lists decisions
+marked wrong and holds the decision sample's Sample mode. While a queue has
 history to browse and nothing to decide, its tab appears under **Browse** without a count
 for a role that reads it. A tab that held something to decide while it was open stays
 under **To decide** after its last decision, with no count, until another tab or
@@ -4014,10 +4014,12 @@ The To decide tabs, in order:
   again. To a role below admin, opened by its
   address, the tab says who decides. A namespace with no entity kind says so. While a
   replica still runs a build without the list, the tab says so.
-- **Meetings and chat**: the meeting and Slack decisions no person confirmed yet, and
-  under **Marked wrong** the decisions marked wrong
+- **Decisions**: the decisions that wait for a person, from every origin (meetings, chats,
+  email threads, issues and documents) and recorded ones with an owner no person
+  confirmed, each shown by what it waits for, the people who left with open decisions they
+  own, and under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
-  It opens on the decisions from conversations the caller took part in when any wait.
+  It opens on the decisions the caller took part in or confirmed when any wait.
   While nothing waits, it is under **Browse** for a role that reads it, and opens there
   on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so. Its **Queue** and **Sample** switch, in `decisions_mode`, opens

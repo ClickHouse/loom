@@ -65,13 +65,14 @@ vi.mock("../../api", async (importOriginal) => {
     namespaceWorklist: vi.fn(),
   };
 });
-// The Meetings and chat tab's count and list: nothing waits unless a test says so.
+// The Decisions tab's count and list: nothing waits unless a test says so.
 const EMPTY_QUEUE: ReviewQueuePage = { rows: [], total: 0, participant_items: 0, older_total: 0, next_cursor: "" };
 vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(async () => EMPTY_QUEUE),
+  listDecisionEntries: vi.fn(async () => []),
 }));
-// A review made on the Meetings and chat tab.
+// A review made on the Decisions tab.
 vi.mock("../../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisionReview")>()),
   reviewDecision: vi.fn(),
@@ -387,7 +388,7 @@ describe("ReviewQueue", () => {
     // A test that opens Duplicates as an admin reads them; the next one starts from none.
     vi.mocked(listMemoryDuplicates).mockClear();
     vi.mocked(listDocumentDuplicates).mockClear();
-    // The Meetings and chat tab reads its count when it opens: a test counts its own reads.
+    // The Decisions tab reads its count when it opens: a test counts its own reads.
     vi.mocked(listReviewQueue).mockClear();
     vi.mocked(listAllowlist).mockResolvedValue({ rows: [] });
     vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
@@ -2058,7 +2059,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => selected(/Proposals/), WAIT);
-    expect(tabNames()).toEqual(["Proposals2", "Document drafts1,234+", "Meetings and chat3", "Other1"]);
+    expect(tabNames()).toEqual(["Proposals2", "Document drafts1,234+", "Decisions3", "Other1"]);
     expect(address()).toBe(QUEUE);
     expect(screen.getByRole("button", { name: "To decide" })).toHaveAttribute("aria-pressed", "true");
     // Back to an address that names no tab leaves the open tab as it is.
@@ -2839,22 +2840,43 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText(/it is under/)).toBeNull();
   });
 
-  // Fails if Meetings and chat leaves Browse while nothing waits in it and no decision is
+  // Fails if the Decisions tab leaves out a departed owner, or counts a kind twice.
+  it("counts on Decisions each decision that waits and each departed owner once", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ discussion_decision: 2, decision_owner_inactive: 1 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Decisions3"]), WAIT);
+  });
+
+  // Fails if the Decisions tab's kind filter follows the reader to another tab.
+  it("clears the Decisions tab's kind filter on a tab change", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1, decision_owner_inactive: 1 }));
+    window.history.replaceState(null, "", `${QUEUE}?tab=meetings_chat&kind=owner_inactive`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Decisions/), WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    await waitFor(() => selected(/Conflicts/), WAIT);
+    expect(new URLSearchParams(window.location.search).get("kind")).toBeNull();
+  });
+
+  // Fails if Decisions leaves Browse while nothing waits in it and no decision is
   // marked wrong, which leaves its Sample mode no way in from the page, or if the page reads
   // the tab's list before the tab is opened.
-  it("keeps Meetings and chat under Browse with nothing marked wrong, where Sample mode opens", async () => {
+  it("keeps Decisions under Browse with nothing marked wrong, where Sample mode opens", async () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "writer");
     render(<ReviewQueue />);
     await screen.findByRole("navigation", { name: "Browse the review queue" }, WAIT);
     expect(listReviewQueue).not.toHaveBeenCalled();
-    await openBrowse(/Meetings and chat/);
+    await openBrowse(/Decisions/);
     expect(await screen.findByRole("button", { name: "Sample" }, WAIT)).not.toHaveAttribute("aria-disabled");
   });
 
-  // Fails if Meetings and chat opens under Browse on the empty Waiting list rather than on
+  // Fails if Decisions opens under Browse on the empty Waiting list rather than on
   // the decisions marked wrong.
-  it.each(["tab", "shortcut"])("opens Meetings and chat on decisions marked wrong from the Browse %s", async (from) => {
+  it.each(["tab", "shortcut"])("opens Decisions on decisions marked wrong from the Browse %s", async (from) => {
     vi.mocked(listReviewQueue).mockImplementation(async (_id, f) =>
       f.markedWrong ? { ...EMPTY_QUEUE, rows: [queueRow()], total: 1 } : EMPTY_QUEUE,
     );
@@ -2865,8 +2887,8 @@ describe("ReviewQueue", () => {
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
     await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT);
-    if (from === "tab") await openBrowse(/Meetings and chat/);
-    else await userEvent.click(await screen.findByRole("button", { name: "Meetings and chat" }, WAIT));
+    if (from === "tab") await openBrowse(/Decisions/);
+    else await userEvent.click(await screen.findByRole("button", { name: "Decisions" }, WAIT));
     await waitFor(
       () => expect(screen.getByRole("button", { name: "Marked wrong" })).toHaveAttribute("aria-pressed", "true"),
       WAIT,
@@ -2888,10 +2910,7 @@ describe("ReviewQueue", () => {
     work.unknown = ["discussion_decision", "duplicate", "learning"];
     vi.mocked(readReviewWork).mockResolvedValue(work);
     render(<ReviewQueue />);
-    await waitFor(
-      () => expect(tabNames()).toEqual(["Conflicts1", "Duplicates", "Meetings and chat", "Learnings"]),
-      WAIT,
-    );
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Duplicates", "Decisions", "Learnings"]), WAIT);
   });
 
   // Fails when a count cut short before it found anything (a floor of 0) hides its queue
@@ -3308,10 +3327,10 @@ describe("ReviewQueue", () => {
     window.history.replaceState(null, "", `${QUEUE}?tab=meetings_chat`);
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    const tab = () => screen.getByRole("tab", { name: /Meetings and chat/ });
-    await waitFor(() => expect(tab().textContent).toBe("Meetings and chat1"), WAIT);
+    const tab = () => screen.getByRole("tab", { name: /Decisions/ });
+    await waitFor(() => expect(tab().textContent).toBe("Decisions1"), WAIT);
     await userEvent.click(await screen.findByRole("button", { name: "Confirm" }, WAIT));
-    await waitFor(() => expect(tab().textContent).toBe("Meetings and chat"), WAIT);
+    await waitFor(() => expect(tab().textContent).toBe("Decisions"), WAIT);
     expect(readReviewWork).toHaveBeenCalledTimes(2);
     expect(tab()).toHaveAttribute("aria-selected", "true");
   }, 20_000);
@@ -7784,7 +7803,7 @@ describe("ReviewQueue", () => {
     const conflictsTab = screen.getByRole("tab", { name: /Conflicts/ });
     conflictsTab.focus();
     await user.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(screen.getByRole("tab", { name: /Meetings and chat/ }));
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: /Decisions/ }));
     await user.keyboard("{ArrowRight}");
     const learningsTab = screen.getByRole("tab", { name: /Learnings/ });
     expect(document.activeElement).toBe(learningsTab);

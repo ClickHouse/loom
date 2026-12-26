@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCheckFlag } from "../../api";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
-import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
+import type { WorklistEntry } from "../../api/assistant";
+import { listDecisionEntries, listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { SENSITIVE_LABEL } from "../../lib/format";
@@ -16,18 +17,23 @@ import {
   DiscussionReviewTab,
   MARKED_CAPTION,
   MEETINGS_UNAVAILABLE,
+  MINE_CHIP,
+  SHOW_OWNER_LEFT,
+  ownerLeftLine,
+  showAllLabel,
 } from "./DiscussionReview";
 
-// The Meetings and chat tab's list. These fail when a filter is applied here instead of
-// sent (the server's page, count and cursor would disagree with what shows), when a link's
-// meeting or decision is read inside the window, when an empty state names the wrong
-// conversations, when a row's quote loses its check-flag marks, its dimmed turns or its
-// recording file, when refusals render as one disabled button each, or when a failed read
-// shows as an empty queue.
+// The Decisions tab's list. These fail when a filter is applied here instead of sent (the
+// server's page, count and cursor would disagree with what shows), when a link's item or
+// decision is read inside the window, when an empty state names the wrong origin, when a
+// row's quote loses its check-flag marks, its dimmed turns or its recording file, when a row
+// does not show what it waits for, when refusals render as one disabled button each, or when
+// a failed read shows as an empty queue.
 
 vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(),
+  listDecisionEntries: vi.fn(async () => []),
 }));
 vi.mock("../../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisionReview")>()),
@@ -53,6 +59,20 @@ const flag = (over: Partial<DecisionCheckFlag> = {}): DecisionCheckFlag => ({
 });
 
 const row = queueRow;
+type QueueRow = ReturnType<typeof queueRow>;
+
+const entry = (over: Partial<WorklistEntry>): WorklistEntry => ({
+  kind: "decision_owner_inactive",
+  target_kind: "memory",
+  target_key: "decision:1",
+  agent: "loom-decisions",
+  ref: "m-1",
+  revision: null,
+  state: "open",
+  label: "Dana Lee",
+  waiting_since: "2026-11-01 00:00:00",
+  ...over,
+});
 
 const answered = (page: Partial<ReviewQueuePage>) => vi.mocked(listReviewQueue).mockResolvedValue({ ...PAGE, ...page });
 const sent = (n = -1) => {
@@ -76,6 +96,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
 describe("DiscussionReviewPanel", () => {
   beforeEach(() => {
     vi.mocked(listReviewQueue).mockReset();
+    vi.mocked(listDecisionEntries).mockReset();
+    vi.mocked(listDecisionEntries).mockResolvedValue([]);
     answered({});
     act(() => {
       useStore.setState({ identity: { org: "acme", namespace: "ns-a", agent: "loom-ui" } });
@@ -123,11 +145,21 @@ describe("DiscussionReviewPanel", () => {
 
   it("the origin control sends one origin, and the older chip every date", async () => {
     show();
-    await screen.findByText("No decisions of meetings or threads wait for review.", {}, WAIT);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
     expect(sent().origin).toBeUndefined();
-    await userEvent.click(screen.getByRole("button", { name: "Slack" }));
-    await screen.findByText("No Slack decisions wait for review.", {}, WAIT);
-    expect(sent().origin).toBe("chat");
+    for (const [chip, origin, line] of [
+      ["Chat", "chat", "No chat decisions wait for review."],
+      ["Email", "email", "No email decisions wait for review."],
+      ["Issues", "issue", "No issue decisions wait for review."],
+      ["Documents", "document", "No document decisions wait for review."],
+    ] as const) {
+      await userEvent.click(screen.getByRole("button", { name: chip }));
+      await screen.findByText(line, {}, WAIT);
+      expect(sent().origin).toBe(origin);
+    }
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+    expect(sent().origin).toBeUndefined();
     await userEvent.click(screen.getByRole("button", { name: "Meetings" }));
     await screen.findByText("No meeting decisions wait for review.", {}, WAIT);
     expect(sent().origin).toBe("meeting");
@@ -137,12 +169,15 @@ describe("DiscussionReviewPanel", () => {
   });
 
   it.each([
-    ["All", "Nothing from conversations you were in. 12 others wait."],
-    ["Meetings", "Nothing from meetings you attended. 12 others wait."],
-    ["Slack", "Nothing from Slack conversations you were in. 12 others wait."],
+    ["All", "Nothing you took part in or confirmed. 12 others wait."],
+    ["Meetings", "Nothing from meetings you attended or confirmed. 12 others wait."],
+    ["Chat", "Nothing from conversations you took part in or confirmed. 12 others wait."],
+    ["Email", "Nothing from email threads you took part in or confirmed. 12 others wait."],
+    ["Issues", "Nothing from issues you took part in or confirmed. 12 others wait."],
+    ["Documents", "Nothing from documents you confirmed. 12 others wait."],
   ])("with the participant filter on and nothing of theirs, %s says so and counts the others", async (origin, line) => {
     show({ total: 14, participant_items: 2 });
-    await screen.findByText("Nothing from conversations you were in. 12 others wait.", {}, WAIT);
+    await screen.findByText("Nothing you took part in or confirmed. 12 others wait.", {}, WAIT);
     expect(sent().participantMine).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: origin }));
     await screen.findByText(line, {}, WAIT);
@@ -329,7 +364,7 @@ describe("DiscussionReviewPanel", () => {
   it("the Marked wrong view lists marks with their marker, and says when none stands", async () => {
     answered({});
     show();
-    await screen.findByText("No decisions of meetings or threads wait for review.", {}, WAIT);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
     const mark = { actor: "human:cy@acme.com", at: "2026-11-05T10:00:00Z" };
     answered({
       rows: [
@@ -358,13 +393,156 @@ describe("DiscussionReviewPanel", () => {
     expect(await screen.findByText(ACTIONS_UNREAD, {}, WAIT)).toBeInTheDocument();
   });
 
+  it("names an item by what it is when its title cannot be read, for every origin", () => {
+    const untitled = (origin: QueueRow["origin"]) => showAllLabel(row({ origin, item: { ...row().item, title: "" } }));
+    expect(untitled("chat")).toBe("Show all from this conversation");
+    expect(untitled("email")).toBe("Show all from this email thread");
+    expect(untitled("issue")).toBe("Show all from this issue");
+    expect(untitled("document")).toBe("Show all from this document");
+  });
+
+  it("pins an item by its origin's words", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&source_uri=mail%3A%2F%2Ft1");
+    answered({ rows: [row({ origin: "email", item: { ...row().item, title: "Launch plan" } })] });
+    show();
+    expect(await screen.findByText("One email thread: Launch plan", {}, WAIT)).toBeInTheDocument();
+  });
+
+  it("offers the mine chip in the same words for every origin", async () => {
+    show({ total: 3, participant_items: 1 });
+    expect(await screen.findByRole("button", { name: MINE_CHIP }, WAIT)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Email" }));
+    expect(screen.getByRole("button", { name: MINE_CHIP })).toBeInTheDocument();
+  });
+
+  it("lists the people who left with open decisions, and filters to their decisions", async () => {
+    vi.mocked(listDecisionEntries).mockResolvedValue([entry({ label: "Dana Lee", open_count: 3 })]);
+    show({ total: 3, participant_items: 1 });
+    expect(
+      await screen.findByText("Dana Lee left. 3 open decisions they own need a new owner.", {}, WAIT),
+    ).toBeInTheDocument();
+    expect(listDecisionEntries).toHaveBeenCalledWith(
+      { org: "acme", namespace: "ns-a", agent: "loom-ui" },
+      {
+        fresh: false,
+        signal: expect.any(AbortSignal),
+      },
+    );
+    answered({ rows: [row({ kind: "owner_inactive", kinds: ["owner_inactive"], owner: "Dana Lee" })] });
+    await userEvent.click(screen.getByRole("button", { name: SHOW_OWNER_LEFT }));
+    await screen.findByText("Owner left: Dana Lee", {}, WAIT);
+    // Every departed owner's decisions, whoever took part in them.
+    expect(sent()).toMatchObject({ kind: "owner_inactive", participantMine: false });
+    expect(urlParam("kind")).toBe("owner_inactive");
+    // The filter is a removable chip; the entries leave while it holds.
+    expect(screen.getByText("Owner left: everyone")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
+    answered({});
+    await userEvent.click(screen.getByRole("button", { name: "Show every decision that waits" }));
+    await waitFor(() => expect(sent().kind).toBeUndefined(), WAIT);
+    expect(urlParam("kind")).toBeNull();
+  });
+
+  it("words an entry's count, one or none", () => {
+    expect(ownerLeftLine(entry({ label: "Dana Lee", open_count: 1 }))).toBe(
+      "Dana Lee left. 1 open decision they own needs a new owner.",
+    );
+    expect(ownerLeftLine(entry({ label: "Dana Lee", open_count: null }))).toBe(
+      "Dana Lee left. Open decisions they own need a new owner.",
+    );
+  });
+
+  it("sends the kind filter from the address and says when nothing matches", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&kind=owner_inactive");
+    show({ total: 3, participant_items: 1 });
+    expect(await screen.findByText("No open decision's owner has left.", {}, WAIT)).toBeInTheDocument();
+    expect(sent()).toMatchObject({ kind: "owner_inactive", participantMine: false });
+  });
+
+  it("reads the entries again, fresh, after a review", async () => {
+    vi.mocked(reviewDecision).mockResolvedValue({} as ReviewResult);
+    answered({ rows: [row()] });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm" }, WAIT));
+    await waitFor(
+      () =>
+        expect(listDecisionEntries).toHaveBeenLastCalledWith(expect.anything(), {
+          fresh: true,
+          signal: expect.any(AbortSignal),
+        }),
+      WAIT,
+    );
+  });
+
+  it("shows a proposed revision's changes before Accept…, and a lead's unconfirmed person", async () => {
+    answered({
+      rows: [
+        row({
+          kind: "proposed_revision",
+          kinds: ["proposed_revision", "people_lead"],
+          review_actions: ["accept", "decline", "confirm"],
+          owner: "Ben",
+          owner_basis: "asserted",
+          proposed_revision: {
+            proposed_revision_id: "pr1",
+            base_record_id: "rec1",
+            said_at: "2026-11-05T10:00:00Z",
+            source: { title: "Pricing sync", origin: "meeting", link: "" },
+            quotes: [],
+            changes: [{ field: "outcome", current: "Roll out at 18%", proposed: "Roll out at 20%" }],
+          },
+        }),
+      ],
+    });
+    show();
+    expect(
+      await screen.findByText("Proposed revision from Pricing sync, said Nov 5, 2026", {}, WAIT),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Roll out at 20%" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept…" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Decline…" })).toBeInTheDocument();
+    expect(screen.getByText("Owner not confirmed")).toBeInTheDocument();
+  });
+
+  it("names a sensitive revision's fields alone, with the served sentence in place of its actions", async () => {
+    const open = "Open the decision to read and accept its proposed revision.";
+    answered({
+      rows: [
+        row({
+          sensitivity: "high",
+          content_sha256: "",
+          outcome: "",
+          kind: "proposed_revision",
+          kinds: ["proposed_revision"],
+          review_actions: ["decline"],
+          review_refusals: { accept: "sensitive", confirm: "sensitive" },
+          review_refusal_text: { accept: open, confirm: open },
+          proposed_revision: {
+            proposed_revision_id: "pr1",
+            base_record_id: "rec1",
+            said_at: "2026-11-05T10:00:00Z",
+            source: { title: "Pricing sync", origin: "meeting", link: "" },
+            quotes: [],
+            changes: [{ field: "outcome", current: "", proposed: "" }],
+          },
+        }),
+      ],
+    });
+    show();
+    expect(await screen.findByRole("rowheader", { name: "Outcome" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline…" })).toBeNull();
+    expect(screen.getAllByText(open)).toHaveLength(1);
+    expect(screen.getByRole("button", { name: SENSITIVE_LABEL })).toBeInTheDocument();
+  });
+
   it("a failed read is an error with Retry, never an empty queue", async () => {
     vi.mocked(listReviewQueue).mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "x" }));
     show();
     expect(await screen.findByText("Couldn't load the decisions that wait for review", {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByText("No decisions of meetings or threads wait for review.")).toBeNull();
+    expect(screen.queryByText("No decisions wait for review.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await screen.findByText("No decisions of meetings or threads wait for review.", {}, WAIT);
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
   });
 });
 

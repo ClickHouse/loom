@@ -15,7 +15,7 @@ import { chipLabel, type FlagSpan, flagGroups, flagNote, flagSpans, spanOf } fro
 import { codePointSlice, goToText, type LowConfidenceSpan, spanPieces } from "../lib/discussion";
 import { isModifiedClick } from "../lib/graphLink";
 import { navigationHref, useStore } from "../lib/state";
-import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT, isDiscussion } from "../lib/decisionWords";
+import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT, isMined } from "../lib/decisionWords";
 import { parseChTime } from "../lib/chTime";
 import { listTimeTitle, utcDate } from "../lib/format";
 import { actorName } from "../lib/grantSubject";
@@ -60,11 +60,11 @@ function saidLine(quote: DecisionQuote, origin: DecisionOrigin): string {
 const LINK_LABELS: Record<DecisionQuote["link_kind"], string> = {
   recording: "Open recording",
   transcript: "Open transcript in Drive",
-  chat: "Open in Slack",
+  chat: "Open the conversation",
   "": "",
 };
 
-/** The button that opens the quote's words: the recording, the transcript or the Slack
+/** The button that opens the quote's words: the recording, the transcript or the chat
  *  message. A recording opens at its start, so no label promises a position; beside
  *  "Open recording" the muted text says where to go in it. */
 export function QuoteLink({ quote }: { quote: DecisionQuote }) {
@@ -212,7 +212,7 @@ export function DecisionQuoteView({
   );
 }
 
-/** "Said Nov 3, 2026" for a meeting or chat decision, dated by when its outcome was said;
+/** "Said Nov 3, 2026" for a decision a discussion made, dated by when its outcome was said;
  *  "Decided Nov 3, 2026" for any other, and for an answer that names no origin. The day is
  *  UTC's, and the UTC time is in the tooltip. Nothing for a time that does not parse. */
 export function DecisionDate({ madeAt, origin = "recorded" }: { madeAt: string; origin?: DecisionOrigin }) {
@@ -239,8 +239,8 @@ export function SourceGoneBanner() {
   );
 }
 
-// Whether a person stands behind a meeting or chat decision, and what people's reviews of
-// it did. A document's or a recorded decision carries no label: its writer stands for it.
+// Whether a person stands behind a mined decision, and what people's reviews of it did. A
+// recorded decision carries no confirmation label: its writer stands for it.
 
 function confirmerName(c: DecisionConfirmer): string {
   return `${actorName(c.actor)}${c.participant ? " (participant)" : ""}`;
@@ -302,10 +302,12 @@ export function reviewNotice(degraded: readonly string[] | undefined): { line: s
   return null;
 }
 
-/** Where a decision waits in the Review queue: its namespace and memory_key. */
+/** Where a decision waits in the Review queue: its namespace and memory_key, and what it
+ *  waits for (`review_kinds`), absent from a server a release behind. */
 export interface QueuePlace {
   namespace: string;
   memoryKey: string;
+  kinds?: readonly string[];
 }
 
 /** What decides whether the Review queue lists a decision. */
@@ -314,16 +316,24 @@ export interface QueueFacts {
   confirmation?: DecisionConfirmation;
   status?: string | null;
   source_gone?: boolean;
+  /** What the read says the decision waits for; absent from a server a release behind. */
+  review_kinds?: readonly string[];
 }
 
-/** The decision waits in the Review queue's Meetings and chat tab, which lists the
- *  decisions of every conversation (a meeting, a chat, an email or an issue thread), as
- *  decision.review_queue lists them: an active one that no person confirmed or marked
- *  wrong, whose conversation is still there. The list holds no other decision, so a link
- *  to one of them opens an empty list. */
-export function waitsInQueue({ origin, confirmation, status, source_gone }: QueueFacts): boolean {
+/** The kinds the Decisions tab lists only under their own filter: a decision that waits for
+ *  nothing else is not in its default view. */
+const FILTERED_KINDS: ReadonlySet<string> = new Set(["owner_inactive", "owner_unadmitted"]);
+
+/** The decision waits in the Review queue's Decisions tab: while the read names any kind it
+ *  waits for, a confirmed decision with a proposed revision and a recorded one whose owner no
+ *  person confirmed among them. A server a release behind names none, and there it waits as
+ *  decision.review_queue listed it: an active mined decision that no person confirmed or
+ *  marked wrong, whose item is still there. A link to any other decision opens an empty
+ *  list. */
+export function waitsInQueue({ origin, confirmation, status, source_gone, review_kinds }: QueueFacts): boolean {
+  if (review_kinds) return review_kinds.length > 0;
   return (
-    isDiscussion(origin) &&
+    isMined(origin) &&
     confirmation?.state === "unconfirmed" &&
     !confirmation.marked_wrong &&
     !source_gone &&
@@ -331,17 +341,24 @@ export function waitsInQueue({ origin, confirmation, status, source_gone }: Queu
   );
 }
 
-/** The Review queue's query for one decision: the Meetings and chat tab pinned to its key,
- *  which lists it at every date. */
-export function queueQuery(memoryKey: string): Record<string, string> {
-  return { tab: "meetings_chat", key: memoryKey };
+/** The Review queue's query for one decision: the Decisions tab pinned to its key, which
+ *  lists it at every date, filtered to its owner's departure when that is the first thing it
+ *  waits for (the default view leaves such a decision out). */
+export function queueQuery(memoryKey: string, kinds: readonly string[] = []): Record<string, string> {
+  const first = kinds[0] ?? "";
+  return FILTERED_KINDS.has(first)
+    ? { tab: "meetings_chat", key: memoryKey, kind: first }
+    : { tab: "meetings_chat", key: memoryKey };
 }
 
-/** The confirmation of a conversation's decision (a meeting, a chat, an email or an issue
- *  thread), beside its origin; none on a rejected row, whose lifecycle badge says it, and
- *  none from a server a release behind. A read whose review records went unread says so
- *  instead of "Unconfirmed". With `queue`, the label of a decision that waits links to it
- *  in the Review queue's Meetings and chat tab of its namespace. */
+/** What a waiting decision with no confirmation label (a recorded one) shows in its place. */
+export const WAITS_LABEL = "Waits for review";
+
+/** A mined decision's confirmation, beside its origin; none on a rejected row, whose
+ *  lifecycle badge says it, and none from a server a release behind. A read whose review
+ *  records went unread says so instead of "Unconfirmed". With `queue`, the label of a
+ *  decision that waits links to it in the Review queue's Decisions tab of its namespace,
+ *  and a recorded decision that waits shows `WAITS_LABEL` there. */
 export function ConfirmationLabel({
   origin,
   confirmation,
@@ -357,24 +374,37 @@ export function ConfirmationLabel({
   degraded?: readonly string[];
   queue?: QueuePlace;
 }) {
-  if (!confirmation || status === "rejected" || !isDiscussion(origin)) return null;
+  if (!confirmation || status === "rejected") return null;
+  const waits =
+    !!queue && waitsInQueue({ origin, confirmation, status, source_gone: sourceGone, review_kinds: queue.kinds });
+  if (!isMined(origin))
+    return waits && queue ? (
+      <QueueLink place={queue} text={WAITS_LABEL}>
+        <Badge size="sm" state="neutral" text={WAITS_LABEL} />
+      </QueueLink>
+    ) : null;
   if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
-  const badge = <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
-  if (!queue || !waitsInQueue({ origin, confirmation, status, source_gone: sourceGone })) return badge;
-  return <QueueLink place={queue}>{badge}</QueueLink>;
+  const text = confirmationText(origin, confirmation);
+  const badge = <Badge size="sm" state={state} text={text} />;
+  if (!waits || !queue) return badge;
+  return (
+    <QueueLink place={queue} text={text}>
+      {badge}
+    </QueueLink>
+  );
 }
 
-/** The decision in the Review queue's Meetings and chat tab of its namespace, at every
- *  date: a plain click opens it here, switching to that namespace first (the queue lists
- *  the page's namespace), and a modified one is the browser's. */
-function QueueLink({ place, children }: { place: QueuePlace; children: ReactNode }) {
-  const query = queueQuery(place.memoryKey);
+/** The decision in the Review queue's Decisions tab of its namespace, at every date: a
+ *  plain click opens it here, switching to that namespace first (the queue lists the page's
+ *  namespace), and a modified one is the browser's. Its name is the badge's `text`. */
+function QueueLink({ place, text, children }: { place: QueuePlace; text: string; children: ReactNode }) {
+  const query = queueQuery(place.memoryKey, place.kinds);
   return (
     <a
       href={navigationHref("admin:review_queue", query, place.namespace)}
-      aria-label="Unconfirmed: review it in the Review queue"
+      aria-label={`${text}: review it in the Review queue`}
       className="rounded no-underline"
       onClick={(e: MouseEvent) => {
         if (isModifiedClick(e)) return;

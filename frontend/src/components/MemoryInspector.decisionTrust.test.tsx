@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
@@ -82,7 +82,12 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
-import { getMemory, getMemoryById } from "../api";
+import { getMemory, getMemoryById, memoryHistory } from "../api";
+vi.mock("../api/decisionReview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/decisionReview")>()),
+  reviewDecision: vi.fn(),
+}));
+import { reviewDecision } from "../api/decisionReview";
 
 const member: MyNamespaceEntry = {
   namespace: "team",
@@ -130,6 +135,8 @@ describe("MemoryInspector decision trust", () => {
   });
   afterEach(() => {
     cleanup();
+    // The drawer keeps its open sections for the session.
+    sessionStorage.clear();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedMemoryKey: null });
     window.history.replaceState(null, "", "/");
   });
@@ -205,7 +212,9 @@ describe("MemoryInspector decision trust", () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DECISION, confirmation: UNCONFIRMED });
     const ops = { ...identity, namespace: "ops" };
     render(<MemoryInspector identity={ops} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
-    const link = await screen.findByRole("link", { name: "Unconfirmed: review it in the Review queue" });
+    const link = await screen.findByRole("link", {
+      name: "Unconfirmed · from a meeting: review it in the Review queue",
+    });
     const href = new URL(link.getAttribute("href") ?? "", "http://x");
     expect(href.pathname).toBe("/admin/review_queue");
     expect(Object.fromEntries(href.searchParams)).toEqual({ namespace: "ops", tab: "meetings_chat", key: "beta-date" });
@@ -223,7 +232,90 @@ describe("MemoryInspector decision trust", () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DECISION, source_gone: true, confirmation: UNCONFIRMED });
     await open();
     expect(screen.getByText("Unconfirmed · from a meeting")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Unconfirmed: review it in the Review queue" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Unconfirmed · from a meeting: review it in the Review queue" }),
+    ).toBeNull();
+  });
+
+  it("reads the people fields and a pending revision from its one memory.get read, and accepts it", async () => {
+    const sha = "d".repeat(64);
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DECISION,
+      content_sha256: sha,
+      confirmation: { ...UNCONFIRMED, state: "confirmed" },
+      owner: "Ben",
+      owner_basis: "stated",
+      decision_maker: "Ana",
+      decision_maker_basis: "reviewed",
+      review_actions: ["accept", "decline"],
+      review_refusals: {},
+      review_refusal_text: {},
+      review_kinds: ["proposed_revision"],
+      proposed_revision: {
+        proposed_revision_id: "pr1",
+        base_record_id: "rec1",
+        said_at: "2026-11-05T10:00:00Z",
+        source: { title: "Beta sync", origin: "meeting", link: "" },
+        quotes: [],
+        changes: [{ field: "due", current: "2026-11-07", proposed: "2026-11-10" }],
+      },
+    });
+    vi.mocked(reviewDecision).mockResolvedValue({} as Awaited<ReturnType<typeof reviewDecision>>);
+    await open();
+    expect(screen.getByText("“Ben”")).toBeInTheDocument();
+    expect(screen.getByText("From a quote")).toBeInTheDocument();
+    expect(screen.getByText("Confirmed by a person")).toBeInTheDocument();
+    expect(screen.getByText("Proposed revision from Beta sync, said Nov 5, 2026")).toBeInTheDocument();
+    // A confirmed decision with a pending revision waits: its label links to the queue.
+    expect(screen.getByRole("link", { name: /review it in the Review queue/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accept the proposed revision" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, DECISION.memory_id, "accept", {
+        ifMatch: sha,
+        proposedRevisionId: "pr1",
+      }),
+    );
+    expect(getMemoryById).not.toHaveBeenCalled();
+  });
+
+  it("says the people fields went unread in their place", async () => {
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DECISION,
+      degraded: ["decision_trust: people_unread (TimeoutError)"],
+    });
+    await open();
+    expect(
+      screen.getByText("Couldn't read who decided, who owns this decision and when it's due."),
+    ).toBeInTheDocument();
+  });
+
+  it("lists the decision's versions first inside its one History section", async () => {
+    vi.mocked(memoryHistory).mockResolvedValueOnce({
+      rows: [],
+      decision_versions: [
+        {
+          version_id: "v1",
+          said_at: "2026-11-03 14:12:00",
+          current: true,
+          superseded: false,
+          statement: "Ship the beta on Friday.",
+          changed_by: "worker:knowledge-source-sync",
+          lineage: [],
+          memory_versions: ["3"],
+          source_gone: false,
+        },
+      ],
+    });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    const versions = await screen.findByRole("heading", { name: "Versions by said time" });
+    const memory = screen.getByRole("heading", { name: "Memory versions" });
+    expect(versions.compareDocumentPosition(memory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("One version so far.")).toBeInTheDocument();
+    expect(screen.getByText("Mined by Loom")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "History" })).toHaveLength(1);
   });
 
   it("shows none of them from a server a release behind", async () => {

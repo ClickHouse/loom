@@ -173,4 +173,22 @@ describe("reviewBadge", () => {
     expect(reviewBadge(work, "viewer")).toBe(0);
     expect(reviewBadge(work, null)).toBe(0);
   });
+
+  // Fails if a departed owner of open decisions is left out of the one count read, or counted
+  // apart from the worklist's order.
+  it("counts a departed owner's decisions after the decisions that wait, each once", () => {
+    const at = REVIEW_KINDS.indexOf("discussion_decision");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_owner_inactive");
+    expect(new Set(REVIEW_KINDS).size).toBe(REVIEW_KINDS.length);
+    const decisions = {
+      counts: {
+        discussion_decision: { n: 1, capped: false, settleRole: "writer" },
+        decision_owner_inactive: { n: 1, capped: false, settleRole: "writer" },
+      },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(decisions, "writer")).toBe(2);
+    expect(reviewBadge(decisions, "viewer")).toBe(0);
+  });
 });
