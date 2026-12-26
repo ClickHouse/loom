@@ -445,9 +445,7 @@ describe("DuplicatesPanel", () => {
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("home_city changed meanwhile and was not deleted", "error"),
-    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("home_city changed meanwhile and was not deleted", "error"));
     expect(toast).not.toHaveBeenCalledWith("Resolved", "ok");
   });
 

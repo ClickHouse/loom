@@ -187,9 +187,7 @@ Keep it in the host process, outside the model prompt. Building it can cost
 more than looking up one name.
 
 ```python
-catalog = await bot.code.file_catalog(
-    namespace="code-repo", path_prefix="src/", extension=".py"
-)
+catalog = await bot.code.file_catalog(namespace="code-repo", path_prefix="src/", extension=".py")
 for question in questions:
     paths = catalog.shortlist(question, expected_commit=checkout_sha) if catalog else ()
     if paths:
