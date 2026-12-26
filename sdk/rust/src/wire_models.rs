@@ -49630,6 +49630,8 @@ pub struct ErasureListRow {
     pub turns_removed: Option<Integer>,
     #[serde(default = "default_erasure_list_row_decisions_purged")]
     pub decisions_purged: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_decisions_person_removed")]
+    pub decisions_person_removed: Option<Integer>,
     #[serde(default = "default_erasure_list_row_derived_erased")]
     pub derived_erased: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_list_row_derived_scrubbed")]
@@ -50164,6 +50166,10 @@ pub struct SpeakerQuotingDecision {
     pub source_uri: String,
     #[serde(default = "default_speaker_quoting_decision_source_class")]
     pub source_class: String,
+    #[serde(default = "default_speaker_quoting_decision_scrub_only")]
+    pub scrub_only: bool,
+    #[serde(default = "default_speaker_quoting_decision_kept")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50174,6 +50180,10 @@ pub struct SpeakerNamingDecision {
     pub outcome: String,
     #[serde(default = "default_speaker_naming_decision_source_class")]
     pub source_class: String,
+    #[serde(default = "default_speaker_naming_decision_by_field")]
+    pub by_field: bool,
+    #[serde(default = "default_speaker_naming_decision_kept")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50997,6 +51007,8 @@ pub struct ErasureStatusOutput {
     pub decisions_purged: Option<Integer>,
     #[serde(default = "default_erasure_status_output_decisions_outside_scope")]
     pub decisions_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_decisions_person_removed")]
+    pub decisions_person_removed: Option<Integer>,
     #[serde(default = "default_erasure_status_output_found_after_preview")]
     pub found_after_preview: Option<Integer>,
     #[serde(default = "default_erasure_status_output_name_only_not_erased")]
@@ -166677,6 +166689,9 @@ fn default_erasure_list_row_turns_removed() -> Option<Integer> {
 fn default_erasure_list_row_decisions_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_decisions_person_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_row_derived_erased() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -166813,8 +166828,20 @@ fn default_speaker_quoting_decision_source_uri() -> String {
 fn default_speaker_quoting_decision_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_speaker_quoting_decision_scrub_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_quoting_decision_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_speaker_naming_decision_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_naming_decision_by_field() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_naming_decision_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -167046,6 +167073,9 @@ fn default_erasure_status_output_decisions_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_decisions_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_decisions_person_removed() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_found_after_preview() -> Option<Integer> {

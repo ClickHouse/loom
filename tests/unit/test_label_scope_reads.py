@@ -75,7 +75,8 @@ _WITHHOLD = (
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
-    "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
+    "rewrites or deletes, or of the decisions it judges: it covers every row of its scope, "
+    "whatever a reader may see"
 )
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
@@ -979,6 +980,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:top_labels",
             "server.knowledge.store.speaker_matches:unchecked_counts",
             "server.knowledge.store.speaker_matches:versions_naming",
+            "server.memory.store.decision_purge:holding_of",
+            "server.memory.store.decision_purge:keys_holding",
+            "server.memory.store.decision_purge:people_left",
+            "server.memory.store.decision_purge:records_holding",
+            "server.memory.store.decision_purge:scrub_left",
+            "server.memory.store.decision_purge:tagged_heads",
+            "server.memory.store.decision_purge:version_ids",
+            "server.memory.store.pg_memory:tagged_left",
+            "server.memory.store.records:decision_namespaces",
         ),
         _PERSON_ERASURE,
     ),

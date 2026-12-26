@@ -1037,6 +1037,8 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
    *  them; absent from a server a release behind. */
   derived_erased?: Record<string, number> | null;
@@ -1207,6 +1209,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   titles_rewritten?: number | null;
   titles_kept?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   decisions_outside_scope?: number | null;
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
