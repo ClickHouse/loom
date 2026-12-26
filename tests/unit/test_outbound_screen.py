@@ -6,12 +6,13 @@ screen, and the row builder of `loom.content_screen_terms`, held to the table's 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import string
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -442,13 +443,30 @@ async def test_the_classifier_can_block_and_never_passes_a_block(
 
 
 class _TracedClassifier(_Classifier):
-    """A classifier whose call opens its spans and records its text as a provider's does."""
+    """A classifier whose call opens its spans and records its text as a provider's does,
+    and keeps the prompt and the text it was sent."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: dict[str, str] = {}
 
     async def complete(self, **kwargs: Any) -> _Reply:
+        self.sent = {"system": kwargs["system"], "user": kwargs["user"]}
         with genai.provider_call(provider="fake", model="judge-1") as call:
             reply = await call.send(super().complete(**kwargs))
             call.record_content(system=kwargs["system"], user=kwargs["user"], output=reply.text)
         return reply
+
+
+def _carried(spans: list[dict[str, Any]], texts: Iterable[str]) -> set[tuple[str, str]]:
+    """Each (attribute, text) where an attribute of `spans`, whatever its name, holds one of
+    `texts`, as written or JSON-quoted, as an attribute holding JSON writes it."""
+    found: set[tuple[str, str]] = set()
+    for attributes in spans:
+        for name, value in attributes.items():
+            said = "\n".join(map(str, value if isinstance(value, list | tuple) else [value]))
+            found |= {(name, t) for t in texts if t in said or json.dumps(t)[1:-1] in said}
+    return found
 
 
 async def test_the_classifier_call_records_no_text_on_its_span(
@@ -463,19 +481,28 @@ async def test_the_classifier_call_records_no_text_on_its_span(
     _stored(monkeypatch, ROWS)
     classifier = _TracedClassifier()
     _classify(monkeypatch, classifier)
-    out = await outbound_screen.screen("acme", ["Project Falcon ships to ada@example.com."])
+    screened = "Project Falcon ships to ada@example.com."
+    out = await outbound_screen.screen("acme", [screened])
     assert out.verdict == "redact" and classifier.calls == 1
+    prompt, sent = classifier.sent["system"], classifier.sent["user"]
     # The call's span and its one request's span, which holds the text when any does.
     spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans()]
     assert len(spans) == 2
     assert {a["loom.llm.stage"] for a in spans} == {"outbound_screen_classify"}
     assert not any("langfuse.observation.input" in a for a in spans)
     assert not any("langfuse.observation.output" in a for a in spans)
-    # The capture level allows text: the same call outside the screen records it.
+    # No attribute of either span, whatever its name, holds the whole text screened, its
+    # term or its address, the text the classifier was sent, its prompt or its reply.
+    texts = (screened, "Project Falcon", "ada@example.com", sent, prompt, classifier.reply)
+    assert _carried(spans, texts) == set()
+    # The capture level allows text: the same call outside the screen records it, where
+    # the scan finds each text it was sent and its reply.
     exporter.clear()
-    await classifier.complete(system="s", user="u")
+    await classifier.complete(system=prompt, user=sent)
     spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans()]
     assert any("langfuse.observation.input" in a for a in spans)
+    said = (prompt, sent, classifier.reply)
+    assert {t for _, t in _carried(spans, said)} == set(said)
 
 
 async def test_a_set_through_another_replica_applies_to_the_next_screen(
