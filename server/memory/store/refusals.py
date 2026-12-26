@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -23,7 +24,6 @@ from contextlib import (
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC
-from itertools import batched
 from typing import Any
 
 from server.core import (
@@ -1536,32 +1536,21 @@ async def _found_many_postgres(
     return found
 
 
-async def _sizes_postgres(
-    conn: Any, probes: Sequence[ReadProbe]
-) -> tuple[set[tuple[str, str]], list[list[int]]]:
-    """The scopes of `probes`, all of one namespace, that hold a row, each
-    (held_kind, holder), and the sizes each probe finds in its own (`sizes_of`): one
-    statement for any number of probes."""
+async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
+    """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
+    one statement reads the sizes of every probe's scopes, then, for the probes whose
+    scopes hold a row, their candidates, the anchors of those still unmatched and the
+    passages the anchors found, `_matched_in_scopes` on Postgres. Each lookup goes only
+    to the scopes the sizes statement found holding a row."""
     params = _scopes_params(probes, sorted({probe.key[2] for probe in probes}))
     org_ns = (params["org"], params["ns"])
     rows = await conn.fetch(_PG_SIZES, *org_ns, params["uids"], params["max"], refusals.ANCHOR)
     held = {(str(r["held_kind"]), str(r["holder"])) for r in rows}
     sizes = sizes_of(probes, [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows])
-    return held, sizes
-
-
-async def _matched_sized_postgres(
-    conn: Any, reads: Sequence[tuple[ReadProbe, Sequence[int]]], held: set[tuple[str, str]]
-) -> list[bool]:
-    """`refused_sized` on Postgres, for probes of one namespace whose sizes
-    `_sizes_postgres` read with the scopes `held`: the candidates of the probes whose
-    scopes hold a row, the anchors of those still unmatched and the passages the anchors
-    found, `_matched_in_scopes` on Postgres. Each lookup goes only to the scopes `held`
-    names, and no statement is sent when no probe has a size."""
-    probes = [probe for probe, _ in reads]
-    params = _scopes_params(probes, ())
-    org_ns = (params["org"], params["ns"])
-    scans = [_scans(list(probe.inspected), list(own)) if own else [] for probe, own in reads]
+    scans = [
+        _scans(list(probe.inspected), own) if own else []
+        for probe, own in zip(probes, sizes, strict=True)
+    ]
     candidates = [_candidates(own) for own in scans]
     found = await _found_many_postgres(conn, probes, org_ns, held, candidates)
     unmatched = [[] if at in found else own for at, own in enumerate(scans)]
@@ -1577,14 +1566,6 @@ async def _matched_sized_postgres(
     return [at in found for at in range(len(probes))]
 
 
-async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
-    """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
-    one statement reads the sizes of every probe's scopes (`_sizes_postgres`), then the
-    digest match runs for the probes whose scopes hold a row (`_matched_sized_postgres`)."""
-    held, sizes = await _sizes_postgres(conn, probes)
-    return await _matched_sized_postgres(conn, list(zip(probes, sizes, strict=True)), held)
-
-
 async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
     """For each of `probes`, all of one namespace, whether the Postgres refusal policy of
     its key matches any of its values: `refused_values` for many keys on one connection,
@@ -1596,29 +1577,74 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
         return await _matched_many_postgres(conn, probes)
 
 
-async def refused_probes(
-    ch: _CHClient, probes: Sequence[ReadProbe], batch: int
-) -> AsyncIterator[list[bool]]:
-    """For each `batch` of `probes` in turn, all of one namespace, whether the refusal
-    policy of each probe's key matches any of its values, as `refused_values` answers it
-    alone. The sizes of every probe's scopes are read first, in one statement (under
-    ClickHouse one more for each further 64 KB of user ids). A batch then takes the
-    statements of its own digest match (`refused_sized`, `_matched_sized_postgres`),
-    which grow with its fingerprints, and none when its scopes hold no row. Under
-    Postgres the batches share one connection. It takes no lease, lock or transaction
-    and does not wait on an unfinished erasure."""
-    if not probes:
-        return
+# The texts `refused_whole_texts` hashes between two yields to the event loop: a page's
+# hashes hold the loop for one such stretch at a time, and a caller's time bound can
+# cut them.
+# not a setting: it bounds how long the event loop is held, never what is answered.
+_HASHED_AT_ONCE = 100
+
+
+async def refused_whole_texts(ch: _CHClient, texts: Sequence[tuple[_Key, str]]) -> list[bool]:
+    """For each `(key, text)`, all of one namespace, whether the refusal scopes of `key`
+    (org, namespace, user_id) hold `text` as a whole deleted value: the `value`
+    fingerprint a deletion records a row under, in the scopes `_IN_SCOPES` reads, a
+    point deletion's among them. An exact lookup, for a read: no run of a text is
+    hashed and no size or anchor is read, so a text that respells or only contains a
+    deleted one is not held here, though the write fence refuses it. Each text is
+    hashed once, the event loop yielded every `_HASHED_AT_ONCE` of them. One ClickHouse
+    statement for every text, and one more for each further 64 KB of fingerprints or of
+    user ids; under Postgres one connection, and one statement for each `_PG_PAIRS`
+    pairs of user and fingerprint. It takes no lease, lock or transaction and does not
+    wait on an unfinished erasure."""
+    if not texts:
+        return []
+    scopes = {key[:2] for key, _ in texts}
+    if len(scopes) != 1:
+        raise ValueError("the texts of one lookup are of one namespace")
+    org, ns = next(iter(scopes))
+    # Where each digest stands in `texts`: under its user, and under any user.
+    own: dict[tuple[str, str], list[int]] = {}
+    shared: dict[str, list[int]] = {}
+    for at, (key, text) in enumerate(texts):
+        if at and at % _HASHED_AT_ONCE == 0:
+            await asyncio.sleep(0)
+        digest = sha256_value(text)
+        own.setdefault((key[2], digest), []).append(at)
+        shared.setdefault(digest, []).append(at)
+    users = sorted({user for user, _ in own})
+    # Each scope that holds one of the digests, as `_HOLDER` names it.
+    held: list[tuple[str, str, str]] = []
     if pg.enabled():
+        pairs: dict[_Pair, bool] = {(user, ("value", 0, digest)): True for user, digest in own}
+        every = {("namespace", "")} | {
+            (kind, user) for kind in ("identity", "erased_identity", "user_id") for user in users
+        }
         async with pg.connection() as conn:
-            held, sizes = await _sizes_postgres(conn, probes)
-            for part in batched(zip(probes, sizes, strict=True), batch):
-                yield await _matched_sized_postgres(conn, part, held)
-        return
-    with sequential_reads():
-        sizes = await _read_sizes(ch, probes)
-    for part in batched(zip(probes, sizes, strict=True), batch):
-        yield await refused_sized(ch, part)
+            for chunk in _chunked(pairs):
+                legs = _legs(pairs, chunk, every, width=3)
+                for r in await conn.fetch(_PG_CANDIDATES, org, ns, *legs):
+                    held.append((str(r["held_kind"]), str(r["holder"]), str(r["digest"])))
+    else:
+        with sequential_reads():
+            for uids in chunks(users):
+                among = set(uids)
+                asked = {("value", 0, digest) for user, digest in own if user in among}
+                for batch in chunks(sorted(asked)):
+                    rows = await ch.query_all(
+                        f"SELECT DISTINCT {_HOLDER}, toString(digest) AS hash {_IN_SCOPES} "
+                        "AND (kind, memory_refusals.units, digest) IN "
+                        "{candidates:Array(Tuple(String,UInt32,FixedString(64)))}",
+                        params={"org": org, "ns": ns, "uids": uids, "candidates": batch},
+                    )
+                    held += [(str(r["held_kind"]), str(r["holder"]), str(r["hash"])) for r in rows]
+    refused = [False] * len(texts)
+    for held_kind, holder, digest in held:
+        # The namespace's own scope reaches every user, any other scope its holder
+        # (`_reached`, for a probe that is not erasure-only).
+        places = shared.get(digest) if held_kind == "namespace" else own.get((holder, digest))
+        for at in places or ():
+            refused[at] = True
+    return refused
 
 
 async def without_forgotten[T](

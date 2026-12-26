@@ -1,7 +1,7 @@
 """`memory.list` with `deleted_only` says which deleted rows a restore would refuse: the
-rows whose stored text the refusal policy of their user matches, for a caller who holds
-the role `memory.restore` needs. The mark rides every projection, and a row that was not
-probed says nothing."""
+rows whose whole text the refusal policy of their user holds as a deleted value, for a
+caller who holds the role `memory.restore` needs. The mark rides every projection, and a
+row without it says nothing."""
 
 from __future__ import annotations
 
@@ -14,15 +14,19 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import ch as ch_client
 from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryListInput, _MemoryListEntry
 from server.memory.app import query as mq
 from server.memory.app import restore_marks
+from server.memory.domain import refusals as fingerprints
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
@@ -33,9 +37,12 @@ from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.test_memory_refusals import _Policy
 
 ORG, NS = "acme", "team"
-# What memory.delete refused, and the same text as a later row holds it.
+UNREAD = "memory.list: restore_refusals_unread"
+# What memory.delete removed, the same text in another case and spacing, and a text
+# that holds it among other words.
 DELETED = "the copper lark sings at dawn."
 DELETED_RESPELLED = "The Copper  Lark sings at DAWN."
+DELETED_WITHIN = f"Note: {DELETED} Then more."
 EXPIRED = "The rollout plan is on the wiki."
 
 
@@ -110,16 +117,18 @@ def notes() -> Iterator[list[str]]:
 
 @pytest.fixture
 def as_caller() -> Iterator[Any]:
-    """Run the rest of the test as a principal, and leave none bound."""
+    """Run the rest of the test as a principal whose token names its role on the
+    namespace, so the role is read from no grant, and leave none bound."""
 
-    def bind(*roles: Role) -> AuthInfo:
+    def bind(role: Role) -> AuthInfo:
         auth = AuthInfo(
             subject="vera",
             org=ORG,
             namespaces=(NS,),
-            roles=roles,
+            roles=(role,),
             session_id="",
             is_service_account=False,
+            ns_roles=((NS, role.name.lower()),),
         )
         set_current_auth(auth)
         return auth
@@ -134,16 +143,30 @@ async def _listed(**asked: Any) -> dict[str, dict[str, Any]]:
     return {e["memory_key"]: e for e in out.model_dump()["entries"]}
 
 
-async def test_a_deleted_page_marks_only_the_row_whose_text_is_refused(
-    page: list[MemoryRow], policy: _Policy
+def _entries(rows: list[MemoryRow]) -> list[tuple[_MemoryListEntry, MemoryRow]]:
+    """`rows` as the pairs the list hands the marks, each entry unmarked."""
+    return [(_MemoryListEntry.model_construct(restore_refused=False), row) for row in rows]
+
+
+async def test_a_deleted_page_marks_only_the_row_whose_whole_text_was_deleted(
+    page: list[MemoryRow], policy: _Policy, notes: Any
 ) -> None:
-    """One tombstone holds the text a delete refused, in another case and spacing, and
-    one is an expiry's. Fails when the first carries no mark, so the page offers a
-    Restore that cannot work, or when the second carries one."""
-    page += [_row("deleted", DELETED_RESPELLED), _row("expired", EXPIRED)]
+    """One tombstone is the text a delete removed, one holds that text in another case
+    and spacing, one holds it among other words, and one is an expiry's. Fails when the
+    first carries no mark, so the page offers a Restore that cannot work, when another
+    carries one from a match of a part of its text, when the page takes more than one
+    statement, or when a page that was looked up says its marks are missing."""
+    page += [
+        _row("deleted", DELETED),
+        _row("respelled", DELETED_RESPELLED),
+        _row("within", DELETED_WITHIN),
+        _row("expired", EXPIRED),
+    ]
     entries = await _listed(deleted_only=True)
     assert entries["deleted"]["restore_refused"] is True
-    assert "restore_refused" not in entries["expired"]
+    assert [key for key, e in entries.items() if "restore_refused" in e] == ["deleted"]
+    assert len(policy.sent) == 1
+    assert notes() == []
 
 
 async def test_a_list_that_did_not_ask_for_deleted_rows_reads_no_refusal(
@@ -151,7 +174,7 @@ async def test_a_list_that_did_not_ask_for_deleted_rows_reads_no_refusal(
 ) -> None:
     """The same tombstone listed among the live rows. Fails when a list other than the
     recovery view pays the policy read or carries the mark."""
-    page.append(_row("deleted", DELETED_RESPELLED))
+    page.append(_row("deleted", DELETED))
     entries = await _listed(include_tombstoned=True)
     assert "restore_refused" not in entries["deleted"]
     assert policy.sent == []
@@ -162,7 +185,7 @@ async def test_a_viewer_gets_no_mark_and_no_refusal_is_read(
 ) -> None:
     """Fails when a caller without the role `memory.restore` needs learns which deleted
     texts the policy holds."""
-    page.append(_row("deleted", DELETED_RESPELLED))
+    page.append(_row("deleted", DELETED))
     as_caller(Role.VIEWER)
     assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
     assert policy.sent == []
@@ -175,33 +198,42 @@ async def test_a_token_bounded_to_one_user_gets_no_mark(
 ) -> None:
     """The gate refuses `memory.restore` to a token bounded below the namespace, whatever
     its role. Fails when such a writer is served the mark."""
-    page.append(_row("deleted", DELETED_RESPELLED))
+    page.append(_row("deleted", DELETED))
     auth = as_caller(Role.WRITER)
     with read_filters_bound(auth, ReadFilters(scope="own_user", user_id="u", session_id=None)):
         assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
     assert policy.sent == []
 
 
-async def test_a_refusal_marks_only_the_rows_of_the_user_it_was_recorded_for(
-    page: list[MemoryRow], policy: _Policy
+async def test_each_row_is_looked_up_in_the_scopes_of_its_own_user(
+    page: list[MemoryRow], policy: _Policy, notes: Any
 ) -> None:
-    """A point deletion refuses the text for its own user. Fails when another user's
-    tombstone of the same text, whose restore the fence admits, is marked."""
-    page += [_row("mine", DELETED), _row("theirs", DELETED, user="v")]
+    """Two users each deleted a text of their own, and each holds a tombstone of both
+    texts. Fails when a row is marked from the deletion of another user, whose restore
+    the fence admits, when a user's own deleted text is left unmarked, or when the two
+    users take a statement each."""
+    policy.holding("identity", "v", EXPIRED)
+    page += [
+        _row("u-own", DELETED),
+        _row("u-other", EXPIRED),
+        _row("v-own", EXPIRED, user="v"),
+        _row("v-other", DELETED, user="v"),
+    ]
     entries = await _listed(deleted_only=True)
-    assert entries["mine"]["restore_refused"] is True
-    assert "restore_refused" not in entries["theirs"]
+    assert [key for key, e in entries.items() if e.get("restore_refused")] == ["u-own", "v-own"]
+    assert len(policy.sent) == 1
+    assert notes() == []
 
 
-async def test_only_a_deleted_row_whose_whole_value_was_read_is_probed(
-    page: list[MemoryRow], policy: _Policy
+async def test_only_a_deleted_row_whose_whole_value_was_read_is_looked_up(
+    page: list[MemoryRow], policy: _Policy, notes: Any
 ) -> None:
     """A preview cut at the stored length is not the value a restore writes, a row past
     its expiry is not deleted yet, a redacted row holds no text to bring back, and the
     list sends nothing derived from the value of a `high` row. Fails when any of them is
-    marked from what the page read."""
+    marked from what the page read, or counted as a row whose mark is missing."""
     page += [
-        _row("cut", DELETED + " and more", value_truncated=True),
+        _row("cut", DELETED, value_truncated=True),
         _row("waiting", DELETED, deleted=False, expires_at=naive_utc_now() - timedelta(hours=1)),
         _row("redacted", DELETED, redacted_at=naive_utc_now()),
         _row("high", DELETED, sensitivity="high"),
@@ -210,6 +242,27 @@ async def test_only_a_deleted_row_whose_whole_value_was_read_is_probed(
     entries = await _listed(deleted_only=True)
     assert [k for k, e in entries.items() if "restore_refused" in e] == []
     assert policy.sent == []
+    assert notes() == []
+
+
+async def test_a_deleted_value_that_is_not_text_is_not_looked_up(
+    page: list[MemoryRow], policy: _Policy, notes: Any
+) -> None:
+    """The policy holds an object, a list, a number and a boolean as deleted values, and
+    the page a tombstone of each. Fails when the list hashes a value other than text,
+    marks such a row, or says a mark is missing: `memory.restore` answers for them."""
+    values = {
+        "record": {"door": "east", "shift": "night"},
+        "items": [DELETED],
+        "count": 4411,
+        "flag": True,
+    }
+    policy.holding("identity", "u", *values.values())
+    page += [_row(key, value) for key, value in values.items()]
+    entries = await _listed(deleted_only=True)
+    assert [k for k, e in entries.items() if "restore_refused" in e] == []
+    assert policy.sent == []
+    assert notes() == []
 
 
 async def test_the_mark_rides_a_projection_that_does_not_name_it(
@@ -217,12 +270,29 @@ async def test_the_mark_rides_a_projection_that_does_not_name_it(
 ) -> None:
     """A page names the fields it reads and a replica a build behind would refuse this
     one by name. Fails when a projected entry drops the mark."""
-    page += [_row("deleted", DELETED_RESPELLED), _row("expired", EXPIRED)]
+    page += [_row("deleted", DELETED), _row("expired", EXPIRED)]
     entries = await _listed(deleted_only=True, fields=["tombstoned_at"])
     assert entries["deleted"]["restore_refused"] is True
     assert entries["expired"].keys() >= {"memory_key", "tombstoned_at"}
     assert "restore_refused" not in entries["expired"]
     assert "restore_refused" in read_projection.LIST_ENTRY_ALWAYS
+
+
+async def test_a_page_of_any_size_is_looked_up_whole(
+    page: list[MemoryRow], monkeypatch: pytest.MonkeyPatch, notes: Any
+) -> None:
+    """A page of 300 tombstones, every second one a text its user deleted. Fails when
+    the list marks only some of the rows the policy holds, takes more than one
+    statement for fingerprints that fit one, or says marks are missing."""
+    texts = [f"note {n} is gone" for n in range(300)]
+    ledger = _Policy().holding("identity", "u", *texts[::2])
+    monkeypatch.setattr(restore_marks, "get_client", lambda: ledger)
+    page += [_row(f"k{n:03}", text) for n, text in enumerate(texts)]
+    entries = await _listed(deleted_only=True, limit=300)
+    marked = [key for key, e in entries.items() if e.get("restore_refused")]
+    assert marked == [f"k{n:03}" for n in range(0, 300, 2)]
+    assert len(ledger.sent) == 1
+    assert notes() == []
 
 
 async def test_a_policy_read_that_fails_leaves_the_marks_out_and_says_so(
@@ -235,44 +305,159 @@ async def test_a_policy_read_that_fails_leaves_the_marks_out_and_says_so(
         raise RuntimeError("the refusal table is away")
 
     monkeypatch.setattr(policy, "query_all", away)
-    page.append(_row("deleted", DELETED_RESPELLED))
+    page.append(_row("deleted", DELETED))
     assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
-    assert notes() == ["memory.list: restore_refusals_unread (RuntimeError)"]
+    assert notes() == [f"{UNREAD} (RuntimeError)"]
 
 
-async def test_a_page_past_the_time_bound_keeps_the_marks_read_so_far(
+async def test_a_role_read_that_fails_leaves_the_marks_out_and_the_list_answers(
     page: list[MemoryRow], policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
 ) -> None:
-    """Two batches of rows, the match of the second never answered. Fails when the list
-    waits past its bound for the marks, drops those of the batch that was matched, or
-    does not say the rest are missing. Only the batch that hangs waits for the bound."""
-    match = refusal_store.refused_sized
-    calls = 0
+    """The role the mark is served to is read from the grants. Fails when a read of
+    them that raises fails the list, when the policy is read for a caller whose role
+    is not known, or when the answer does not say its marks are missing."""
 
-    async def second_hangs(ch: Any, reads: Any) -> list[bool]:
-        nonlocal calls
-        calls += 1
-        if calls > 1:
-            await asyncio.Event().wait()
-        return await match(ch, reads)
+    async def away(org: str, namespace: str, role: Role) -> bool | None:
+        raise BackendUnavailableError("the grants are away")
 
-    monkeypatch.setattr(refusal_store, "refused_sized", second_hangs)
-    rows = [_row(f"k{n:03}", DELETED) for n in range(restore_marks.PROBE_ROWS + 1)]
-    entries = [_MemoryListEntry.model_construct(restore_refused=False) for _ in rows]
-    await restore_marks.mark_restore_refused(
-        ORG, NS, list(zip(entries, rows, strict=True)), narrowed=False, within_s=1.0
+    monkeypatch.setattr(authz, "row_reach", away)
+    page.append(_row("deleted", DELETED))
+    assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
+    assert notes() == [f"{UNREAD} (BackendUnavailableError)"]
+    assert policy.sent == []
+
+
+async def test_a_role_that_could_not_be_verified_gets_no_mark_and_the_answer_says_so(
+    page: list[MemoryRow], policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
+) -> None:
+    """A refusal after a failed grant read is no answer on the role. Fails when such a
+    caller is served a mark, or is told nothing: the same call marks its rows once the
+    grants are read."""
+
+    async def unverified(org: str, namespace: str, role: Role) -> bool | None:
+        return None
+
+    monkeypatch.setattr(authz, "row_reach", unverified)
+    page.append(_row("deleted", DELETED))
+    assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
+    assert notes() == [f"{UNREAD} (role not verified)"]
+    assert policy.sent == []
+
+
+async def test_a_caller_without_the_role_is_told_nothing_of_the_marks(
+    page: list[MemoryRow], policy: _Policy, as_caller: Any, notes: Any
+) -> None:
+    """Fails when a viewer, who gets no mark by design, reads that marks are missing."""
+    page.append(_row("deleted", DELETED))
+    as_caller(Role.VIEWER)
+    await _listed(deleted_only=True)
+    assert notes() == []
+
+
+async def test_a_full_pool_is_sent_no_statement_for_the_marks(
+    page: list[MemoryRow], policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
+) -> None:
+    """The marks are optional work beside the page: a statement that waits for a slot
+    stands in the queue ahead of the reads sent after it. Fails when the policy is read
+    while the pool has no free slot, or when the answer does not say so."""
+    monkeypatch.setattr(restore_marks, "pool_has_room", lambda slots: False)
+    page.append(_row("deleted", DELETED))
+    assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
+    assert notes() == [f"{UNREAD} (pool)"]
+    assert policy.sent == []
+
+
+async def test_under_postgres_the_lookup_takes_one_connection_and_asks_no_pool(
+    policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
+) -> None:
+    """The Postgres policy is read on a Postgres connection. Fails when a page takes
+    more than one connection or one statement for its marks, or when a full ClickHouse
+    pool, which that read takes no slot of, leaves the marks out."""
+    taken: list[_Policy] = []
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[_Policy]:
+        taken.append(policy)
+        yield policy
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(restore_marks, "pool_has_room", lambda slots: False)
+    pairs = _entries(
+        [_row("mine", DELETED), _row("theirs", DELETED, user="v"), _row("within", DELETED_WITHIN)]
     )
-    assert [e.restore_refused for e in entries] == [True] * restore_marks.PROBE_ROWS + [False]
-    assert notes() == ["memory.list: restore_refusals_unread (TimeoutError)"]
+    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False)
+    assert [entry.restore_refused for entry, _ in pairs] == [True, False, False]
+    assert len(taken) == 1
+    assert policy.sent == [refusal_store._PG_CANDIDATES]
+    assert notes() == []
+
+
+async def test_the_policy_read_stops_when_the_page_is_cut(
+    page: list[MemoryRow], policy: _Policy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The marks have a time bound of their own. Fails when the statement they send is
+    not one ClickHouse stops once the cut closes its connection, so it runs on to its
+    class deadline after the list answered."""
+    read, stops = policy.query_all, []
+
+    async def watched(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        stops.append(ch_client._stops_when_cut_var.get())
+        return await read(sql, params)
+
+    monkeypatch.setattr(policy, "query_all", watched)
+    page.append(_row("deleted", DELETED))
+    assert (await _listed(deleted_only=True))["deleted"]["restore_refused"] is True
+    assert stops and all(stops)
+
+
+async def test_a_row_of_another_namespace_on_the_page_is_not_looked_up(
+    page: list[MemoryRow], policy: _Policy, notes: Any
+) -> None:
+    """The policy is read under the namespace the list was asked for. Fails when a row
+    the page carries from another namespace is looked up in that policy, or counted as
+    a row whose mark is missing."""
+    page.append(_row("elsewhere", DELETED, namespace="team-branch"))
+    assert "restore_refused" not in (await _listed(deleted_only=True))["elsewhere"]
+    assert policy.sent == []
+    assert notes() == []
+
+
+async def test_a_lookup_past_the_time_bound_leaves_the_marks_out_and_says_so(
+    policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
+) -> None:
+    """The policy never answers. Fails when the list waits past its bound for the
+    marks, raises, or does not say which bound left them out."""
+
+    async def hangs(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(policy, "query_all", hangs)
+    pairs = _entries([_row("deleted", DELETED)])
+    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, within_s=0.01)
+    assert pairs[0][0].restore_refused is False
+    assert notes() == [f"{UNREAD} (time bound)"]
+
+
+async def test_the_time_bound_cuts_the_hashes_of_a_large_page(policy: _Policy, notes: Any) -> None:
+    """A page hashes one text for each row before its lookup, and its time is spent
+    before the first hash. Fails when the hashes of a large page run in one stretch
+    that the bound cannot cut, so the statement is sent after the time is over."""
+    pairs = _entries([_row(f"k{n:03}", f"note {n} is gone") for n in range(250)])
+    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, within_s=0)
+    assert policy.sent == []
+    assert not any(entry.restore_refused for entry, _ in pairs)
+    assert notes() == [f"{UNREAD} (time bound)"]
 
 
 async def test_a_page_that_reads_the_policy_is_held_to_that_shapes_budget(
     page: list[MemoryRow], policy: _Policy, as_caller: Any
 ) -> None:
-    """The match may add its whole bound to a page. Fails when such a page is held to
+    """The lookup may add its whole bound to a page. Fails when such a page is held to
     the budget of a list that reads no policy, or when a caller who gets no mark is
     priced for a read that was not made."""
-    page.append(_row("deleted", DELETED_RESPELLED))
+    page.append(_row("deleted", DELETED))
     as_caller(Role.VIEWER)
     await _listed(deleted_only=True)
     assert current_budget_shape() == ""
@@ -283,59 +468,109 @@ async def test_a_page_that_reads_the_policy_is_held_to_that_shapes_budget(
     assert priced >= OP_BUDGETS_P99_MS["memory.list"] + restore_marks.PROBE_WITHIN_S * 1000
 
 
-async def _batches(ledger: _Policy, probes: list[Any], batch: int) -> list[list[bool]]:
-    return [part async for part in refusal_store.refused_probes(ledger, probes, batch)]
-
-
-@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
-async def test_the_probes_named_are_those_the_policy_matches_alone(
-    monkeypatch: pytest.MonkeyPatch, native: bool
-) -> None:
-    """Each probe is answered as `refused_values` answers it alone, on either authority,
-    a batch at a time after one read of the sizes of every probe's scopes. Fails when a
-    batch names a row whose restore the fence admits or leaves out one it refuses, when
-    a batch reads the sizes again, or when a namespace that holds no refusal is sent
-    more than that one read."""
-    ledger = (
-        _Policy("the namespace erased this")
-        .holding("identity", "u", DELETED)
-        .holding("identity", "v", "only v deleted this")
-    )
-    serving = [ledger]
+def _authority(monkeypatch: pytest.MonkeyPatch, native: bool, ledger: _Policy) -> None:
+    """Serve the policy reads from `ledger`, under Postgres when `native`."""
 
     @asynccontextmanager
     async def connection() -> AsyncIterator[_Policy]:
-        yield serving[-1]
+        yield ledger
 
     if native:
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "connection", connection)
-    values = [
-        ("u", DELETED_RESPELLED),
-        ("u", f"Note: {DELETED} Then more."),
-        ("u", "only v deleted this"),
-        ("v", "only v deleted this"),
-        ("v", DELETED),
-        ("w", {"note": "the namespace erased this"}),
-        ("w", EXPIRED),
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_the_lookup_answers_each_text_from_the_scopes_of_its_own_user(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    """A point deletion of `u`, an erasure's of `v`, a deletion of `w` everywhere and the
+    namespace's own scope each hold one text. Fails, on either authority, when a text
+    is answered from the scope of another user, when one the namespace holds is missed
+    for any user, when a text that respells or only contains a held one is answered as
+    held, when the page takes more than one statement, or an empty page any."""
+    ledger = (
+        _Policy("the namespace erased this")
+        .holding("identity", "u", DELETED)
+        .holding("erased_identity", "v", "an erasure removed this")
+        .holding("user_id", "w", "w is gone everywhere")
+    )
+    _authority(monkeypatch, native, ledger)
+    asked = [
+        ("u", DELETED, True),
+        ("v", DELETED, False),
+        ("v", "an erasure removed this", True),
+        ("u", "an erasure removed this", False),
+        ("w", "w is gone everywhere", True),
+        ("u", "w is gone everywhere", False),
+        ("u", "the namespace erased this", True),
+        ("x", "the namespace erased this", True),
+        ("u", DELETED_RESPELLED, False),
+        ("u", DELETED_WITHIN, False),
+        ("u", DELETED, True),
     ]
-    alone = [
-        await refusal_store.refused_values(ledger, (ORG, NS, user), [value], erasure_only=False)
-        for user, value in values
-    ]
-    assert alone == [True, True, False, True, False, True, False]
-    ledger.sent.clear()
-    probes = [
-        refusal_store.read_probe((ORG, NS, user), [value], erasure_only=False)
-        for user, value in values
-    ]
-    assert await _batches(ledger, probes, 3) == [alone[:3], alone[3:6], alone[6:]]
-    sizes, _binds = refusal_store.read_sizes_leg(probes, ["u", "v", "w"])
-    assert ledger.sent.count(refusal_store._PG_SIZES if native else sizes) == 1
-    assert await _batches(ledger, [], 3) == []
-    serving.append(_Policy())
-    assert await _batches(serving[-1], probes, 3) == [[False] * 3, [False] * 3, [False]]
-    assert len(serving[-1].sent) == 1
+    texts = [((ORG, NS, user), text) for user, text, _held in asked]
+    held = await refusal_store.refused_whole_texts(ledger, texts)
+    assert held == [held_ for _user, _text, held_ in asked]
+    assert len(ledger.sent) == 1
+    assert await refusal_store.refused_whole_texts(ledger, []) == []
+    assert len(ledger.sent) == 1
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+async def test_the_lookup_binds_the_fingerprint_a_deletion_records_a_whole_value_under(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    """Fails when the fingerprint looked up for a text is not the one the write fence
+    holds for the whole value: the mark and `memory.restore` would then disagree on a
+    text a delete removed."""
+    ledger = _Policy()
+    _authority(monkeypatch, native, ledger)
+    bound: list[tuple[str, int, str]] = []
+
+    async def query_all(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        bound.extend(tuple(c) for c in params["candidates"])
+        return []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        # the namespace's leg of `_PG_CANDIDATES`: the kinds, the units and the digests
+        bound.extend(zip(*args[11:14], strict=True))
+        return []
+
+    monkeypatch.setattr(ledger, "query_all", query_all)
+    monkeypatch.setattr(ledger, "fetch", fetch)
+    assert await refusal_store.refused_whole_texts(ledger, [((ORG, NS, "u"), DELETED)]) == [False]
+    exact, _texts = fingerprints.inspect(DELETED)
+    assert set(bound) == exact == {("value", 0, fingerprints.sha256_value(DELETED))}
+
+
+async def test_a_page_past_one_parameter_is_looked_up_in_further_statements() -> None:
+    """Two users whose ids fill a parameter each, and a thousand texts of a third whose
+    fingerprints fill more than one. Fails when a text is looked up in a statement that
+    does not read its own user's scope, or when a page past a parameter's size is cut
+    short instead of taking one more statement."""
+    long_a, long_b = "a" * 40_000, "b" * 40_000
+    ledger = _Policy().holding("identity", long_a, DELETED).holding("identity", long_b, EXPIRED)
+    asked = [(long_a, DELETED, True), (long_a, EXPIRED, False)]
+    asked += [(long_b, EXPIRED, True), (long_b, DELETED, False)]
+    texts = [((ORG, NS, user), text) for user, text, _held in asked]
+    held = await refusal_store.refused_whole_texts(ledger, texts)
+    assert held == [held_ for _user, _text, held_ in asked]
+    assert len(ledger.sent) == 2
+
+    many = [f"note {n} is gone" for n in range(1000)]
+    ledger = _Policy().holding("identity", "u", *many[::2])
+    held = await refusal_store.refused_whole_texts(ledger, [((ORG, NS, "u"), t) for t in many])
+    assert held == [n % 2 == 0 for n in range(1000)]
+    assert len(ledger.sent) == 2
+
+
+async def test_the_lookup_takes_the_texts_of_one_namespace() -> None:
+    """One statement reads the scopes of one namespace. Fails when texts of another are
+    looked up under the first one's scopes."""
+    texts = [((ORG, NS, "u"), DELETED), ((ORG, "other", "u"), DELETED)]
+    with pytest.raises(ValueError, match="one namespace"):
+        await refusal_store.refused_whole_texts(_Policy(), texts)
 
 
 def test_an_entry_says_nothing_of_a_restore_unless_it_would_be_refused() -> None:

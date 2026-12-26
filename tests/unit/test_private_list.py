@@ -11,7 +11,10 @@ from typing import Any
 
 import pytest
 
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core.ch import NoRoom
+from server.memory import store as memory_repo
 from server.memory.api.models_crud import (
     MemoryGetInput,
     MemoryGetOutput,
@@ -22,7 +25,10 @@ from server.memory.api.models_crud import (
 from server.memory.app import handlers, private_notes, query, restore_marks
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.operations.base import Role
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit.test_memory_list_restore_refused import DELETED, _row
+from tests.unit.test_memory_refusals import _Policy
 
 TEAM, HOME = "payments", "personal-ada"
 
@@ -137,6 +143,73 @@ async def test_a_page_priced_for_its_restore_marks_keeps_that_budget(
     assert current_budget_shape() == restore_marks.SHAPE
     priced = OP_SHAPE_BUDGETS_P99_MS["memory.list"]
     assert priced[restore_marks.SHAPE] > priced["private"]
+
+
+async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_would_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's own notes are listed from their own namespace under the page's
+    filters, `deleted_only` among them, and there the caller holds the role a restore
+    needs. Fails when a viewer's first page of the team's deleted rows marks a row of
+    the team, or leaves the mark off their own deleted note that the policy holds."""
+    held = {
+        TEAM: _row("rule", DELETED, namespace=TEAM),
+        HOME: _row("note", DELETED, namespace=HOME, tags=[f"private-to:{TEAM}"]),
+    }
+
+    async def version(org: str, ns: str) -> int:
+        return 0
+
+    async def count(identity: Any, **k: Any) -> int:
+        return 1
+
+    async def listed(identity: Any, **k: Any) -> list[Any]:
+        return [held[identity.namespace]]
+
+    async def same(found: list[Any], **k: Any) -> list[Any]:
+        return found
+
+    async def no_refs(input: Any, sha256_by_id: dict[str, str]) -> dict[str, Any]:
+        return {}
+
+    async def reach(org: str, team: str, **_: Any) -> private_notes.PrivateReach:
+        return _reach(org, team)
+
+    async def holds(to: private_notes.PrivateReach) -> bool:
+        return True
+
+    monkeypatch.setattr(memory_repo, "namespace_version", version)
+    monkeypatch.setattr(memory_repo, "count_by_namespace", count)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", same)
+    monkeypatch.setattr(memory_repo, "recovered_rows", same)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    monkeypatch.setattr(private_notes, "reach", reach)
+    monkeypatch.setattr(private_notes, "holds", holds)
+    ledger = _Policy().holding("identity", "u", DELETED)
+    monkeypatch.setattr(restore_marks, "get_client", lambda: ledger)
+    query.reset_list_counts_cache()
+    degradations.begin()
+    caller = AuthInfo(
+        subject="ada@example.com",
+        org="acme",
+        namespaces=(TEAM, HOME),
+        roles=(Role.VIEWER,),
+        session_id="",
+        is_service_account=False,
+        ns_roles=((TEAM, "viewer"), (HOME, "writer")),
+    )
+    set_current_auth(caller)
+    try:
+        asked = MemoryListInput(org="acme", namespace=TEAM, agent="helper", deleted_only=True)
+        out = (await asyncio.wait_for(query.handle_memory_list_op(asked), 10)).model_dump()
+    finally:
+        set_current_auth(None)
+    (rule,), (note,) = out["entries"], out["private_entries"]
+    assert (rule["memory_key"], note["memory_key"]) == ("rule", "note")
+    assert "restore_refused" not in rule
+    assert note["restore_refused"] is True
+    assert degradations.current() == []
 
 
 async def test_a_full_pool_gets_no_statement_of_theirs(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -226,15 +226,16 @@ async def test_deleted_only_lists_an_expired_memory_behind_newer_live_ones(
 async def test_deleted_only_says_which_deleted_rows_a_restore_would_refuse(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    """Two memories a delete refused, a text and a JSON object; one an expiry removed
-    that holds the deleted text in another case and spacing; and one an expiry removed
-    that no deletion names. The list marks the first three from their stored previews,
-    and `memory.restore` answers each row as the list said."""
+    """Four deleted memories: a text and a JSON object a delete removed, one an expiry
+    removed that holds the deleted text in another case and spacing, and one an expiry
+    removed that no deletion names. The list marks the first alone, the row whose whole
+    text the delete recorded. `memory.restore` refuses the first three and restores the
+    fourth: an entry without the mark says nothing."""
     space = _Space(control_plane_url, ch_client)
     kept, expiring = {"agent": "bot"}, {"agent": "bot", "ttl_seconds": 1}
     written: dict[str, tuple[Any, dict[str, Any]]] = {
         "deleted": ("The deploy window is Friday", kept),
-        "record": ({"door": "east", "pin": 4411}, kept),
+        "record": ({"door": "east", "shift": "night"}, kept),
         "respelled": ("Reminder for ops: the  DEPLOY window is friday, as agreed.", expiring),
         "expired": ("The rollback window is Monday", expiring),
     }
@@ -255,17 +256,24 @@ async def test_deleted_only_says_which_deleted_rows_a_restore_would_refuse(
         removed = await _call(space, "memory.delete", agent="bot", memory_key=key)
         assert removed["tombstoned"] is True
 
-    refused = {"deleted": True, "record": True, "respelled": True, "expired": None}
+    # Per key: the mark the list gives the row, and whether `memory.restore` refuses it.
+    answers = {
+        "deleted": (True, True),
+        "record": (None, True),
+        "respelled": (None, True),
+        "expired": (None, False),
+    }
 
     async def marked() -> bool:
         page = await _call(space, "memory.list", agent="bot", deleted_only=True)
-        return {e["memory_key"]: e.get("restore_refused") for e in page["entries"]} == refused
+        marks = {e["memory_key"]: e.get("restore_refused") for e in page["entries"]}
+        return marks == {key: mark for key, (mark, _refused) in answers.items()}
 
     # A list that could not read the policy in its time leaves the marks out and answers.
-    await eventually(marked, description="the list marks the rows a restore would refuse")
-    for key, mark in refused.items():
+    await eventually(marked, description="the list marks the row whose whole text was deleted")
+    for key, (_mark, refused) in answers.items():
         asked = {"agent": "bot", "memory_key": key}
-        if mark:
+        if refused:
             answer = await _call(space, "memory.restore", status=422, **asked)
             detail = answer["detail"]
             assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "forgotten")

@@ -1506,10 +1506,14 @@ class _MemoryListEntry(
     valid_at: datetime | None = None  # real-world time the fact became true; NULL = unsupplied
     tombstoned_at: datetime | None = None  # None for live rows
     # On a `deleted_only` list, for a caller who holds the role memory.restore needs on
-    # the namespace, with a token not bounded below it: the deleted row's text matches a
-    # deletion or an erasure, so a restore of it is refused (422, reason `forgotten`). Left
-    # out unless true, and an entry without it says nothing: a viewer, a `high` row, a row
-    # whose preview was cut and a row not checked in time carry none.
+    # the namespace, with a token not bounded below it: the refusal policy holds this
+    # deleted row's whole text as a deleted value, so a restore of it is refused (422,
+    # reason `forgotten`). It is the row a deletion removed, or another deleted row of its
+    # user with the same text. Left out unless true, and an entry without the mark says
+    # nothing: a viewer's entry carries none, and neither does a `high` row, a row whose
+    # value is not text or is longer than its preview, a row whose text respells a refused
+    # one or holds it inside other text, or any row when the caller's role or the policy
+    # could not be read, or not in time (`degraded` then names `restore_refusals_unread`).
     restore_refused: bool = False
     # Lifecycle state from loom.memory.status, so a superseded row served on
     # request is recognisable.
@@ -1641,8 +1645,8 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # `memory.list: code_links_dropped` when no entry could carry its `code_state`,
     # `memory.list: private_notes_unread` when some private notes are missing. Those are the
     # caller's own notes below, not read in time or with no room in the reply.
-    # `memory.list: restore_refusals_unread` says some deleted entries were not checked for
-    # `restore_refused`. Left out when the answer is whole.
+    # `memory.list: restore_refusals_unread` says the page's deleted entries were not
+    # checked for `restore_refused`. Left out when the answer is whole.
     degraded: list[str] = Field(default_factory=list)
     # On a first page, an `unchanged` one included, the caller's own private notes about
     # this namespace that pass the list's filters (its `agent` aside), in the list's own
