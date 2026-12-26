@@ -15,7 +15,12 @@ from decimal import Decimal
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
-from server.memory.domain.conflict_resolution import different_measures
+from server.memory.domain.conflict_resolution import (
+    DENOMINATOR,
+    RATE_PER,
+    VALUE_QUALIFIER,
+    different_measures,
+)
 from server.memory.domain.excerpt import readable_json
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.merge_guard import negations
@@ -274,17 +279,8 @@ _VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
 # A rate can repeat on both sides of a change. Keep each denominator
 # with its amount, including when the number has no separate unit word.
 _AMOUNT = _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)[a-z]{1,20})?"
-_QUALIFIER_WORD = r"(?:on|in|at|for|by|during|after|before|until|with)"
-_DENOMINATOR = r"\s+(?:per|each|every)\s+"
-# “per 1000 clients” includes the count. “per 1000 for billing”
-# leaves the service on the whole claim.
-_COUNTED = (
-    r"\d+(?:,\d{3})*(?![\w-])"
-    rf"(?:\s+(?!(?:{_QUALIFIER_WORD}|per|each|every|instead|again|to)\b)[\w-]+)?"
-)
-_PER = rf"(?:{_DENOMINATOR}(?:{_COUNTED}|[\w-]+))"
-_RATE = _AMOUNT + _PER + r"{0,3}"
-_OLD_VALUE = rf"(?:{_AMOUNT}{_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
+_RATE = _AMOUNT + RATE_PER + r"{0,3}"
+_OLD_VALUE = rf"(?:{_AMOUNT}{RATE_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -305,7 +301,7 @@ _CHANGE_FROM = re.compile(
     re.IGNORECASE,
 )
 _WAS_NOW = re.compile(
-    rf"\b(?:was|were|used to be)\s+(?P<old>{_OLD_VALUE})[,;.]\s*"
+    rf"\b(?P<past>was|were|used to be)\s+(?P<old>{_OLD_VALUE})[,;.]\s*"
     r"(?:but\s+)?(?:(?:it\s+|they\s+)?(?P<verb>is|are)\s+)?now\s+"
     r"(?P<subject>it\s+is\s+|they\s+are\s+)?(?=\S)",
     re.IGNORECASE,
@@ -387,7 +383,7 @@ def _unit(value: str) -> str:
         return "clock"
     # Drop digits only from the amount. The rate can refer to a
     # specific count or identifier, such as “per 1000” or “per pool_2”.
-    end = part.start() if (part := re.search(_DENOMINATOR, value, re.I)) else len(value)
+    end = part.start() if (part := re.search(DENOMINATOR, value, re.I)) else len(value)
     unit = re.sub(r"[\d.,\s−-]", "", value[:end].casefold())
     return unit + _THOUSANDS.sub("", " ".join(value[end:].casefold().split()))
 
@@ -396,7 +392,9 @@ _APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope
 
 
 def _ambiguous_change(text: str) -> bool:
-    """A reversed or denied change does not establish a new value."""
+    """A reversed, denied or multi-service change does not establish one new value."""
+    if multiple_targets(text):
+        return True
     if applies := _APPLIES.search(text):
         text = text[: applies.start()]
     text = _one_service(text)
@@ -435,7 +433,7 @@ def _same_attribute(m: re.Match[str]) -> bool:
     return _comparable_values(old, current, subject)
 
 
-_QUALIFIER = re.compile(rf"\s+{_QUALIFIER_WORD}\s+\S", re.I)
+_QUALIFIER = re.compile(rf"\s+{VALUE_QUALIFIER}\s+\S", re.I)
 
 
 def _unqualified_name(value: str) -> bool:
@@ -488,6 +486,9 @@ def _stated_change(m: re.Match[str]) -> str:
         if _interval(m):
             return m[0]
     else:
+        plural = m["verb"] or m["subject"] or m["past"]
+        if plural.lower().strip() in {"were", "are", "they are"}:
+            return "are " if _same_attribute(m) else m[0]
         subject = ""
     return subject + "is " if _same_attribute(m) else m[0]
 
@@ -514,21 +515,43 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     return previous if re.fullmatch(r"\w+ing (?:it|them)", previous, re.I) else ""
 
 
+def _service_name(scope: str) -> str:
+    return " ".join(scope.casefold().split())
+
+
+def multiple_targets(text: str) -> bool:
+    """A record about two services cannot replace a record about one of them."""
+    if not (mention := _FOR_WORD.search(text)):
+        return False
+    applies = _APPLIES.search(text)
+    if not applies and not _FOR_WORD.search(text, mention.end()):
+        return False
+    targets = {_service_name(m["scope"]) for m in _VALUE_SERVICE.finditer(text)}
+    if applies:
+        targets.add(_service_name(first_statement(applies["scope"]).rstrip(".!?")))
+    return len(targets) > 1
+
+
 def _one_service(text: str) -> str:
-    """Keep a shared service with the current value, even when only
-    the first half of “was on for billing, now off” names it."""
-    mentions = text.casefold().count(" for ")
-    if not mentions:
+    """Move a shared service to the current value. Use the same change
+    grammar as the comparison, including “but is now” and “changed from”."""
+    if not _FOR_WORD.search(text):
         return text
-    if mentions == 1:
-        if prior := _PAST_SERVICE.search(text):
-            body = text[: prior.start("service")] + text[prior.end() :]
-            change = _WAS_NOW.match(body, prior.start())
-            if change and _same_attribute(change):
-                claim = body.rstrip(".!? ")
-                return claim + prior["service"] + body[len(claim) :]
+    first = _VALUE_SERVICE.search(text)
+    if not first:
         return text
-    return _REPEATED_SERVICE.sub(r"\g<value>", text)
+    # A service on the earlier amount is the only one, or it repeats
+    # on the later amount. A different service makes two separate claims.
+    body = text[: first.start("service")] + text[first.end() :]
+    if last := _FOR_TARGET.search(body.rstrip(".!?")):
+        if _service_name(first["scope"]) != _service_name(last["scope"]):
+            return text
+        body = body[: last.start()] + body[last.end() :]
+    change = _WAS_NOW.search(body) or _CHANGE_FROM.search(body)
+    if not change or change.start("old") != first.start("value") or not _same_attribute(change):
+        return text
+    claim = body.rstrip(".!? ")
+    return claim + first["service"] + body[len(claim) :]
 
 
 def _history_target(text: str) -> tuple[str, str]:
@@ -611,6 +634,11 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
         return original, []
     value += target
     if suffix:
+        # A repeated “This applies to ...” can name the service again.
+        if applies and (inline := _FOR_TARGET.search(value.rstrip(".!?"))):
+            scope = first_statement(applies["scope"]).rstrip(".!?")
+            if _service_name(inline["scope"]) == _service_name(scope):
+                value = value[: inline.start()]
         value = value.rstrip(".!?") + suffix
     return value, previous
 
@@ -750,7 +778,7 @@ _BOUND_WORD = re.compile(r"\b(?:minimum|maximum)\b", re.I)
 _BOUND = re.compile(
     r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is (?:now )?"
     r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?)"
-    rf"(?P<unit>(?: [a-z]+| ?°[cf]| ?%)?{_PER}{{0,3}})\.?",
+    rf"(?P<unit>(?: [a-z]+| ?°[cf]| ?%)?{RATE_PER}{{0,3}})\.?",
     re.I,
 )
 
@@ -769,7 +797,7 @@ def compatible_bounds(a: str, b: str) -> bool | None:
         not right
         or left["bound"].lower() == right["bound"].lower()
         or left["property"] != right["property"]
-        or left["unit"] != right["unit"]
+        or _THOUSANDS.sub("", left["unit"]) != _THOUSANDS.sub("", right["unit"])
     ):
         return None
     low, high = (left, right) if left["bound"].lower() == "minimum" else (right, left)
@@ -817,17 +845,10 @@ _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 _FOR_SERVICE = r"\s+for\s+(?P<scope>[^\W\d_][\w-]*(?:\s+(?!(?:to|is|are|for)\b)[\w-]+){0,7})"
 _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
-_PAST_SERVICE = re.compile(
-    rf"\b(?:was|were|used to be)\s+{_SERVICE_VALUE.pattern}(?P<service>{_FOR_SERVICE})(?=[,;.])",
-    re.I,
-)
-# When the same service qualifies both values, keep it on the current
-# one. A word like “on” is a state only when it is the entire value.
-_REPEATED_SERVICE = re.compile(
+_FOR_WORD = re.compile(r"\bfor\b", re.I)
+_VALUE_SERVICE = re.compile(
     rf"(?P<value>{_SERVICE_VALUE.pattern})(?P<service>{_FOR_SERVICE})"
-    rf"(?=(?:\s+to|[,;.]\s*(?:but\s+)?(?:(?:it\s+is\s+)?now|it\s+was|"
-    rf"previously|formerly|it (?:changed|switched|moved) from))"
-    rf"\s+{_SERVICE_VALUE.pattern}(?P=service)[.!?]?\s*$)",
+    r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
 _MEASURE_START = re.compile(_MEASURE_VERB, re.I)
@@ -1325,7 +1346,7 @@ def _different_amounts(a: str, b: str) -> bool:
     )
     if not left or not right or not _QUANTITY.search(a[: left.start()]):
         return False
-    if not left["context"] and not re.search(_PER, left["value"], re.I):
+    if not left["context"] and not re.search(RATE_PER, left["value"], re.I):
         return False
     return (
         a[: left.start("value")].casefold() == b[: right.start("value")].casefold()
@@ -1352,6 +1373,8 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
         and object_substitution(old, new) is not None
         and not _keys_name_their_values(old, new, old_key, new_key)
     ):
+        return False
+    if multiple_targets(old) or multiple_targets(new):
         return False
     left, right = current_claims(plain_claim(old), plain_claim(new))
     if left == right or separate_facts_reason(old, new) or compatible_bounds(old, new) is not None:

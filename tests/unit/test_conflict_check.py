@@ -837,6 +837,18 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The retry policy is off for billing.",
             "The retry policy was on for billing. It is now off.",
         ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on for billing, but is now off for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on for billing. Now it is off for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch.",
+        ),
         ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
         (
             "The altitude rose from 1200 ft to 1700 ft.",
@@ -893,6 +905,36 @@ async def test_only_the_restatement_leaves_the_disputed_pairs(
     result = await _check("The alarm moved from 09:00 to 10:00.", resolved_policy="manual_review")
     assert result.verdict == "conflict"
     assert [p.memory_id for p in result.peers] == [second_id]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on for billing, but is now off for billing.",
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on for billing. It is now off for shipping.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch.",
+        ),
+    ],
+)
+async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
+    env: NS, reverse: bool, first: str, second: str
+) -> None:
+    old, new = (second, first) if reverse else (first, second)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.02)]
+    result = await _check(
+        json.dumps(new), memory_key="records/next", resolved_policy="manual_review"
+    )
+    assert result.review and result.verdict == "conflict"
+    assert not result.duplicate_of_id
 
 
 @pytest.mark.parametrize(

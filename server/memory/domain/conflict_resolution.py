@@ -38,11 +38,21 @@ NOTHING = "nothing"
 # only flags it, and `append_only` is never judged.
 RETIRING_POLICIES = ("newest_wins", "auto_reinforce")
 
+VALUE_QUALIFIER = r"(?:on|in|at|for|by|during|after|before|until|with)"
+DENOMINATOR = r"\s+(?:per|each|every)\s+"
+# “per 1000 clients” includes the count. “per 1000 for billing”
+# leaves the service on the whole claim.
+_COUNTED = (
+    r"\d+(?:,\d{3})*(?![\w-])"
+    rf"(?:\s+(?!(?:{VALUE_QUALIFIER}|per|each|every|instead|again|to)\b)[\w-]+)?"
+)
+RATE_PER = rf"(?:{DENOMINATOR}(?:{_COUNTED}|[\w-]+))"
+
 # One quantity with a named property and unit, optionally per item. A list,
 # comparison or change of units needs the ordinary review.
 _MEASURE = re.compile(
     r"(?P<label>[a-z][\w -]{1,150}) (?:is|are|=) (?:now )?\d+(?:[.,]\d+)? "
-    r"(?P<unit>[a-z]+)(?: per [\w-]+)?\.?",
+    rf"(?P<unit>[a-z]+){RATE_PER}{{0,3}}\.?",
     re.I,
 )
 _TIME_UNITS = frozenset(

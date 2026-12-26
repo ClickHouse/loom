@@ -1753,6 +1753,89 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
     assert row_env.audits[0][0]["reason"] == "same_current_value"
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("subject", "old", "current", "change"),
+    [
+        ("retry policy", "on", "off", "was on for billing, but is now off for billing"),
+        ("retry policy", "on", "off", "was on for billing. Now it is off for billing"),
+        ("retries", "on", "off", "were on for billing. They are now off for billing"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch for billing to 40 attempts per batch",
+        ),
+        (
+            "retry limit",
+            "12 attempts per 1000 calls",
+            "40 attempts per 1000 calls",
+            "changed from 12 attempts per 1000 calls for billing to 40 attempts per 1000 calls."
+            " This applies to billing",
+        ),
+    ],
+)
+@pytest.mark.parametrize("agrees", [True, False])
+async def test_a_service_named_in_the_change_preserves_the_decision(
+    row_env: NS, reverse: bool, subject: str, old: str, current: str, change: str, agrees: bool
+) -> None:
+    verb = "are" if subject == "retries" else "is"
+    first = f"The {subject} {verb} {current if agrees else old} for billing."
+    second = f"The {subject} {change}."
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == (
+        "same_current_value" if agrees else "different_values"
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on for billing. It is now off for shipping.",
+        ),
+        (
+            "The retry policy is on for shipping.",
+            "The retry policy was on for billing, but is now off for shipping.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch for shipping.",
+        ),
+        (
+            "The retry limit is 12 attempts per 1000 calls for shipping.",
+            "The retry limit is 40 attempts per 1000 calls for shipping."
+            " It was 12 attempts per 1000 calls for billing.",
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on for billing. Now it is off. This applies to shipping.",
+        ),
+    ],
+)
+async def test_a_change_naming_two_services_needs_a_person(
+    row_env: NS, reverse: bool, verdict: str, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words, updates_value
+
+    a, b = (second, first) if reverse else (first, second)
+    assert not same_content_words(a, b)
+    assert not updates_value(a, b, old_key="rule", new_key="change")
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
 @pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
 @pytest.mark.parametrize("binding", ["unchanged", "other", "any", "incomplete"])
 async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
@@ -2688,6 +2771,26 @@ async def test_an_explicit_service_survives_the_measurement(
             "The maximum retry count is 12 attempts.",
             "The maximum retry delay is 30 seconds.",
             "different_measures",
+        ),
+        (
+            "The maximum retry count is 12 attempts per 1000 calls.",
+            "The maximum retry delay is 30 seconds.",
+            "different_measures",
+        ),
+        (
+            "The maximum retry count is 12 attempts per 1,000 calls per hour.",
+            "The maximum retry delay is 30 seconds per client.",
+            "different_measures",
+        ),
+        (
+            "The minimum retry rate is 40 events per 1000 calls.",
+            "The maximum retry rate is 12 events per 1,000 calls.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 4 events per 1000 calls.",
+            "The maximum retry rate is 12 events per 1,000 calls.",
+            "compatible_bounds",
         ),
     ],
 )
