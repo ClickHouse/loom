@@ -2272,10 +2272,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # them (`events:<table>`, tables the census does not count in any scope of its own), and
 # the rows of the derived documents, memories and shadow rows it erased or scrubbed
 # (`derived:<table>`), and those of the rows the requester added that it erased
-# (`added:<table>`).
+# (`added:<table>`); a kept decision's scrubbed versions still holding text
+# (`decision_scrub:<table>`) and its rows still holding the person's keys
+# (`decision_people:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
+    "decision_scrub:": "speaker.decisions",
+    "decision_people:": "speaker.decisions",
     "derived:": "speaker.derived",
     "added:": "speaker.added",
     "notes:": "speaker.rewrite",

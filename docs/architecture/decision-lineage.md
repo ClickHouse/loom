@@ -1051,13 +1051,14 @@ writing agent with no stored basis as `self`, and a ref it cannot parse as the n
 
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
-- `decision_versions_read.versions` answers every version of a key held by an active
-  record, oldest first, keys in batches of 1,000: its texts, its people fields, its edges
-  (those whose `record_ids` or quotes name it; an edge that names none supports the active
+- `decision_versions_read.versions` answers, for each writer holding an active record of
+  a key, every version of that writer's decision at the key, under its decision key,
+  oldest first, keys in batches of 1,000: its texts, its people fields, its edges (those
+  whose `record_ids` or quotes name it; an edge that names none supports the active
   version) and the memory versions that hold its text (every one stating it, and the one
   written with its record when no record states that one,
   `redaction_lineage.versions_of_records`, over every version its writer holds of the
-  key), and optionally the key's pending proposals after them.
+  key), and optionally that writer's pending proposals at the key after them.
 - `decision_people_read.naming` answers the decision keys of some namespaces whose rows
   not deleted carry a people tag of any of a set of person keys, with the fields that
   matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom

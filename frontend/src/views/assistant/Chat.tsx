@@ -12,6 +12,7 @@ import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
+import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD, homeKind } from "../../lib/answerSetWords";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
 import { CodeBlock } from "./CodeBlock";
 import {
@@ -29,6 +30,7 @@ import {
   useChat,
   type Turn,
 } from "./chatStore";
+import { AnswerSetPicker } from "./AnswerSetPicker";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
 
@@ -360,6 +362,13 @@ export function AssistantChat({
                             namespace={namespace}
                           />
                         )}
+                        {/* What the answer's namespace set left unread, never named. */}
+                        {listed && (t.unreadCount ?? 0) > 0 && (
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_SET_UNREAD}</p>
+                        )}
+                        {listed && t.homeOnly && (
+                          <p className="mt-2 text-xs text-text-muted">{ANSWER_READ_HOME_ONLY(homeKind(namespace))}</p>
+                        )}
                         {t.state === "stopped" && <p className="text-xs text-text-muted mt-1">Stopped.</p>}
                         {t.error && (
                           <div className="mt-2">
@@ -415,17 +424,24 @@ export function AssistantChat({
           }}
         >
           <div className="assistant-column space-y-2">
-            {context && (
-              <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-page-chip">
-                <Chip
-                  label={`Includes: ${context.chip}`}
-                  tip="Your question names this page; × leaves it out"
-                  removeLabel="Don't include this page"
-                  onRemove={() => {
-                    useDock.setState({ pageOff: true, item: null });
-                    field.current?.focus();
-                  }}
-                />
+            {/* The namespaces the answer reads, while it can ask, then the page the question
+                names. */}
+            {(!blocked || context) && (
+              <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="assistant-chip-row">
+                {!blocked && <AnswerSetPicker home={namespace} />}
+                {context && (
+                  <span className="contents" data-testid="assistant-page-chip">
+                    <Chip
+                      label={`Includes: ${context.chip}`}
+                      tip="Your question names this page; × leaves it out"
+                      removeLabel="Don't include this page"
+                      onRemove={() => {
+                        useDock.setState({ pageOff: true, item: null });
+                        field.current?.focus();
+                      }}
+                    />
+                  </span>
+                )}
               </div>
             )}
             {edited && (

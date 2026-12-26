@@ -10,12 +10,11 @@ from server.code.app.search import delivery
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
-from server.code.app.search.serve import _abstain_no_hits, _explain_score, _serve_page
+from server.code.app.search.serve import _explain_score, _serve_page, _serve_unfused
 from server.code.app.search.state import CodeSearchResult, _model_name
 from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
@@ -161,25 +160,19 @@ async def search(
         llm_legs=llm_legs,
     )
     fused, fusion_kind = _fuse(st)
-    if not fused and st.history_units:
-        await _serve_history_anchors(
-            repo, org, ns, st, top_k=top_k, token_budget=token_budget, bodies=bodies
-        )
-        return result
     if not fused:
-        await _abstain_no_hits(
+        await _serve_unfused(
             repo,
             org,
             ns,
             st,
+            top_k=top_k,
+            bodies=bodies,
             abstain_threshold=abstain_threshold,
             token_budget=token_budget,
             track_path=track_path,
             embedder=embedder,
         )
-        if bodies == "preview":
-            result.history = {}
-            result.tokens_returned = 0
         return result
 
     legs_agree = _calibrate(
