@@ -312,7 +312,7 @@ _HISTORY_END = re.compile(
     r"(?:,\s*(?:(?:up|down)\s+from"
     r"|(?P<attribute>previously|formerly|(?:who\s+)?took\s+over\s+from))|(?<!\s)\s+instead\s+of"
     r"|\.\s+it\s+(?:(?P<movement>moved|changed|switched)\s+from|(?P<was>was)))"
-    rf"\s+(?P<previous>{_OLD_VALUE})\.?\s*$",
+    rf"\s+(?P<previous>{_OLD_VALUE})(?P<day>\s+on\s+{_CALENDAR_DAY})?\.?\s*$",
     re.IGNORECASE,
 )
 
@@ -407,6 +407,14 @@ def _same_attribute(m: re.Match[str]) -> bool:
     return _comparable_values(old, current, subject)
 
 
+_QUALIFIER = re.compile(r"\s+(?:on|in|at|for|by|during|after|before|until|with)\s+\S", re.I)
+
+
+def _unqualified_name(value: str) -> bool:
+    """Title case alone would read “Sam For Billing” as one name."""
+    return not _QUALIFIER.search(value) and all(word[0].isupper() for word in value.split())
+
+
 def _comparable_values(old: str, current: str, subject: str) -> bool:
     """A named handoff needs an explicit subject. “Now open a ticket” is an instruction."""
     if _MEASURED_VALUE.fullmatch(old) and _MEASURED_VALUE.fullmatch(current):
@@ -414,8 +422,7 @@ def _comparable_values(old: str, current: str, subject: str) -> bool:
     if any({old.lower(), current.lower()} <= group for group in _STATES):
         return True
     return bool(
-        _NAMED_ATTRIBUTE.search(subject)
-        and all(word[0].isupper() for word in (old + " " + current).split())
+        _NAMED_ATTRIBUTE.search(subject) and _unqualified_name(old) and _unqualified_name(current)
     )
 
 
@@ -424,6 +431,18 @@ def _same_prior_attribute(claim: str, previous: str) -> bool:
     return bool(
         current and _comparable_values(previous, current["current"], claim[: current.start()])
     )
+
+
+def _unqualified_value(m: re.Match[str]) -> bool:
+    """“12 for billing” can name the service whose limit changed. Keep that context."""
+    old = m["old"]
+    if len(old.split()) == 1 or _VALUE_RE.fullmatch(old) or re.fullmatch(_CALENDAR_DAY, old, re.I):
+        return True
+    if _MEASURED_VALUE.fullmatch(old):
+        # A shared unit like “seconds” belongs to the measurement.
+        new = _MEASURED_VALUE.match(m.string, m.end())
+        return new is not None and _unit(old) == _unit(new[0])
+    return _unqualified_name(old)
 
 
 def _stated_change(m: re.Match[str]) -> str:
@@ -437,7 +456,7 @@ def _stated_change(m: re.Match[str]) -> str:
             if m.start() == 0 and m[0][0].isupper():
                 subject = subject[0].upper() + subject[1:]
         if not m["motion"]:
-            return subject + "is "
+            return subject + "is " if _unqualified_value(m) else m[0]
         if _interval(m):
             return m[0]
     else:
@@ -450,7 +469,7 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     previous = tail["previous"]
     if tail["was"] or tail["movement"]:
         if tail["movement"] and _current_place(claim):
-            return previous if all(w[0].isupper() for w in previous.split()) else ""
+            return previous if _unqualified_name(previous) else ""
         return previous if _same_measure(claim, previous) else ""
     if _same_prior_attribute(claim, previous):
         return previous
@@ -460,9 +479,7 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
         # "10:00 instead of 09:00 on Tuesday" still refers to Tuesday.
         # A different unit, as in "order 25, previously 15 days", is ambiguous.
         suffix = previous[amount.end() :]
-        if not suffix or re.match(
-            r"\s+(?:on|in|at|for|by|during|after|before|until|with)\s+\S", suffix, re.I
-        ):
+        if not suffix or _QUALIFIER.match(suffix):
             return amount[0]
         return ""
     # An alternative action on the same object, such as "instead of stopping it".
@@ -499,7 +516,7 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
         claim = value[: tail.start()]
         if old := _previous_value(claim, tail):
             previous.append(old)
-            value = claim + tail["previous"][len(old) :]
+            value = claim + tail["previous"][len(old) :] + (tail["day"] or "")
     return value, previous
 
 
@@ -764,22 +781,23 @@ def first_statement(text: str) -> str:
     return re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
 
 
+_CLOCK = r"\d{1,2}:\d\d(?:\s*(?:am|pm))?"
 _SCHEDULE = re.compile(
-    rf"\b(?:is|are)\s+(?:on\s+)?{_CALENDAR_DAY}\s+at\s+"
-    r"(?P<time>\d{1,2}:\d\d(?:\s*(?:am|pm))?)$",
+    rf"\b(?:is|are)\s+(?:(?:on\s+)?{_CALENDAR_DAY}\s+at\s+(?P<time>{_CLOCK})"
+    rf"|{_CLOCK}\s+on\s+(?P<day>{_CALENDAR_DAY}))$",
     re.I,
 )
 
 
-def _same_time_new_day(a: str, b: str) -> bool:
-    """A quoted date can change even when the final clock time is shared."""
+def _same_schedule(a: str, b: str) -> bool:
+    """A meeting may keep its start time on a different day or change time on the same day."""
     left, right = _SCHEDULE.search(a), _SCHEDULE.search(b)
     return bool(
         left
         and right
         and left.start()
         and a[: left.start()] == b[: right.start()]
-        and left["time"] == right["time"]
+        and left.groups() == right.groups()
     )
 
 
@@ -800,7 +818,7 @@ def explicit_replacement(
         (quotes_old_value(left, a, b) or quotes_old_value(right, b, a))
         and (
             object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
-            or _same_time_new_day(a, b)
+            or _same_schedule(a, b)
         )
         and not _keys_name_their_values(a, b, old_key, new_key)
     )
