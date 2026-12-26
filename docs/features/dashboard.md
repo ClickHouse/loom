@@ -3728,8 +3728,10 @@ The To decide tabs, in order:
   similarity alone. **Show resolver suggestions** checks the loaded pairs and
   up to 500 more memories for
   [current updates](memory/conflicts-and-refusal.md#the-conflict-resolver).
-  It reads older comparisons as needed. Before accepting an update, check which
-  memory will stay and which will be retired. If a comparison is missing or
+  Loom reads older comparisons as needed. A memory can belong to several pairs.
+  When no update is ready, the summary counts only comparisons for the loaded pairs.
+  A missing comparison means Loom has no saved judgment for that pair.
+  Before accepting an update, check which memory will stay and which will be retired. If a comparison is missing or
   refers to different versions, read both current memories before deciding.
   A contradiction still needs your decision. A separate rule-based suggestion considers
   the keys and pins of the selected memory and its peers.

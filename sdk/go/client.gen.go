@@ -527,6 +527,9 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// ClaimOrder is a model used by Loom operations.
+type ClaimOrder = wire.ClaimOrder
+
 // ClassStatus is a model used by Loom operations.
 type ClassStatus = wire.ClassStatus
 
