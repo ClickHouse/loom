@@ -128,6 +128,7 @@ server/code/app/risk.py::RiskPrefetch.start::1                                  
 server/code/app/search/connectivity.py::_bounded_ranking::timeout::1                   deadline  # cut at the walk's time bound; the search keeps its baseline ranking and connectivity_gap names the deadline
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
+server/code/app/search/preview_index.py::prepare::1                                    cache_fallback  # the embedded engine's kept postings of a repeated preview: a preparation that fails serves the request from the regular reads
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
 server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
 server/code/app/search_cursor.py::get_pool::1                                          cache_fallback
@@ -152,6 +153,7 @@ server/core/vectors/index/build.py::_count_build::1                             
 server/core/vectors/index/build.py::_warm::1                                           logged_only_nonanswer  # the index build worker's warm-up of one namespace's graphs: logged, and the index keeps its stamp; a read past its time limit or one a retry may pass changes no entry but those of the replicas the pass found missing the cache, any other failure marks every replica cold so searches take the scan, and the next pass warms the graphs again
 server/core/vectors/index/build.py::read_pass::1                                       logged_only_nonanswer  # the index build worker's pass: an unread memory budget is noted on the pass, and no build begins or is called ready
 server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
+server/core/vectors/index/class_index.py::nearest::1                                   full_answer_fallback  # a failed graph or keyed read of a class's index: the class's scan answers in full in the same request, and this process scans the scope for `INDEX_SKIP_SECONDS`
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/core/vectors/index/state.py::request_purge_within::1                            write  # a delete's purge window: an unread state writes a `purge` row instead, which the next audit answers
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
@@ -466,6 +468,7 @@ server/knowledge/app/vector_index_upgrade.py::run_once::2                       
 server/knowledge/app/vector_ivf_build.py::run_once::1                                  logged_only_nonanswer  # the index worker's ivf builds: one namespace's failure is noted on the pass and counted, and its build stays as it is
 server/knowledge/app/vector_ivf_maintenance.py::_count::1                              telemetry
 server/knowledge/app/vector_ivf_maintenance.py::run_once::1                            logged_only_nonanswer  # the index worker's ivf maintenance: one namespace's failure is noted on the pass and counted, and its clusters stay as they are
+server/knowledge/app/vector_method_move.py::run_once::1                                logged_only_nonanswer  # the index worker's move check: one namespace's failure is noted on the pass and counted, and its move stays as it is
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
@@ -603,6 +606,7 @@ server/memory/app/curator_requests.py::_unmet::1                                
 server/memory/app/decision.py::_link_causes::1                                         write  # a caused or influenced edge of decision.record: the record stands and edges_written counts the edges written
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
+server/memory/app/decision_backfill.py::maker_leg::1                                   logged_only_nonanswer  # the lineage worker's maker backfill: a failure is noted on the pass and ends the backfill's share, and the next pass goes on from the cursor
 server/memory/app/decision_cascade.py::_fingerprints::1                                logged_only_nonanswer  # the lineage worker's pass: an unread fingerprint sweeps every namespace of the org
 server/memory/app/decision_cascade.py::_namespaces::1                                  logged_only_nonanswer  # the lineage worker's discovery: the namespaces found before stand
 server/memory/app/decision_cascade.py::_review_leg::1                                  logged_only_nonanswer  # the lineage worker's review leg: unread review orgs leave the ring's orgs alone, noted on the pass
