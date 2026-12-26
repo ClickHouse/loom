@@ -140,23 +140,62 @@ def _named_files(anchors: set[str], candidates: dict[str, str]) -> tuple[str, ..
     return tuple(path for path in candidates if path in owners)
 
 
+_DEFINITION_REQUEST = (
+    r"(?:where\s+is\s+({name})\s+(?:defined|declared|implemented)"
+    r"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
+    r"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
+    r"\s+({name}))"
+)
+_REFERENCE = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)*(?:\(\))?"
+_DEFINITION_QUESTION = re.compile(
+    _DEFINITION_REQUEST.format(name=rf"(?:`{_REFERENCE}`|{_REFERENCE})") + r"[.?]?", re.I
+)
+
+
+def definition_reference(query: str) -> tuple[str, bool]:
+    """Return the name and whether the question asks for an implementation."""
+    match = _DEFINITION_QUESTION.fullmatch(query)
+    if not match:
+        return query, False
+    # A qualified name can itself contain the word "implementation".
+    start, end = match.span(1 if match[1] else 2)
+    name = query[start:end].strip("`").removesuffix("()")
+    return name, "implement" in (query[:start] + query[end:]).lower()
+
+
+_EXCLUSION = re.compile(
+    r"(?<!\.)(?<!::)\b(?:without|except|excluding|rather\s+than|instead\s+of)\b", re.I
+)
 _SEPARATE_REQUEST = re.compile(
-    r"\b(?:tests|test\s+(?:for|of|cases?|suites?)|fixtures?|examples?|"
-    r"docs?|documentation|documented|tutorials?|readme|"
-    r"without|unless|except|excluding|rather\s+than|instead\s+of|"
+    r"(?<!\.)(?<!::)\b(?:tests|test\s+(?:for|of|cases?|suites?)|fixtures?|examples?|"
+    r"docs?|documentation|documented|tutorials?|readme|unless|"
     r"(?:and|or)\s+(?:how|why|what|which|where|who))\b",
     re.I,
 )
 _CONDITION = re.compile(
-    r"\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|but)\b", re.I
+    r"(?<!\.)(?<!::)\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|but)\b",
+    re.I,
 )
+
+
+_QUESTION_START = re.compile(r"(?:how|why|what|which|where|who|find|show|locate)\b", re.I)
+
+
+def _separate_request(query: str) -> bool:
+    return bool(
+        _EXCLUSION.search(query)
+        or _SEPARATE_REQUEST.search(query)
+        or "?" in query.rstrip()[:-1]
+        or sum(bool(_QUESTION_START.match(s.strip())) for s in re.split(r"[.!;]\s+", query)) > 1
+        or _DEFINITION_QUESTION.match(query)
+    )
 
 
 def _needs_context(query: str) -> bool:
     """One matching name cannot settle a condition or identify a test or document."""
-    return not query.isidentifier() and bool(
-        _SEPARATE_REQUEST.search(query) or _CONDITION.search(query)
-    )
+    if query.isidentifier() or _DEFINITION_QUESTION.fullmatch(query.strip()):
+        return False
+    return _separate_request(query) or bool(_CONDITION.search(query))
 
 
 def _supports_question(query: str, rows: list[Any], path: str) -> bool:
@@ -164,7 +203,7 @@ def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     if not _needs_context(query):
         return True
     parts = _CONDITION.split(query)
-    if _SEPARATE_REQUEST.search(query) or len(parts) != 2:
+    if len(parts) != 2 or _separate_request(query):
         return False
     opening = next(row["body"] for row in rows if row["path"] == path)
     common = _QUESTION_WORDS | {
@@ -180,7 +219,7 @@ def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     }
     words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - common
     left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
-    return bool(left and right and len(left | right) >= 2)
+    return bool(left and right - left)
 
 
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
@@ -336,6 +375,8 @@ _WHERE = re.compile(
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Hold back a short list when the query asks for more locations."""
+    if len(paths) > 1 and _EXCLUSION.search(query):
+        return ()
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):

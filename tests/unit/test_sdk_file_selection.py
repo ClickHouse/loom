@@ -1111,3 +1111,63 @@ async def test_a_qualifier_does_not_hide_two_requested_owners() -> None:
     query = "Where is write_now and where is drain_queue?"
     result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
     assert result.shortlist == ("lib/a.py", "lib/b.py")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is read_frame defined? How are errors handled?",
+        "Where is read_frame defined. Which module releases buffers?",
+        "Where is read_frame defined for retries?",
+        "Which file defines read_frame for client requests?",
+        "Which file declares read_frame in the worker?",
+        "Where is read_frame defined with retries?",
+    ],
+)
+async def test_a_declaration_cannot_settle_a_followup_or_constraint(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(("pkg/reader.py", "pkg.reader::read_frame", "def read_frame(stream):"))
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
+@pytest.mark.parametrize("member", ["when", "docs", "tests", "without"])
+@pytest.mark.parametrize("query", ["Where is Query.{} defined?", "Which file defines Query::{}?"])
+async def test_member_spelling_is_not_a_separate_request(member: str, query: str) -> None:
+    page = _python_preview(
+        ("pkg/filters.py", f"pkg.filters::Query::{member}", f"    def {member}(self, value):")
+    )
+    result = await CodeClient(_agent(page)).file_selection(
+        query.format(member), namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/filters.py",)
+
+
+async def test_a_repeated_subject_does_not_establish_its_state() -> None:
+    page = _python_preview(("lib/writer.py", "lib.writer::submit", "def submit(writer):"))
+    result = await CodeClient(_agent(page)).file_selection(
+        "Where does the writer submit when the writer is busy?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize("clause", ["instead of", "rather than", "without"])
+async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _preview(("lib/a.py", "lib.a::write_now"), ("lib/b.py", "lib.b::drain_queue"))
+    query = f"Where is write_now used {clause} drain_queue?"
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
+async def test_a_context_sentence_can_precede_a_single_request() -> None:
+    page = _python_preview(("lib/writer.py", "lib.writer::submit", "def submit(writer):"))
+    result = await CodeClient(_agent(page)).file_selection(
+        "The queue has a size limit. Where does the writer handle backpressure?",
+        namespace="code-lib",
+    )
+    assert result.shortlist == ("lib/writer.py",)
