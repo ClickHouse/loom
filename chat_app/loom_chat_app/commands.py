@@ -10,7 +10,6 @@ each reads only stable, read-only ops.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Final, Literal, get_args
 
 from loom_chat_app import inventory
@@ -50,18 +49,18 @@ def help_vars(cfg: ChatAppConfig) -> dict[str, str]:
 
 
 def status_state(
-    state: State, last_overloaded_at: datetime | None, cfg: ChatAppConfig, *, now: datetime
+    state: State, last_overloaded_at: float | None, cfg: ChatAppConfig, *, now: float
 ) -> Status:
     """Whether answers run now: unavailable while a readiness check fails; slow while the
-    oldest due turn has waited over half of `limits.queue_wait_s`, or Loom refused an
-    answer for want of room in the last `OVERLOADED_RECENT_S`; else normal."""
+    oldest due turn has waited over half of `limits.queue_wait_s`, or Loom refused a
+    request for want of room in the last `OVERLOADED_RECENT_S`; else normal. Both times
+    are read from one monotonic clock."""
     if not state.ready:
         return "unavailable"
     if state.store_lag_s > cfg.limits.queue_wait_s / 2:
         return "slow"
-    if last_overloaded_at is not None:
-        if (now - last_overloaded_at).total_seconds() <= OVERLOADED_RECENT_S:
-            return "slow"
+    if last_overloaded_at is not None and now - last_overloaded_at <= OVERLOADED_RECENT_S:
+        return "slow"
     return "normal"
 
 
@@ -82,8 +81,8 @@ async def run(
     cfg: ChatAppConfig,
     catalog: Catalog,
     state: State,
-    last_overloaded_at: datetime | None,
-    now: datetime,
+    last_overloaded_at: float | None,
+    now: float,
     request_id: str,
 ) -> tuple[str, dict[str, str]]:
     """The command's reply to `reader`: its inventory entry and vars."""

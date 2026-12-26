@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import contextlib
 import re
+import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Literal
 
 import loom
@@ -265,12 +265,13 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
 
 class LoomClient:
     def __init__(
-        self, app: ChatAppConfig, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self, app: ChatAppConfig, *, monotonic: Callable[[], float] = time.monotonic
     ) -> None:
         self._cfg = cfg = app.loom
-        self._clock = clock
-        # When Loom last refused a request of this process for want of room; None before.
-        self.last_overloaded_at: datetime | None = None
+        self._monotonic = monotonic
+        # When Loom last refused a request of this process for want of room, by
+        # `monotonic`, which a step of the wall clock never moves; None before.
+        self.last_overloaded_at: float | None = None
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
             MachineLogin(
@@ -396,7 +397,7 @@ class LoomClient:
     def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
         """`e` as a `LoomFailure`, its time kept when Loom had no room for the request."""
         if e.code in _NO_ROOM:
-            self.last_overloaded_at = self._clock()
+            self.last_overloaded_at = self._monotonic()
         return LoomFailure.of(e, request_id)
 
     async def whoami(

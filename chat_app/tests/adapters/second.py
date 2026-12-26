@@ -233,6 +233,8 @@ class SecondPlatform:
     async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
         if not isinstance(view, ir.Rendered) or view.entry not in inventory.ids():
             raise TypeError("publish only inventory payloads")
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
         self._call("publish_home")
         self.homes.append((user_id, view))
 

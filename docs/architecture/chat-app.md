@@ -4,8 +4,8 @@ The chat app (`chat_app/`, the `loom-chat-app` package) turns questions posted o
 platform into answers from Loom's assistant. It answers direct messages and mentions,
 asking Loom acting for the person who sent each one under the audience of the
 conversation, and posts an answer only once Loom verified it. A direct message that is
-one command word gets the app's own reply, and a person's Home lists the sources they can
-search, each with no model call.
+one command word gets the app's own reply, and a person's Home lists the sources they
+can search, each with no model call.
 Before any Loom call it checks the conversation, the person and its limits, and a turn
 it cannot confirm gets the app's own sentence instead. It runs apart from the server,
 reaches Loom only through the Python SDK, and keeps its own store of turns. This page
@@ -906,15 +906,16 @@ only when a process stopped between posting it and recording it.
 
 A direct message whose whole text, stripped and with case folded, is one of the
 `ui.commands` words (`help`, `sources` and `status` unless configured; `""` turns one
-off) is a command (`commands.match`). It is a turn like a question: it passes every check
-of [Checks before Loom](#checks-before-loom), counts against `limits.per_person` and
-keeps the asker's order in its thread. Its reply is the turn's answer, posted with the
-app's metadata (no run id, part `answer`), and the turn settles `posted` with the
+off) is a command (`commands.match`). It is a turn like a question: it passes every
+check of [Checks before Loom](#checks-before-loom), counts against `limits.per_person`
+and keeps the asker's order in its thread. Its reply is the turn's answer, posted with
+the app's metadata (no run id, part `answer`), and the turn settles `posted` with the
 outcome `command` and the command as its reason. A command takes no answer slot: the
 admission pass answers it, unless it waits behind the asker's earlier open turn in the
-thread, and then the answering pass does. The same word with more text, in a channel or
-in a direct conversation of several people is a question, and a replica that is not
-ready answers a command with the unavailable note, as it answers a question.
+thread, and then the answering pass does. The same word with more text, or in a channel
+mention, is a question; a direct conversation of several people refuses it with
+`group_dm`, as it refuses a question; and a replica that is not ready answers a command
+with the unavailable note, as it answers a question.
 
 - `help` replies with the welcome text, the command words that are on and the help
   pointer, with no Loom call.
@@ -928,14 +929,16 @@ ready answers a command with the unavailable note, as it answers a question.
   of, in the answer set's order. A namespace the asker cannot read lists no source, so
   it is never named; with no view, or no such source, the line names none.
 
-**The catalogue view** (`catalog.Catalog.view`) is one `knowledge.catalog` read, made as
-an answer is asked: acting for the person, as the app for an automation, or as the app
-naming an unmapped person. It names the answer set, at most 20 namespaces past the home
-one, asks for no items and only the `pending_notice` part of each card, and never follows
-the answer's `next`: the view holds the first 20 sources of the first page and how many
-more that page lists. A source shows its name and the first sentence of its
-description, at most 160 characters, as plain text: nothing Loom or a person wrote is
-parsed as markup.
+**The catalogue view** (`catalog.Catalog.view`) is read with `knowledge.catalog`, made
+as an answer is asked: acting for the person, as the app for an automation, or as the
+app naming an unmapped person. Each read names the home namespace, which the op checks
+the caller reads, and up to 20 more of the answer set in its order, the op's bound, so a
+larger answer set takes a read per 20; the home namespace's cards come from the first
+read. A read asks for no items and only the `pending_notice` part of each card, and
+never follows the answer's `next`: the view holds the first 20 sources of the first
+pages and how many more those pages list. A failed read fails the view. A source shows
+its name and the first sentence of its description, at most 160 characters, as plain
+text: nothing Loom or a person wrote is parsed as markup.
 
 A channel waiting for confirmation before Loom reads it comes from a card's
 `pending_notice`. Only one whose `private` is `false` is a candidate, a missing field
@@ -943,8 +946,10 @@ counting as private, and of those the 10 that have waited longest; one whose wai
 recorded start comes after the dated ones and is listed with no age. Each is listed only
 once the platform says the asker is a member (`audience.Directory.member_ids`, kept per
 conversation for `audience.membership_cache_s`, the cache the audience reads). A lookup
-that fails leaves the channel out and is not kept, so the list fails closed: no one
-learns of a channel they are not in. An automation has no membership, and lists none.
+that fails leaves the channel out, so the list fails closed: no one learns of a channel
+they are not in. Neither the failed lookup nor the view it left the channel out of is
+kept, so the channel shows once the platform answers again. An automation has no
+membership, and lists none.
 
 The view is kept per process for 600 seconds by a monotonic clock, which a step of the
 wall clock does not move, at most 10,000 views, the oldest dropped first; a failed read
@@ -969,9 +974,9 @@ reaches another replica may post a second welcome: no row is stored for a messag
 holds no question.
 
 **Only stable ops that read.** `knowledge.catalog` is the only op these call, besides
-the `/v1/whoami` confirmation every question makes. `chat_app/tests/test_ops_contract.py`
-holds each op they call to the `stable` maturity and `read_only`, never the assistant,
-and the command set to these three reads.
+the `/v1/whoami` confirmation every question makes.
+`chat_app/tests/test_ops_contract.py` holds each op they call to the `stable` maturity
+and `read_only`, never the assistant, and the command set to these three reads.
 
 The welcome text, `ui.home_markdown_file` or the inventory's `welcome_default`, is the
 one text outside an answer the app reads as Markdown: an inventory `markdown` node fills
@@ -1223,9 +1228,9 @@ can share one store during a rolling restart.
 - `chat-app forget --person ID [--workspace W]` deletes a person's turns, fallback
   feedback rows, delegation rows and prompt records for the configured platform, in one
   workspace or all of them, in one transaction. `ID` is the person's platform member id.
-  A serving replica's catalogue views ([Commands without a model call](#commands-without-a-model-call))
-  are in its memory, which `forget`, a process of its own, does not reach: each ends
-  within 600 seconds.
+  A serving replica's catalogue views are in its memory, which `forget`, a process of
+  its own, does not reach: each ends within 600 seconds
+  ([Commands without a model call](#commands-without-a-model-call)).
 
 ## What the store never holds
 
@@ -1377,8 +1382,9 @@ sent and cut, and whether the thread read stopped before the question (`truncate
 - A turn row commits before its event is acknowledged.
 - Only the answering pass asks the assistant or posts an answer; a command's reply,
   which asks no model, is the one answer the admission pass may post.
-- A command, the Home and the welcome call only stable Loom ops that read, acting for
-  the person, and never show one person's catalogue view to another.
+- A command and the Home call only stable Loom ops that read, each made as an answer
+  for the asker is, and never show one person's catalogue view to another; the welcome
+  calls none.
 - No question is asked of Loom before the conversation and the person pass every check,
   and a check that cannot be read refuses or waits; it never admits.
 - A post is made only under the poster's lease (`fence`).

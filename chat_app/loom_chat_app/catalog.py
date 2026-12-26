@@ -1,17 +1,22 @@
 """A person's catalogue as the sources command and the Home show it.
 
-One `knowledge.catalog` read, acting for the person (as the app for an automation, and
-naming an unmapped person), lists the sources of the answer set they may search, with
-the first sentence of each description, and the channels waiting for confirmation before
-Loom reads them. A waiting channel is listed only when it is public and the person is a
-member: its membership is looked up on the platform, kept as long as a conversation's
-members are (`audience.Directory`), and a lookup that fails leaves the channel out. One
-whose wait has no recorded start shows no age. The read never follows the answer's
-cursor: it shows the first page and how many more.
+`knowledge.catalog` reads, acting for the person (as the app for an automation, and
+naming an unmapped person), list the sources of the answer set they may search, with the
+first sentence of each description, and the channels waiting for confirmation before
+Loom reads them. A read names the home namespace, which the op checks the caller reads,
+and up to `CATALOG_NAMESPACES_MAX` more, so a larger answer set takes a read per that
+many. A read never follows the answer's cursor: the view shows the first page of each
+and how many more.
+
+A waiting channel is listed only when it is public and the person is a member: its
+membership is looked up on the platform, kept as long as a conversation's members are
+(`audience.Directory`), and a lookup that fails leaves the channel out. One whose wait
+has no recorded start shows no age.
 
 The view is kept per person for `CATALOG_CACHE_S` in this process, never shared between
 people: two platform people who map to one Loom subject keep one each. A failed read is
-not kept.
+not kept, nor is a view a failed membership lookup left a channel out of, so the channel
+shows once the platform answers again.
 """
 
 from __future__ import annotations
@@ -39,7 +44,8 @@ CARDS_SHOWN: Final = 20
 # The waiting channels, oldest first, whose membership one view looks up.
 WAITING_LOOKUPS: Final = 10
 SENTENCE_CHARS: Final = 160
-# The most namespaces past the home one that one `knowledge.catalog` read takes.
+# The most namespaces past the home one that one `knowledge.catalog` read takes: the op's
+# bound.
 CATALOG_NAMESPACES_MAX: Final = 20
 _DAY_S: Final = 86_400
 # Where a wait with no recorded start sorts: after every dated one.
@@ -64,7 +70,7 @@ class Waiting:
 @dataclass(frozen=True)
 class CatalogView:
     cards: tuple[Card, ...]  # the first `CARDS_SHOWN`, in the order Loom lists them
-    more: int  # the cards past them on the page Loom answered
+    more: int  # the cards past them on the pages Loom answered
     namespaces: tuple[str, ...]  # the answer set's namespaces a card is of, in its order
     waiting: tuple[Waiting, ...]  # public, the person a member, the oldest first
 
@@ -115,44 +121,42 @@ class Catalog:
         loom: LoomClient,
         directory: Directory,
         *,
-        now: Callable[[], datetime] = lambda: datetime.now(UTC),
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._cfg = cfg
         self._loom = loom
         self._directory = directory
-        self._now = now  # what a waiting channel's age is measured by
+        self._clock = clock  # what a waiting channel's age is measured by
         self._answer_set = cfg.loom.answer_set
-        self._body = {
-            "org": cfg.loom.org,
-            "namespace": cfg.loom.namespace,
-            "namespaces": list(self._answer_set[1 : CATALOG_NAMESPACES_MAX + 1]),
-            "include_items": False,
-            "fields": ["pending_notice"],
-        }
+        self._home, *extra = self._answer_set
+        # One body per `CATALOG_NAMESPACES_MAX` namespaces past the home one, in answer-set
+        # order, so the cards come in that order too.
+        self._bodies = [
+            {
+                "org": cfg.loom.org,
+                "namespace": self._home,
+                "namespaces": extra[start : start + CATALOG_NAMESPACES_MAX],
+                "include_items": False,
+                "fields": ["pending_notice"],
+            }
+            for start in range(0, max(len(extra), 1), CATALOG_NAMESPACES_MAX)
+        ]
         # One process reads one answer set, so whom a view is read for keys it. A view
-        # ends by `clock`, which a step of the wall clock never moves.
+        # ends by `monotonic`, which a step of the wall clock never moves.
         self._views: TtlCache[Reader, CatalogView] = TtlCache(
-            CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=clock
+            CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=monotonic
         )
 
     async def view(self, reader: Reader, *, request_id: str) -> CatalogView | None:
         """The reader's view, as kept or read now; None when Loom did not answer."""
         if (kept := self._views.get(reader)) is not None:
             return kept
-        asker = reader.asker
         try:
-            body = await self._loom.call(
-                "knowledge.catalog",
-                self._body,
-                request_id=request_id,
-                on_behalf_of=asker.subject if asker.kind == "person" else None,
-                unmapped_person=asker.platform_user if asker.kind == "unmapped" else "",
-            )
+            sources = await self._sources(reader.asker, request_id)
         except LoomFailure as f:
             logs.warning("catalog_read_failed", request_id=request_id, error=f.code)
             return None
-        sources = [card for card in body.get("sources") or () if isinstance(card, Mapping)]
         cards = tuple(
             Card(
                 str(card.get("namespace") or ""),
@@ -162,42 +166,66 @@ class Catalog:
             for card in sources
         )
         listed = {card.namespace for card in cards}
+        waiting, complete = await self._waiting(sources, reader)
         view = CatalogView(
             cards[:CARDS_SHOWN],
             max(len(cards) - CARDS_SHOWN, 0),
             tuple(ns for ns in self._answer_set if ns in listed),
-            await self._waiting(sources, reader),
+            waiting,
         )
-        self._views.put(reader, view)
+        if complete:
+            self._views.put(reader, view)
         return view
+
+    async def _sources(self, asker: Asker, request_id: str) -> list[Mapping[str, Any]]:
+        """The source cards of every read's first page. A read after the first names the
+        home namespace again, and its cards of it are left out: the first listed them."""
+        sources: list[Mapping[str, Any]] = []
+        for n, body in enumerate(self._bodies):
+            answer = await self._loom.call(
+                "knowledge.catalog",
+                body,
+                request_id=request_id,
+                on_behalf_of=asker.subject if asker.kind == "person" else None,
+                unmapped_person=asker.platform_user if asker.kind == "unmapped" else "",
+            )
+            sources += (
+                card
+                for card in answer.get("sources") or ()
+                if isinstance(card, Mapping) and (n == 0 or card.get("namespace") != self._home)
+            )
+        return sources
 
     async def _waiting(
         self, sources: Sequence[Mapping[str, Any]], reader: Reader
-    ) -> tuple[Waiting, ...]:
+    ) -> tuple[tuple[Waiting, ...], bool]:
         """The oldest `WAITING_LOOKUPS` public waiting channels, each once, the undated
-        last, kept when the reader is a member. An automation is no platform person, so
-        it has none."""
+        last, kept when the reader is a member; and whether every membership lookup
+        answered. An automation is no platform person, so it has none."""
         if reader.asker.kind == "automation":
-            return ()
+            return (), True
         by_channel = {w.channel_id: w for card in sources for w in _pending(card)}
         oldest = sorted(by_channel.values(), key=lambda w: w.pending_since or _UNDATED)
         oldest = oldest[:WAITING_LOOKUPS]
         members = await asyncio.gather(*(self._member(reader, w) for w in oldest))
-        return tuple(w for w, member in zip(oldest, members, strict=True) if member)
+        kept = tuple(w for w, member in zip(oldest, members, strict=True) if member)
+        return kept, None not in members
 
-    async def _member(self, reader: Reader, waiting: Waiting) -> bool:
+    async def _member(self, reader: Reader, waiting: Waiting) -> bool | None:
+        """Whether the reader is a member of the waiting channel; None when the platform
+        did not say."""
         ref = ConversationRef(reader.workspace, waiting.channel_id)
         try:
             return reader.user_id in await self._directory.member_ids(ref)
         except PlatformError as e:
             logs.warning("members_lookup_failed", error=e.code)
-            return False
+            return None
 
     def sources_vars(self, view: CatalogView) -> dict[str, str]:
         """The vars of a sources list: a line per card, its namespace named when the
-        cards span several; how many more, linked under `ui.dashboard_url`; and the
-        waiting channels with how many whole days each has waited, when Loom recorded
-        when the wait began."""
+        cards span several; how many more, with the address under `ui.dashboard_url`
+        when set; and the waiting channels with how many whole days each has waited,
+        when Loom recorded when the wait began."""
         spans = len({card.namespace for card in view.cards}) > 1
         lines = [
             inventory.text(
@@ -217,7 +245,7 @@ class Catalog:
             more = inventory.text("sources_more_nolink", {"n": str(view.more)})
         waiting = ""
         if view.waiting:
-            now = self._now()
+            now = self._clock()
             channels = [_channel_line(w, now) for w in view.waiting]
             waiting = "\n".join([inventory.text("sources_waiting", {}), *channels])
         return {"sources": "\n".join(lines), "more": more, "waiting": waiting}

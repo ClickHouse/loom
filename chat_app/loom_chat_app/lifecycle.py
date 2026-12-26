@@ -176,9 +176,11 @@ class Runner:
         self.loom = loom
         self.readiness = readiness  # the replica's readiness now (`Readiness.current`)
         self.holder = holder
-        # What the late-reply line measures an answer's delay by, and the status command
-        # and the sources list their waits.
+        # What the late-reply line measures an answer's delay by, and the sources list a
+        # channel's wait; `monotonic` what a step of the wall clock must not move: a kept
+        # catalogue view's age, and how long ago Loom last had no room.
         self.clock = clock
+        self.monotonic = monotonic
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
         self.conversations = admission.ConversationCache()
@@ -186,9 +188,7 @@ class Runner:
         self.directory = directory or audience.Directory(adapter, cfg.audience)
         self.membership = audience.MembershipCheck(adapter, self.directory, loom, cfg.audience)
         self.progress = Progress(self)
-        # A kept catalogue view ends by `monotonic`, which a step of the wall clock never
-        # moves.
-        self.catalog = Catalog(cfg, loom, self.directory, now=clock, clock=monotonic)
+        self.catalog = Catalog(cfg, loom, self.directory, clock=clock, monotonic=monotonic)
         self.home = Home(cfg, adapter, loom, readiness, self.catalog, self.grants)
 
     def answer_target(self, turn: Turn) -> Target:
@@ -283,7 +283,7 @@ class Runner:
 
     def _command_of(self, ctx: TurnContext) -> commands.CommandName | None:
         """The command the question is, as it reads now; only in a direct conversation of
-        the asker and the app, so a group's message or a mention is a question."""
+        the asker and the app, so a mention in a channel is a question."""
         if ctx.kind != "direct":
             return None
         return commands.match(ctx.question.text, self.cfg.ui.commands)
@@ -298,7 +298,7 @@ class Runner:
             catalog=self.catalog,
             state=self.readiness(),
             last_overloaded_at=self.loom.last_overloaded_at,
-            now=self.clock(),
+            now=self.monotonic(),
             request_id=turn.request_id,
         )
         target = self.answer_target(turn)

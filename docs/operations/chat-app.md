@@ -47,9 +47,10 @@ error line naming the check.
    app's session (`agent_session_stopped`), opening the app's Home tab
    (`app_home_opened`) and starting a conversation in the agent view
    (`assistant_thread_started`). It turns on the Home tab, the agent view, interactivity
-   for the Stop button and socket mode, so the chat app opens an outbound connection, and
-   the button's clicks come over it: the app takes no inbound traffic from the platform.
-   An installed app gets a scope the manifest adds only once it is installed again.
+   for the Stop button and socket mode, so the chat app opens an outbound connection,
+   and the button's clicks come over it: the app takes no inbound traffic from the
+   platform. An installed app gets a scope the manifest adds only once it is installed
+   again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -499,23 +500,24 @@ ui:
 A direct message that holds one command word alone, in any case, gets the app's own
 reply, with no model call. Like a question it passes every check first and counts
 against `limits.per_person`, and a replica that is not ready answers it with the
-unavailable note. A message with more text, or the word in a channel or a direct
-conversation of several people, is a question. `loom.chat_app.answers{outcome="command"}`
-counts the commands, by command as the reason.
+unavailable note. A message with more text, or the word in a channel mention, is a
+question, and a direct conversation of several people refuses the word as it refuses a
+question. `loom.chat_app.answers{outcome="command"}` counts the commands, by command as
+the reason.
 
 - `help` replies with the welcome text, the command words that are on, and
   `ui.help_pointer`.
-- `sources` lists the sources the asker can search, read with `knowledge.catalog`
-  acting for them: the first 20, each with the first sentence of its description, and
-  how many more, linked to `ui.dashboard_url` when it is set. Under them it lists the
+- `sources` lists the sources the asker can search, read with `knowledge.catalog` acting
+  for them: the first 20, each with the first sentence of its description, and how many
+  more, with the address in `ui.dashboard_url` when it is set. Under them it lists the
   public channels the asker is in that wait for an admin's confirmation before Loom
   reads them, with how many days each has waited, or no age when Loom did not record
   when the wait began; a channel whose membership the platform does not answer is left
-  out.
+  out until it does.
 - `status` says "Answering normally.", "Answers are slow right now." while questions
   wait for a slot over half of `limits.queue_wait_s` or Loom refused a request of the
-  replica for want of room in the last 5 minutes, or "Answers are unavailable right now.", then the namespaces the
-  asker's sources are in.
+  replica for want of room in the last 5 minutes, or "Answers are unavailable right
+  now.", then the namespaces the asker's sources are in.
 
 Each word is one word of at most 32 characters, and `""` turns its command off; a word
 with a space is refused with `command_word_space`, and two commands with one word with
@@ -528,7 +530,7 @@ bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `publishe
 `refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A person
 starting a conversation with the app in the agent view gets `ui.suggested_prompts`, at
 most four, each a title of at most 40 characters and a message of at most 300, and the
-welcome text, once per conversation. Neither asks Loom anything.
+welcome text, once per conversation. The prompts and the welcome ask Loom nothing.
 
 The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
 most 3,000 characters, its links kept. Without it the app says "Ask me about your
@@ -539,9 +541,9 @@ like on the first platform. A file that cannot be read is refused with
 `home_markdown_unreadable`, a longer one, or one that does not fit one message, with
 `home_markdown_too_long`.
 
-With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside the
-config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets the key.
-A new text rolls the Pods.
+With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside
+the config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets
+the key. A new text rolls the Pods.
 
 ```yaml
 homeMarkdown: |
@@ -553,11 +555,9 @@ else, so a source a person gains or loses, or a channel an admin confirms, shows
 10 minutes. `chat-app forget` runs as a process of its own and cannot clear what a
 serving replica keeps: those views end within the same 10 minutes.
 
-To upgrade to a build with these commands, install the app again from its manifest
-first, so it holds `assistant:write`: a build whose install lacks it fails readiness
-with `missing_scope:assistant:write`. An earlier replica still running acknowledges the
-Home and agent-view events and ignores them, and answers a command word as a question
-until the roll completes. A Loom whose catalogue names no waiting channel shows none.
+The app needs `assistant:write` for the agent view: an install without it fails
+readiness with `missing_scope:assistant:write`. A Loom whose catalogue names no waiting
+channel shows none.
 
 ## Checking what it posts
 
@@ -682,7 +682,8 @@ chat-app --config /etc/loom-chat-app/config.yaml forget --person U0123456789
 
 It prints what it deleted, such as `forgot 3 turns, 0 feedback rows, 1 grant row and
 0 prompt rows`. A serving replica's copy of the person's sources is in its memory, which
-`forget` does not reach; it ends within 10 minutes ([Commands and Home](#commands-and-home)). The chat app keeps no question or answer. A delegation row names the
-person by email, and is stored under the member id that asked, which `forget` deletes it
-by, so its own rows are all there is to delete. Erasing what Loom holds for the person is
-a separate request to Loom.
+`forget` does not reach; it ends within 10 minutes
+([Commands and Home](#commands-and-home)). The chat app keeps no question or answer. A
+delegation row names the person by email, and is stored under the member id that asked,
+which `forget` deletes it by, so its own rows are all there is to delete. Erasing what
+Loom holds for the person is a separate request to Loom.

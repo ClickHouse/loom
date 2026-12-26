@@ -25,8 +25,8 @@ is in `members[group]`, with `members_answer`, when set, sent as the answer inst
 or not found, after `stewardship_delay_s`, with `stewardship_error` refusing instead,
 recording each body and its headers in `stewardship_asked`. `/v1/knowledge.catalog`
 answers `catalogs[person]`, by the person the request acts for ('' for the app itself), or
-no source, with `catalog_error` refusing instead, recording each body and its headers in
-`catalog_asked`.
+no source, with the sources of the namespaces the request names, and `catalog_error`
+refusing instead, recording each body and its headers in `catalog_asked`.
 
 `ops` names every op called, in order, the chat route as `assistant.ask`: `/v1/whoami`,
 `/v1/health/ready` and the token endpoint are no ops.
@@ -273,7 +273,9 @@ class FakeLoom:
             status, detail = self.catalog_error
             return JSONResponse({"detail": detail}, status)
         answer = self.catalogs.get(sent["X-Loom-On-Behalf-Of"], {"sources": []})
-        return JSONResponse(answer)
+        named = {body.get("namespace"), *body.get("namespaces", ())}
+        sources = [c for c in answer.get("sources", ()) if c.get("namespace") in named]
+        return JSONResponse({**answer, "sources": sources})
 
     async def _whoami(self, request: Request) -> Response:
         asked = {name: request.headers.get(name, "") for name in _SENT}

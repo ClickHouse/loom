@@ -1,5 +1,6 @@
 """A direct message that is one command word alone gets the app's own reply, with no
-model call; anything else, and the same word in a channel, is a question."""
+model call; anything else, and the same word in a channel, is a question, and a direct
+conversation of several people refuses the word as it refuses a question."""
 
 from __future__ import annotations
 
@@ -102,6 +103,28 @@ async def test_sources_names_each_namespace_when_the_cards_span_several(
     await both_passes(store, make_runner(loom={"namespaces": ["policies"]}))
     assert replies(platform) == [
         "Sources you can search:\n• Team wiki (handbook)\n• Policies (policies)"
+    ]
+
+
+async def test_sources_reads_an_answer_set_past_one_read_s_bound_in_parts(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    extra = [f"team-{n:02}" for n in range(45)]
+    fake_loom.catalogs["member-1@example.com"] = answer(
+        card("Team wiki"),
+        card("Runbooks", namespace="team-00"),
+        card("Designs", namespace="team-44"),
+    )
+    await put(store, platform, text="sources")
+    await both_passes(store, make_runner(loom={"namespaces": extra}))
+    # Each read names the home namespace, which Loom checks the caller reads.
+    assert [(b["namespace"], b["namespaces"]) for b, _ in fake_loom.catalog_asked] == [
+        ("handbook", extra[:20]),
+        ("handbook", extra[20:40]),
+        ("handbook", extra[40:]),
+    ]
+    assert replies(platform) == [
+        "Sources you can search:\n• Team wiki (handbook)\n• Runbooks (team-00)\n• Designs (team-44)"
     ]
 
 
@@ -211,6 +234,21 @@ async def test_the_word_in_a_channel_mention_is_a_question(
     )
     await both_passes(store, make_runner())
     assert ((await turn(store, tid)).outcome, fake_loom.questions) == ("ok", ["help"])
+
+
+async def test_the_word_in_a_direct_conversation_of_several_people_is_refused(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    # The platform delivers only a mention there, and the app answers in none.
+    in_channel(platform, "group_direct", "member-2")
+    tid = await put(
+        store, platform, conversation="channel-1", thread_key="m1", kind="mention", text="help"
+    )
+    await both_passes(store, make_runner())
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "group_dm")
+    assert [p.payload.entry for p in platform.posts] == ["group_dm"]
+    assert fake_loom.ops == [] and fake_loom.questions == []
 
 
 async def test_a_command_behind_the_asker_s_open_question_waits_its_turn(

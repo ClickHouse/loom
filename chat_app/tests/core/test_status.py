@@ -4,7 +4,6 @@ only the namespaces of the answer set the asker's catalogue lists."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
 
 import pytest
 from conftest import READY, T0
@@ -63,7 +62,8 @@ async def test_loom_having_no_room_lately_is_slow(
     ago_s: float,
     said: str,
 ) -> None:
-    loom_client.last_overloaded_at = T0 - timedelta(seconds=ago_s)
+    # The runner's monotonic clock reads `T0` as seconds.
+    loom_client.last_overloaded_at = T0.timestamp() - ago_s
     first = (await status(store, platform, make_runner())).split("\n")[0]
     words = {"slow": "Answers are slow right now.", "normal": "Answering normally."}
     assert first == words[said]

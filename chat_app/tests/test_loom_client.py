@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -243,8 +242,8 @@ async def test_a_refusal_for_want_of_room_is_kept_with_its_time(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    when = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
-    client = LoomClient(app_config(fake_loom, token_file=str(token)), clock=lambda: when)
+    when = 1234.5
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=lambda: when)
     fake_loom.errors[QUESTION] = (status, {"code": code, "message": "no room"})
     try:
         assert client.last_overloaded_at is None
@@ -260,8 +259,8 @@ async def test_a_whoami_refused_for_want_of_room_is_kept_too(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    when = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
-    client = LoomClient(app_config(fake_loom, token_file=str(token)), clock=lambda: when)
+    when = 1234.5
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=lambda: when)
     # A wait of 0: the SDK resends a rate-limited request after the wait Loom names.
     fake_loom.who_error = (429, {"code": "RATE_LIMITED", "message": "no room", "retry_after_s": 0})
     try:

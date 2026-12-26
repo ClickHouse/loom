@@ -65,11 +65,14 @@ that sets one: `loom.key_file` or `loom.token_file`, `platform.credential_files`
 chart adds nothing to `config.delegation`, and without `homeMarkdown` nothing to
 `config.ui`, so a build that lacks either feature loads the config too during a rolling
 update. A new `homeMarkdown` rolls the Pods, since the app reads the file once at start.
-The templates make these refusals, and those of one replica on the embedded store, at least one nameserver and
-HTTPS egress, a store egress under postgres, one Loom credential, an image digest,
-alerts with an endpoint, and delegation with the bot's key, the state key and
-`delegation.ingressFrom`, so `--skip-schema-validation` skips none of them. The bounds and patterns of the other
-values, such as `replicas` at most 64, are in `values.schema.json` alone.
+The templates make these refusals, and those of one replica on the embedded store, at
+least one nameserver and HTTPS egress, a store egress under postgres, one Loom
+credential, an image digest, alerts with an endpoint, and delegation with the bot's key,
+the state key and `delegation.ingressFrom`, so `--skip-schema-validation` skips none of
+them. The bounds and patterns of the other values, such as `replicas` at most 64, are in
+`values.schema.json` alone. Its bound on `homeMarkdown`, 3,001 characters, leaves room
+for a block scalar's final newline: the app refuses at start a text over 3,000
+characters, past the space around it, or one that does not fit one message.
 
 ## Probes
 

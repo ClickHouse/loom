@@ -43,7 +43,8 @@
       "type": "object"
     },
     "homeMarkdown": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 3001
     },
     "secrets": {
       "type": "object",

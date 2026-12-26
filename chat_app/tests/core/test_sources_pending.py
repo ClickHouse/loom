@@ -95,6 +95,22 @@ async def test_a_failed_membership_lookup_leaves_the_channel_out(
     )
 
 
+async def test_the_channel_shows_once_the_platform_answers_again(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    fake_loom.catalogs[ASKER] = answer(
+        card("Team chat", pending=[waiting("C1", "design", days_ago(3))])
+    )
+    platform.members_of["C1"] = ["member-1"]
+    platform.members_error = PlatformError("ratelimited", retryable=True)
+    runner = make_runner()
+    assert "#design" not in await sources(store, platform, runner, "m1")
+    platform.members_error = None
+    assert "#design, waiting 3 days" in await sources(store, platform, runner, "m2")
+    # The view the failed lookup left the channel out of was not kept.
+    assert len(fake_loom.catalog_asked) == 2
+
+
 @pytest.mark.parametrize("private", [{"private": True}, {"private": None}, "missing"])
 async def test_a_channel_that_may_be_private_is_left_out(
     store: Store,
