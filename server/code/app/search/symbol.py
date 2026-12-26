@@ -11,6 +11,7 @@ from typing import Any
 
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
 from server.code.app.search.shape import _IDENTIFIER_RE, is_code_word, names_symbol
+from server.code.app.search.shared import fill_page
 from server.code.app.search.state import CodeSearchResult
 from server.code.app.search.window import _exclude
 from server.code.app.spans import code_span, span_attrs
@@ -24,7 +25,6 @@ from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import (
     CodeUnit,
     _card_of,
-    budget_units,
     unit_from_chunk,
     unit_from_symbol,
 )
@@ -74,10 +74,17 @@ async def _symbol_shaped_route(
         with code_span("search.bodies", route="symbol_exact"):
             if bodies == "auto":
                 await _fill_symbol_bodies(repo, org, ns, model, selected)
-            else:
+            elif bodies == "none":
                 selected = [_card_of(unit) for unit in selected]
-            result.units, result.tokens_returned = budget_units(
-                selected, token_budget, bodies=bodies
+            await fill_page(
+                repo,
+                org,
+                ns,
+                result,
+                selected,
+                top_k=top_k,
+                bodies=bodies,
+                token_budget=token_budget,
             )
         result.retrieval_risk = "low"
         result.retrieval_confidence = 0.95

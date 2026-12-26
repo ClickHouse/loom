@@ -914,9 +914,33 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Preview files
+
+To locate implementation files in one namespace, call `code.search` with
+`{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
+The reply takes the first hit per file from the ranked page in order, up to
+three files. It keeps each hit's original `path`, `start_line` and `end_line`.
+Use those fields with `code.read` for the full span. The `next` hint names
+the file's `expected_commit` when a preview was verified. An unchanged file
+can have an older revision than the index head in `as_of`.
+
+Each `body` shows up to three lines from the start of the hit. A one-based
+file line number and a tab precede the original text. Loom skips lines
+longer than 144 characters. It checks the indexed blob in the local Git
+mirror and starts no clone. The checks share a two-million-byte limit and
+take at most half a second within the search deadline. If source cannot
+be verified or fit, the location remains with `elided: true`. The token
+budget pays for locations first, then one line per file at a time.
+
+Previews omit risk annotations, the history section and the shared reply
+cache. Pass `include_lessons: true` to request related lessons. A preview
+takes no cursor, namespace list or repository group. A note flags omitted
+results. Use `bodies: "auto"` for the regular page and its cursor.
+
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`
+or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 

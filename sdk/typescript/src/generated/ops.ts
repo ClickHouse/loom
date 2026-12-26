@@ -3936,8 +3936,8 @@ export interface CodeSearchInput {
   rerank?: string;
   expand?: boolean;
   annotate?: boolean;
-  /** auto includes source, none returns pointers. Omitted: the deployment default over HTTP, places over MCP. */
-  bodies?: "auto" | "none" | null;
+  /** preview shows 3 files of 3 lines. auto gives source, none pointers. MCP defaults to places. */
+  bodies?: "auto" | "none" | "preview" | null;
   kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
   embedding_model?: string;

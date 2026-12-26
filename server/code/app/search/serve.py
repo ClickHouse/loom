@@ -7,10 +7,11 @@ from typing import Any
 
 from server.code.app import history as code_history
 from server.code.app.search.routes import _scoped_route
+from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
-from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
+from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
 
@@ -106,10 +107,17 @@ async def _serve_page(
         section_tokens = int(history_section.get("tokens", 0))
         result.history = history_section
     with code_span("search.bodies", route=result.route):
-        result.units, result.tokens_returned = budget_units(
-            ranked[:top_k], remaining_token_budget(token_budget, section_tokens), bodies=bodies
+        await fill_page(
+            repo,
+            org,
+            ns,
+            result,
+            ranked,
+            top_k=top_k,
+            bodies=bodies,
+            token_budget=token_budget,
+            section_tokens=section_tokens,
         )
-        result.tokens_returned += section_tokens
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:

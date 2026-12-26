@@ -91,6 +91,8 @@ class CodeSearchResult:
     @property
     def note(self) -> str:
         if not self.failure_reason:
+            if self.retrieval_work.get("preview_omitted"):
+                return 'Preview omits results. Use bodies="auto" to page the ranking.'
             return ""
         return (
             "Search is incomplete: " + self.failure_reason + ". "

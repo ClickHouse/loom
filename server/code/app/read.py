@@ -151,8 +151,11 @@ async def fill_verified_ranges(
     *,
     expected_revisions: dict[str, str] | None = None,
     max_source_bytes: int | None = None,
+    indexed_ends: dict[str, int] | None = None,
 ) -> int:
-    """Fill verified ranges once per path and return the bytes spent reading blobs."""
+    """Fill verified ranges once per path and return the bytes spent reading blobs.
+    A preview can require the entire ranked span to fit in a successfully indexed file."""
+
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg is not None else ()
     by_path: dict[str, list[CodeReadRange]] = defaultdict(list)
@@ -175,6 +178,11 @@ async def fill_verified_ranges(
         if max_source_bytes is not None and max_source_bytes < gitrepo.OVERSIZE_HEAD_BYTES:
             break
         if (file := files.get(path)) is None:
+            continue
+        if indexed_ends is not None and (
+            file.get("index_error") != ""
+            or not 1 <= indexed_ends.get(path, 0) <= file.get("loc", 0)
+        ):
             continue
         commit = file["indexed_commit"]
         if expected_revisions is not None and commit != expected_revisions.get(path):
