@@ -565,6 +565,7 @@ def test_the_journal_files() -> None:
         "454_class_index_tables.sql",
         "455_content_screen_terms.sql",
         "456_stored_advice.sql",
+        "457_memory_actor_subject_index.sql",
     ]
 
 

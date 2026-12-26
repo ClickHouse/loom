@@ -975,7 +975,7 @@ Resolve one duplicate pair.
 | `canonical_key` | `str` | The canonical row's key. |
 | `duplicate_key` | `str` | The duplicate row's key. |
 | `decision` | `str` | The decision applied, echoed. |
-| `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row. |
+| `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row, false when that row was deleted, rewritten or kept changing after the call read it, and a live one stays. |
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
 
@@ -2317,7 +2317,7 @@ WHAT: Save a standing fact and protect it.
 | `entity_types` | `dict[str, str] \| None` | `None` | The type of each entity this memory names in `entities` or as an end of `relations`, by the name or an alias of an accepted entity type: stored as the entity's typing in this memory. |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -3133,7 +3133,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `entity_types` | `dict[str, str] \| None` | `None` | The type of each entity this memory names in `entities` or as an end of `relations`, by the name or an alias of an accepted entity type: stored as the entity's typing in this memory. |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |

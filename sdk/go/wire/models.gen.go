@@ -3377,6 +3377,7 @@ type CodeFilesInput struct {
 	PathPrefix          *string          `json:"path_prefix,omitempty"`
 	Limit               *int64           `json:"limit,omitempty"`
 	IncludeDeclarations *bool            `json:"include_declarations,omitempty"`
+	IncludeLinks        *bool            `json:"include_links,omitempty"`
 	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -15822,6 +15823,8 @@ type KnowledgeSourceWorkerBatchResult struct {
 	Reason        *string           `json:"reason,omitempty"`
 	ErrorCode     *string           `json:"error_code,omitempty"`
 	RetryAfterS   *int64            `json:"retry_after_s,omitempty"`
+	Category      *string           `json:"category,omitempty"`
+	Retryable     *bool             `json:"retryable,omitempty"`
 	LinksInvalid  *int64            `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64            `json:"facets_invalid,omitempty"`
 	LinksRefused  *map[string]int64 `json:"links_refused,omitempty"`

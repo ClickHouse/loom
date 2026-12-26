@@ -4302,7 +4302,9 @@ and `insert_quorum_parallel = 0`, which ClickHouse refuses for async inserts (an
 serializes every insert into a table), so a read on one replica can still miss a row
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
-idempotency key (a retry finds the task the first call stored), the single
+idempotency key (a retry finds the task the first call stored), the retirement of a
+deleted memory's vector by whichever of the deletion and the vector's insert lands last
+([lifecycle](memory-architecture.md#lifecycle)), the single
 `code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
 compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
 gate of a skill fetch (an archive or a newer publish another replica acknowledged decides

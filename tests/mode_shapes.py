@@ -228,7 +228,9 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept((*_DELETE, *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept(_REDACT, ["final:memory_embeddings"], _REWRITE),
+    # A delete tombstones the key's vectors, one that landed above its tombstone too.
+    *_kept(_DELETE, _seq("memory.app.handlers._retire_searched", "memory_embeddings"), _REWRITE),
     # A demote's send reads the key's live shared vectors to retire them.
     *_kept(
         ("memory.demote",),

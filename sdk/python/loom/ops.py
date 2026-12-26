@@ -13714,6 +13714,7 @@ class CodeFilesInput(TypedDict, total=False):
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
     include_declarations: NotRequired[bool]
+    include_links: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -13735,6 +13736,7 @@ class CodeFilesBody(TypedDict, total=False):
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
     include_declarations: NotRequired[bool]
+    include_links: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32097,6 +32099,8 @@ class KnowledgeSourceWorkerBatchResult(TypedDict, total=False):
     reason: NotRequired[str]
     error_code: NotRequired[str]
     retry_after_s: NotRequired[int]
+    category: NotRequired[str]
+    retryable: NotRequired[bool]
     links_invalid: NotRequired[int]
     facets_invalid: NotRequired[int]
     links_refused: NotRequired[dict[str, int]]

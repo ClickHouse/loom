@@ -2520,6 +2520,7 @@ export interface CodeFilesInput {
   path_prefix?: string;
   limit?: number;
   include_declarations?: boolean;
+  include_links?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17088,6 +17089,8 @@ export interface KnowledgeSourceWorkerBatchResult {
   reason?: string;
   error_code?: string;
   retry_after_s?: number;
+  category?: string;
+  retryable?: boolean;
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;

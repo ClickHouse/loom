@@ -728,7 +728,8 @@ that decides it):
   coverage watch, a code fan-out, an owner report and a verification;
 - the `/v1/admin` gate, the collection gate and an instance transfer;
 - the erasure refusals of a mirror, of a scope the token does not administer and of an
-  export of a user or a namespace list without the org-wide view;
+  export of a user, a namespace list or a per-user section of a person's export without
+  the org-wide view;
 - a blacklist scope, an assigned source's removal, the self-service repository rule and
   a git proxy identity.
 

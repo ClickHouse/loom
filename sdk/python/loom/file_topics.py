@@ -18,6 +18,8 @@ def _terms(words: Iterable[str]) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True)
 class Topic:
     path: str
+    size_bytes: int | None
+    loc: int
     stem: str
     directories: frozenset[str]
     names: frozenset[str]
@@ -53,7 +55,9 @@ def _compact(name: str) -> str:
     return re.sub("[^a-z]", "", name.lower())
 
 
-def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
+def topic(
+    path: str, declarations: Iterable[tuple[str, str, str]], *, size_bytes: int | None, loc: int
+) -> Topic:
     file = PurePosixPath(path)
     directories = frozenset(t for part in file.parent.parts for t in _parts(part))
     functions: dict[str, set[str]] = defaultdict(set)
@@ -98,6 +102,8 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     )
     return Topic(
         path,
+        size_bytes,
+        loc,
         file.stem.strip("_").lower(),
         directories,
         frozenset(names),

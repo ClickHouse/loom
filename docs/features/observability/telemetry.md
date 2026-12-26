@@ -492,11 +492,13 @@ source; a row a step emits after the answer (`memory.ask.consistency`) carries t
 own wait. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
-policy's reads and, for a call that sends an idempotency key, the claim, the replay read and
-the checks a stored answer records: each role its handler was admitted at on a namespace
-and, for a call by a row's id, the namespace that held the row. A `budget.violated` row
-carries the request's end-to-end `elapsed_ms`, its Loom time `loom_ms`, the `budget_ms` its
-Loom time was judged by (its gates' waits added) and `overage_ratio`, `loom_ms / budget_ms`.
+policy's reads, the take of a namespace's vocabulary claim, which waits while another save
+of the vocabulary holds it, and, for a call that sends an idempotency key, the claim, the
+replay read and the checks a stored answer records: each role its handler was admitted at
+on a namespace and, for a call by a row's id, the namespace that held the row. A
+`budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
+`loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
+`overage_ratio`, `loom_ms / budget_ms`.
 In an MCP batch the first `tools/call` or `prompts/get` entry carries the time before the
 batch, and each later one is timed from the end of the one before it. A refusal before the
 handler is recorded at 0 ms. The wait before the outermost layer, while the event loop is
@@ -1134,6 +1136,7 @@ Every attribute is a closed set; no metric names a registration, which the `live
 | `loom.live.breaker_transitions`      | counter   | a live registration's breaker changing state in one process, by `kind` (as for `loom.live.legs`) and the `state` it moved to (`open`, `half_open`, `closed`); openings past a few in 15 minutes raise `LoomLiveBreakerOpen`                                                                                                                                                                                                                                        |
 | `loom.live.cache`                    | counter   | a live leg's use of the process's result cache, by `outcome`: `hit` (answered from a stored result), `miss` (made the upstream call), `shared` (answered by an identical leg's call in flight), `left` (stopped waiting for that call at its own cut), `stored` (a result kept for later legs)                                                                                                                                                                     |
 | `loom.live.cancel_total`             | counter   | a ClickHouse statement of a live leg stopped at its deadline, by `confirmed`: `true` when a kill's answer listed it or the target ended it at its own time limit, `false` when nothing proved it stopped                                                                                                                                                                                                                                                           |
+| `loom.live.proven`                   | counter   | [proven queries](../live-queries.md#proven-queries), by `result`: `kept` (a cited ad hoc statement stored as a record, or found already stored), `skipped` (one left without a record: its answer read a live result not every reader of the namespace reads, its asker may not write the namespace, its source is gone or not ClickHouse, the statement is not a query, or its write was refused) and `returned` (a record a refused statement was offered)       |
 | `loom.live.check_failures`           | counter   | a failing item of a live source's checklist run, by `reason`: the item's code (`host`, `tls`, `login`, `readonly`, `ddl`, `limits`, `grants`, `quota`, `sent_settings`, `objects`, `profile`, or a Postgres item's `pg_` code), `timeout` for a run cut at its 40-second bound, or `connections_in_use` for one whose login the role's connection limit refused                                                                                                    |
 | `loom.live.registrations_unsafe`     | gauge     | live sources that do not serve: refused by their last checklist run, or ready with no run passed within `live_registration_check_max_age_s`, one held for its environment tier aside, which `loom.live.registrations_tier_held` counts; set each pass on the workers-lease holder, 0 on a process that lost the lease, and above 0 for 10 minutes raises `LoomRemoteRegistrationUnsafe`                                                                            |
 | `loom.live.registrations_tier_held`  | gauge     | live sources whose [environment tier](../../architecture/security.md#environment-tiers) differs from the deployment's `LOOM_ENVIRONMENT_TIER` with no override recorded for the pair, so they serve no call (`unavailable: tier_mismatch`); set each pass on the workers-lease holder, and 0 on a process that lost the lease. A held source is left out of `loom.live.registrations_unsafe` and `loom.live.probe_failing_operations`, so this gauge is the signal |
