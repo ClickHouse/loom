@@ -507,6 +507,62 @@ async def _require_settings_fleet(columns: Mapping[str, Any]) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
 
 
+def _require_no_trunk(org: str, repo: str, git_remote: str) -> None:
+    """TRUNK_EXISTS for an add or a branch add marked `trunk` of a repository that has a
+    trunk here, or an entry of the configuration, which alone decides its trunk then
+    (`repos._repository_trunk`): the mark would take the readers of the one that counts, or
+    do nothing."""
+    want = repo_key(repo, git_remote)
+    if any(
+        c.org == org
+        and repo_key(c.repo, c.git_remote) == want
+        and (c.source == "config" or code_repos.is_trunk(c))
+        for c in code_repos.configured_repos()
+    ):
+        raise ValidationError(
+            f"{quoted_name(repo)} has its trunk here, or entries of the deployment's "
+            "configuration, which decide it: send this branch without `trunk`",
+            code="TRUNK_EXISTS",
+        )
+
+
+def _require_forge(forge: str, repo: str, git_remote: str, indexer: str = "local") -> None:
+    """BAD_FORGE for a `forge` the entry's pull requests would not be read from: one whose
+    remote is on a host Loom knows (github.com, gitlab.com, bitbucket.org), which that host
+    decides; `forgejo` for a remote that names no Forgejo repository; and `git` for an entry
+    another Loom instance indexes, which has no mirror here (`RepoConfig.pr_source`). ''
+    lets the host say."""
+    from server.code.domain.index.remote import forgejo_api_repo, public_provider
+
+    if not forge:
+        return
+    entry = code_repos.RepoConfig(
+        org="",
+        namespace="",
+        repo=repo,
+        git_dir="",
+        git_remote=git_remote,
+        git_branch="",
+        path_prefixes=(),
+        github_token="",
+        forge=forge,
+        indexer=indexer,
+    )
+    try:
+        if forge == "forgejo":
+            forgejo_api_repo(git_remote)
+        reads = not public_provider(git_remote) and entry.pr_source == forge
+    except ValueError:
+        reads = False
+    if not reads:
+        raise ValidationError(
+            f"forge {forge!r} is not where this remote's pull requests can be read: "
+            "`forgejo` is for a Forgejo host, `git` for another server whose `#N` names a "
+            "pull request, indexed here; leave it out on github.com",
+            code="BAD_FORGE",
+        )
+
+
 def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     """The account-claim name of one repository branch: the repository as `_indexed` reads
     it. A colon is no part of a namespace, so no namespace's claim is the same."""
@@ -724,6 +780,8 @@ async def _store_entry(
         )
     await _require_branch_claim_fleet(name_stem)
     await _require_settings_fleet(columns or {})
+    if (columns or {}).get("trunk"):
+        _require_no_trunk(org, repo, git_remote)
     await erasing.refuse_erased(org, namespace, "the add")
     row = await _directory_row(get_client(), org, namespace)
     if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
@@ -1168,6 +1226,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             code="REPO_EXISTS",
         )
     classification = input.classification
+    _require_forge(input.forge, repo, git_remote, "external")
     return await _register(
         org=input.org,
         namespace=namespace,
@@ -1213,6 +1272,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
     reuse_from = await _reuse_from(input.org, input.embed_reuse_from)
+    _require_forge(input.forge, repo, git_remote)
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     await _require_repo_room(input.org)
@@ -1442,6 +1502,7 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
             "an entry read at a path on the server takes no access_token: git uses none there",
             code="BAD_REPO",
         )
+    _require_forge(input.forge or "", entry.repo, entry.git_remote, entry.indexer)
     if input.org_readable and entry.classification == "restricted":
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
@@ -1536,7 +1597,8 @@ async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateO
                 f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
             )
     with sequential_reads():  # a lagging replica would leave the row before the write
-        await reg.refresh_db_repos(force=True, ch=ch)
+        if not await reg.read_registry(ch):
+            reg.keep_written(reg.row_to_config({**row, **changes}))
     changed = [f for f in _UPDATABLE if _column_of(f) in changes]
     return CodeRepoUpdateOutput(
         org=cfg.org,
@@ -2181,6 +2243,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         if input.embed_reuse_from is None
         else await _reuse_from(input.org, input.embed_reuse_from)
     )
+    _require_forge(input.forge or "", src.repo, src.git_remote)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):

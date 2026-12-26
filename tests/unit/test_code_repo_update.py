@@ -21,6 +21,7 @@ from server.code.api.models_repos import (
 )
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.test_code_repo_self_service import (  # noqa: F401
     ORG,
     _platform_admin,
@@ -31,6 +32,8 @@ from tests.unit.test_code_repo_self_service import (  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
+# A remote whose host is no forge Loom knows, so `forge` says where its pull requests are.
+ELSEWHERE = "https://git.example/acme/widgets.git"
 FIELDS: dict[str, Any] = {
     "forge": "forgejo",
     "depends_on": ["code-zlib"],
@@ -54,9 +57,7 @@ async def test_an_add_stores_what_only_the_configuration_set(plane: Any) -> None
 
     with acting_as(_platform_admin()):
         await admin.handle_code_repo_add(
-            CodeRepoAddInput(
-                org=ORG, repo="acme/widgets", branch="main", org_readable=True, **FIELDS
-            )
+            CodeRepoAddInput(org=ORG, repo=ELSEWHERE, branch="main", org_readable=True, **FIELDS)
         )
     (row,) = _registered(plane)
     assert (row["forge"], row["depends_on"], row["org_readable"]) == ("forgejo", ["code-zlib"], 1)
@@ -107,7 +108,7 @@ async def test_the_other_branches_of_an_add_take_its_fields(plane: Any) -> None:
     with acting_as(_platform_admin()):
         await admin.handle_code_repo_add(
             CodeRepoAddInput(
-                org=ORG, repo="acme/widgets", branch="main", branches=["release/1.2"], **FIELDS
+                org=ORG, repo=ELSEWHERE, branch="main", branches=["release/1.2"], **FIELDS
             )
         )
     _, second = _registered(plane)
@@ -142,7 +143,7 @@ async def test_a_branch_takes_the_fields_it_names_and_inherits_the_others(
 
     with acting_as(_platform_admin()):
         await admin.handle_code_repo_add(
-            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **FIELDS)
+            CodeRepoAddInput(org=ORG, repo=ELSEWHERE, branch="main", **FIELDS)
         )
         plane.ch.heads["code-widgets"] = "a" * 40
         await admin.handle_code_repo_add_branch(
@@ -229,7 +230,7 @@ async def test_an_add_stores_a_setting_only_once_the_whole_fleet_has_its_column(
         assert behind == [CODE_REPO_SETTINGS_MIGRATION]
         assert _registered(plane) == [] and plane.grants == []
         await admin.handle_code_repo_add(
-            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", forge="git")
+            CodeRepoAddInput(org=ORG, repo=ELSEWHERE, branch="main", forge="git")
         )
     assert len(_registered(plane)) == 1 and len(behind) == 1  # a plain add asks nothing
 
@@ -522,31 +523,181 @@ async def test_embed_reuse_from_is_refused_where_the_caller_reads_no_namespace(
     assert _registered(plane) == []
 
 
-async def test_a_registry_trunk_mark_counts_as_main_does_and_never_over_an_operators() -> None:
-    """Fails where a page entry's `trunk` mark displaces an operator's trunk, or does not
-    make the page entry registered first the trunk of a repository with no operator
-    entry."""
+@pytest.mark.parametrize("at", [1, 2, 3], ids=["before main", "with main", "after main"])
+async def test_a_registry_trunk_mark_goes_before_main_and_never_over_an_operators(at: int) -> None:
+    """Fails where a page entry's `trunk` mark displaces an operator's trunk, or where the
+    readers' trunk or the mirror's is `main`, or none, beside it: one rule for both, whatever
+    the order the two were registered in."""
     from datetime import datetime
 
-    from server.code.domain.index.repos import RepoConfig, _repository_trunk
+    from server.code.domain.index.repos import RepoConfig, _indexed, trunk_entry
 
-    def entry(ns: str, branch: str, source: str, at: int, *, trunk: bool = False) -> Any:
+    def entry(ns: str, branch: str, source: str, day: int, *, trunk: bool = False) -> Any:
         return RepoConfig(
             org=ORG,
             namespace=ns,
             repo="acme/widgets",
-            git_dir="",
+            git_dir="/srv/widgets.git",
             git_remote="",
             git_branch=branch,
             path_prefixes=("",),
             github_token="",
             source=source,
             trunk=trunk,
-            created_at=None if source == "config" else datetime(2026, 1, at),
+            created_at=None if source == "config" else datetime(2026, 1, day),
         )
 
-    develop = entry("code-widgets-develop", "develop", "registry", 1, trunk=True)
+    develop = entry("code-widgets-develop", "develop", "registry", at, trunk=True)
     main = entry("code-widgets", "main", "registry", 2)
-    assert _repository_trunk([main, develop]) == (develop, False)
+    release = entry("code-widgets-1-0", "1.0", "registry", 4)
+    page = [main, develop, release]
+    assert _indexed(page).entries[ORG, release.namespace][1] is develop
+    assert trunk_entry(release, page) is develop
     operator = entry("code-widgets-op", "main", "config", 0)
-    assert _repository_trunk([operator, develop]) == (operator, False)
+    assert _indexed([operator, *page]).entries[ORG, release.namespace][1] is operator
+    assert trunk_entry(release, [operator, *page]) is operator
+
+
+async def test_a_marked_trunk_added_with_main_in_one_call_is_the_trunk(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: `develop` marked and `main` chosen at the same add, stored in one
+    second. Fails where the repository has no trunk, or another."""
+    import datetime as clock
+
+    from server.identity.app.directory import access_trunk
+
+    class _Clock(clock.datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> _Clock:
+            return cls(2026, 12, 26, 15, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(clock, "datetime", _Clock)
+    call = {"org": ORG, "repo": "acme/widgets"}
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(**call, branch="develop", trunk=True, branches=["main", "1.0"])
+    )
+    await reg.refresh_db_repos(force=True)
+    assert access_trunk(ORG, "code-widgets-1-0") == "code-widgets-develop"
+
+
+@pytest.mark.parametrize("held", ["main", "develop", "an operator's"])
+async def test_a_second_trunk_is_refused_at_the_add(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+) -> None:
+    """Fails where a mark is stored beside a trunk of the repository, whose branches would
+    lose its readers, or beside an operator's entry, where it does nothing."""
+    import json
+
+    if held == "an operator's":
+        entry = {"org": ORG, "namespace": "code-op", "repo": "acme/widgets", "git_branch": "1.0"}
+        monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    else:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch=held, trunk=held != "main")
+        )
+    stored = len(_registered(plane))
+    call = {"org": ORG, "repo": "acme/widgets", "branch": "next"}
+    with pytest.raises(ValidationError, match="without `trunk`") as refused:
+        await admin.handle_code_repo_add(CodeRepoAddInput(**call, trunk=True))
+    assert refused.value.to_detail()["code"] == "TRUNK_EXISTS"
+    assert len(_registered(plane)) == stored
+    await admin.handle_code_repo_add(CodeRepoAddInput(**call))
+
+
+@pytest.mark.parametrize(
+    ("repo", "forge", "source"),
+    [
+        ("acme/widgets", "git", ""),
+        ("acme/widgets", "forgejo", ""),
+        ("https://gitlab.com/acme/widgets.git", "git", ""),
+        (ELSEWHERE, "git", "git"),
+        (ELSEWHERE, "forgejo", "forgejo"),
+    ],
+)
+async def test_a_forge_the_remote_is_not_read_by_is_refused(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    repo: str,
+    forge: Any,
+    source: str,
+) -> None:
+    """The reviewer's repro: `git` on github.com was stored and changed nothing. Fails where an
+    add, a branch add or an update stores a forge the entry's pull requests are not read
+    from, or refuses one they are."""
+    from server.code.store.index import CodeRepo
+    from tests.unit.principals import acting_as
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=repo, branch="main"))
+    stored = dict(_registered(plane)[0])
+    plane.ch.heads["code-widgets"] = "a" * 40
+    written: list[Any] = []
+
+    async def _live(_cfg: Any, _ch: Any = None) -> dict[str, Any]:
+        return stored
+
+    async def _write(_self: Any, row: Any, changes: Any) -> bool:
+        written.append(reg.row_to_config({**row, **changes}).pr_source)
+        return True
+
+    monkeypatch.setattr(reg, "live_row", _live)
+    monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _write)
+    calls = (
+        lambda: admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo=repo, branch="dev", forge=forge)
+        ),
+        lambda: admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="next", forge=forge)
+        ),
+        lambda: admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=ORG, namespace="code-widgets", forge=forge)
+        ),
+    )
+    with acting_as(_platform_admin()):
+        for call in calls:
+            if source:
+                await call()
+                continue
+            with pytest.raises(ValidationError) as refused:
+                await call()
+            assert refused.value.to_detail()["code"] == "BAD_FORGE"
+    rows = [reg.row_to_config(r).pr_source for r in _registered(plane)[1:]]
+    assert (rows, written) == (([source] * 2, [source]) if source else ([], []))
+
+
+async def test_an_update_serves_what_it_wrote_when_the_registry_cannot_be_read_after(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: the write lands and the read after it fails. Fails where the
+    answer says a field applies at once and this process still serves the entry as before."""
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from tests.unit.principals import acting_as
+
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    stored = dict(_registered(plane)[0])
+    rows = CodeRepo.registry_rows
+
+    async def _live(_cfg: Any, _ch: Any) -> dict[str, Any]:
+        return stored
+
+    async def _unread(_self: Any) -> list[dict[str, Any]]:
+        raise TimeoutError("no answer")
+
+    async def _write(_self: Any, _row: Any, _changes: Any) -> bool:
+        monkeypatch.setattr(CodeRepo, "registry_rows", _unread)
+        return True
+
+    monkeypatch.setattr(reg, "live_row", _live)
+    monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _write)
+    with acting_as(_platform_admin()):
+        out = await admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=ORG, namespace="code-widgets", depends_on=["code-lib"])
+        )
+    assert CodeRepo.registry_rows is not rows and out.applies_at_once == ["depends_on"]
+    served = repo_for_namespace(ORG, "code-widgets")
+    assert served is not None and served.depends_on == ("code-lib",)

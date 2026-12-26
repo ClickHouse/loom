@@ -240,8 +240,9 @@ class CodeReposMixin(CodeRepoBase):
         key = {"org": org, "ns": ns}
         with decision_reads():
             # Read, write, read back, under the claim: the version stored before decides
-            # whether the row is still the one read, and after, whether the write landed
-            # (chDB's driver reports no written rows).
+            # whether the row is still the one read, and after, the version with the values
+            # written, whether the write landed (chDB's driver reports no written rows).
+            # The version alone does not say: another writer's can be the same number.
             before = await self._ch.query_one(version, key)
             if int((before or {}).get("v") or 0) != seen:
                 return False
@@ -267,8 +268,16 @@ class CodeReposMixin(CodeRepoBase):
                 params,
                 dedup=False,
             )
-            after = await self._ch.query_one(version, key)
-            return int((after or {}).get("v") or 0) == now
+            wanted = " AND ".join(f"{c} = {{{c}:{_param_type(c)}}}" for c in changes)
+            landed = await self._ch.query_one(
+                f"""
+                SELECT count() AS n FROM loom.code_repos FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND active AND row_kind != 'access' AND version = {{v:UInt64}} AND {wanted}
+                """,
+                params,
+            )
+            return bool(int((landed or {}).get("n") or 0))
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the

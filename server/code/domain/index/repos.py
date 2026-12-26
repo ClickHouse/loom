@@ -653,17 +653,18 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
 def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
     """The trunk of one repository's entries, chosen by who configured it and never by
     name order: the entry the operator marked `trunk`; else, when the repository has
-    operator entries, the operator's one on `master` or `main`; else the registry's trunk
-    (`is_trunk`: on `master` or `main`, or added with `trunk`) registered first. A registry
-    row, which a writer may add, so never displaces an operator's trunk or one registered
-    before it. With several candidates the repository has no trunk, and the second value
-    is True: its branches keep their own readers until one is left."""
+    operator entries, the operator's one on `master` or `main`; else the registry's one
+    added with `trunk`, which no add takes beside a trunk (`repo_admin._require_no_trunk`);
+    else its one on `master` or `main` registered first. A registry row, which a writer may
+    add, so never displaces an operator's trunk or one registered before it. With several
+    candidates the repository has no trunk, and the second value is True: its branches keep
+    their own readers until one is left."""
     candidates = [c for c in members if c.trunk and c.source == "config"]
     if not candidates:
         operator = [c for c in members if c.source == "config"]
         candidates = [c for c in operator or members if is_trunk(c)]
         if not operator:
-            candidates = _first_registered(candidates)
+            candidates = _first_registered([c for c in candidates if c.trunk] or candidates)
     if len(candidates) == 1:
         return candidates[0], False
     return None, len(candidates) > 1
@@ -1328,14 +1329,12 @@ def is_trunk(cfg: RepoConfig) -> bool:
 def trunk_entry(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk entry (`is_trunk`) on `cfg`'s mirror (same org, same bare clone), for a
     release-branch entry; None when `cfg` is itself a trunk or no trunk of its repository
-    is configured. Two trunks on one mirror: the first by namespace."""
+    is configured. Several trunks on one mirror: the one `_repository_trunk` chooses, else
+    the first by namespace."""
     if is_trunk(cfg):
         return None
-    return min(
-        (c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir and is_trunk(c)),
-        key=lambda c: c.namespace,
-        default=None,
-    )
+    trunks = [c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir and is_trunk(c)]
+    return _repository_trunk(trunks)[0] or min(trunks, key=lambda c: c.namespace, default=None)
 
 
 def _trunk_rank(branch: str) -> tuple[int, Any]:

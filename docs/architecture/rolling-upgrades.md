@@ -22202,9 +22202,9 @@ in ClickHouse as before.
      table by column name, ignores them and copies a row whole, so it keeps what N wrote.
      N-1 reads every entry as not org-readable (narrower, never wider), and fetches no
      further branch and every entry's pull-request heads. N-1 does not read a `trunk`
-     mark, so on N-1 a repository added from the page whose marked trunk was registered
-     before its `main` or `master` entry takes that entry as its trunk, and a branch
-     registered after it reads that entry's readers there. The new parameters of
+     mark, so on N-1 a repository added from the page whose marked trunk stands beside a
+     `main` or `master` entry takes that entry as its trunk, and a branch registered after
+     it reads that entry's readers there. The new parameters of
      `code.repo.add` and `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1
      has no `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation.
      Under the Postgres authority an add on N-1 that takes the namespace of a removed

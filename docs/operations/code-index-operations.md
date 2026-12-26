@@ -911,9 +911,9 @@ repository whose `pyproject.toml` only serves its test tooling. Add tiers beside
 producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
 does not select and that has no watermark, is noted in `quality_warnings` with how to select
 it, and keeps that note when it is left out on purpose. A repository added from the
-dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
-note says that selecting the tiers means removing the repository, which purges its index,
-and adding it again with no producer. Each tier works in its own tree: the named producer
+dashboard keeps the tiers it was added with, so its note says that selecting the tiers
+means removing the repository, which purges its index, and adding it again with no
+producer, or with the tier in `scip_extra_producers`. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
 `<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
 switched off is noted with the variable that turns it on, with or without a watermark. While
@@ -2708,10 +2708,10 @@ and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` fo
 namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
-registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+registry row records the namespace it was added from, or the one the call names
+(`base_namespace`), which is its `embed_reuse_from`. The first index of the branch takes its vectors from the indexed
 sibling of the same repository whose files differ least from the branch's head (one on this
-worker, no stricter than the branch), and from the namespace it was added from when that
+worker, no stricter than the branch), and from that namespace when that
 cannot be told or two are as near. A vector is reused only for the same text under the same
 model, so the source changes the cost of the first index and never its rows. A branch whose
 row records no base namespace and has no such sibling embeds every chunk.

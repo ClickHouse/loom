@@ -145,6 +145,11 @@ module ClickHouse
       CODE = "BAD_FIELD_VALUE"
     end
 
+    # `BAD_FORGE`: Server code
+    class BadForge < Error
+      CODE = "BAD_FORGE"
+    end
+
     # `BAD_INPUT`: Server code
     class BadInput < Error
       CODE = "BAD_INPUT"
@@ -1610,6 +1615,11 @@ module ClickHouse
       CODE = "TOO_MANY_TOKENS"
     end
 
+    # `TRUNK_EXISTS`: Server code
+    class TrunkExists < Error
+      CODE = "TRUNK_EXISTS"
+    end
+
     # `UNKNOWN_ARGUMENT`: Server code
     class UnknownArgument < Error
       CODE = "UNKNOWN_ARGUMENT"
@@ -1710,6 +1720,7 @@ module ClickHouse
       "BAD_ENUM_FIELD" => BadEnumField,
       "BAD_FIELD_NAME" => BadFieldName,
       "BAD_FIELD_VALUE" => BadFieldValue,
+      "BAD_FORGE" => BadForge,
       "BAD_INPUT" => BadInput,
       "BAD_JOIN_POLICY" => BadJoinPolicy,
       "BAD_KIND" => BadKind,
@@ -2003,6 +2014,7 @@ module ClickHouse
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
       "TOO_MANY_TOKENS" => TooManyTokens,
+      "TRUNK_EXISTS" => TrunkExists,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
       "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,

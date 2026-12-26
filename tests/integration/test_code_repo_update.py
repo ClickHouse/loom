@@ -48,7 +48,7 @@ async def test_an_add_and_an_update_move_the_fields_only_the_configuration_set(
     added = await repo_admin.handle_code_repo_add(
         CodeRepoAddInput(
             org=org,
-            repo="team-a/api",
+            repo="https://git.example/team-a/api.git",
             branch="main",
             access_token="first-token",
             forge="forgejo",
@@ -116,7 +116,7 @@ async def test_an_update_turns_org_readable_on_only_once_the_whole_fleet_has_the
 
     org = admin_of
     added = await repo_admin.handle_code_repo_add(
-        CodeRepoAddInput(org=org, repo="team-a/api", branch="main")
+        CodeRepoAddInput(org=org, repo="https://git.example/team-a/api.git", branch="main")
     )
     call = {"org": org, "namespace": added.namespace}
     with monkeypatch.context() as rollout:
@@ -232,12 +232,16 @@ async def test_an_update_keeps_the_time_the_registrar_orders_the_row_by(admin_of
     assert after["updated_at"] == before["updated_at"]
 
 
+@pytest.mark.parametrize("ahead", [1_000_000, 1], ids=["a later version", "the same version"])
 async def test_a_write_that_lands_nothing_answers_false(
-    admin_of: str, monkeypatch: pytest.MonkeyPatch
+    admin_of: str, monkeypatch: pytest.MonkeyPatch, ahead: int
 ) -> None:
     """The row moves on between the read and the write: the write lands no row, and it
     answers so, as the Postgres UPDATE that matches nothing does, so no change is reported
-    or journaled for it."""
+    or journaled for it. Also where the other writer's version is the number this one takes,
+    its clock behind the row."""
+    import time
+
     from server.code.api.models_repos import CodeRepoAddInput
     from server.code.app import repo_admin
     from server.code.store.index import CodeRepo
@@ -261,7 +265,9 @@ async def test_a_write_that_lands_nothing_answers_false(
         monkeypatch.setattr(pg_code_repos, "change_fields", moved_first)
     else:
         execute = store._ch.execute
-        moved = {"org": org, "ns": added.namespace, "seen": seen, "v": seen + 1_000_000}
+        moved = {"org": org, "ns": added.namespace, "seen": seen, "v": seen + ahead}
+        if ahead == 1:
+            monkeypatch.setattr(time, "time_ns", lambda: seen - 1)
 
         async def moved_first(sql: str, params: Any = None, **kw: Any) -> int:
             if sql.lstrip().startswith("INSERT INTO loom.code_repos"):
@@ -300,7 +306,9 @@ async def test_an_update_refuses_a_namespace_another_repository_took_before_its_
 
     org = admin_of
     added = await repo_admin.handle_code_repo_add(
-        CodeRepoAddInput(org=org, repo="acme/api", branch="main", forge="forgejo")
+        CodeRepoAddInput(
+            org=org, repo="https://git.example/acme/api.git", branch="main", forge="forgejo"
+        )
     )
     assert added.namespace == "code-api"
     store = CodeRepo()
@@ -309,7 +317,7 @@ async def test_an_update_refuses_a_namespace_another_repository_took_before_its_
     async def replaced_before_the_claim(input: CodeRepoUpdateInput) -> Any:
         cfg = await read_first(input)
         row = await store.code_repo_row(org, added.namespace)
-        assert row is not None and cfg.repo == "acme/api"
+        assert row is not None and cfg.repo == "git.example/acme/api"
         assert await store.change_code_repo_fields(row, {"repo": "tools/api"})
         return cfg
 

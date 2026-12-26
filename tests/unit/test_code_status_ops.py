@@ -562,7 +562,7 @@ def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatc
 
 
 def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
-    # A repository added from the dashboard has no scip_extra_producers to set.
+    # The tiers of a repository added from the dashboard are set when it is added.
     from tests.unit.code_fixtures import repo_config
 
     cfg = repo_config(scip_producer="typescript", source="registry")
@@ -570,7 +570,7 @@ def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> No
         "scip-go is detected for this tree but not selected; a repository added from the "
         "dashboard keeps the compiler producer it was added with (typescript). Selecting "
         "the tree's tiers means removing the repository, which purges its index, and "
-        "adding it again with no producer."
+        "adding it again with no producer, or with go in scip_extra_producers."
     )
 
 

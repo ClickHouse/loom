@@ -425,7 +425,8 @@ class CodeRepoAddInput(BaseModel):
     # The repository's own ignore file, whose patterns are never indexed; '' honours none.
     # Unset: `.loomignore`.
     ignore_file: str | None = None
-    # Where the repository's merged pull requests are read from ('' = the host says).
+    # Where the repository's merged pull requests are read from ('' = the host says). Refused
+    # (BAD_FORGE) on github.com, gitlab.com and bitbucket.org, where the host decides.
     forge: _Forge = ""
     # Namespaces this repository's code calls into (a vendored submodule indexed as its own
     # entry): a definition missing here is looked for there, under the caller's own
@@ -444,11 +445,13 @@ class CodeRepoAddInput(BaseModel):
     # Whether the entry has its mirror carry the heads of the open pull requests (the PR
     # overlay). Entries of one remote share a mirror: it carries them while one asks for it.
     git_fetch_pr_heads: bool = True
-    # The entry is its repository's trunk, as one on `main` or `master` is: the first
-    # registered of the repository's trunks counts, never in place of an operator's trunk.
+    # The entry is the trunk whose readers its repository's branches take, before one on
+    # `main` or `master`. Refused (TRUNK_EXISTS) where the repository has a trunk here or an
+    # entry of the configuration.
     trunk: bool = False
-    # The namespace whose vectors the first index copies where the content is the same
-    # (a namespace the caller reads). Default '': none.
+    # A namespace the caller reads, whose vectors are copied where the content is the same.
+    # The first index copies from the repository's nearest indexed branch instead, where one
+    # is nearest. Default '': none.
     embed_reuse_from: str = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
@@ -551,10 +554,11 @@ class CodeRepoAddBranchInput(BaseModel):
     # A branch is org-readable only when told so here, never one of a restricted index.
     # Only a platform admin may set it, as for `code.repo.add`.
     org_readable: bool = False
-    # The branch is its repository's trunk, as for `code.repo.add`.
+    # The branch is its repository's trunk, as for `code.repo.add`, and refused as there.
     trunk: bool = False
-    # The namespace whose vectors the branch's first index copies (one the caller reads);
-    # None: the index it is added from.
+    # A namespace the caller reads, whose vectors are copied as for `code.repo.add`: the
+    # first index copies from the nearest indexed branch, where one is nearest. None: the
+    # index it is added from.
     embed_reuse_from: str | None = None
 
 
@@ -592,7 +596,8 @@ class CodeRepoUpdateInput(BaseModel):
 
     org: str
     namespace: str
-    # Applies at the next pass: the history of merged pull requests reads it then.
+    # Applies at the next pass: the history of merged pull requests reads it then. Refused
+    # (BAD_FORGE) where the entry's remote decides, as for `code.repo.add`.
     forge: _Forge | None = None
     # Applies at once (the entry is read per request); `[]` clears.
     depends_on: list[str] | None = Field(default=None, fail_fast=True)

@@ -423,7 +423,10 @@ stored on the entry's registry row. `code.repo.add_branch` takes them too, but f
 branch has from the index it is added from:
 
 - `forge` (`forgejo` or `git`; blank lets the host say) decides where the entry's merged
-  pull requests are read from.
+  pull requests are read from ([self-hosted
+  servers](history-and-prs.md#self-hosted-servers)). On github.com, gitlab.com and
+  bitbucket.org the host decides, and naming one is refused (`BAD_FORGE`), as is a value the
+  remote cannot be read by.
 - `depends_on` names the namespaces the entry's code calls into.
 - `scip_extra_producers` and `scip_ts_projects` name further compiler tiers and the
   TypeScript projects of a tree whose root is not one.
@@ -437,11 +440,15 @@ branch has from the index it is added from:
 - `git_fetch_pr_heads` (default true) says whether the mirror carries the heads of the
   open pull requests that the pull-request overlay reads. Entries of one remote share a
   mirror, which carries them while any of those entries asks for it.
-- `trunk` marks the entry its repository's trunk, as an entry on `main` or `master` is
-  ([branches take their trunk's readers](#branches-take-their-trunks-readers)).
-- `embed_reuse_from` names a namespace the caller reads whose vectors the entry's first
-  index copies where the content is the same; a namespace the caller cannot read is
-  refused as any read of it is.
+- `trunk` marks the entry the trunk whose readers its repository's branches take, before
+  an entry on `main` or `master` ([branches take their trunk's
+  readers](#branches-take-their-trunks-readers)). It is refused (`TRUNK_EXISTS`) where the
+  repository already has a trunk here, or an entry of the configuration. Which entry's
+  namespace holds the repository's documents does not depend on it.
+- `embed_reuse_from` names a namespace the caller reads whose vectors are copied where the
+  content is the same; a namespace the caller cannot read is refused as any read of it is.
+  The first index copies from the repository's nearest indexed branch instead, the one that
+  differs from it in the fewest files, and from this namespace where no branch is nearest.
 - `exclude_generated` defaults to true here; an operator's entry that leaves it out
   defaults to false.
 
@@ -483,7 +490,8 @@ contrib and ignore-file rules: naming one is refused
 An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
 An entry another Loom instance indexes takes no `access_token` (`INDEXED_ELSEWHERE`):
 nothing fetches it here, and its indexer builds the index from its own entry. Nor does an
-entry read at a path on the server (`BAD_REPO`), where git uses none.
+entry read at a path on the server (`BAD_REPO`), where git uses none. A `forge` the entry's
+remote cannot be read by is refused as an add refuses it (`BAD_FORGE`).
 
 ### An index another Loom instance builds
 
@@ -1300,10 +1308,10 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 A branch is read by whoever reads its repository's trunk. A repository with operator
 entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
 entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
-page. A repository added from the page takes its entry on `master` or `main`, or added
-with `trunk`, registered first. A repository with two entries marked `trunk`, two operator
-entries on `master` and
-`main`, or two page entries on those branches registered in the same second has no trunk,
+page. A repository added from the page takes the entry added with `trunk`, else its entry
+on `master` or `main` registered first. A repository with two entries marked `trunk`, two
+operator entries on `master` and `main`, or two page entries on those branches registered in
+the same second has no trunk,
 and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
 A branch added before a trunk added from the page takes none of that trunk's readers
 (`newer_trunk`). A grant on the trunk, a token claim that names it, a join, an

@@ -34,6 +34,7 @@ from server.code.domain.index.repos import (
     INDEXER_VALUES,
     WHOLE_TREE,
     RepoConfig,
+    page_namespaces,
     registry_repos,
     registry_unread,
     replace_registry_orgs,
@@ -363,6 +364,15 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
         )
         degradations.partial("code_index", "registry_unread", e)
         return False
+
+
+def keep_written(cfg: RepoConfig) -> None:
+    """Serve `cfg`, an entry this process has just written, in place of the snapshot's
+    entry of its namespace: for a write whose registry read after it failed."""
+    held = [
+        cfg if (c.org, c.namespace) == (cfg.org, cfg.namespace) else c for c in registry_repos()
+    ]
+    set_registry_repos(held, page_namespaces())
 
 
 # What a command says when it needs the registry and its read failed.

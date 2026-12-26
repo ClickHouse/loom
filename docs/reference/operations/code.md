@@ -1977,8 +1977,8 @@ Add a repository's branch as a new read-only index.
 | `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
 | `git_extra_branches` | `str` | `''` | Globs of the remote's branches the mirror carries besides the indexed one (`release/*`), comma-separated; fetched at each pass, never indexed by this entry. |
 | `git_fetch_pr_heads` | `bool` | `True` | Whether the entry has its mirror carry the heads of the open pull requests (the PR overlay). |
-| `trunk` | `bool` | `False` | The entry is its repository's trunk, as one on `main` or `master` is: the first registered of the repository's trunks counts, never in place of an operator's trunk. |
-| `embed_reuse_from` | `str` | `''` | The namespace whose vectors the first index copies where the content is the same (a namespace the caller reads). |
+| `trunk` | `bool` | `False` | The entry is the trunk whose readers its repository's branches take, before one on `main` or `master`. |
+| `embed_reuse_from` | `str` | `''` | A namespace the caller reads, whose vectors are copied where the content is the same. |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -2016,8 +2016,8 @@ Index another branch of a repository the caller maintains.
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
 | `scip_ts_projects` | `list[str] \| None` | `None` |  |
 | `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
-| `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`. |
-| `embed_reuse_from` | `str \| None` | `None` | The namespace whose vectors the branch's first index copies (one the caller reads); None: the index it is added from. |
+| `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`, and refused as there. |
+| `embed_reuse_from` | `str \| None` | `None` | A namespace the caller reads, whose vectors are copied as for `code.repo.add`: the first index copies from the nearest indexed branch, where one is nearest. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
