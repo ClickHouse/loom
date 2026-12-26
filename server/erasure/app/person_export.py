@@ -13,13 +13,13 @@ exported, as the requester reads it now:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label
-  and, for a label that carries items, every item's list admits it; a row built from the
-  person's copies behind a mirror line only where every such copy's list admits it; never
-  a row stored in a mirror), with their current text, each once however many namespaces'
-  items it was found from. A row left out is in no figure of the export. A
-  memory's text is its head in the memory authority (`_memory_heads`), and a
-  high-sensitivity one comes with its version beside its key and id, so the page audits
-  it as a read by key;
+  and, for a label that carries items, every item's list admits it, so with no caller
+  only under a label that carries none; a row built from the person's copies behind a
+  mirror line only where every such copy's list admits it; never a row stored in a
+  mirror), with their current text, each once however many namespaces' items it was
+  found from. A row left out is in no figure of the export. A memory's text is its head
+  in the memory authority (`_memory_heads`), and a high-sensitivity one comes with its
+  version beside its key and id, so the page audits it as a read by key;
 - `added_rows`: the rows the requester added from the identifier search and kept, as
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
@@ -68,7 +68,7 @@ from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
-from server.erasure.app import speaker_added, speaker_preview
+from server.erasure.app import speaker_added, speaker_outside, speaker_preview
 from server.erasure.domain import per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
@@ -270,7 +270,7 @@ async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: 
             read = partial(speaker_added.recorded_page, p.org, p.preview_id)
             return await _walk(read, partial(_added, p), position, limit)
         read = partial(_record_rows, p, speaker_items.PREVIEW_DERIVED)
-        serve = partial(_derived, p, section, _admin_check(p), _Shadows(p.org))
+        serve = partial(_derived, p, section, _admin_check(p), _Labels(p.org))
         return await _walk(read, serve, position, limit, look_ahead=True)
 
 
@@ -444,7 +444,7 @@ async def _derived(
     p: Person,
     section: str,
     may: Callable[[str], Awaitable[bool]],
-    shadows: _Shadows,
+    labels: _Labels,
     batch: Sequence[Recorded],
     room: int,
 ) -> Served:
@@ -469,8 +469,8 @@ async def _derived(
 
     async def load(chunk: Sequence[_Reached]) -> list[_Row]:
         if section == "decisions":
-            return await _decision_rows(p, chunk, shadows)
-        return await _derived_rows(p, chunk, shadows)
+            return await _decision_rows(p, chunk, labels)
+        return await _derived_rows(p, chunk, labels)
 
     async for row in _in_chunks(reached, room, load):
         yield row
@@ -484,7 +484,7 @@ def _target(key: str, v: Mapping[str, Any]) -> str:
 
 
 async def _decision_rows(
-    p: Person, reached: Sequence[_Reached], shadows: _Shadows
+    p: Person, reached: Sequence[_Reached], labels: _Labels
 ) -> list[tuple[int, dict[str, Any]]]:
     # person-only: an admin's export of a person serves the decisions that quote them
     keys = [key_of(key) for _i, key, _v in reached]
@@ -492,7 +492,7 @@ async def _decision_rows(
     out: list[tuple[int, dict[str, Any]]] = []
     for (i, _key, v), k in zip(reached, keys, strict=True):
         h = heads.get(k)
-        if h is None or not await shadows.serves(h.namespace, h.label_set_id):
+        if h is None or not await labels.serves(h.namespace, h.label_set_id):
             continue
         row = {
             "namespace": k[0],
@@ -508,9 +508,9 @@ async def _decision_rows(
 
 
 async def _derived_rows(
-    p: Person, reached: Sequence[_Reached], shadows: _Shadows
+    p: Person, reached: Sequence[_Reached], labels: _Labels
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Each reached derived row with its current text, as `_Shadows.serves` and
+    """Each reached derived row with its current text, as `_Labels.serves` and
     `_copies_admitted` admit it; one gone since never."""
     # person-only: an admin's export of a person serves the derived rows that quote them
     reached = await _copies_admitted(p.org, reached)
@@ -531,13 +531,13 @@ async def _derived_rows(
         }
         if v.get("kind") == "document":
             row = documents.get(parts[0], {}).get(parts[1])
-            if row is None or not await shadows.serves(parts[0], int(row.label_set_id or 0)):
+            if row is None or not await labels.serves(parts[0], int(row.label_set_id or 0)):
                 continue
             served = {"namespace": parts[0], "key": parts[1], "title": row.title}
             out.append((i, {**common, **served, "text": row.content}))
             continue
         h = heads.get(cast(MemoryKey, parts))
-        if h is None or not await shadows.serves(h.namespace, h.label_set_id):
+        if h is None or not await labels.serves(h.namespace, h.label_set_id):
             continue
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
@@ -597,30 +597,32 @@ def _high(h: derived_rows.MemoryHead) -> dict[str, Any]:
     return {"sensitivity": "high", "version": h.version}
 
 
-class _Shadows:
-    """Whether the requester reads every namespace of a shadow row's label: its label set
-    is one the request may read in the target's shadow, read once a target. A label that
-    carries items is one only when every item's list admits the request (the label
-    scope's per-item check)."""
-
-    def __init__(self, org: str) -> None:
-        self._org = org
-        self._ids: dict[str, frozenset[int]] = {}
+class _Labels(speaker_outside.ReadableLabels):
+    """Whether the export serves a row by where it is stored and its label set. A shadow
+    row's set must be one the requester reads in the target's shadow, read once a target:
+    with a caller, one whose every namespace the caller reads, as the label scope's
+    per-item check narrows them (`speaker_outside.ReadableLabels.load`); with no caller,
+    one that carries no items, since the per-item check admits no item to a request with
+    no caller and the preview leaves such a row out as per-item."""
 
     async def serves(self, namespace: str, label_set_id: int) -> bool:
         """Whether the export serves a row stored in `namespace` with `label_set_id`: never
         one stored in a mirror, whose lists the export does not check, a shadow row only
-        where `reads` admits its label, and any other row."""
-        if is_mirror_name(target_of(namespace)):
+        under a readable label set, and any other row."""
+        target = target_of(namespace)
+        if is_mirror_name(target):
             return False
-        return not is_shadow(namespace) or await self.reads(namespace, label_set_id)
+        return not is_shadow(namespace) or await self.reads(target, label_set_id)
 
-    async def reads(self, shadow: str, label_set_id: int) -> bool:
-        target = target_of(shadow)
-        if target not in self._ids:
-            scope = await label_scope.scope(self._org, [target])
-            self._ids[target] = frozenset(scope.shadows.get(shadow_of(target), ()))
-        return label_set_id in self._ids[target]
+    async def load(self, target: str) -> frozenset[int]:
+        """`target`'s readable label sets; with no caller, its shadow's sets that carry no
+        items."""
+        ids = await super().load(target)
+        if ids is not None:
+            return ids
+        shadow = shadow_of(target)
+        held = await namespace_labels.shadow_sets(self.org, [shadow])
+        return frozenset(s.label_set_id for s in held[shadow].sets if not s.item_set_id)
 
 
 async def _added(p: Person, batch: Sequence[Recorded], room: int) -> Served:

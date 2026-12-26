@@ -445,22 +445,6 @@ class PreviewFinder:
             found.merge(row)
 
 
-class _Labels:
-    """Whether the caller reads every namespace of a shadow row's label: its label set
-    is one the request may read in the target's shadow (`speaker_outside.readable_labels`),
-    read once a target. With no caller, every label is readable."""
-
-    def __init__(self, org: str) -> None:
-        self.org = org
-        self.shadows: dict[str, frozenset[int] | None] = {}
-
-    async def readable(self, target: str, label_set_id: int) -> bool:
-        if target not in self.shadows:
-            self.shadows[target] = await speaker_outside.readable_labels(self.org, target)
-        ids = self.shadows[target]
-        return ids is None or label_set_id in ids
-
-
 def _labelled(f: _Found) -> bool:
     """Whether `f` is a shadow row with a label outside a mirror: one whose label set may
     carry items."""
@@ -613,7 +597,7 @@ async def finish_blocks(
     await _set_per_item(org, rows)
     checked = await _per_item_admitted(org, rows)
     codes = sorted(mirror_codes)
-    labels = _Labels(org)
+    labels = speaker_outside.ReadableLabels(org)
     out = {f.namespace: BlockRows() for f in finders}
     per_kind: dict[tuple[str, str], int] = defaultdict(int)
     for key, f in ordered:
@@ -631,7 +615,7 @@ async def finish_blocks(
         elif not reach:
             state, first.outside = "outside", first.outside + 1
         elif not await may_admin(target) or (
-            is_shadow(f.namespace) and not await labels.readable(target, f.label_set_id)
+            is_shadow(f.namespace) and not await labels.reads(target, f.label_set_id)
         ):
             state, first.more = "hidden", first.more + 1
         elif per_kind[(blocks_of[key][0], f.kind)] < LISTED_MAX:

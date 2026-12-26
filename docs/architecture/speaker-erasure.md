@@ -2011,9 +2011,12 @@ The record decides what each section holds:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers, each once however many namespaces' items it was found from
-  ([derived rows](#derived-rows)). A memory's text is its current head: under the
-  Postgres memory authority the head the authority holds of the id ClickHouse found,
-  since ClickHouse may trail it, so a row deleted or redacted there is left out.
+  ([derived rows](#derived-rows)). With no caller (auth off) a shadow row is served
+  under any label that carries no items: the per-item check admits no item to a request
+  with no caller, so the preview lists no row under a label that carries items. A
+  memory's text is its current head: under the Postgres memory authority the head the
+  authority holds of the id ClickHouse found, since ClickHouse may trail it, so a row
+  deleted or redacted there is left out.
 - `added_rows`: the rows the requester added from the
   [identifier search](#rows-added-from-the-identifier-search) and kept. A row the
   preview's selection covers is in `items` already.
