@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -22,7 +22,7 @@ import { RewrittenSinceMark } from "../../components/RewrittenSinceMark";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Chip, TipTarget, Unavailable } from "../../components/ui";
-import { ListState } from "../../components/ui/ListState";
+import { focusInMain, ListState } from "../../components/ui/ListState";
 import { queueReadSignal } from "./queueReadSignal";
 import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
@@ -238,6 +238,14 @@ export function StewardshipPanel() {
   const [owner, setOwner] = useState<string | null>(null);
   const ownerStatus = useId();
   const ownerFilter = useRef<HTMLDivElement>(null);
+  // Focus events include the menu in its portal. Losing the last schedule
+  // removes the filters, so the menu can no longer return to its button.
+  const focusedFilter = useRef<Element | null>(null);
+  const attachFilters = useCallback((bar: HTMLDivElement | null) => {
+    if (bar) return;
+    if (focusedFilter.current === document.activeElement) focusInMain(null);
+    focusedFilter.current = null;
+  }, []);
   const beforeRefresh = useRef<Element | null>(null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
@@ -310,7 +318,7 @@ export function StewardshipPanel() {
     const previous = beforeRefresh.current;
     beforeRefresh.current = null;
     if (previous && !previous.isConnected && document.activeElement === document.body) {
-      ownerFilter.current?.querySelector("button")?.focus();
+      focusInMain(ownerFilter.current?.querySelector("button") ?? null);
     }
   }, [list]);
   // Keep the existing cells until we know which control has focus. Zooming
@@ -455,7 +463,13 @@ export function StewardshipPanel() {
         <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} phone={phone} />
       </div>
       {!empty && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          ref={attachFilters}
+          onFocusCapture={(event) => {
+            focusedFilter.current = event.target;
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
           <div ref={ownerFilter} className="min-w-0 max-w-full sm:max-w-xs">
             <div className="mb-1 text-sm text-text-muted">Review owner</div>
             <Dropdown modal={false}>

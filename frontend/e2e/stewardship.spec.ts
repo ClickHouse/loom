@@ -722,6 +722,86 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
 });
 
 for (const width of [375, 1280]) {
+  for (const filtered of [true, false]) {
+    test(`ending the last review keeps focus (owner filter ${filtered}) at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await installApi(page);
+      const only = LIST.items[1];
+      let ended = false;
+      await page.route("**/v1/stewardship.list", (route) =>
+        route.fulfill({
+          json: {
+            ...LIST,
+            items: ended ? [] : [only],
+            counts: { total: ended ? 0 : 1, by_state: ended ? {} : { never_reviewed: 1 }, by_problem: {} },
+          },
+        }),
+      );
+      await page.route("**/v1/stewardship.assign", (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({ steward: "", review_every_days: 0 });
+        ended = true;
+        return route.fulfill({ json: { ok: true } });
+      });
+      await page.goto("/admin/review_queue?tab=stewardship");
+      const filter = page.getByRole("button", { name: "Filter by review owner" });
+      if (filtered) {
+        await filter.click();
+        await page.getByRole("menuitemradio", { name: "group ops", exact: true }).click();
+      }
+      await page.getByRole("button", { name: "Actions for on-call-rota" }).click();
+      await page.getByRole("menuitem", { name: "Stop tracking reviews" }).click();
+      await page.getByRole("button", { name: "Stop tracking reviews", exact: true }).click();
+      if (filtered) {
+        await expect(page.getByRole("button", { name: "Clear filters" })).toBeVisible();
+        await expect(filter).toBeFocused();
+        await filter.press("Enter");
+        await page.keyboard.press("Home");
+        await expect(page.getByRole("menuitemradio", { name: "All owners", exact: true })).toBeFocused();
+        await page.keyboard.press("Enter");
+      }
+      await expect(filter).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Review queue", level: 1 })).toBeFocused();
+    });
+  }
+
+  for (const focus of ["menu", "filters", "elsewhere"]) {
+    test(`an empty register replaces the filter bar with focus in ${focus} at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await installApi(page);
+      let release!: () => void;
+      const pending = new Promise<void>((done) => {
+        release = done;
+      });
+      let delayed = false;
+      await page.route("**/v1/stewardship.list", async (route) => {
+        if (!delayed) return route.fulfill({ json: LIST });
+        await pending;
+        return route.fulfill({ json: { ...LIST, items: [], counts: { total: 0, by_state: {}, by_problem: {} } } });
+      });
+      await page.goto("/admin/review_queue?tab=stewardship");
+      const problems = page.getByRole("button", { name: "Problems only", exact: true });
+      const filter = page.getByRole("button", { name: "Filter by review owner" });
+      const change = page.getByRole("button", { name: "Change", exact: true });
+      await problems.click();
+      await expect(filter).toHaveAccessibleDescription("All owners");
+      delayed = true;
+      await problems.press("Enter");
+      await expect(filter).toHaveAccessibleDescription("Updating reviews…");
+      if (focus === "menu") {
+        await filter.click();
+        await page.keyboard.press("End");
+        await expect(page.getByRole("menuitemradio", { name: "group ops", exact: true })).toBeFocused();
+      } else if (focus === "elsewhere") {
+        await change.focus();
+      }
+      release();
+      await expect(filter).toHaveCount(0);
+      await expect(
+        focus === "elsewhere" ? change : page.getByRole("heading", { name: "Review queue", level: 1 }),
+      ).toBeFocused();
+    });
+  }
+
   test(`the linked row leaves keyboard focus in the open owner menu at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
     await installApi(page);
