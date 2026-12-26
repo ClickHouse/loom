@@ -21,6 +21,7 @@ from server.code.app.search.shared import _not_covered_output
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
+from server.core.read_envelope import continues
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,9 @@ async def handle_code_files(input: Any) -> Any:
     repo = CodeRepo()
     across = await as_of_watch(repo, org, ns)
     glob_re = glob_to_re2(input.glob) if input.glob else ""
-    before = await file_declarations.generation(repo, org, ns) if input.include_declarations else 0
+    # A continuation replays a plain listing even if the new budget could fit more.
+    include = input.include_declarations and not continues(input)
+    before = await file_declarations.generation(repo, org, ns) if include else 0
     route = "files" + ("+glob" if glob_re else "") + ("+stem" if input.stem else "")
     with code_span("files.list", route=route) as sp:
         files, total = await repo.list_files(

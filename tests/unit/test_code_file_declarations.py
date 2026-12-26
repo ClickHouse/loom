@@ -277,3 +277,141 @@ async def test_an_oversized_file_of_unknown_language_might_declare_symbols(listi
     }
     out = await _call(include_declarations=True)
     assert all("declarations" not in file for file in out.files)
+
+
+def _many_files(repo):
+    rows = [{**F, "path": f"src/{i}.py"} for i in range(10)]
+    repo.list_files.return_value = (rows, len(rows))
+    repo.file_rows_for_paths.return_value = {r["path"]: {**r, "index_error": ""} for r in rows}
+    repo.outline_rows_for_paths.return_value = (
+        {r["path"]: [{**SYMBOL, "path": r["path"], "indexed_commit": REV}] for r in rows},
+        "",
+    )
+    return rows
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+async def test_resumed_files_stay_plain_when_the_budget_increases(listing, mcp):
+    from server.core.read_envelope import bind_budget
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.lean_results import sent_form
+    from server.transport.reply_budget import HTTP_MEASURE, Measure, fit_answer, reply_budget
+
+    repo, _ = listing
+    rows = _many_files(repo)
+    op = OPERATIONS_BY_NAME["code.files"]
+
+    async def page(args, chars):
+        inp = CodeFilesInput.model_validate(args)
+        form = sent_form(op.output_model, args) if mcp else None
+        measure = Measure(whole=reply_chars, ascii=True) if mcp else HTTP_MEASURE
+        with bind_budget(reply_budget(chars, None, mcp=mcp, sent_form=form)):
+            out = await files.handle_code_files(inp)
+            payload = out.model_dump(mode="json")
+            fitted = await fit_answer(
+                op,
+                out,
+                form(payload) if form else payload,
+                input_obj=inp,
+                auth=None,
+                measure=measure,
+            )
+            return fitted.payload
+
+    first = await page(
+        dict(org=SCOPE[0], namespace=SCOPE[1], glob="**", include_declarations=True), 1100
+    )
+    assert first["files"] and not any("declarations" in f for f in first["files"])
+    repo.state_generation.reset_mock()
+    rest = await page(first["cut"]["next"]["arguments"], None)
+    assert not any("declarations" in f for f in rest["files"])
+    assert not rest.get("set_changed")
+    assert first["files"] + rest["files"] == rows
+    repo.state_generation.assert_not_awaited()
+
+
+@pytest.mark.parametrize("unknown", ["include_per_itm", "x" * 400], ids=["typo", "long"])
+async def test_http_keeps_the_paths_when_argument_feedback_passes_the_budget(
+    listing, monkeypatch, unknown
+):
+    from server.auth import unmapped_person
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, http
+    from server.transport.reply_budget import HTTP_MEASURE
+
+    async def run(op, payload, call):
+        return await files.handle_code_files(payload), 0, 0
+
+    repo, _ = listing
+    if unknown != "include_per_itm":
+        _many_files(repo)
+    monkeypatch.setattr(http, "_run_handler", run)
+    monkeypatch.setattr(http, "post_handler_rows", AsyncMock())
+    monkeypatch.setattr(http, "_emit_event", Mock())
+    monkeypatch.setattr(http, "_success_headers", Mock())
+    monkeypatch.setattr(unmapped_person, "ignored", lambda: [unmapped_person.HEADER])
+    op = OPERATIONS_BY_NAME["code.files"]
+    full = await _call(include_declarations=True)
+    limit = reply_chars(full.model_dump(mode="json"))
+    identity = dict(org=SCOPE[0], namespace=SCOPE[1])
+    args = {
+        **identity,
+        "glob": "**",
+        "include_declarations": True,
+        unknown: True,
+        "reply_chars": limit,
+    }
+    call = http._HttpCall(request_id="r", raw_body=args, identity=identity)
+    body = await http._handled_within_budget(
+        op, http.Response(), call, CodeFilesInput.model_validate(args), gates.Replay()
+    )
+    assert body["ignored_args"] == [unmapped_person.HEADER, unknown]
+    if unknown == "include_per_itm":
+        assert body["did_you_mean"] == {unknown: "include_per_item"}
+    assert HTTP_MEASURE.whole(body) <= limit
+    assert body["files"] == listing[0].list_files.return_value[0]
+
+
+async def test_mcp_declarations_leave_room_for_a_hint(listing):
+    from server.core.read_envelope import PAGE_MARGIN_CHARS, bind_budget
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.lean_results import mcp_op_result, sent_form, tool_text
+    from server.transport.reply_budget import reply_budget
+
+    model = OPERATIONS_BY_NAME["code.files"].output_model
+    form = sent_form(model, {})
+    full = await _call(include_declarations=True)
+    hint = ("code_unused", "Use code.repos to list the indexed repositories you can read.")
+
+    def hinted(out):
+        return tool_text(model, mcp_op_result("code.files", out.model_dump(mode="json"), {}, hint))
+
+    size = reply_chars(form(full.model_dump(mode="json")))
+    assert len(hinted(full)) > size
+    with bind_budget(reply_budget(size, None, mcp=True, sent_form=form)):
+        first = await _call(include_declarations=True)
+    assert first.files == listing[0].list_files.return_value[0]
+    assert len(hinted(first)) <= size
+    with bind_budget(reply_budget(size + PAGE_MARGIN_CHARS, None, mcp=True, sent_form=form)):
+        second = await _call(include_declarations=True)
+    assert second.files == full.files
+
+
+async def test_a_failed_reference_lookup_keeps_verified_declarations(listing):
+    from server.observability import degradations
+
+    repo, _ = listing
+    path = "tests/queries/0_stateless/00001_check.sql"
+    repo.list_files.return_value[0][0].update(path=path, lang="sql")
+    repo.file_rows_for_paths.return_value[path] = {
+        **F,
+        "path": path,
+        "lang": "sql",
+        "index_error": "",
+    }
+    repo.live_paths_present.side_effect = TimeoutError
+    with degradations.scoped():
+        out = await _call(include_declarations=True)
+        assert any("reference_siblings_unread" in note for note in degradations.current())
+    assert out.files[0]["declarations"] == []
+    assert out.files[1]["declarations"] == [SYMBOL]

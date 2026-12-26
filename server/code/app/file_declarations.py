@@ -12,10 +12,10 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.pr_overlay import TYPE_KINDS
 from server.code.app.symbol.coverage import repair_state
 from server.code.domain.index.repos import repo_for_namespace
-from server.code.domain.units import reply_chars
+from server.code.domain.units import reply_chars, text_block_chars
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
-from server.core.read_envelope import current_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, current_budget
 from server.observability import degradations
 
 # Bound both the raw rows of both tiers and the whole serialized file list.
@@ -117,7 +117,10 @@ async def listing(
     repo: CodeRepo, org: str, ns: str, files: list[Row], before: int
 ) -> tuple[list[Row], str] | None:
     try:
-        return await _listing(repo, org, ns, files, before)
+        # A failed reference lookup does not affect the declaration reads.
+        with degradations.unit():
+            result = await _listing(repo, org, ns, files, before)
+            return result if degradations.keepable() else None
     except Exception as exc:  # noqa: BLE001 — a failed declaration read leaves the paths available
         degradations.partial("code_index", "declarations_unread", exc)
         return None
@@ -130,7 +133,6 @@ def complete(out: CodeFilesOutput, head: str) -> bool:
         or out.as_of.get("status") != "fresh"
         or out.as_of.get("stale") is not False
         or out.as_of.get("failing_tiers")
-        or not degradations.keepable()
     ):
         return False
     budget = current_budget()
@@ -139,4 +141,8 @@ def complete(out: CodeFilesOutput, head: str) -> bool:
     payload.update(reach.sent_argument())
     if reply_chars(payload) > _MAX_BYTES:
         return False
-    return budget.chars is None or reply_chars(budget.as_sent(payload)) <= budget.chars
+    if budget.chars is None:
+        return True
+    # MCP can add a mentor hint after the handler returns.
+    margin = PAGE_MARGIN_CHARS if budget.fences_copied_text else 0
+    return text_block_chars(budget.as_sent(payload), budget) + margin <= budget.chars
