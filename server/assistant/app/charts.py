@@ -28,7 +28,7 @@ from server.assistant.api.models import (
     DropReason,
 )
 from server.assistant.domain import receipts
-from server.assistant.domain.receipts import QUERY_OPS, QueryReceipt
+from server.assistant.domain.receipts import QUERY_OPS, REF_MIN, QueryReceipt
 from server.core.hashing import canonical_json
 from server.settings import settings
 
@@ -36,8 +36,6 @@ CHART_TOOL: Final = "loom_chart"
 VEGA_LITE_V5: Final = "https://vega.github.io/schema/vega-lite/v5.json"
 # A number written as text, as a query returns a decimal or a large integer.
 NUMBER: Final = re.compile(r"[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?")
-# The shortest digest prefix a declaration may name a receipt by (`receipts.find_receipt`).
-_RECEIPT_MIN: Final = 12
 
 
 class ChartDeclaration(BaseModel):
@@ -46,7 +44,7 @@ class ChartDeclaration(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    receipt: str = Field(min_length=_RECEIPT_MIN, max_length=CHART_RECEIPT_MAX)
+    receipt: str = Field(min_length=REF_MIN, max_length=CHART_RECEIPT_MAX)
     mark: ChartMark
     x: str = Field(min_length=1, max_length=CHART_COLUMN_MAX)
     y: str = Field(min_length=1, max_length=CHART_COLUMN_MAX)
@@ -160,7 +158,7 @@ _DESCRIPTOR: Final[dict[str, Any]] = {
             "properties": {
                 "receipt": {
                     "type": "string",
-                    "minLength": _RECEIPT_MIN,
+                    "minLength": REF_MIN,
                     "maxLength": CHART_RECEIPT_MAX,
                 },
                 "mark": {"type": "string", "enum": ["bar", "line", "point", "arc"]},
@@ -265,8 +263,9 @@ def declare(raw: Mapping[str, Any], charting: Charting) -> dict[str, Any]:
 def vega_lite(receipt: QueryReceipt, decl: ChartDeclaration, title: str) -> dict[str, Any]:
     """The Vega-Lite v5 spec of `decl` over `receipt`: one inline value per row, in order,
     under the fixed keys `x`, `y` and `color`, so a column name holding a dot or a bracket
-    is never read as a field path, and each value as the row holds it; a y written as text
-    is parsed as a number by the spec. It holds no URL, no named dataset and no transform."""
+    is never read as a field path, and each value as the row holds it; a y, or an x on a
+    number scale, written as text is parsed as a number by the spec. It holds no URL, no
+    named dataset and no transform."""
     columns = receipt.columns
     x_at, y_at = columns.index(decl.x), columns.index(decl.y)
     color_at = None if decl.color is None else columns.index(decl.color)
@@ -276,23 +275,35 @@ def vega_lite(receipt: QueryReceipt, decl: ChartDeclaration, title: str) -> dict
         else {"x": row[x_at], "y": row[y_at], "color": row[color_at]}
         for row in receipt.rows
     ]
-    data: dict[str, Any] = {"values": values}
-    if any(isinstance(row[y_at], str) for row in receipt.rows):
-        data["format"] = {"parse": {"y": "number"}}
     y = {"field": "y", "type": "quantitative", "title": decl.y}
     encoding: dict[str, Any]
+    # The axes on a number scale, each by its column.
+    quantitative = {"y": y_at}
     if decl.mark == "arc":
         encoding = {
             "theta": y,
             "color": {"field": "x", "type": "nominal", "sort": None, "title": decl.x},
         }
     else:
-        encoding = {"x": _x_encoding(decl.mark, receipt.kinds[x_at], decl.x), "y": y}
+        x = _x_encoding(decl.mark, receipt.kinds[x_at], decl.x)
+        if x["type"] == "quantitative":
+            quantitative["x"] = x_at
+        encoding = {"x": x, "y": y}
         if decl.color is not None:
             encoding["color"] = {"field": "color", "type": "nominal", "title": decl.color}
             if decl.mark == "bar":
                 # Bars of one x side by side, one per series.
                 encoding["xOffset"] = {"field": "color"}
+    data: dict[str, Any] = {"values": values}
+    # Vega-Lite parses an inline value implicitly only on a temporal field, so a number
+    # written as text, as a query returns a decimal, is parsed here on a number scale.
+    parse = {
+        axis: "number"
+        for axis, at in quantitative.items()
+        if any(isinstance(row[at], str) for row in receipt.rows)
+    }
+    if parse:
+        data["format"] = {"parse": parse}
     return {
         "$schema": VEGA_LITE_V5,
         "title": title,

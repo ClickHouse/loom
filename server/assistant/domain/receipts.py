@@ -26,8 +26,10 @@ Kind = Literal["number", "temporal", "text", "other"]
 # chart over them is refused, with that reason.
 LIVE_USABLE: Final = frozenset({"ok", "partial", "cut_off"})
 
-# A reference to a receipt, once bare: the shortest prefix a chart may name it by.
-_REF: Final = re.compile(r"[0-9a-f]{12,64}")
+# The fewest hex digits of a digest a reference may name its receipt by.
+REF_MIN: Final = 12
+# A reference to a receipt, once bare: a digest whole, or a prefix of one.
+_REF: Final = re.compile(rf"[0-9a-f]{{{REF_MIN},64}}")
 _LENGTH_SUFFIX: Final = re.compile(r"/[0-9]+$")
 # A date or date-time as ISO 8601 writes it.
 _ISO_DATE: Final = re.compile(
@@ -76,9 +78,9 @@ def bare(digest: str) -> str:
 
 
 def find_receipt(receipts: Sequence[QueryReceipt], ref: str) -> QueryReceipt | None:
-    """The one receipt `ref` names: its digest whole, or a prefix of at least 12 hex
-    digits, compared bare. None for a shorter or malformed ref, for one no receipt has,
-    and for a prefix several receipts share, which is never guessed."""
+    """The one receipt `ref` names: its digest whole, or a prefix of at least `REF_MIN`
+    hex digits, compared bare. None for a shorter or malformed ref, for one no receipt
+    has, and for a prefix several receipts share, which is never guessed."""
     ref = bare(ref)
     if not _REF.fullmatch(ref):
         return None
@@ -146,7 +148,9 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
             kinds=tuple(_KNOWLEDGE_KINDS.get(kind, "other") for _, kind in columns),
             rows=rows,
             lower_bound=result.get("complete") is False,
-            rows_cut=_cut(result),
+            # A page that continues a cut reply holds only the rows earlier pages left
+            # out, though the last of them names no cut.
+            rows_cut=_cut(result) or _continues(arguments),
         ),
     )
 
@@ -235,6 +239,12 @@ def _cut(result: Mapping[str, Any]) -> bool:
     return result.get("truncated") is True or bool(result.get("cut"))
 
 
+def _continues(arguments: Mapping[str, Any]) -> bool:
+    """Whether a call reads a cut reply on from a position its earlier pages served, as
+    a `cut.next` replays it (`server.core.read_envelope.continues`)."""
+    return bool(arguments.get("reply_offset") or arguments.get("reply_item_offset"))
+
+
 def _clickhouse_kind(type_name: str) -> Kind:
     name = type_name.strip()
     while wrapper := next((w for w in _WRAPPERS if name.startswith(w)), ""):
@@ -266,6 +276,7 @@ _READERS: Final[
 __all__ = [
     "LIVE_USABLE",
     "QUERY_OPS",
+    "REF_MIN",
     "Kind",
     "QueryReceipt",
     "bare",

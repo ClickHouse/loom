@@ -133,6 +133,26 @@ def test_each_mark_encodes_its_axes() -> None:
     assert "format" not in plain["data"]
 
 
+def test_numbers_written_as_text_on_a_number_scale_are_parsed() -> None:
+    """A decimal column comes back as text: on a quantitative x it is parsed as y is, so
+    the line runs in number order, never in text order ("10" before "9")."""
+    decimals = _receipt(
+        columns=("size", "tickets", "region"),
+        rows=(("9.5", 1, "eu"), ("10.25", 2, "eu")),
+        kinds=("number", "number", "text"),
+    )
+    line = _accepted(_decl(mark="line", x="size"), decimals).spec
+    assert line["encoding"]["x"]["type"] == "quantitative"
+    assert line["data"]["format"] == {"parse": {"x": "number"}}
+    assert [v["x"] for v in line["data"]["values"]] == ["9.5", "10.25"]
+    # On a bar's ordinal x the text is a category, kept in the result's order.
+    bar = _accepted(_decl(x="size"), decimals).spec
+    assert "format" not in bar["data"]
+    both = _receipt(columns=decimals.columns, rows=(("9.5", "1.5", "eu"),), kinds=decimals.kinds)
+    point = _accepted(_decl(mark="point", x="size"), both).spec
+    assert point["data"]["format"] == {"parse": {"y": "number", "x": "number"}}
+
+
 @pytest.mark.parametrize(
     ("values", "mark"),
     [

@@ -441,11 +441,12 @@ def test_a_declaration_counts_as_a_tool_call_and_a_repeat_does_not(
     assert events[-1]["error"]["reason"] == "tool_budget"
 
 
-def test_a_refused_declaration_sent_again_is_checked_again(
+def test_a_refused_declaration_is_checked_again_once_the_answer_holds_a_new_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A refusal turns on the results the answer holds: once the same statement returns
-    every row, the same declaration draws its chart, and counts as a call again."""
+    """A refusal turns on the results the answer holds: sent again before a new one, the
+    same declaration repeats its refusal, uncounted; once the same statement returns
+    every row, it draws its chart, and counts as a call again."""
     sent: list[dict[str, Any]] = []
 
     def answered(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -457,17 +458,87 @@ def test_a_refused_declaration_sent_again_is_checked_again(
     turns = [
         Turn(calls=[(QUERY, {"sql": SQL})]),
         Turn(calls=[(CHART_TOOL, CHART)]),
+        Turn(calls=[(CHART_TOOL, CHART)]),
         Turn(calls=[(QUERY, {"sql": SQL, "limit": 1000})]),
         Turn(calls=[(CHART_TOOL, CHART)]),
         TEXT,
     ]
     answer, _, played = _run(monkeypatch, turns, tools_answer=answered)
     assert _shown(played, "call-2-0")["error"]["reason"] == "rows_cut"
-    assert _shown(played, "call-4-0")["chart"]["title"] == TITLE
+    assert _shown(played, "call-3-0") == {"repeat_of": "call-2-0"}
+    assert _shown(played, "call-5-0")["chart"]["title"] == TITLE
     assert [c.receipt for c in answer.charts] == [SQL_DIGEST]
     assert answer.charts_dropped == []
     # The host's own search, two queries and two declarations.
     assert answer.state is not None and answer.state.calls_used == 5
+
+
+def test_a_refused_declaration_sent_on_after_the_wrap_up_cannot_end_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the wrap-up no query runs, so a refused declaration sent again only repeats
+    its refusal, uncounted, and two turns that draw no chart switch the tools off: the
+    answer ends with its text, never on the tool budget."""
+    wrong = {**CHART, "y": "count"}
+    turns = [
+        Turn(calls=[(QUERY, {"sql": SQL})]),
+        Turn(calls=[(CHART_TOOL, wrong)]),
+        Turn(calls=[(CHART_TOOL, wrong)] * 4),
+        Turn(calls=[(CHART_TOOL, wrong)]),
+        TEXT,
+    ]
+    # The host's own search, the query and the declaration take the calls past the
+    # wrap-up share of four.
+    answer, events, played = _run(monkeypatch, turns, live=True, assistant_max_tool_calls=4)
+    assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ["tool_calls"]
+    assert all(_shown(played, f"call-3-{i}") == {"repeat_of": "call-2-0"} for i in range(4))
+    assert "".join(answer.text) == TEXT
+    assert answer.charts_dropped == [ChartDropped(title=TITLE, reason="missing_column")]
+    assert answer.state is not None
+    assert (answer.state.calls_used, answer.state.refused_turns) == (3, 2)
+    (done,) = _of(events, "loom.done")
+    assert (done["completion"]["outcome"], done["completion"]["tool_calls"]) == ("ok_partial", 3)
+
+
+def test_a_chart_of_a_later_page_of_a_cut_facet_count_is_refused(
+    monkeypatch: pytest.MonkeyPatch, declared: Declared
+) -> None:
+    """A cut `knowledge.query` reply reads on by replaying the call from a position. Its
+    last page names no cut, but holds only the rows the earlier pages left out, so a chart
+    of it would plot part of the result: it is refused as rows_cut."""
+    del declared
+    facet = OPERATIONS_BY_NAME["knowledge.query"].mcp_tool_name
+    rest = {**PLAN, "reply_offset": 1, "reply_set": "s" * 64}
+    pie = {"receipt": UNKNOWN, "mark": "arc", "x": "priority", "y": "n", "title": "By priority"}
+    played = _ReadsReceipt(
+        [
+            Turn(calls=[(facet, PLAN)]),
+            Turn(calls=[(facet, rest)]),
+            Turn(calls=[(CHART_TOOL, pie)]),
+            "Four are high.",
+        ]
+    )
+    high, low = FACET_ROWS["rows"]
+
+    def answered(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != facet:
+            return {"results": []}
+        if "reply_offset" in args:
+            return {**FACET_ROWS, "rows": [low]}
+        return {**FACET_ROWS, "rows": [high], "cut": {"next": {"tool": facet, "arguments": rest}}}
+
+    answer, _ = run_answer(
+        monkeypatch,
+        "How many per priority?",
+        agent_model=played,
+        tools_answer=answered,
+        reads=catalogue,
+    )
+    # The declaration names the last page's own receipt.
+    assert played.turns[2].calls[0][1]["receipt"] == _shown(played, "call-2-0")["loom_receipt"]
+    assert _shown(played, "call-3-0")["error"]["reason"] == "rows_cut"
+    assert answer.charts == []
+    assert answer.charts_dropped == [ChartDropped(title="By priority", reason="rows_cut")]
 
 
 def test_a_declaration_past_the_budget_beside_a_query_ends_the_answer(
