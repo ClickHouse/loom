@@ -75,18 +75,19 @@ FALLBACK_WORDS: Final = {"copy": "coded copy", "exact": "exact scan"}
 _NOTHING: Final = NOTHING_TO_SET.replace("a fallback", "--fallback")
 # A dry run's fallback cost when the server could not read the last day's searches.
 _COST_UNREAD: Final = "its cost could not be read."
-# A scope's phase as the status line prints it.
+# A scope's phase in the dashboard's words, which the status line prints with a lower-case
+# first letter; frontend/src/lib/vectorStatusProgress.fixture.json holds the same words.
 PHASE_TEXT: Final = {
-    "ready": "ready",
-    "queued": "queued",
-    "building": "building",
-    "verifying": "verifying",
-    "held": "held",
-    "failed": "failed",
-    "backfilling": "backfilling",
-    "clustering": "clustering",
-    "warming": "warming",
-    "below_minimum": "below minimum",
+    "ready": "Ready",
+    "queued": "Waiting for a build slot",
+    "building": "Building",
+    "verifying": "Verifying recall",
+    "held": "Held",
+    "failed": "Build failed",
+    "backfilling": "Backfilling",
+    "clustering": "Clustering",
+    "warming": "Loading on replicas",
+    "below_minimum": "Below the graph minimum",
 }
 # How the server counted the loaded bytes.
 _COUNTED_BY: Final = {"observed": " (observed)", "block_capacity": " (block model)"}
@@ -208,7 +209,8 @@ def scope_line(scope: dict[str, Any]) -> str:
     line = f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}"
     if scope.get("reason") == REASON_DEFAULT_NOT_BUILT:
         return line
-    phase = PHASE_TEXT.get(scope["phase"], scope["phase"])
+    word = PHASE_TEXT.get(scope["phase"], scope["phase"])
+    phase = word[:1].lower() + word[1:]
     if scope.get("progress") is not None:
         phase += f" {scope['progress']}%"
     line = f"{line}; {phase}"

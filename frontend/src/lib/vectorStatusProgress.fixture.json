@@ -1,0 +1,132 @@
+{
+  "phase_text": {
+    "ready": "Ready",
+    "queued": "Waiting for a build slot",
+    "building": "Building",
+    "verifying": "Verifying recall",
+    "held": "Held",
+    "failed": "Build failed",
+    "backfilling": "Backfilling",
+    "clustering": "Clustering",
+    "warming": "Loading on replicas",
+    "below_minimum": "Below the graph minimum"
+  },
+  "statuses": [
+    {
+      "classes": [
+        {
+          "vector_class": "documents",
+          "default": "codes_first",
+          "exact_tables": [],
+          "embedding_model": "text-embedding-3-small",
+          "embedding_dim": 1536,
+          "vector_copy": {
+            "state": "backfilling",
+            "copied": 1234567,
+            "total": 2939445,
+            "progress": 42,
+            "started_at": null,
+            "ready_at": null,
+            "reason": ""
+          },
+          "scopes": [
+            {
+              "scope": "",
+              "label": "",
+              "configured": "ivf",
+              "serving": "codes_first",
+              "phase": "building",
+              "source": "override",
+              "reason": "",
+              "detail": "",
+              "progress": null,
+              "clusters": null,
+              "generation": null
+            }
+          ]
+        }
+      ],
+      "can_change_defaults": false,
+      "org_budget": { "memory_share": 0.42, "parts_share": null }
+    },
+    {
+      "classes": [
+        {
+          "vector_class": "documents",
+          "default": "codes_first",
+          "exact_tables": [],
+          "embedding_model": "text-embedding-3-small",
+          "embedding_dim": 1536,
+          "vector_copy": {
+            "state": "ready",
+            "copied": 2939445,
+            "total": 2939445,
+            "progress": 100,
+            "started_at": null,
+            "ready_at": null,
+            "reason": ""
+          },
+          "scopes": [
+            {
+              "scope": "",
+              "label": "",
+              "configured": "ivf",
+              "serving": "codes_first",
+              "phase": "clustering",
+              "source": "override",
+              "reason": "",
+              "detail": "",
+              "progress": 42,
+              "clusters": null,
+              "generation": 0
+            }
+          ]
+        }
+      ],
+      "can_change_defaults": false,
+      "org_budget": { "memory_share": 0.42, "parts_share": null }
+    },
+    {
+      "classes": [
+        {
+          "vector_class": "documents",
+          "default": "codes_first",
+          "exact_tables": [],
+          "embedding_model": "text-embedding-3-small",
+          "embedding_dim": 1536,
+          "vector_copy": {
+            "state": "ready",
+            "copied": 2939445,
+            "total": 2939445,
+            "progress": 100,
+            "started_at": null,
+            "ready_at": null,
+            "reason": ""
+          },
+          "scopes": [
+            {
+              "scope": "",
+              "label": "",
+              "configured": "ivf",
+              "serving": "ivf",
+              "phase": "ready",
+              "source": "override",
+              "reason": "",
+              "detail": "",
+              "progress": null,
+              "clusters": 812,
+              "generation": 1
+            }
+          ]
+        }
+      ],
+      "can_change_defaults": false,
+      "org_budget": { "memory_share": 0.42, "parts_share": null }
+    }
+  ],
+  "lines": [
+    ["Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)", "Building", "Serving compressed scan"],
+    ["Vector copy: ready", "Clustering 42%", "Serving compressed scan"],
+    ["Vector copy: ready", "Ready", "Serving IVF, 812 clusters"]
+  ]
+}
