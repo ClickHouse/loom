@@ -3,7 +3,10 @@ holding mined decisions, the backfill gives each standing extractor row that has
 of its own one, so a row an older build wrote, or one written while its edge failed, is
 read through its lineage like any other; then the cascade retires, deletes or keeps the
 decisions whose document left every read, and brings back those whose document is back;
-a decision its act changed sends its lineage link set (`decision_lineage_links.assert_set`).
+a decision its act changed sends its lineage link set (`decision_lineage_links`): after the
+act, or, when a privacy removal reached one of its sources, before it under the decision's
+review lease held through the act, so the key settles only once no link row names the
+removed item.
 
 A pass visits the namespaces that hold edges and those a discovery read found holding
 extractor rows, in key order from the cursor the worker supervisor stores, so a pass cut
@@ -37,6 +40,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core import leases, namespace_write_marks, org_registry
+from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.knowledge.app import document_state
@@ -61,6 +65,7 @@ from server.memory.app.decision_cascade_acts import (
     verdict_of,
 )
 from server.memory.domain import protection
+from server.memory.domain.decision_lineage_links import source_address
 from server.memory.domain.delete_marks import is_cascade
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
@@ -77,6 +82,7 @@ from server.memory.domain.lineage import (
     own_edges,
     source_name_of,
 )
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, decision_reviews, memory_rows_by_identity_keys
 from server.memory.store import decision_sources as store
@@ -676,9 +682,11 @@ async def _decide_batch(
     res: SweepResult,
 ) -> None:
     """Decide each key and act; the deletes run their phase 1 together, then their purge
-    unless the mutation tables are behind."""
+    unless the mutation tables are behind. The keys whose act changed what their lineage
+    keeps send their lineage link sets together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
+    relink: list[str] = []
     for row in rows:
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
@@ -687,10 +695,17 @@ async def _decide_batch(
             res.leave([row])  # a served row whose author was not read
         elif verdict.action == "delete":
             deletes.append((row, verdict))
-        elif not await act(batch, row.memory_key, verdict):
+        elif verdict.action not in RELINKED:
+            if not await act(batch, row.memory_key, verdict):
+                res.leave([row])
+        elif (removed := _privately_removed(batch, row.memory_key, verdict)) is not None:
+            if not await _act_privately(batch, row.memory_key, verdict, removed):
+                res.leave([row])
+        elif await act(batch, row.memory_key, verdict):
+            relink.append(row.memory_key)
+        else:
             res.leave([row])
-        elif verdict.action in RELINKED:
-            await _relink(batch, row.memory_key, verdict)
+    await _relink(batch, relink)
     if not deletes:
         return
     # What is mined goes with a source its owner took away, whoever stands behind it.
@@ -698,20 +713,69 @@ async def _decide_batch(
         await _delete_batch(batch, deletes, now, res)
 
 
-async def _relink(batch: Batch, memory_key: str, verdict: Verdict) -> None:
-    """The key's lineage link set once its act changed what its lineage keeps: without a
-    retired source and, when a privacy removal reached one of its sources, with
-    `erase`, so no link row names the removed item. A set not sent (a busy lease, a
-    failure) waits for the key's next lineage event."""
-    edges = batch.edges[memory_key]
-    causes = {verdict.cause, *(e.cause for e in edges)}
-    causes.update(batch.cause_of(memory_key, e) for e in edges)
+def _privately_removed(batch: Batch, memory_key: str, verdict: Verdict) -> set[str] | None:
+    """The item addresses of the key's sources a privacy removal reached, by the edge's
+    own cause or its document's; None when no privacy cause reached the key, by its
+    verdict or a source."""
+    edges = [
+        e
+        for e in batch.edges[memory_key]
+        if e.cause in PRIVACY_CAUSES or batch.cause_of(memory_key, e) in PRIVACY_CAUSES
+    ]
+    if not edges and verdict.cause not in PRIVACY_CAUSES:
+        return None
+    return {a for e in edges if (a := source_address(e)) is not None}
+
+
+async def _act_privately(
+    batch: Batch, memory_key: str, verdict: Verdict, removed: set[str]
+) -> bool:
+    """Act on a key a privacy removal reached, the erase first: under the decision's review
+    lease, held through the act, its set is sent without the `removed` sources and with
+    `erase`, then the act runs, then the set as the act left it. A set not sent (the lease
+    busy, a write error) leaves the key for the next pass, acted on by none, so the key
+    settles only once no link row names a removed item; once the erase landed, a set
+    after the act that is not sent waits for the key's next lineage event. Before the
+    gates open no link row is written, and the act runs alone. The sets are the
+    cascade's (`CASCADE_ACTOR`); the act writes as it does alone."""
+    if not await decision_lineage_links.ready():
+        return await act(batch, memory_key, verdict)
     try:
-        await decision_lineage_links.assert_set(
-            batch.org, batch.namespace, memory_key, erase=not causes.isdisjoint(PRIVACY_CAUSES)
-        )
+        async with decision_lineage_links.holding(batch.org, batch.namespace, memory_key) as held:
+            with pipeline_actor(CASCADE_ACTOR):
+                await held.send(without=removed, erase=True)
+            if not await act(batch, memory_key, verdict):
+                return False
+            try:
+                with pipeline_actor(CASCADE_ACTOR):
+                    await held.send()
+            except Exception as e:  # noqa: BLE001 — the erase landed; the rest waits for its next event
+                log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, e)
     except Exception as e:  # noqa: BLE001 — one key's links must not stop the batch
-        log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, e)
+        log.warning(
+            "decision_cascade: %s left for the next pass, its lineage links not erased: %s",
+            memory_key,
+            e,
+        )
+        return False
+    return True
+
+
+async def _relink(batch: Batch, memory_keys: Sequence[str]) -> None:
+    """The lineage link sets of the keys whose act changed what their lineage keeps,
+    `decision_lineage_links.SENDS_AT_ONCE` at a time. A set not sent (a busy lease, a
+    failure) waits for its key's next lineage event."""
+    if not memory_keys:
+        return
+    with pipeline_actor(CASCADE_ACTOR):
+        sent = await bounded_gather(
+            decision_lineage_links.SENDS_AT_ONCE,
+            (decision_lineage_links.assert_set(batch.org, batch.namespace, k) for k in memory_keys),
+            return_exceptions=True,
+        )
+    for memory_key, got in zip(memory_keys, sent, strict=True):
+        if isinstance(got, BaseException):
+            log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, got)
 
 
 async def _delete_batch(

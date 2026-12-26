@@ -17,11 +17,12 @@ the target read again under its review lease, which the cascade, a review and a 
 purge take as well. Until every live server keeps one record per mined decision with its
 people fields (`decision_gates.versions_ready`), every candidate is new.
 
-A decision of another link scope (a namespace of the collection's default answer set) is
-never placed onto: a candidate written as its own decision is compared with the
-extractor's decisions there in one more placement call, and a `same` or `changes` verdict
-joins the two by a `restates` or `revises` link, owned by the one said later
-(`scope_match`). That search keeps none of the candidate's words in the other scope."""
+A decision of another link scope (a namespace of the collection's default answer set
+whose own default set lists the collection back, `link_scopes`) is never placed onto: a
+candidate written as its own decision is compared with the extractor's decisions there in
+one more placement call, and a `same` or `changes` verdict joins the two by a `restates`
+or `revises` link, owned by the one said later (`scope_match`). That search keeps none of
+the candidate's words in the other scope."""
 
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from fastapi import HTTPException
 
+from server.core.background import bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import NotFoundError, OverloadedError, PreconditionFailedError
@@ -85,6 +87,8 @@ log = logging.getLogger(__name__)
 
 # not a setting: the extractor's decisions one candidate is compared with
 LINEAGE_CANDIDATES: Final = 5
+# not a setting: the link scopes one candidate's search reads at once
+SCOPES_AT_ONCE: Final = 4
 
 PlacedKind = Literal["restated", "version", "history", "proposal", "deferred"]
 # (system prompt, user prompt, the candidate's section) -> the model's reply text, or None
@@ -365,30 +369,43 @@ async def place_change(
 
 async def link_scopes(org: str, scope: Scope) -> list[str]:
     """The namespaces, besides the candidate's own, whose decisions a candidate is joined
-    to by a link and never placed onto: those of its collection's default answer set."""
+    to by a link and never placed onto: those of its collection's default answer set whose
+    own default set lists the collection back. Each set is an admin's choice of its own
+    namespace, never checked against the writer's reach, so a namespace is a link scope
+    only when the admins of both chose each other. Two reads, once a run; none when they
+    could not be read, so nothing is linked. They decide where links are written: decision
+    statements."""
     from server.identity.app import answer_defaults
 
-    return [ns for ns in await answer_defaults.stored(org, scope.store) if ns != scope.store]
+    home = scope.store
+    try:
+        with decision_reads():
+            listed = [ns for ns in await answer_defaults.stored(org, home) if ns != home]
+            back = await answer_defaults.stored_sets(org, listed) if listed else {}
+    except Exception as e:  # noqa: BLE001 — scopes that cannot be read link nothing
+        log.warning("decision placement: link scopes of %s unread: %s", home, e)
+        return []
+    return [ns for ns in listed if home in back.get(ns, ())]
 
 
 async def scope_match(
-    ctx: PlaceContext, inp: DecisionRecordInput, quotes: tuple[Quote, ...]
+    ctx: PlaceContext,
+    memory_key: str,
+    inp: DecisionRecordInput,
+    quotes: tuple[Quote, ...],
+    scopes: Sequence[str],
 ) -> ScopeMatch | None:
-    """The decision of another link scope (`link_scopes`) that the candidate `inp`, which
-    the caller writes as its own decision, states again or changes, as one placement call
-    judges the extractor's decisions there closest by meaning to it, and which of the two
-    owns the link: the one said later, the candidate on a tie. None when there is none,
-    before the versions gate, for a source that places nothing, and when the scopes or the
-    call could not be read. Nothing is written in another scope, and no text of the
+    """The decision of another link scope of `scopes` (`link_scopes`) that the candidate
+    `inp`, which the caller writes as its own decision under `memory_key`, states again or
+    changes, as one placement call judges the extractor's decisions there closest by
+    meaning to it, and which of the two owns the link: the one said later, the candidate
+    on a tie. None when there is none, before the versions gate, for a source that places
+    nothing, and when no scope could be searched or the call could not be read; with no
+    scope, no search and no call. Nothing is written in another scope, and no text of the
     candidate is kept there: the link is the caller's to send once the candidate is
     written."""
     classify = ctx.classify
-    if not ctx.widened or classify is None:
-        return None
-    try:
-        scopes = await link_scopes(ctx.org, ctx.scope)
-    except Exception as e:  # noqa: BLE001 — scopes that cannot be read link nothing
-        log.warning("decision placement: link scopes of %s unread: %s", ctx.scope.store, e)
+    if not ctx.widened or classify is None or not scopes:
         return None
     found = await _search_scopes(ctx.org, inp, scopes)
     if not found:
@@ -399,27 +416,33 @@ async def scope_match(
     kind, hit = verdict
     relation: ScopeRelation = "restates" if kind == "same" else "revises"
     said = as_aware_utc(said_time(quotes, ctx.item_time) or utc_now())
-    namespace, key = ctx.scope.store, svc.decision_key(inp.category, inp.scenario)
+    namespace = ctx.scope.store
     if hit.said_at is not None and hit.said_at > said:
         return ScopeMatch(
-            hit.namespace, hit.key, ScopeLink(relation, decision_address(namespace, key))
+            hit.namespace, hit.key, ScopeLink(relation, decision_address(namespace, memory_key))
         )
-    return ScopeMatch(namespace, key, ScopeLink(relation, decision_address(hit.namespace, hit.key)))
+    return ScopeMatch(
+        namespace, memory_key, ScopeLink(relation, decision_address(hit.namespace, hit.key))
+    )
 
 
 async def _search_scopes(org: str, inp: DecisionRecordInput, scopes: Sequence[str]) -> list[_Found]:
     """The extractor's decisions of the namespace scope of each of `scopes` closest by
     meaning to the candidate, `LINEAGE_CANDIDATES` at most in all, most similar first,
-    each named by its place in that order. A scope that cannot be searched is left out:
-    it links nothing."""
-    found: list[_Found] = []
-    for namespace in scopes:
-        try:
-            found += await _scope_found(org, namespace, inp)
-        except Exception as e:  # noqa: BLE001 — a scope that cannot be searched links nothing
-            log.warning("decision placement: link scope %s unread: %s", namespace, e)
-    found.sort(key=lambda f: f.similarity, reverse=True)
-    return [replace(f, ref=f"d{n}") for n, f in enumerate(found[:LINEAGE_CANDIDATES], 1)]
+    each named by its place in that order; the scopes are searched together,
+    `SCOPES_AT_ONCE` at a time. A scope that cannot be searched is left out: it links
+    nothing."""
+    found = await bounded_gather(
+        SCOPES_AT_ONCE, (_scope_found(org, ns, inp) for ns in scopes), return_exceptions=True
+    )
+    hits: list[_Found] = []
+    for namespace, got in zip(scopes, found, strict=True):
+        if isinstance(got, BaseException):
+            log.warning("decision placement: link scope %s unread: %s", namespace, got)
+        else:
+            hits += got
+    hits.sort(key=lambda f: f.similarity, reverse=True)
+    return [replace(f, ref=f"d{n}") for n, f in enumerate(hits[:LINEAGE_CANDIDATES], 1)]
 
 
 async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> list[_Found]:

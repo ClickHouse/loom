@@ -17,6 +17,11 @@ from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.domain.decision_versions import VersionStamp, oldest_first, supports
 from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge
 
+# The gate migration past which every live replica sends a mined decision's lineage links
+# and deletes them with the decision and with a source a privacy removal took: a link
+# write waits for it (`decision_gates.links_ready`), so no older build's purge or privacy
+# cascade leaves a row naming what it removed.
+DECISION_LINKS_MIGRATION: Final = 457
 ScopeRelation = Literal["restates", "revises"]
 SCOPE_RELATIONS: Final[tuple[ScopeRelation, ...]] = ("restates", "revises")
 
@@ -41,16 +46,21 @@ def source_address(edge: LineageEdge) -> str | None:
         return None
 
 
-def keeps(edge: LineageEdge, versions: Collection[str], *, active_id: str | None) -> bool:
-    """Whether lineage keeps `edge` as a source of the decision: live or kept, not folded
-    past the lineage cap, not marked by a privacy removal, and supporting one of the held
-    `versions` (a proposal's edge supports none until it is accepted)."""
+def linkable(edge: LineageEdge) -> bool:
+    """Whether `edge` may run a `decided_in` link: live or kept, not folded past the
+    lineage cap, and not marked by a privacy removal."""
     return (
         edge.state in SUPPORTING_STATES
         and edge.stance != "folded"
         and edge.cause not in PRIVACY_CAUSES
-        and any(supports(edge, v, active_id=active_id) for v in versions)
     )
+
+
+def keeps(edge: LineageEdge, versions: Collection[str], *, active_id: str | None) -> bool:
+    """Whether lineage keeps `edge` as a source of the decision: `linkable`, and
+    supporting one of the held `versions` (a proposal's edge supports none until it is
+    accepted)."""
+    return linkable(edge) and any(supports(edge, v, active_id=active_id) for v in versions)
 
 
 def merged(
@@ -70,17 +80,20 @@ def link_set(
     versions: Sequence[VersionStamp],
     active_id: str | None,
     scope: Iterable[ScopeLink] = (),
+    without: Collection[str] = (),
 ) -> list[LineageLink]:
     """The whole lineage link set of the decision `memory_key` of `namespace`: a
-    `decided_in` from each source `edges` lineage keeps (`keeps`), a `supersedes` from
-    each held version to the one said before it (`versions` in said-time order, never
-    write order), and each `scope` link."""
+    `decided_in` from each source `edges` lineage keeps (`keeps`) but those of `without`
+    (item addresses), a `supersedes` from each held version to the one said before it
+    (`versions` in said-time order, never write order), and each `scope` link."""
     owner = decision_address(namespace, memory_key)
     held = [v.record_id for v in versions]
     sources = {
         address
         for e in edges
-        if keeps(e, held, active_id=active_id) and (address := source_address(e)) is not None
+        if keeps(e, held, active_id=active_id)
+        and (address := source_address(e)) is not None
+        and address not in without
     }
     said = [decision_address(namespace, memory_key, v.record_id) for v in oldest_first(versions)]
     return [
@@ -91,11 +104,13 @@ def link_set(
 
 
 __all__ = [
+    "DECISION_LINKS_MIGRATION",
     "SCOPE_RELATIONS",
     "ScopeLink",
     "ScopeRelation",
     "keeps",
     "link_set",
+    "linkable",
     "merged",
     "source_address",
 ]

@@ -46,8 +46,9 @@ def key() -> str:
 
 def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every live server keeps the lineage and people fields and one record per mined
-    decision: the extractor writes them and places each candidate among the decisions it
-    holds."""
+    decision, and sends its lineage links: the extractor writes them, places each
+    candidate among the decisions it holds and, once the link writers run, sends its
+    link sets."""
     from server.memory.app import decision_gates
 
     async def ready() -> bool:
@@ -56,6 +57,7 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(decision_gates, "lineage_ready", ready)
     monkeypatch.setattr(decision_gates, "people_ready", ready)
     monkeypatch.setattr(decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(decision_gates, "links_ready", ready)
 
 
 async def add(

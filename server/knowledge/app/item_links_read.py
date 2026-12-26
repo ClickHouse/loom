@@ -20,6 +20,7 @@ search with `expand` reads those of every hit it serves at once, at depth 1 (`ex
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import time
 from collections import defaultdict
@@ -700,8 +701,10 @@ async def resolve[K: Hashable](
     # reader's label scope may leave out shows none of its records or decisions.
     record_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
     named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
-    records = await findings.resolve_records(org, record_namespaces, named)
-    decisions = await decision_ends.resolve(org, record_namespaces, named)
+    records, decisions = await asyncio.gather(
+        findings.resolve_records(org, record_namespaces, named),
+        decision_ends.resolve(org, record_namespaces, named),
+    )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
