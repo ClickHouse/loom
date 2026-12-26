@@ -152,6 +152,7 @@ def nearest_rank(values: Sequence[float], q: float) -> float:
     no value."""
     if not values:
         raise ValueError("no values to rank")
+    # round first: 0.95 * 100 is 95.00000000000001 in floats, which would ceil to 96
     rank = math.ceil(round(q * len(values), 9))
     return sorted(values)[max(rank, 1) - 1]
 

@@ -3,7 +3,8 @@ the timing of one head against a scripted endpoint, and what a run refuses, send
 records, with no server, endpoint or network.
 
 A defect these fail on: an interpolated or maximum p95, a timeout rounded down, warm-up
-calls counted, a body built apart from the search's (unsorted, or a `top_n` other than
+calls counted, a concurrent call timed from before its turn or more calls in flight than
+the concurrency, a body built apart from the search's (unsorted, or a `top_n` other than
 the head), a failed call timed as a latency, a fetch a deployment default reranker, a
 section collapse or a literal pass changes, a fetch that asks the vector leg for more
 candidates than its index read takes, a run on too few queries, a head too few queries
@@ -101,7 +102,9 @@ def _endpoint(
     return httpx.MockTransport(handle)
 
 
-def _time(transport: httpx.MockTransport, clock: ManualClock, head: int, warm: int) -> rp.HeadRow:
+def _time(
+    transport: httpx.MockTransport, clock: ManualClock, head: int, warm: int, concurrency: int = 1
+) -> rp.HeadRow:
     batches = [(f"{QUERY} {i}", rp.excerpts(_hits(head), 4000)) for i in range(100)]
 
     async def go() -> rp.HeadRow:
@@ -111,7 +114,7 @@ def _time(transport: httpx.MockTransport, clock: ManualClock, head: int, warm: i
                 ENDPOINT,
                 batches,
                 head,
-                concurrency=1,
+                concurrency=concurrency,
                 warm=warm,
                 budget_s=1.0,
                 skipped=7,
@@ -133,6 +136,34 @@ def test_a_head_is_timed_over_its_calls_after_the_warm_up() -> None:
     for body in seen:
         assert body == common_shape_body(body["query"], sent)[0]
         assert body["top_n"] == 30 and body["documents"] == sent[::-1]
+
+
+class _SideBySide:
+    """An endpoint on `clock` that answers each call 200 ms after it arrives, the calls in
+    flight running side by side, and counts the most in flight at once."""
+
+    def __init__(self, clock: ManualClock) -> None:
+        self.clock, self.in_flight, self.most = clock, 0, 0
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        done = self.clock() + 0.2
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        await asyncio.sleep(0)  # the calls let in beside this one arrive too
+        self.clock.advance(max(0.0, done - self.clock()))
+        self.in_flight -= 1
+        return httpx.Response(200, json={"results": []})
+
+
+def test_concurrent_calls_are_timed_from_their_turn_not_their_wait() -> None:
+    clock = ManualClock()
+    endpoint = _SideBySide(clock)
+    row = _time(httpx.MockTransport(endpoint), clock, head=30, warm=0, concurrency=4)
+    assert endpoint.most == 4
+    # four at a time: 25 rounds of 200 ms, and each call's own 200 ms, not its wait
+    assert clock() == pytest.approx(100 / 4 * 0.2)
+    assert (row.p50_ms, row.p95_ms) == (200, 200)
+    assert row.pairs_per_s == round(30 * 100 / clock())
 
 
 @pytest.mark.parametrize(

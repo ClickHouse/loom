@@ -907,26 +907,30 @@ class _Copies:
         return _Result([(3 * held,)])
 
 
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """The leg's clock, its waits and `bench._http`'s; documents of six words. The clock
-    starts at the process's own, so the signing keyring the worker's token is minted with
-    reads as fresh."""
-    clock = ManualClock(t=time.monotonic())
-    monkeypatch.setattr(ds.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(ds.time, "sleep", clock.sleep)
-    monkeypatch.setattr(ds, "WORKER_WORDS", 6)
-    return clock
-
-
-@pytest.fixture
-def server(clock: ManualClock, monkeypatch: pytest.MonkeyPatch) -> _Server:
-    """The server every `httpx.Client` of the leg reaches."""
-    fake = _Server(clock)
-    client = httpx.Client
-    transport = httpx.MockTransport(fake.answer)
-    monkeypatch.setattr(ds.httpx, "Client", lambda **kw: client(transport=transport, **kw))
+def worker_server(patch: pytest.MonkeyPatch) -> _Server:
+    """The server every `httpx.Client` of the leg reaches, on a clock that the leg, its
+    waits and `bench._http`'s read; documents of six words. `patch` holds the seams. The
+    clock starts at the process's own, so the signing keyring the worker's token is minted
+    with reads as fresh."""
+    fake = _Server(ManualClock(t=time.monotonic()))
+    client, transport = httpx.Client, httpx.MockTransport(fake.answer)
+    patch.setattr(ds.time, "monotonic", fake.clock.monotonic)
+    patch.setattr(ds.time, "sleep", fake.clock.sleep)
+    patch.setattr(ds, "WORKER_WORDS", 6)
+    patch.setattr(ds.httpx, "Client", lambda **kw: client(transport=transport, **kw))
     return fake
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> _Server:
+    """`worker_server` for one test."""
+    return worker_server(monkeypatch)
+
+
+@pytest.fixture
+def clock(server: _Server) -> ManualClock:
+    """The clock the leg and its server read."""
+    return server.clock
 
 
 _TOKENS = ds.Tokens(ops={"Authorization": "Bearer ops"}, admin={"Authorization": "Bearer admin"})

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,7 +27,7 @@ import httpx
 import pytest
 from loom import Agent
 
-from bench import documents_scale, documents_scale_load
+from bench import documents_scale_load
 from bench._gate import VERDICTS
 from server.auth import machines
 from server.cli import app as cli_app
@@ -42,7 +41,6 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings, rerank_endpoints, rerank_unmatched, settings
 from tests.unit import test_bench_documents_scale as worker_leg
 from tests.unit._docs_tables import ROOT
-from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_journey_fixtures import problems
 from tests.unit.test_reranker_operations_page import ENTRY, page_entry
 
@@ -65,7 +63,7 @@ TURNS = "knowledge_source_worker_turn_concurrency"
 WORKER = "source.worker.write"
 BUCKET = ("org=acme", f"op_class={WORKER}")
 RAISED = ("capacity:=600", "rate:=60")
-# The documents an hour the worker-backfill leg stores.
+# The documents an hour a backfill stores at least: the worker-backfill leg's bar.
 BACKFILL_PER_HOUR = 100_000
 EMBEDDER = "acme-embed"
 QUERY = {"query": "refund window", "sections": ["knowledge"]}
@@ -232,17 +230,10 @@ def _hits(answer: Any) -> list[Evidence]:
 
 def _worker_row() -> dict[str, Any]:
     """A row the worker-backfill leg of `bench/documents_scale.py` reports, from a short
-    run of six-word documents against the scripted server of that leg's tests, on a manual
-    clock: the fields a backfill report holds."""
-    clock = ManualClock(t=time.monotonic())
-    fake = worker_leg._Server(clock)
-    client, transport = httpx.Client, httpx.MockTransport(fake.answer)
+    run against the scripted server of that leg's tests: the fields a backfill report
+    holds."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(time, "monotonic", clock.monotonic)
-        mp.setattr(time, "sleep", clock.sleep)
-        mp.setattr(documents_scale, "WORKER_WORDS", 6)
-        mp.setattr(httpx, "Client", lambda **kw: client(transport=transport, **kw))
-        return documents_scale.worker_backfill(worker_leg._worker_run(fake), lambda _row: None)
+        return worker_leg._backfill_row(worker_leg.worker_server(mp))
 
 
 def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
@@ -296,7 +287,8 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     assert "cold" not in out
 
     # 5. The sync's embedding spend is booked to the source under the embedding model, an
-    # unchanged re-sync books none, and a re-chunk reuses the unchanged windows' vectors.
+    # unchanged re-sync books none, and a re-chunk's dry run reports the vectors of the
+    # unchanged windows it would reuse.
     def spend() -> dict[str, int]:
         rows = _ask("cost.summary", **USAGE).rows
         return {r.model: r.embed_tokens for r in rows if r.source_name == "wiki" and r.embed_tokens}
