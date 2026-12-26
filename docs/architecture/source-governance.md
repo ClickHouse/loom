@@ -174,7 +174,11 @@ incremental turn lists only what changed since its checkpoint, a full listing co
 each full interval, and `knowledge.source.sync_now` with `full` asks for one. A push
 source stores them only when its owner pushes them again. A narrower window deletes
 nothing stored. A save that changes only the window is in force at once, even while a
-retention change waits its hour, and its answer names that change.
+retention change waits its hour, and its answer names that change. A save that sends the
+window and no retention field to a source whose controls row does not decode answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults it
+would be saved beside would undo the retention and secret policy the row holds, so the
+retention is set again first.
 
 ## Rolling sources
 

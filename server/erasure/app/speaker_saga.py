@@ -1352,7 +1352,7 @@ class Runs:
         words as far as the erasure knows, as in a record an earlier build wrote, which
         lists such a copy among a row's sources."""
         run = self.run
-        copies = run.mirror(ns)
+        in_mirror = run.mirror(ns)
         for page in pages(uris):
             recorded = await run.values(speaker_items.PREVIEW_RUNS, ns, page)
             loaded = await speaker_documents.load_current(run.org, ns, page)
@@ -1364,20 +1364,19 @@ class Runs:
             for uri in page:
                 hashes = set(
                     (loads(recorded.get(uri)).get("runs") or ())
-                    if copies
+                    if in_mirror
                     else sm.selected_runs(
                         loads(listed.get(uri)), loads(recorded.get(uri)), sel[uri]
                     )
                 )
                 d = loaded.get(uri)
                 p = plan_document(run, ns, d, sel) if d is not None else None
-                if copies and (uri in recorded or (p is not None and p.m.basis in sm.STRONG_BASES)):
+                if in_mirror and (
+                    uri in recorded or (p is not None and p.m.basis in sm.STRONG_BASES)
+                ):
                     self.copies.add((ns, uri))
                 if d is not None and p is not None and p.m.turn_ids:
-                    mine = set(p.m.turn_ids)
-                    bodies = [
-                        sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine
-                    ]
+                    bodies = sm.turn_bodies(d.text, d.turn_map, p.m.turn_ids)
                     hashes |= sm.text_run_hashes(run.org, bodies)
                 self.runs[(ns, uri)] = frozenset(hashes)
 
@@ -1499,9 +1498,7 @@ def _matched(
     d: LoadedDoc,
     m: DocMatch,
 ) -> None:
-    mine = set(m.turn_ids)
-    bodies = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
-    runs[d.source_uri] = sm.quote_runs(bodies)
+    runs[d.source_uri] = sm.quote_runs(sm.turn_bodies(d.text, d.turn_map, m.turn_ids))
     labels[d.source_uri] = frozenset(normalize_name(x) for x in m.labels)
     turn_ids[(d.source_uri, d.row.revision)] = frozenset(m.turn_ids)
 
