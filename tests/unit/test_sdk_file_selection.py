@@ -1153,7 +1153,7 @@ async def test_a_repeated_subject_does_not_establish_its_state() -> None:
     assert not result.shortlist
 
 
-@pytest.mark.parametrize("clause", ["instead of", "rather than", "without"])
+@pytest.mark.parametrize("clause", ["instead of", "rather than", "without", "but not", ", not"])
 async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
     from loom.file_selection import tool_files
 
@@ -1171,3 +1171,21 @@ async def test_a_context_sentence_can_precede_a_single_request() -> None:
         namespace="code-lib",
     )
     assert result.shortlist == ("lib/writer.py",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which file implements message dispatch?",
+        "Which files implement message dispatch?",
+        "Show the implementation of message dispatch.",
+        "Which file implements the message dispatch?",
+    ],
+)
+async def test_multiple_topic_words_are_not_a_definition_with_a_condition(query: str) -> None:
+    page = _python_preview(
+        ("pkg/jobs.py", "pkg.jobs::dispatch_message", "def dispatch_message(item):"),
+        ("pkg/utility.py", "pkg.utility::submit", "def submit(item):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ("pkg/jobs.py",)

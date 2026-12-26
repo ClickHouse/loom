@@ -164,7 +164,8 @@ def definition_reference(query: str) -> tuple[str, bool]:
 
 
 _EXCLUSION = re.compile(
-    r"(?<!\.)(?<!::)\b(?:without|except|excluding|rather\s+than|instead\s+of)\b", re.I
+    r"(?<!\.)(?<!::)\b(?:without|except|excluding|but\s+not|rather\s+than|instead\s+of)\b|,\s*not\b",
+    re.I,
 )
 _SEPARATE_REQUEST = re.compile(
     r"(?<!\.)(?<!::)\b(?:tests|test\s+(?:for|of|cases?|suites?)|fixtures?|examples?|"
@@ -182,12 +183,21 @@ _QUESTION_START = re.compile(r"(?:how|why|what|which|where|who|find|show|locate)
 
 
 def _separate_request(query: str) -> bool:
+    # "Message dispatch" can be one topic. "read_frame for retries" has a qualifier.
+    definition = _DEFINITION_QUESTION.match(query)
     return bool(
         _EXCLUSION.search(query)
         or _SEPARATE_REQUEST.search(query)
         or "?" in query.rstrip()[:-1]
         or sum(bool(_QUESTION_START.match(s.strip())) for s in re.split(r"[.!;]\s+", query)) > 1
-        or _DEFINITION_QUESTION.match(query)
+        or (
+            definition
+            and re.match(
+                r"\s+(?:for|in|with|when|under|during|on|after|before)\b",
+                query[definition.end() :],
+                re.I,
+            )
+        )
     )
 
 
