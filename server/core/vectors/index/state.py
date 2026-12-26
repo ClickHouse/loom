@@ -677,8 +677,7 @@ async def clear_slots(
 ) -> None:
     """Empty every row of `slots` across the deployment, one newer row each (value ''
     and detail `{}`): each reads as no row."""
-    with own_write_reads():
-        held = await read_slots(spec, slots, ch=ch)
+    held = await read_slots(spec, slots, ch=ch)
     for row in held:
         if row["value"] or row["detail"]:
             await write_slot(

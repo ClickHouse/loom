@@ -21765,6 +21765,56 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
     assert operator_row["use"]["requests"] == 2
 
 
+def test_a_bot_of_another_org_learns_nothing_of_an_orgs_people_or_groups(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Org A holds a person in a group. A bot of org B asks `delegation.consent_link` for
+    that person in A, and `identity.members_in` for that group in A and in its own org.
+    Each answers as it does for an org, a person and a group that exist nowhere, so
+    neither tells B whether A, its person or its group exists, and no answer names them."""
+    from tests.integration._delegation import link_body
+
+    tag = uuid.uuid4().hex[:8]
+    org_a, nowhere = unique_org("leak-consent"), unique_org("leak-nowhere")
+    person, unknown, group = f"ada-{tag}@example.com", f"nobody-{tag}@example.com", f"g{tag}"
+    idp = mint_test_token(org=org_a, namespaces=["*"], roles=["org_admin"], subject="leak-idp")
+    made = httpx.post(
+        f"{control_plane_url}/scim/v2/Groups",
+        json={"externalId": group, "members": [{"value": person}]},
+        headers={"Authorization": f"Bearer {idp}"},
+        timeout=30.0,
+    )
+    assert made.status_code == 201, made.text[:400]
+    acl_change_adopted()
+    bot = mint_test_token(
+        org=unique_org("leak-other"), namespaces=["n"], roles=["viewer"], subject=f"sa:leak{tag}x"
+    )
+
+    def answer(op: str, body: dict[str, Any]) -> tuple[int, Any, Any, str]:
+        r = _post(control_plane_url, bot, op, body)
+        assert r.status_code in (403, 404), r.text[:300]
+        assert person not in r.text and group not in r.text, r.text[:300]
+        detail = r.json()["detail"]
+        said = str(detail.get("message", ""))
+        # A refusal may repeat the org the call named, never what that org holds.
+        return (
+            r.status_code,
+            detail.get("code"),
+            detail.get("reason"),
+            (said.replace(body["org"], "<org>") if body["org"] else said),
+        )
+
+    asked = answer("delegation.consent_link", {**link_body(person), "org": org_a})
+    assert asked == answer("delegation.consent_link", {**link_body(unknown), "org": nowhere})
+    for org, other in ((org_a, nowhere), ("", "")):
+        asked = answer(
+            "identity.members_in", {"org": org, "group": f"group:{group}", "persons": [person]}
+        )
+        assert asked == answer(
+            "identity.members_in", {"org": other, "group": f"group:n{tag}", "persons": [unknown]}
+        )
+
+
 def test_whoami_ceiling_access_keeps_to_the_callers_own_ceiling(
     control_plane_url: str, mint_test_token: Any
 ) -> None:

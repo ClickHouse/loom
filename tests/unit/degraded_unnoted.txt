@@ -815,6 +815,7 @@ server/memory/app/served_reads.py::records_served.wrap.handle.record::1         
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
 server/memory/app/session_outcomes.py::label_sessions::1                               logged_only_nonanswer
+server/memory/app/set_after_answer.py::_audit_verdict::1                               write  # the audit row of a verdict landed after the answer: a failed peer read drops it and counts the drop
 server/memory/app/set_after_answer.py::judge_after_answer::1                           write  # the step after the answer: a failure is logged and recorded as a drop
 server/memory/app/set_chunks.py::_embed_chunks::1                                      full_answer_fallback
 server/memory/app/set_chunks.py::_embed_chunks::2                                      write

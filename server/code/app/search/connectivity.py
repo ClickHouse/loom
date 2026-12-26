@@ -238,9 +238,14 @@ async def _definitions(
     # A compiler row can be a point. Require the parser's owning extent for either tier.
     rows = await repo.symbol_spans_by_ids(org, ns, ids, source_only=True)
     counts = Counter(r["symbol_id"] for r in rows)
-    unique = {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
-    files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in unique.values()}))
-    for row in unique.values():
+    return {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
+
+
+async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]) -> None:
+    # Both hops can land in the same file. Check every extent against one live
+    # row for that path, including definitions that sampling removed from the graph.
+    files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in nodes.values()}))
+    for row in nodes.values():
         file = files.get(row["path"])
         if (
             not file
@@ -250,7 +255,6 @@ async def _definitions(
             or not 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
         ):
             raise _Gap("stale definition")
-    return unique
 
 
 def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str], str]) -> None:
@@ -282,25 +286,37 @@ async def _walk(
     frontier = list(seeds)
     nodes: dict[str, _Row] = {}
     calls: dict[tuple[str, str], str] = {}
-    seen = set(seeds)
+    seen: set[str] = set()
     remaining = _MAX_SITES
     sampled: set[str] = set()
     for hop in range(2):
         rows = await _edges(repo, org, ns, frontier, remaining, sampled=sampled if hop else None)
         remaining -= len(rows)
-        seen.update(e[key] for e in rows for key in ("from_symbol_id", "to_symbol_id") if e[key])
+        # An absent, ambiguous or out-of-scope symbol counts toward the node
+        # limit but cannot become a candidate on a second read of this walk.
+        new = set(frontier) | {
+            e[k] for e in rows for k in ("from_symbol_id", "to_symbol_id") if e[k]
+        }
+        new -= seen
+        seen.update(new)
         if len(seen) > _MAX_NODES:
             raise _Gap("node limit")
-        new = sorted(seen - nodes.keys())
         if new:
-            nodes.update(await _definitions(repo, org, ns, new, allowed))
-        _record(rows, nodes, calls)
+            nodes.update(await _definitions(repo, org, ns, sorted(new), allowed))
+        try:
+            _record(rows, nodes, calls)
+        except _Gap:
+            # A revision mismatch can mean the owner itself is stale.
+            # Check it against the file before attributing the gap to a call.
+            await _verify_files(repo, org, ns, nodes)
+            raise
         graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
         # Several sites may describe one neighbor. A cut still needs disclosure.
         graph.partial |= bool(sampled)
-        frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())
+        frontier = sorted(new.intersection(graph.adjacent) - seeds.keys())
         if not frontier:
             break
+    await _verify_files(repo, org, ns, nodes)
     compiler = sorted(
         {nodes[sid]["path"] for pair, tier in calls.items() if tier == "scip" for sid in pair}
     )

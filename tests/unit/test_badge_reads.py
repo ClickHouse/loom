@@ -29,7 +29,7 @@ class _FakeConflictsRepo:
         return 4, 2, 3
 
     async def count_conflict_backlog(
-        self, org: str, namespace: str, scope: Any = None, label: Any = None
+        self, org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         self.backlog_reads += 1
         self.labels.append(label)
@@ -148,7 +148,7 @@ async def test_a_count_for_one_audience_is_not_served_for_another(
         return (1, 0, 1) if held.unheld else (2, 0, 1)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None, label: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         held = label or await label_scope.scope(org, [namespace])
         return {"pending_judgement": {"caller_written": 1 if held.unheld else 2}}
@@ -212,7 +212,7 @@ async def test_an_overtaken_count_does_not_put_its_old_number_back(
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None, label: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -254,7 +254,7 @@ async def test_a_decision_elsewhere_lets_a_fresh_count_replace_the_cached_one(
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None, label: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -318,7 +318,7 @@ async def test_a_read_before_a_decision_caches_nothing_after_the_cap_drops_its_t
         return 0, seen, 0
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None, label: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 

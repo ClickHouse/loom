@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from server.auth.route_models import OAuthErrorBody, TokenExchangeAnswer, WhoamiAnswer
+
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
@@ -25,7 +27,11 @@ class RouteContract:
     events: Mapping[str, type[BaseModel]] = field(default_factory=dict)
 
 
-ROUTE_CONTRACTS: tuple[RouteContract, ...] = ()
+ROUTE_CONTRACTS: tuple[RouteContract, ...] = (
+    RouteContract("/v1/whoami", 1, response=WhoamiAnswer),
+    # The token-exchange grant's answer, and the error body every grant answers.
+    RouteContract("/oauth/token", 1, response=TokenExchangeAnswer, error=OAuthErrorBody),
+)
 
 
 __all__ = ["ROUTE_CONTRACTS", "RouteContract"]

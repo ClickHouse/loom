@@ -17117,3 +17117,13 @@ var appliedFieldOperations = map[string][]appliedField{
 	"working_memory.get":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.render":                  {{"reply_offset", ""}, {"audience", "audience"}},
 }
+
+// Each refusal reason with an error class of its own, by the class's name: an
+// answer whose code is the class's code and whose reason is listed sets Error.Class.
+var reasonClasses = map[string]string{
+	"delegation_required": "DelegationRequired",
+	"derivation_required": "LabelRefused",
+	"derivation_unknown":  "LabelRefused",
+	"derived_from_mirror": "LabelRefused",
+	"label_too_wide":      "LabelRefused",
+}

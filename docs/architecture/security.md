@@ -2388,7 +2388,10 @@ of `audit.list` and of `memory.verify` by key ask for the namespace the call nam
 the handler of `extraction_policy.get` for an admin of the namespace whose rules it reads
 and the handler of `namespace.register` for an update of a namespace that is registered,
 and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
-names, else the repository's trunk. A call to such an op whose handler admits the caller
+names, else the repository's trunk. The handler of `assistant.feedback.submit` asks for the
+answer's home namespace once it has admitted the caller to label the run and checked them
+there as a viewer; a run's asker or audience member that check refuses labels it, and the
+call is filed under no namespace. A call to such an op whose handler admits the caller
 on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,

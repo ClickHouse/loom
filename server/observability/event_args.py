@@ -1822,6 +1822,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "applied": _APPLIED,
         "ignored_args": _IGNORED,
     },
+    "live.query": {"applied": _APPLIED, "ignored_args": _IGNORED},
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",

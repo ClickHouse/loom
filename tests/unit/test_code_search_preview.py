@@ -20,6 +20,14 @@ QUERY = "where does the queue process jobs"
 BODY = b"# before\n    def run(self):\r\n\n\treturn 1\n# after\n"
 
 
+def _fake_git(monkeypatch, show):
+    async def local(batch, commit, path, *, max_bytes):
+        return await show(batch.git_dir, commit, path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    monkeypatch.setattr(read.gitrepo.LocalBlobBatch, "read", local)
+
+
 @pytest.fixture
 def ranked(monkeypatch):
     for key, value in (
@@ -101,7 +109,7 @@ def ranked(monkeypatch):
             module, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=("src/",))
         )
     monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
-    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    _fake_git(monkeypatch, show)
     return data
 
 
@@ -251,7 +259,7 @@ async def test_preview_exact_search_uses_one_file_and_no_source_chunk_lookups(mo
 
     monkeypatch.setattr(repo, "file_rows_for_paths", files, raising=False)
     monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
-    monkeypatch.setattr(read.gitrepo, "show_file", AsyncMock(return_value=raw))
+    _fake_git(monkeypatch, AsyncMock(return_value=raw))
     result = await lookup(repo, bodies="preview")
     assert not repo.reads
     (unit,) = result.units
@@ -355,7 +363,7 @@ async def test_exact_preview_respects_request_scope_and_the_ranked_extent(monkey
         )
     monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
     show = AsyncMock(return_value=raw)
-    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    _fake_git(monkeypatch, show)
     prefix = "src/public/" if case == "prefix" else "src/internal/"
     result = await lookup(repo, bodies="preview", path_prefix=prefix, top_k=1)
     if case == "prefix":

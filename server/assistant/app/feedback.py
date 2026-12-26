@@ -4,9 +4,10 @@ assistant answer's run (docs/architecture/assistant.md, "Answer feedback").
 Who labels comes from the credential alone, never the body: the person it stands for,
 folded onto one spelling, else the token's own principal as automation. A caller may label
 a run it asked, a run whose audience holds it, or a run whose every namespace it reads; any
-other run, a run of another org and a missing run all answer as missing. A labeler's newer
-label replaces their earlier one, and the label keeps the answer's hash, the namespaces it
-read and the online judge's fingerprint in force.
+other run, a run of another org and a missing run all answer as missing. The call is filed
+under the answer's home namespace, and judged by its history rules, only when the caller
+reads that namespace now. A labeler's newer label replaces their earlier one, and the label
+keeps the answer's hash, the namespaces it read and the online judge's fingerprint in force.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from server.auth import authz, fail_closed, machines, sharing
 from server.auth.context import current_auth, process_caller
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
-from server.core import ch, request_work
+from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -32,6 +33,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.principals import USER, principal_id
+from server.identity.app.policy_gate import gate_row
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
@@ -114,12 +116,6 @@ def _record(org: str, row: dict[str, Any]) -> AnswerRecord:
     )
 
 
-def _filed(record: AnswerRecord) -> AnswerRecord:
-    """`record`, with the call's ledger row filed under the answer's home namespace."""
-    request_work.note_row_namespace(record.org, record.home)
-    return record
-
-
 async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -> bool | None:
     """Whether the caller is in the run's audience; None when the grant subjects it holds
     could not be read and its own names do not admit it."""
@@ -134,36 +130,55 @@ async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -
     return audience_admits(record.audience, held)
 
 
+async def _row_admits(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -> bool | None:
+    """Whether the stored answer row admits the caller with no role check: they asked the
+    run (by the token's principal, or as the same person with any token), or its audience
+    holds them. None when the audience could not be read and nothing else admits them."""
+    if labeler.actor == record.actor:
+        return True
+    if labeler.kind == "person" and labeler.user_id == record.user_id:
+        return True
+    return await _in_audience(record, auth, labeler)
+
+
+def _missing(admitted: bool | None) -> AnswerRecord | None:
+    """None, the answer for a run the caller may not label. A refusal an unread audience
+    may have caused marks the request the server's."""
+    if admitted is None:
+        fail_closed.note_answered_unverified()
+    return None
+
+
 async def readable_answer(
     org: str, run_id: str, auth: AuthInfo, labeler: Labeler
 ) -> AnswerRecord | None:
-    """The run's answer record when the caller may label it: they asked it (by the token's
-    principal, or as the same person with any token), they are in its audience, or they
-    read its home namespace and every namespace it read as a viewer now. None otherwise,
-    and for a missing run, alike. The asker and audience paths need no role on the home
-    namespace now: both facts come from the stored row, so a run id cannot be probed
-    through them (docs/architecture/assistant.md, "Answer feedback"). A refusal that an
-    unread audience or a gate that cannot verify the caller may have caused marks the
-    request the server's (`authz.row_in_scope`)."""
+    """The run's answer record when the caller may label it: they asked it, they are in its
+    audience (`_row_admits`), or they read its home namespace and every namespace it read
+    as a viewer now. None otherwise, and for a missing run, alike. The asker and audience
+    paths need no role on the home namespace now: both facts come from the stored row, so
+    a run id cannot be probed through them (docs/architecture/assistant.md, "Answer
+    feedback"). A refusal that an unread audience or a gate that cannot verify the caller
+    may have caused marks the request the server's (`authz.row_in_scope`).
+
+    The home namespace is checked last, once the caller is admitted or every other
+    namespace read admitted them: a pass files the call's ledger row there, whose history
+    rules then judge it (`gate_row`). An asker or audience member it refuses still labels,
+    and the call is filed under no namespace."""
     row = await feedback_store.answer_by_run(
         org, run_id, retention=settings.answer_feedback_retention_days
     )
     if row is None:
         return None
     record = _record(org, row)
-    if labeler.actor == record.actor:
-        return _filed(record)
-    if labeler.kind == "person" and labeler.user_id == record.user_id:
-        return _filed(record)
-    admitted = await _in_audience(record, auth, labeler)
-    if admitted:
-        return _filed(record)
-    for namespace in dict.fromkeys((record.home, *record.namespaces_read)):
-        if not await authz.row_in_scope(org, namespace, Role.VIEWER):
-            if admitted is None:
-                fail_closed.note_answered_unverified()
-            return None
-    return _filed(record)
+    admitted = await _row_admits(record, auth, labeler)
+    if not admitted:
+        for namespace in dict.fromkeys(n for n in record.namespaces_read if n != record.home):
+            if not await authz.row_in_scope(org, namespace, Role.VIEWER):
+                return _missing(admitted)
+    reads_home = await authz.row_in_scope(
+        org, record.home, Role.VIEWER, hides_answer=not admitted, files_row=True
+    )
+    return record if admitted or reads_home else _missing(admitted)
 
 
 async def handle_assistant_feedback_submit(
@@ -189,6 +204,7 @@ async def handle_assistant_feedback_submit(
     record = await readable_answer(input.org, input.run_id, auth, labeler)
     if record is None:
         raise NotFoundError(f"answer run {input.run_id!r} was not found")
+    await gate_row("assistant.feedback.submit")
     row = feedback_store.label_row(
         record,
         labeler=labeler.key,
