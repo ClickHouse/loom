@@ -320,6 +320,82 @@ def test_whole_name_keeps_an_independent_term_that_shares_a_subtoken(query, exac
         assert list(seeds) == [exact, partial]
 
 
+@pytest.mark.parametrize(
+    ("name", "phrase"),
+    [("GZipDecoder", "gzip decoder"), ("HTTPClient", "http client"), ("row_limit", "row limit")],
+)
+def test_a_full_phrase_keeps_one_eligible_type_in_the_head_without_starting_a_walk(name, phrase):
+    rows = [
+        _row(f"Tests::{name}", "tests/test_type.py"),
+        _row(f"Ambiguous::{name}"),
+        _row(f"One::{name}"),
+        _row(f"Two::{name}"),
+        _row("DataModel"),
+        _row("LimitRow"),
+    ]
+    rows.extend(_row(f"Plain{i}") for i in range(graph._MAX_SEEDS))
+    rows.append(_row("DeepRecord"))
+    units = [unit_from_chunk(row | {"kind": "class_skeleton"}) for row in rows]
+    ids = {row["chunk_id"]: row["symbol_ids"][0] for row in rows if "Ambiguous" not in row["scope"]}
+    seeds, exact = graph._roots(
+        f"where is {phrase} in the data for the model and deep record",
+        units,
+        ids,
+        lambda path: path.startswith("src/"),
+    )
+    assert not seeds
+    assert exact == {f"chunk-One::{name}"}
+
+
+def test_only_a_selected_whole_function_name_gets_a_reserved_slot():
+    rows = [
+        _row("Content", "tests/test_payload.py") | {"kind": "class_skeleton"},
+        _row("Test::content", "tests/test_payload.py"),
+        _row("Unknown::content"),
+        _row("Envelope::content"),
+        _row("Message::content"),
+        _row("decode_body"),
+    ]
+    units = [unit_from_chunk(row) for row in rows]
+    ids = {
+        row["chunk_id"]: row["symbol_ids"][0] for row in rows if row["scope"] != "Unknown::content"
+    }
+    seeds, exact = graph._roots(
+        "how does content reach decode", units, ids, lambda path: path.startswith("src/")
+    )
+    assert list(seeds) == ["Envelope::content", "decode_body"]
+    assert exact == {"chunk-Envelope::content"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_homonyms_cannot_crowd_out_a_connector_or_a_named_class(method: str) -> None:
+    repo, st = _Repo(), _state()
+    st.definition_rows = [_row("DataFrame") | {"kind": "class_skeleton"}]
+    rows = [_row("handler"), *st.definition_rows, _row("writer")]
+    rows.extend(
+        [
+            _row("Handler", "tests/test_handler.py") | {"kind": "class_skeleton"},
+            _row("Other::writer"),
+            _row("Tests::handler", "tests/test_handler.py"),
+        ]
+    )
+    units = await graph.rank_connected(
+        repo,
+        "org",
+        "ns",
+        st,
+        [unit_from_chunk(row) for row in rows],
+        {row["chunk_id"]: row["symbol_ids"] for row in rows},
+        query="how does handler reach writer in DataFrame",
+        method=method,
+        path_prefix="",
+    )
+    assert [u.symbol for u in units[:4]] == ["handler", "DataFrame", "writer", "check"]
+    assert {u.symbol for u in units[4:]} == {"Handler", "Other::writer", "Tests::handler"}
+    assert not st.reranked.intersection(u.unit_id for u in units[4:])
+
+
 def test_partial_seeds_fill_only_missing_allowed_concepts():
     names = ["handlerFactory", "writerFactory", "handler", "writer"]
     units = [unit_from_chunk(_row(name)) for name in names]

@@ -19,7 +19,7 @@ from server.code.app.search.state import _SearchState
 from server.code.app.spans import code_span
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.connectivity import Neighborhood, blend, connections, personalized, support
-from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.extract.tokenize import _subtokens, code_tokens
 from server.code.domain.index.graph_stamp import STAMP_KEYS
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.state import REPAIR_KEYS, IndexState
@@ -89,6 +89,27 @@ def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], boo
     return allowed
 
 
+def _named_types(
+    query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
+) -> set[str]:
+    # Calls can support functions but miss their types. Preserve a strong type hit
+    # when the query spells its whole name, with spaces only at identifier boundaries.
+    hits: dict[str, str] = {}
+    for unit in ranked[:_MAX_SEEDS]:
+        if unit.kind != "class_skeleton" or unit.unit_id not in ids or not allowed(unit.path):
+            continue
+        name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        if len(name.replace("_", "")) > len(query):
+            continue
+        parts = _subtokens(name)
+        if len(parts) < 2 or "".join(parts) != name.replace("_", ""):
+            continue
+        phrase = r"\s*".join(map(re.escape, parts))
+        if re.search(rf"\b{phrase}\b", query, re.IGNORECASE):
+            hits.setdefault("".join(parts).lower(), unit.unit_id)
+    return set(hits.values())
+
+
 def _roots(
     query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
 ) -> tuple[dict[str, CodeUnit], set[str]]:
@@ -102,7 +123,7 @@ def _roots(
         for token in code_tokens(word):
             concepts.setdefault(token, []).append(word.lower())
     whole = {word.lower() for word in terms}
-    exact: set[str] = set()
+    exact = _named_types(query, ranked, ids, allowed)
     used: set[str] = set()
     names: set[str] = set()
     seeds: dict[str, CodeUnit] = {}
@@ -112,8 +133,6 @@ def _roots(
     for unit in ranked:
         name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
         named = name.lower() in whole
-        if named:
-            exact.add(unit.unit_id)
         sid = ids.get(unit.unit_id)
         if sid and unit.kind == "function":
             (literal if named else partial).append((name, sid, unit))
@@ -137,6 +156,10 @@ def _roots(
         )
         if concept and concept not in used:
             seeds[sid] = unit
+            # A prose word can also name unrelated classes, methods and test fixtures.
+            # Only the selected whole-name match earns a slot for this concept.
+            if name.lower() in whole:
+                exact.add(unit.unit_id)
             used.add(concept)
             names.add(name.lower())
     return seeds, exact

@@ -836,8 +836,12 @@ PageRank on the same candidates with uniform or tier-weighted edges. Each uses
 response memo. Repeat the same option with a cursor. The walk requires two
 distinct query terms on separate definitions in one namespace. It chooses
 functions named in full before matching parts of other names. It preserves
-the original rank within each group of starting points. When blending ranks,
-exact hits take their slots before other candidates compete. The walk skips exact
+the original rank within each group of starting points. Explicitly resolved
+definitions and selected starting functions named in full take their slots
+before other candidates compete. Among the first eight hits, a type can also
+keep a slot when the question spells its compound name in full, such as
+`packet reader` for `PacketReader`. Only the first eligible type for that
+name gets a slot. Types do not start walks. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
