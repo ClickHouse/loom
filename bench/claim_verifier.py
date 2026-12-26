@@ -1308,13 +1308,6 @@ def _usd(value: str) -> float:
     return usd
 
 
-def _revision(value: str) -> int:
-    n = int(value)
-    if n < 1:
-        raise argparse.ArgumentTypeError("a revision is 1 or more")
-    return n
-
-
 def _sha256(value: str) -> str:
     if not _SHA256.fullmatch(value):
         raise argparse.ArgumentTypeError("64 lower-case hex characters, as the server served it")
@@ -1333,7 +1326,7 @@ def _suite_body_parser(sub: Any) -> None:
         help="the arm whose answers ran the candidate; needed when the file holds several",
     )
     s.add_argument("--suite", required=True, help="the suite whose cases the items are")
-    s.add_argument("--revision", type=_revision, required=True, help="the suite's revision")
+    s.add_argument("--revision", type=_at_least_one, required=True, help="the suite's revision")
     target = s.add_mutually_exclusive_group(required=True)
     target.add_argument("--memory-key", help="the memory key the candidate content is for")
     target.add_argument("--source-uri", help="the document the candidate content is a revision of")
