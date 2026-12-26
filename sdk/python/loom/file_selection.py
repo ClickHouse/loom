@@ -208,6 +208,44 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
     return candidates
 
 
+def _anchors(query: str) -> set[str]:
+    # Check identifier continuations too. Splitting at a combining mark can
+    # turn the suffix of an unrelated name into a requested declaration.
+    text = "".join(c if c in ".:" or ("a" + c).isidentifier() else " " for c in query)
+    names = (word.strip(".:").replace("::", ".") for word in text.split())
+    return {
+        name
+        for name in names
+        if all(part.isidentifier() for part in name.split("."))
+        and (
+            "_" in name
+            or "." in name
+            or (not name.isupper() and any(c.isupper() for c in name[1:]))
+        )
+    }
+
+
+def _declarations(
+    query: str, anchors: set[str], rows: list[Any], files: dict[str, str]
+) -> tuple[str, ...]:
+    """A bare verb can name both an API function and an implementation method."""
+    if query.isidentifier():
+        matches = tuple(
+            row["path"]
+            for row in rows
+            if row["path"] in files
+            and row.get("kind") in ("function", "method")
+            and files[row["path"]].rsplit(".", 1)[-1] == query
+        )
+        return matches if len(matches) >= 2 else ()
+    if len(rows) != 1 or len(anchors) != 1 or looks_named(query):
+        return ()
+    path, symbol = next(iter(files.items()))
+    if rows[0].get("kind") not in ("function", "method", "class", "class_skeleton"):
+        return ()
+    return (path,) if ("." + symbol).endswith("." + next(iter(anchors))) else ()
+
+
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     state = preview.get("as_of")
@@ -228,16 +266,10 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
     files = _preview_files(rows, namespace, commit)
     if not files:
         return ()
-    names = re.findall(r"[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*", query)
-    anchors = {
-        name.replace("::", ".")
-        for name in names
-        if "_" in name
-        or "." in name
-        or "::" in name
-        or (not name.isupper() and any(c.isupper() for c in name[1:]))
-    }
-    chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
+    anchors = _anchors(query)
+    chosen = _declarations(query, anchors, rows, files)
+    if not chosen:
+        chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     return chosen
