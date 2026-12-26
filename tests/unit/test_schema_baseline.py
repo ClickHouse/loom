@@ -562,7 +562,7 @@ def test_the_journal_files() -> None:
         "451_decision_strata.sql",
         "452_namespace_decision_categories.sql",
         "453_ontology_files.sql",
-        "453_memory_actor_subject_index.sql",
+        "454_memory_actor_subject_index.sql",
     ]
 
 
