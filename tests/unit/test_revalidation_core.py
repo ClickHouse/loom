@@ -226,16 +226,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         *,
         into: source_sync.Retired | None = None,
         out_of_time: Callable[[], bool] | None = None,
-    ) -> source_sync.Retired:
+    ) -> None:
         got = source_sync.Retired() if into is None else into
         for uri in uris:
             if out_of_time is not None and out_of_time():
-                return got
+                return
             w.retired.append(uri)
             got.retired.add(uri)
             got.done += 1
             turn.removed += 1
-        return got
 
     async def current(src: KnowledgeSource) -> KnowledgeSource:
         return src

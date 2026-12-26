@@ -1516,6 +1516,7 @@
 4f870768a4f2	SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key, w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id, w.version AS version, w.redacted_at AS redacted_at,
 4f8d8be161a4	SELECT toString(record_id) AS rid FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} AND memory_key = {key:String} AND record_id IN {
 4fa00fc347d2	SELECT source_uri, count() AS n FROM loom.document_link_targets WHERE org = {org:String} AND (namespace IN {ns:Array(String)} OR target_namespace IN {ns:Array(String)}) AND (cityHash64(namespace, sour
+4faf19b793bd	SELECT removal_id, kind, cause, state, source_name, item_type, item_time, hold_ids, pass_id, source_uri, toString(address_sha256) AS address_sha256, change_id, rule_id, toString(doc_id) AS doc_id, cha
 4fc2f46f1e41	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 4fd22a03732e	SELECT count() AS n FROM loom.dataset_rows WHERE org = {org:String} AND namespace = {ns:String}
 4fd57744bee9	SELECT count() AS n FROM loom.memory_records WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
@@ -2879,7 +2880,6 @@
 96c0ea5a6732	SELECT namespace, name, seq, act, revision, content_sha256, description, listed, actor, source_class, at, reach_removed, label_set_id FROM loom.skills WHERE org = {org:String} AND namespace IN {lk_n:A
 96cd9708162d	SELECT count() AS n FROM loom.memory_reinforcement WHERE org = {org:String} AND user_id = {uid:String}
 96db2a02a740	INSERT INTO loom.chunk_vectors (org, namespace, embedding_model, source_uri, chunk_idx, doc_version, agent, user_id, session_id, embedding) SELECT org, {to_ns:String}, embedding_model, source_uri, chu
-96e1d81ee718	SELECT removal_id, kind, cause, state, source_name, item_type, item_time, hold_ids, pass_id, source_uri, toString(address_sha256) AS address_sha256, change_id, rule_id, toString(doc_id) AS doc_id, cha
 96e6221f7f9f	SELECT agent, user_id, session_id, embedding_model, summary_text, key_facts, derived_from, valid_at, created_at, version, length(key_facts) AS kf, length(derived_from) AS df, coalesce(valid_at, create
 96ecb876ec8c	SELECT * FROM loom.scim_users FINAL WHERE id = {id:String}
 96f35b305a78	WITH ( SELECT groupArray((src, dst, relation, direction, pair_co_occur, provenance, valid_from, valid_to, degree, rn, more)) FROM ( SELECT src, dst, relation, direction, pair_co_occur, provenance, val

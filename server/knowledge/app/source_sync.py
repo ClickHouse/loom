@@ -2010,13 +2010,13 @@ async def retire_confirmed(
     *,
     into: Retired | None = None,
     out_of_time: Callable[[], bool] | None = None,
-) -> Retired:
+) -> None:
     """Retire the source's copies at `uris`, each decided by a read of its own item: the
     item moved away from it, or its upstream answered it gone (by lookup). A legal hold
     defers a retirement (`_retire_or_defer`), and `out_of_time` ends them early. The
-    addresses are the turn's, so `retire_absent` leaves them. Fills `into` (a new record
-    when None) as each page lands and answers it, so the turn, and a caller that passes
-    one, count the earlier pages of a failure on a later page."""
+    addresses are the turn's, so `retire_absent` leaves them. Fills `into`, when given, as
+    each page lands, so the turn, and a caller that reads `into`, count the earlier pages
+    of a failure on a later page."""
     turn.addresses_touched.update(uris)
     got = Retired() if into is None else into
     try:
@@ -2032,7 +2032,6 @@ async def retire_confirmed(
     finally:
         turn.removed += len(got.retired)
         turn.deferred += len(got.deferred)
-    return got
 
 
 async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:

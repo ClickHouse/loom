@@ -838,7 +838,10 @@ class KnowledgeSourceRevalidation(BaseModel):
         "next pass) or error; empty before the first.",
     )
     last_checked: int = Field(
-        default=0, ge=0, description="The copies the last pass read again from the upstream."
+        default=0,
+        ge=0,
+        description="The copies the upstream answered for in the last pass: read again, "
+        "answered missing or moved. A copy the revalidator skipped is not counted.",
     )
     last_retired: int = Field(
         default=0,

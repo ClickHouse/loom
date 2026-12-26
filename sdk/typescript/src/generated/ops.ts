@@ -11066,7 +11066,7 @@ export interface KnowledgeSourceRevalidation {
   previous_rotation_ended_at?: string;
   /** How the last pass ended: complete, partial (stopped early by the sync pass's bounds or the upstream's rate: a pass stopped while it read copies again retires no */
   last_pass?: "" | "complete" | "partial" | "error";
-  /** The copies the last pass read again from the upstream. */
+  /** The copies the upstream answered for in the last pass: read again, answered missing or moved. A copy the revalidator skipped is not counted. */
   last_checked?: number;
   /** The copies it retired because the upstream answered them missing, with each copy whose retirement it deferred under a legal hold. */
   last_retired?: number;

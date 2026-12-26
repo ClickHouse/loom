@@ -205,6 +205,8 @@ def test_a_stored_entry_reads_back_and_ignores_keys_it_does_not_know() -> None:
 
 
 def test_the_status_shows_the_rotation_and_the_last_passs_counts() -> None:
+    """Fails when the copies shown as answered for count the ones the revalidator
+    skipped."""
     r = Rotation(after="doc://c", rotation_started_at=iso(_ago(1)))
     last = {
         "pass": "partial",
@@ -220,7 +222,7 @@ def test_the_status_shows_the_rotation_and_the_last_passs_counts() -> None:
         "rotation_started_at": iso(_ago(1)),
         "previous_rotation_ended_at": "",
         "last_pass": "partial",
-        "last_checked": 40,
+        "last_checked": 36,
         "last_retired": 0,
         "last_moved": 0,
     }

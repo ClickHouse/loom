@@ -160,7 +160,7 @@ export interface KnowledgeSourceRevalidation {
   previous_rotation_ended_at: string;
   /** complete · partial · error; "" before the first. A later server may send another. */
   last_pass: string;
-  /** Copies the last pass read again. */
+  /** Copies the upstream answered for in the last pass: read again, missing or moved; never a skipped one. */
   last_checked: number;
   /** Copies it retired because the upstream answered them missing. */
   last_retired: number;
@@ -1991,7 +1991,8 @@ export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" 
 /** What a source's last recheck did, and when its walk over every copy started or the last
  *  one ended; "" before its first pass. A pass stopped while it read copies again retires
  *  none of them, and one stopped while retiring leaves the rest to the next pass, so a
- *  partial pass that retired nothing says so. */
+ *  partial pass that retired nothing says so. A failed pass names what it retired before
+ *  the failure. */
 export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefined): string {
   if (!r?.last_pass) return "";
   const when = r.rotation_started_at
@@ -1999,11 +2000,15 @@ export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefine
     : r.previous_rotation_ended_at
       ? ` (last rotation ended ${relativeTime(r.previous_rotation_ended_at)})`
       : "";
-  if (r.last_pass === "error") return `The last recheck failed; the next sync pass tries again${when}`;
+  const retired = r.last_retired + r.last_moved > 0;
+  const counts = `${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved`;
+  if (r.last_pass === "error") {
+    return `The last recheck failed${retired ? ` after ${counts}` : ""}; the next sync pass tries again${when}`;
+  }
   const n = r.last_checked;
-  const line = `Rechecked ${fmtInt(n)} ${n === 1 ? "copy" : "copies"}: ${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved${when}`;
+  const line = `Rechecked ${fmtInt(n)} ${n === 1 ? "copy" : "copies"}: ${counts}${when}`;
   if (r.last_pass !== "partial") return line;
-  return `${line}; last pass partial${r.last_retired + r.last_moved > 0 ? "" : ": nothing retired"}`;
+  return `${line}; last pass partial${retired ? "" : ": nothing retired"}`;
 }
 
 /** Under a containers table that lists fewer than the source has; "" when it lists all. */

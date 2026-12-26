@@ -585,9 +585,14 @@ describe("revalidatedLine", () => {
     expect(revalidatedLine({ ...pass, last_pass: "partial" })).toMatch(/1 moved \(.*\); last pass partial$/);
   });
 
-  it("says a failed pass is tried again, and nothing before a first pass", () => {
-    expect(revalidatedLine({ ...pass, last_pass: "error" })).toBe(
+  // Fails when a failed pass that retired copies on its earlier pages reads as one that
+  // retired nothing.
+  it("says a failed pass is tried again, with what it retired first, and nothing before a first pass", () => {
+    expect(revalidatedLine({ ...pass, last_pass: "error", last_retired: 0, last_moved: 0 })).toBe(
       "The last recheck failed; the next sync pass tries again (rotation started 3d ago)",
+    );
+    expect(revalidatedLine({ ...pass, last_pass: "error" })).toBe(
+      "The last recheck failed after 2 retired, 1 moved; the next sync pass tries again (rotation started 3d ago)",
     );
     expect(revalidatedLine({ ...pass, last_pass: "" })).toBe("");
     expect(revalidatedLine(null)).toBe("");

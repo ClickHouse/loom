@@ -432,14 +432,16 @@ runs none.
   retirement of the address an item left: a copy that is no longer the source's is left
   alone, and a copy a legal hold covers gets a deferred `store_retired` record instead,
   which the hold's release retires. A copy whose retirement already waits on a hold gets
-  no second record, so a held copy read again in a later rotation writes none; a deferral
-  older than the address's head waits on nothing, since the release cancels it, so that
-  copy gets a new one. Only the records of the held addresses are read to tell. The held
-  copies are deferred and the others retired a page at a time, the turn's bounds asked
-  before each page and each retirement. The source is read again before the first
-  retirement, so one removed during the re-reads retires nothing. A copy is retired only
-  by that per-item answer, never for being absent from a listing. A confirmed move writes
-  no address alias, as a sync's own move check writes none.
+  no second record, so a held copy read again in a later rotation writes none. Only a
+  `store_retired` deferral of the source that the release retires counts as waiting: one
+  the retirement queue owns, a removed source's `source_retired` one, and one older than
+  the address's head are cancelled by the release, so that copy gets a new one. Only the
+  records of the held addresses are read to tell. The held copies are deferred and the
+  others retired a page at a time, the turn's bounds asked before each page and each
+  retirement. The source is read again before the first retirement, so one removed
+  during the re-reads retires nothing. A copy is retired only by that per-item answer,
+  never for being absent from a listing. A confirmed move writes no address alias, as a
+  sync's own move check writes none.
 - **What a partial pass keeps.** A pass the revalidator ended early applies no `gone` and
   no `moved`, not even for the copies before the stop: a stop often follows an auth or
   rate failure the revalidator may have misread. Its cursor moves only over the copies it
@@ -471,8 +473,9 @@ runs none.
   old addresses the pass retired or deferred under a legal hold. It holds addresses and
   times, never text; a key it does not know is kept as stored. `knowledge.source.list`
   and `knowledge.source.inspect` show it as `sync.revalidated`: when the rotation in
-  progress started, when the previous one ended, the last pass's outcome, the copies it
-  read again (`last_checked`), and those it retired as gone (`last_retired`) or moved
+  progress started, when the previous one ended, the last pass's outcome, the copies the
+  upstream answered for, read again, missing or moved (`last_checked`, never a copy the
+  revalidator skipped), and those it retired as gone (`last_retired`) or moved
   (`last_moved`), each retirement it deferred under a legal hold included; null before
   the first pass and for a mirrored source. The dashboard's source details show it as one
   Recheck line. One `info` line per pass gives the counts and no address, and

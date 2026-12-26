@@ -135,11 +135,11 @@ def test_unread_holds_defer_and_retire_nothing(
 def _moved(
     sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch, *uris: str
 ) -> tuple[source_sync.TurnResult, source_sync.Retired]:
-    """`retire_confirmed` over `uris` (HELD by default): the turn, and what it answered."""
+    """`retire_confirmed` over `uris` (HELD by default): the turn, and what it did."""
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
-    turn = source_sync.TurnResult()
-    answer = asyncio.run(source_sync.retire_confirmed(_source(), uris or [HELD], run(), turn))
-    return turn, answer
+    turn, got = source_sync.TurnResult(), source_sync.Retired()
+    asyncio.run(source_sync.retire_confirmed(_source(), uris or [HELD], run(), turn, into=got))
+    return turn, got
 
 
 def test_a_held_prior_address_is_deferred_not_retired(

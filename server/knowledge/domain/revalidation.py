@@ -211,9 +211,9 @@ def next_take(take: int, limit: int, *, stopped: str, reached: int, done: int) -
 def shown(stored: Any) -> dict[str, Any] | None:
     """What a source's status shows of its sync state's `revalidate` entry: when the
     rotation in progress started and when the previous one ended, how the last pass ended,
-    the copies it re-read, the gone ones it retired and the moved ones whose old address it
-    retired. None without an entry, before the first pass; a malformed value reads as
-    none."""
+    the copies the upstream answered for (checked, gone or moved, never skipped), the gone
+    ones it retired and the moved ones whose old address it retired. None without an
+    entry, before the first pass; a malformed value reads as none."""
     if not isinstance(stored, Mapping):
         return None
     r = rotation_of(stored)
@@ -228,7 +228,7 @@ def shown(stored: Any) -> dict[str, Any] | None:
         "rotation_started_at": r.rotation_started_at,
         "previous_rotation_ended_at": r.previous_rotation_ended_at,
         "last_pass": outcome if outcome in LAST_PASSES else "",
-        "last_checked": count("checked", "skipped", "gone", "moved"),
+        "last_checked": count("checked", "gone", "moved"),
         "last_retired": count("retired"),
         "last_moved": count("relocated"),
     }

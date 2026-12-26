@@ -513,9 +513,11 @@ async def waiting_on_hold(
     org: str, namespace: str, uris: Sequence[str], *, source_name: str
 ) -> set[str]:
     """The ones of `uris` whose retirement already waits on a legal hold: the source's
-    newest deferred record of the address is newer than the address's head, so the hold's
-    release still runs it. One older than the head waits on nothing, since the release
-    cancels it (`hold_release`): the address was written again since it was deferred."""
+    newest deferred `store_retired` record of the address, one the retirement queue does
+    not own, is newer than the address's head, so the hold's release retires it. The
+    release cancels a record the queue owns, a removed source's `source_retired` one once
+    a source of that name is back, and one older than the head, whose address was written
+    again since it was deferred (`hold_release`)."""
     records = await store.deferred_of(
         org, namespace, [address_sha256(uri) for uri in uris], source_name=source_name
     )

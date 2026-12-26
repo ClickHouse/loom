@@ -482,6 +482,13 @@ def test_a_turn_that_must_stop_still_retires_what_was_decided_before(
     assert deletes.deleted == [MOVED] and turn.removed == 1
 
 
+def _confirmed(uris: list[str], turn: source_sync.TurnResult, **kw: Any) -> source_sync.Retired:
+    """`retire_confirmed` over `uris`: what it did, in the record it fills."""
+    got = source_sync.Retired()
+    asyncio.run(source_sync.retire_confirmed(_source(), uris, run(), turn, into=got, **kw))
+    return got
+
+
 def test_an_address_an_item_moved_away_from_is_recorded_by_its_lookup(
     inserts: list[list[dict[str, Any]]],
     sync: dict[str, Any],
@@ -514,7 +521,7 @@ def test_confirmed_addresses_are_recorded_a_page_at_a_time_and_counted_as_retire
 
     monkeypatch.setattr(source_sync, "_free", free)
     turn = source_sync.TurnResult()
-    answer = asyncio.run(source_sync.retire_confirmed(_source(), [GONE, KEPT, MOVED], run(), turn))
+    answer = _confirmed([GONE, KEPT, MOVED], turn)
     assert answer == source_sync.Retired(3, {GONE, MOVED}) and turn.removed == 2
     recorded, settled = inserts
     assert _states(recorded) == {GONE: "candidate", KEPT: "candidate", MOVED: "candidate"}
@@ -530,11 +537,7 @@ def test_confirmed_retirements_out_of_time_answer_how_far_they_got(
     deletes = Deletes(set())
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    answer = asyncio.run(
-        source_sync.retire_confirmed(
-            _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: bool(deletes.deleted)
-        )
-    )
+    answer = _confirmed([GONE, MOVED], turn, out_of_time=lambda: bool(deletes.deleted))
     assert answer == source_sync.Retired(1, {GONE}) and deletes.deleted == [GONE]
     assert _states(inserts[-1]) == {GONE: "removed", MOVED: "cancelled"}
 
@@ -550,11 +553,7 @@ def test_confirmed_retirements_out_of_time_before_they_start_write_nothing(
     deletes = Deletes(set())
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    answer = asyncio.run(
-        source_sync.retire_confirmed(
-            _source(), [GONE, MOVED], run(), turn, out_of_time=lambda: True
-        )
-    )
+    answer = _confirmed([GONE, MOVED], turn, out_of_time=lambda: True)
     assert answer == source_sync.Retired() and deletes.deleted == [] and inserts == []
 
 
@@ -587,11 +586,7 @@ def test_confirmed_retirements_page_and_stop_where_the_time_ran_out(
     monkeypatch.setattr(source_sync, "_free", free)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     turn = source_sync.TurnResult()
-    answer = asyncio.run(
-        source_sync.retire_confirmed(
-            _source(), [a, b, c, d, e], run(), turn, out_of_time=lambda: len(asked) == 3
-        )
-    )
+    answer = _confirmed([a, b, c, d, e], turn, out_of_time=lambda: len(asked) == 3)
     assert answer == source_sync.Retired(3, {a, b}, {c}) and deletes.deleted == [a, b]
     assert (turn.removed, turn.deferred) == (2, 1)
     assert fresh == [[c]] and [call["docs"] for call in records.deferrals] == [{c: (11,)}]
