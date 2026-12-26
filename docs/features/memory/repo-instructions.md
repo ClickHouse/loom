@@ -64,10 +64,13 @@ An instruction file reaches every reader of the repository, whom no item's list 
 for, so the plan never reads a memory whose label carries items only some readers may open,
 whoever calls. It names the repository's rules left out so in `private`, at most 20, with
 their id, key and namespace, only to a caller every item's list admits; it counts them
-nowhere, and a caller any item's list leaves out, a namespace token included, gets none. A
-rule is judged by its current version, and one that carries a removal the caller does not
-hold is not named, as the caller's own reads leave it out. A line Loom wrote earlier whose
-memory was revised under such a label stays as the file holds it, for every caller.
+nowhere, and a caller any item's list leaves out, a namespace token included, gets none. The
+lists are checked as a count checks them, which reads no item, so the answer is never marked
+`mirrored: true` for it. A rule is judged by its current version, and one that carries a
+removal the caller does not hold is not named, as the caller's own reads leave it out. A
+read of those rules that passes `memory_instructions_locate_max_rows_to_read` names none and
+notes `private_too_broad`. A line Loom wrote earlier whose memory was revised under such a
+label stays as the file holds it, for every caller.
 
 ## The marker
 

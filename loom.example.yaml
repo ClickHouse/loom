@@ -5436,8 +5436,10 @@ settings:
 
   # --- instruction files ---
 
-  # Rows of loom.memory one locate statement of memory.instructions_sync may read; past
-  # it the ids it looks up stay unmatched and the answer notes locate_too_broad. [live]
+  # Rows of loom.memory one locate statement of memory.instructions_sync or
+  # memory.instructions_plan may read; past it the statement finds nothing and the
+  # answer notes locate_too_broad, or private_too_broad for the rules the plan names in
+  # private. [live]
   # memory_instructions_locate_max_rows_to_read: 10000000
 
   # --- deployment-specific names the fact filters recognise ---

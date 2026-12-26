@@ -263,7 +263,6 @@ DEGRADED_WORDS: Final[dict[str, str]] = {
     "decisions_unread": "decisions in {namespaces}",  # count_noun of `decisions_unread:<n>`
     "files_unread": "the PR's changed files",
     "links_unread": "the other PRs of its runs",
-    "restricted_unread": "those that drew on items only some readers may open",
 }
 # The `{forge}` of the paste lines by the answer's `forge`; another host is named as it is.
 FORGE_WORDS: Final[dict[str, str]] = {"forgejo": "Forgejo"}

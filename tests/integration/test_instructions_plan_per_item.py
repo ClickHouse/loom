@@ -2,10 +2,14 @@
 HTTP on a server that requires a token (`per_item_world`).
 
 The two rows of `eng~derived` carry the copy `P`, whose list names x and l, and are tagged
-for one repository. The plan adds neither and counts neither, for anyone: an instruction
-file reaches readers no item's list was checked for. It names both in `private`, by key
-and id with the namespace they belong to, for x, whom every item's list admits, and for
-none of r, whom the list leaves out, and bot b, whom the label's entries admit.
+for one repository as rules a person stated. The plan adds neither and counts neither, for
+anyone: an instruction file reaches readers no item's list was checked for. It names both
+in `private`, by key and id with the namespace they belong to, for x, whom every item's list
+admits, and for none of r, whom the list leaves out, and bot b, whom the label's entries
+admit. Checking `P`'s list reads no item, so no answer is marked `mirrored`. Once one row is
+disclosed (stored again under the label of its entries alone, as a disclosure drops a
+labelled row's items in place), every caller's plan proposes it as any team rule, and only
+the other is named private to x.
 
 Two more keys go the same way: one bot w keeps for x, named to x only when the plan is for
 x, and one whose line the sent file holds, revised in run w0 so its version under `eng` is
@@ -16,9 +20,11 @@ label. That line stays as the file holds it, for every caller alike.
 from __future__ import annotations
 
 import hashlib
+from typing import Any
 
 import pytest
 
+from server.core.label_scope import label_identity
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.instruction_lines import marker_for
 from tests.integration.label_world import labelled_reads as labelled_reads
@@ -35,28 +41,38 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
 pytestmark = pytest.mark.asyncio
 
 TAG = "repo:0a1b2c3d4e"
+# The tags of a rule a person stated in a coding session.
+STATED = ["source:claude-code", "source_role:user"]
 
 
 async def _tag(w: PerItemWorld) -> None:
-    """Store the shadow's rows again, a version up, tagged for the repository."""
+    """Store the shadow's rows again, a version up, tagged for the repository as rules a
+    person stated."""
     await w.store.execute(
         "INSERT INTO loom.memory SELECT * REPLACE (version + 1 AS version,"
-        " arrayConcat(tags, [{tag:String}]) AS tags) FROM (SELECT * FROM loom.memory FINAL"
-        " WHERE org = {org:String} AND namespace = {shadow:String}"
+        " arrayConcat(tags, {tags:Array(String)}) AS tags) FROM (SELECT * FROM loom.memory"
+        " FINAL WHERE org = {org:String} AND namespace = {shadow:String}"
         " AND label_set_id = {label:UInt64})",
-        {"org": w.org, "shadow": SHADOW, "tag": TAG, "label": w.label},
+        {"org": w.org, "shadow": SHADOW, "tags": [TAG, *STATED], "label": w.label},
     )
 
 
-async def _carry_p(w: PerItemWorld, key: str) -> None:
-    """Store the shadow's rows of `key` again, a version up, under the label that carries
-    `P`, as a write that read `P` would store them."""
+async def _relabel(w: PerItemWorld, key: str, label: int) -> None:
+    """Store the shadow's rows of `key` again, a version up, under the label set `label`."""
     await w.store.execute(
         "INSERT INTO loom.memory SELECT * REPLACE (version + 1 AS version,"
         " {label:UInt64} AS label_set_id) FROM (SELECT * FROM loom.memory FINAL"
         " WHERE org = {org:String} AND namespace = {shadow:String} AND memory_key = {key:String})",
-        {"org": w.org, "shadow": SHADOW, "label": w.label, "key": key},
+        {"org": w.org, "shadow": SHADOW, "label": label, "key": key},
     )
+
+
+async def _plan(w: PerItemWorld, who: str, body: dict[str, Any]) -> Any:
+    """The plan for `who`, which no mirror read marks."""
+    out = await w.ok(who, "memory.instructions_plan", body)
+    assert "mirrored" not in out, who
+    assert not any("mirror" in note for note in out.get("degraded", [])), (who, out)
+    return out
 
 
 async def _set(w: PerItemWorld, key: str, value: str, *, run: bool, **body: object) -> str:
@@ -72,15 +88,24 @@ async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
     w = per_item
     await _tag(w)
     body = {"repo": TAG, "namespaces": [ENG], "client": "claude-code", "files": []}
-    named = await w.ok("x", "memory.instructions_plan", body)
+    named = await _plan(w, "x", body)
     assert sorted(p["key"] for p in named["private"]) == sorted(ROWS)
     assert {p["namespace"] for p in named["private"]} == {ENG}
     assert (named["added"], named["scanned"]["repo_tagged"]) == ([], 0)
     for who in ("r", "b"):
-        out = await w.ok(who, "memory.instructions_plan", body)
+        out = await _plan(w, who, body)
         assert (out["private"], out["added"], out["scanned"]["repo_tagged"]) == ([], [], 0), who
         assert out["reason"] == named["reason"]
     assert not any(text in str(named) for text in ROWS.values())
+
+    plain = label_identity(w.entries, 0)
+    await w.plain(plain)
+    await _relabel(w, "pricing", plain)
+    for who, private in (("x", ["roadmap"]), ("r", []), ("b", [])):
+        out = await _plan(w, who, body)
+        assert [p["key"] for p in out["private"]] == private, who
+        assert [a["key"] for a in out["added"]] == ["pricing"], (who, out)
+        assert out["scanned"]["repo_tagged"] == 1, who
 
 
 async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays(
@@ -94,7 +119,7 @@ async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays(
         w, "discounts", "Discounts above ten percent need two approvers.", run=True, user_id="x"
     )
     for key in ("standup", "discounts"):
-        await _carry_p(w, key)
+        await _relabel(w, key, w.label)
     await _tag(w)
     head = await w.store.query_all(
         "SELECT source_trace, tombstoned_at IS NULL AS live FROM loom.memory FINAL"
@@ -118,7 +143,7 @@ async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays(
         ("r", "x", set()),
         ("b", "x", set()),
     ):
-        out = await w.ok(who, "memory.instructions_plan", body | {"user_id": user_id})
+        out = await _plan(w, who, body | {"user_id": user_id})
         assert {p["key"] for p in out.get("private", [])} == private, (who, user_id)
         lines = [out.get(k, []) for k in ("added", "updated", "removed", "edits")]
         assert (lines, out.get("new_text")) == ([[], [], [], []], None), (who, out)

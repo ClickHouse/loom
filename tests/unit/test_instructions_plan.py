@@ -36,6 +36,7 @@ from server.memory.domain.instruction_lines import id12
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store import reads
+from server.memory.store.instructions import LocateTooBroad
 from server.memory.store.rows import ZERO_UUID
 from server.observability import degradations
 from server.operations.base import Role
@@ -656,6 +657,25 @@ async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
     assert "release branch" not in out.model_dump_json()
 
 
+async def test_a_private_read_past_the_locate_ceiling_names_none_and_says_so(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past `memory_instructions_locate_max_rows_to_read` the read of the rules left out for
+    their items names none and the answer notes private_too_broad; the plan goes on."""
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
+    _admitted(monkeypatch, {SHADOW: frozenset({2})})
+    world.memory(1)
+    world.memory(2, ns=SHADOW, label_set_id=2, located=False)
+
+    async def too_broad(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+        raise LocateTooBroad("Code: 158. DB::Exception: Limit for rows exceeded")
+
+    monkeypatch.setattr(world, "locate_per_item_keys", too_broad)
+    out = await plan()
+    assert (out.private, added_ids(out)) == ([], [mid(1)])
+    assert any("private_too_broad" in note for note in degradations.current())
+
+
 @pytest.mark.parametrize(
     "removals",
     [
@@ -678,24 +698,30 @@ async def test_a_rule_on_items_the_callers_removals_leave_out_is_not_named(
     assert [p.memory_id for p in out.private] == [mid(3)]
 
 
-@pytest.mark.parametrize(("item_set", "removed"), [(102, False), (0, True)])
+@pytest.mark.parametrize(
+    ("loaded", "removed"),
+    [
+        (ShadowSet(7, ("r1#0",), 102, 1), False),
+        (ShadowSet(7, ("r1#0",)), True),
+        (ShadowSet(8, ("r1#0",)), False),
+    ],
+    ids=["set-with-items", "set-with-no-item", "set-not-loaded-yet"],
+)
 async def test_a_line_whose_memory_moved_to_a_label_with_items_stays(
-    world: World, monkeypatch: pytest.MonkeyPatch, item_set: int, removed: bool
+    world: World, monkeypatch: pytest.MonkeyPatch, loaded: ShadowSet, removed: bool
 ) -> None:
     """A revision under a label that carries items stores the next version in the derived
     shadow and deletes the one under the namespace. Fails when the plan removes the line as
     a deleted memory, which tells every reader of the file that the rule changed; a move
-    to a label with no item is a deletion the plan reads as before."""
+    to a label with no item is a deletion the plan reads as before. A set the replica's
+    cached sets do not hold yet counts as one that carries items."""
     world.memory(1)
     world.ref(1)
     world.memory(1, ns=SHADOW, label_set_id=7, located=False)
     world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {
-            s: ShadowSets((ShadowSet(7, ("r1#0",), item_set, 1 if item_set else 0),))
-            for s in shadows
-        }
+        return {s: ShadowSets((loaded,)) for s in shadows}
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})

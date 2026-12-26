@@ -3,10 +3,11 @@ maps to the namespace it mirrors, read as a decision with sequential consistency
 namespace the request cannot reach admits none of its items, one that cannot be verified
 makes the whole answer unverified, the gate is asked about every namespace at once, and
 the items left are checked by one read plan, in bounded batches, as a fetch of a mirror's
-copy by its address checks it. The plan takes no collection limit: under a clamped scope,
-the admitted items of a collection whose limit refuses the caller are answered apart, as
-clamped, and a failed read of the limits fails the check. What a disclosure reads of the
-items (`sources_of`) reads their documents in statements that each fit one form field."""
+copy by its address checks it; for a count, by a plan that serves no copy. The plan takes
+no collection limit: under a clamped scope, the admitted items of a collection whose limit
+refuses the caller are answered apart, as clamped, and a failed read of the limits fails
+the check. What a disclosure reads of the items (`sources_of`) reads their documents in
+statements that each fit one form field."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch, ch_params, per_item_scope
+from server.core import ch, ch_params, label_scope, per_item_scope
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.knowledge.app import item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
@@ -40,6 +41,8 @@ class _Plan:
         # Copies search and listing would not show this reader: shared org-wide or by link.
         self.undiscoverable: set[ItemRef] = set()
         self.asked_discoverable: list[Any] = []
+        # The items were checked as a count's (`check_left_out`).
+        self.left_out = False
 
     def discoverable(self, item: Any) -> bool:
         self.asked_discoverable.append(item)
@@ -56,11 +59,24 @@ class _Plan:
             if ItemRef(c["namespace"], c["source_uri"]) in self.admitted
         ]
 
+    async def check_left_out(
+        self, candidates: list[dict[str, Any]], *, chunks: bool = False
+    ) -> list[Any]:
+        """`check` of the sources a plan that serves no copy binds (`left_out_sources`)."""
+        self.left_out = True
+        return await self.check(candidates, chunks=chunks)
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     w = SimpleNamespace(
-        reach={"eng": True, "ops": False}, plan=_Plan({E1, E2, O1}), prepared=[], live=[]
+        reach={"eng": True, "ops": False},
+        plan=_Plan({E1, E2, O1}),
+        prepared=[],
+        live=[],
+        # How each plan was prepared: its keywords and the per-item scope bound meanwhile.
+        modes=[],
+        uncounted=False,
     )
 
     async def owners_of(keys: Any, *, live_only: bool = False) -> dict[tuple[str, str], str]:
@@ -73,9 +89,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return w.reach[namespace]
 
-    async def prepare(org: str, namespaces: list[str], *, clamps: bool = True) -> _Plan:
+    async def prepare(
+        org: str, namespaces: list[str], *, clamps: bool = True, **kw: Any
+    ) -> _Plan:
         w.prepared.append(namespaces)
         assert clamps is False  # the check applies the limits itself
+        w.modes.append((kw, per_item_scope.current()))
+        if w.uncounted:  # a plan for a count that could not be read
+            per_item_scope.note_uncounted()
         return w.plan
 
     monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
@@ -275,3 +296,28 @@ async def test_a_wide_read_of_the_items_documents_is_cut_to_fit_a_field(
     assert sorted(p for part in sent for p in part) == sorted(
         (i.mirror, i.source_uri) for i in items
     )
+
+
+async def test_a_check_for_a_count_serves_no_copy_and_marks_no_read(world: Any) -> None:
+    """Under `label_scope.counting_items` (a rendered block's count), the plan is prepared
+    under a scope that serves no item and counts, so it binds the sources it would serve
+    without marking the request as one that read a mirror, and the items are checked as
+    a count checks them. Fails when a count's check serves the plan, which flags the
+    answer and the session of a caller who read nothing."""
+    outer = per_item_scope.current()
+    with label_scope.counting_items():
+        assert await item_check.check(ORG, [E1, E2]) == admitted(E1, E2)
+    ((kw, scope),) = world.modes
+    assert kw == {"counts_left_out": True} and world.plan.left_out
+    assert (scope.items, scope.counts) == (per_item_scope.Items.NONE, True)
+    assert per_item_scope.current() is outer
+    world.plan.left_out = False
+    assert await item_check.check(ORG, [E1]) == admitted(E1)
+    assert world.modes[1] == ({}, outer) and not world.plan.left_out
+
+
+async def test_a_plan_for_a_count_that_could_not_be_read_answers_unverified(world: Any) -> None:
+    world.uncounted = True
+    with label_scope.counting_items():
+        assert await item_check.check(ORG, [E1]) is None
+    assert world.plan.batches == []

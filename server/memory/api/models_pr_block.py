@@ -99,8 +99,9 @@ class PrBlockWithheld(BaseModel):
     # Decisions of sensitivity medium or high.
     sensitive: int = 0
     # Decisions that drew on items only some readers may open: left out for every caller,
-    # counted only for one every item's list admits, never named and never in the footer.
-    restricted: int = 0
+    # counted only for one every item's list admits, never named and never in the footer;
+    # null when that count could not be read.
+    restricted: int | None = 0
     # The first 10 decisions kept for a person, session or branch, for apply-everywhere.
     private_keys: list[PrBlockKey] = Field(default_factory=list, max_length=PRIVATE_KEYS_MAX)
 

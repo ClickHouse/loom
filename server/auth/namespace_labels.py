@@ -71,17 +71,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from server.auth import fail_closed, reach
 from server.auth.directory import code_entries_once
-from server.core import (
-    ch,
-    ch_params,
-    grant_cache,
-    label_scope,
-    naming,
-    per_item_scope,
-    pg,
-    request_work,
-    set_ids,
-)
+from server.core import ch, ch_params, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.background import gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -1459,10 +1449,6 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
     }
 
 
-# The per-item scope `scope_with_items` checks the items' lists under: one that reads them.
-_CHECKS_ITEMS: Final = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, Rows.ADMITTED)
-
-
 async def scope_with_items(org: str, targets: Iterable[str]) -> LabelScope:
     """The request's scope over `targets` as a read that lets in rows whose label carries
     items would take it, whatever `per_item_ceiling` the caller runs under: the removal
@@ -1471,10 +1457,11 @@ async def scope_with_items(org: str, targets: Iterable[str]) -> LabelScope:
     (`_with_shadows`). For a surface that reads under a `none` ceiling and counts, for its
     caller alone, the rows it left out: a statement picks them by those sets and leaves out
     what the removal part does (`label_scope.removals_and`). The items' lists are checked
-    for the caller even where the op serves no per-item content (a rendered block), and the
-    check serves none. Nothing is noted on the running read, so the count records no read
-    of an item. `per_item` is empty for a request with no caller, and when the label state
-    or a grant cannot be read."""
+    for the caller even where the op serves no per-item content (a rendered block), as a
+    count that serves none checks them (`label_scope.counting_items`): the request is not
+    marked as one that read a mirror, and nothing is noted on the running read, so the
+    count records no read of an item. `per_item` is empty for a request with no caller,
+    and when the label state or a grant cannot be read."""
     from server.auth.context import current_auth
 
     names = tuple(sorted({t for t in targets if not naming.is_reserved_name(t)}))
@@ -1482,7 +1469,7 @@ async def scope_with_items(org: str, targets: Iterable[str]) -> LabelScope:
     if auth is None or not names:
         return LabelScope(targets=names)
     try:
-        with code_entries_once(), per_item_scope.bound(_CHECKS_ITEMS):
+        with code_entries_once(), label_scope.counting_items():
             removals = await _scope(auth, org, names, await _removals(org))
             return await _with_shadows(org, removals, check_items=True)
     except Exception as e:  # noqa: BLE001 — an unread grant counts no row
@@ -1532,12 +1519,12 @@ async def _per_item_sets(
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
-    items, by org and the per-item scope the check ran under (`item_view`): whether each
-    item's list admits it, and the items a collection limit refuses it though their lists
-    admit it (`clamped`). `loaded` counts the item rows the request charged to
-    `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's bound, load and check,
-    so tasks of the request that build scopes at once load and check each item once,
-    within one bound."""
+    items, by org and the per-item scope the check ran under (`item_view`, which keeps a
+    check for a count apart): whether each item's list admits it, and the items a
+    collection limit refuses it though their lists admit it (`clamped`). `loaded` counts
+    the item rows the request charged to `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held
+    across one scope's bound, load and check, so tasks of the request that build scopes at
+    once load and check each item once, within one bound."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[tuple[str, Hashable], dict[ItemRef, bool]] = field(default_factory=dict)
@@ -1580,12 +1567,19 @@ def renew_items_memo() -> None:
 def item_view() -> Hashable:
     """What of the request's per-item scope a scope's item checks depend on: the items it
     serves, the limits that clamp them, whether it checks rows' items alone, which marks
-    nothing, and the label sets it checks (`per_item_scope.current`). A read that checks
-    items under another scope than its request's (a snapshot reading its caller's own
-    rows, a profile render) is answered neither by nor into what the request's scope
+    nothing, and the label sets it checks (`per_item_scope.current`), and whether it checks
+    for a count that serves no item (`label_scope.counts_items`). A read that checks items
+    under another scope than its request's (a snapshot reading its caller's own rows, a
+    profile render, a count) is answered neither by nor into what the request's scope
     learned."""
     scope = per_item_scope.current()
-    return (scope.items, scope.clamp, scope.checks_rows, scope.checked_sets)
+    return (
+        scope.items,
+        scope.clamp,
+        scope.checks_rows,
+        scope.checked_sets,
+        label_scope.counts_items(),
+    )
 
 
 def _memo() -> ItemMemo:
@@ -1744,8 +1738,9 @@ async def _checked(
     whose list admits it but a collection limit refuses it (`label_scope.ItemsChecked`).
     The check the knowledge plane installs (`label_scope.install_item_check`) runs once
     for the items the request has not checked yet, and its answer holds for the rest of
-    the request. No installed check, a check that could not verify and one that fails
-    admit none. `read` as `items_admitted` takes it."""
+    the request; a check for a count (`label_scope.counts_items`) keeps its answers apart
+    (`item_view`), so no read serves a row by one. No installed check, a check that could
+    not verify and one that fails admit none. `read` as `items_admitted` takes it."""
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)

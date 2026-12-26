@@ -6905,7 +6905,7 @@ export interface PrBlockElsewhere {
 export interface PrBlockWithheld {
   private?: number;
   sensitive?: number;
-  restricted?: number;
+  restricted?: number | null;
   private_keys?: PrBlockKey[];
 }
 

@@ -906,6 +906,28 @@ def item_check() -> ItemCheck | None:
     return _item_check
 
 
+# Set inside `counting_items`: the check then answers for a count that serves no item.
+_counting_items: ContextVar[bool] = ContextVar("loom_counting_items", default=False)
+
+
+@contextmanager
+def counting_items() -> Iterator[None]:
+    """Check each item inside the block for a count that serves none (`counts_items`)."""
+    token = _counting_items.set(True)
+    try:
+        yield
+    finally:
+        _counting_items.reset(token)
+
+
+def counts_items() -> bool:
+    """Whether the installed check answers for a count that serves no item: it reads each
+    item's list as a read that counts what it leaves out reads it, so the request is not
+    marked as one that read a mirror, and asks no source live. No read serves a row by
+    such an answer."""
+    return _counting_items.get()
+
+
 # The item rows one request loads, and so the items it checks: a set counts its
 # `item_count` once. Past it the request's remaining per-item label sets are refused, and
 # no reply says so.

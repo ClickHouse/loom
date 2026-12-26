@@ -9,7 +9,8 @@ the runs' namespaces and the named ones, each only when the caller reads it, thr
 caller's read scope; then selected (`pr_block_select`), rendered and spliced (`pr_block`).
 The block reaches readers no item's list was checked for, so it reads no row whose label
 carries items; the runs' decisions it leaves out for that are counted in
-`withheld.restricted` for a caller every item's list admits, and in no text it renders.
+`withheld.restricted` for a caller every item's list admits, and in no text it renders. A
+count that cannot be read is null there, and no client refuses for it.
 A read: nothing is stored, and the logs hold counts and ids, never body text. A part that
 cannot be read names itself in `degraded`, and the answer still renders.
 """
@@ -182,9 +183,7 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     )
     cands, departed, unresolved, unread = await _assemble(org, reads, marker, scope)
     failed += unread
-    if left_out is None:
-        degraded.append("restricted_unread")
-    restricted = len((left_out or set()).difference(c.key for c in cands))
+    restricted = None if left_out is None else len(left_out.difference(c.key for c in cands))
     owner = pr_block_select.owners(
         cands, inp.pr_number, places.run_prs, places.paths, places.complete
     )
@@ -228,7 +227,7 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
             degraded.append(spliced.error)
         body, changed = spliced.body, spliced.changed
     log.info(
-        "decision.pr_block repo=%s pr=%d runs=%d shown=%d more=%d withheld=%d restricted=%d"
+        "decision.pr_block repo=%s pr=%d runs=%d shown=%d more=%d withheld=%d restricted=%s"
         " degraded=%s",
         log_value(ref.repo_id),
         inp.pr_number,
@@ -413,7 +412,8 @@ async def _restricted(
     admitting the caller, and no removal entry the caller lacks. Empty for any other
     caller, so the count says nothing to a reader no list admits. Keys only, and no read of
     an item is recorded: the block shows none of them. None when such a caller's count
-    cannot be read, which never fails the block. Label state that cannot be read admits
+    cannot be read, which the answer's null count says and which never fails the block,
+    so no client refuses the block for it. Label state that cannot be read admits
     no caller, so it counts none and says nothing: a reader no list admits would learn
     that such rows exist."""
     if not run_ids:

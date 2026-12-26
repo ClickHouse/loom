@@ -9,7 +9,10 @@ others, for anyone, also when sent `include_per_item: true`: a pull request desc
 reaches readers no item's list was checked for. It counts both in `withheld.restricted` for
 x, whom `P`'s list admits, apart from `private`, and none for r, whom the list leaves out,
 and bot b, whom the label's entries admit; the block and its hash are the same text for all
-three.
+three. Checking `P`'s list for the count reads no item, so no answer is marked `mirrored`.
+Once the team decision is disclosed (its rows stored again under the label of their entries
+alone, as a disclosure drops a labelled row's items in place), every caller's block shows it
+as any decision, and x's count keeps the one still on `P`.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import label_identity
 from tests.integration.label_world import labelled_reads as labelled_reads
 from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     AGENT,
@@ -67,6 +71,17 @@ _FIELDS_OF_KEY = (
     " AND namespace = {eng:String} AND memory_key = {key:String})"
 )
 _ENTRIES = ", {entries:Array(String)} AS input_namespaces"
+# A record's rows of `table` in the shadow again, a version up, under the label of their
+# entries alone: a disclosure drops a labelled row's items in place.
+_DISCLOSE = (
+    "INSERT INTO {table} SELECT * REPLACE (version + 1 AS version,"
+    " {{plain:UInt64}} AS label_set_id) FROM (SELECT * FROM {table} FINAL"
+    " WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {match})"
+)
+_SHADOW_FIELDS_OF_KEY = (
+    "record_id IN (SELECT record_id FROM loom.memory_records FINAL WHERE org = {org:String}"
+    " AND namespace = {shadow:String} AND memory_key = {key:String})"
+)
 
 
 async def _decide(
@@ -109,10 +124,26 @@ async def _decide(
     return key
 
 
+async def _disclose(w: PerItemWorld, key: str) -> None:
+    """Disclose the decision `key`: store its rows in the shadow again, a version up, under
+    the label set of their entries alone."""
+    plain = label_identity(w.entries, 0)
+    await w.plain(plain)
+    params = {"org": w.org, "shadow": SHADOW, "key": key, "plain": plain}
+    for table, match in (
+        ("loom.memory_record_fields", _SHADOW_FIELDS_OF_KEY),
+        ("loom.memory_records", _OF_KEY),
+        ("loom.memory", _OF_KEY),
+    ):
+        await w.store.execute(_DISCLOSE.format(table=table, match=match), params)
+
+
 async def _block(w: PerItemWorld, who: str, **sent: Any) -> Any:
+    """The block for `who`, which no part failed to read and no mirror read marks."""
     body = {"namespace": ENG, "repo": REPO, "pr_number": PR, "run_id": "w0", **sent}
     out = await w.ok(who, "decision.pr_block", body)
     assert out.get("degraded", []) == [], (who, out["degraded"])
+    assert "mirrored" not in out, who
     return out
 
 
@@ -141,3 +172,13 @@ async def test_decisions_on_items_are_left_out_and_counted_only_for_whom_every_l
         assert (other["withheld"]["restricted"], other["withheld"]["private"]) == (0, 0), who
         assert (other["block"], other["hash"]) == (x["block"], x["hash"]), who
     assert (await _block(w, "x", include_per_item=True))["hash"] == x["hash"]
+
+    await _disclose(w, team)
+    shown = await _block(w, "x")
+    assert {d["key"] for d in shown["decisions"]} == {public, team}
+    assert team in shown["block"] and kept not in shown["block"]
+    assert shown["withheld"]["restricted"] == 1
+    for who in ("r", "b"):
+        other = await _block(w, who)
+        assert other["withheld"]["restricted"] == 0, who
+        assert (other["block"], other["hash"]) == (shown["block"], shown["hash"]), who

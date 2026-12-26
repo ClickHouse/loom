@@ -569,7 +569,8 @@ def test_decisions_on_items_are_counted_apart_and_never_named(
 ) -> None:
     """`withheld.restricted` counts decisions that drew on items only some readers may
     open: alone it is the nothing-to-show line, beside private ones a line after their
-    commands, and in a dry run's header a tail after the private count."""
+    commands, and in a dry run's header a tail after the private count. A count the server
+    could not read (null) prints nothing and refuses nothing."""
     a = "decision:aaaaaaaaaaaaaaaa"
     items = "drew on items only some readers may open"
     alone = {"private": 0, "sensitive": 0, "restricted": 2, "private_keys": []}
@@ -596,6 +597,12 @@ def test_decisions_on_items_are_counted_apart_and_never_named(
         f"person, session or branch, 0 sensitive); 2 {items}"
     )
     assert a not in out
+    _wire(monkeypatch, tmp_path, _Server(_answer(withheld=both | {"restricted": None})))
+    code, out, _ = _pr(capsys, "42")
+    assert code == 0 and out.splitlines()[0] == (
+        f"{_head()}2 decisions from run {RUN} (linked to the PR); 1 kept private (1 for a "
+        "person, session or branch, 0 sensitive)"
+    )
 
 
 def test_paste_flow_prints_state_rows_first(monkeypatch, tmp_path, outside, capsys) -> None:
@@ -808,7 +815,6 @@ def test_degraded_parts_print_as_words(monkeypatch, tmp_path, checkout, capsys) 
             "decisions in 1 namespace, the other PRs of its runs",
         ),
         (["registry_unread", "a_later_part"], "the repository registry, another part"),
-        (["restricted_unread"], "those that drew on items only some readers may open"),
     ):
         _wire(monkeypatch, tmp_path, _Server(_added(degraded=codes)))
         code, out, err = _pr(capsys, "42")

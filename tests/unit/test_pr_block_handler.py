@@ -703,11 +703,12 @@ def test_a_restricted_decision_the_callers_removals_leave_out_is_not_counted(
     assert world.calls["per_item_run_keys"] == [(shadow, ["r1"], [21])]
 
 
-def test_a_restricted_count_that_fails_is_degraded_and_the_block_renders(
+def test_a_restricted_count_that_fails_is_null_and_the_block_renders(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an admitted caller's count that could not be read answers as no
-    restricted decision, which the clients then print as nothing left out."""
+    restricted decision, or as a part no client offers or applies: the count never
+    changes the block, so the block is served to apply."""
     world.decide(1)
     _per_item(monkeypatch, world, LabelScope((NS,), per_item={f"{NS}~derived": frozenset({21})}))
 
@@ -716,9 +717,11 @@ def test_a_restricted_count_that_fails_is_degraded_and_the_block_renders(
 
     monkeypatch.setattr(records, "per_item_run_keys", fails)
     out = _call(run_id="r1")
-    assert out.withheld.restricted == 0 and out.degraded == ["restricted_unread"]
+    assert out.withheld.restricted is None and out.degraded == []
     assert [d.key for d in out.decisions] == [_key(1)]
     # A caller no list admits runs no read, so nothing fails for it.
     _per_item(monkeypatch, world, LabelScope((NS,)))
     monkeypatch.setattr(records, "per_item_run_keys", fails)
-    assert _call(run_id="r1").degraded == []
+    other = _call(run_id="r1")
+    assert (other.withheld.restricted, other.degraded) == (0, [])
+    assert (other.block, other.hash) == (out.block, out.hash)

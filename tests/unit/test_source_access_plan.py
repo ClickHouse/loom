@@ -11,8 +11,9 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
-from server.core import per_item_scope, request_work
-from server.knowledge.app import coverage_tally
+from server.core import label_scope, per_item_scope, request_work
+from server.core.label_scope import ItemRef
+from server.knowledge.app import coverage_tally, item_check
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.group_cap import CAP_GROUP
@@ -821,6 +822,28 @@ async def test_a_counting_scope_binds_what_it_would_serve_and_serves_none_of_it(
         ("docs", 1),
     ]
     assert not world["bag"].mirror_marked
+
+
+async def test_an_item_check_for_a_count_admits_by_the_list_and_marks_no_mirror_read(
+    world, monkeypatch
+):
+    """`item_check.check` for a count (`label_scope.counting_items`, a rendered block's)
+    admits an item its list admits through a plan that serves no copy, and leaves the
+    request unmarked; the same check for a read that serves items marks it. Fails when a
+    count flags the answer and the session of a caller who read no mirror."""
+    item = ItemRef(MIRROR, URI)
+    owners = AsyncMock(return_value={("acme", MIRROR): "docs"})
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    with label_scope.counting_items():
+        assert await item_check.check("acme", [item]) == frozenset({item})
+    assert not world["bag"].mirror_marked
+    serves = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED
+    )
+    with per_item_scope.bound(serves):
+        assert await item_check.check("acme", [item]) == frozenset({item})
+    assert world["bag"].mirror_marked
 
 
 async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):

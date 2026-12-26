@@ -58,14 +58,14 @@ class _Check:
         self.clamps: set[ItemRef] = set()
         self.asked: list[list[ItemRef]] = []
         self.lets_in: list[bool] = []
-        # The per-item content the op serves while each check runs, which its reads follow.
-        self.serves: list[per_item_scope.Items] = []
+        # Whether each check ran for a count that serves no item (`label_scope.counts_items`).
+        self.counting: list[bool] = []
         self.fail = False
 
     async def __call__(self, org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
         self.asked.append(list(items))
         self.lets_in.append(label_scope.lets_in_per_item())
-        self.serves.append(per_item_scope.current().items)
+        self.counting.append(label_scope.counts_items())
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
         if self.fail:
             raise RuntimeError("source unreachable")
@@ -478,18 +478,21 @@ async def test_scope_with_items_answers_under_a_none_ceiling_and_notes_no_read(
     """A surface that reads under a `none` ceiling counts, for its caller alone, the rows
     it left out: the sets every item's list admits the caller to, none noted on the read.
     The items' lists are read for the caller although the op serves no per-item content (a
-    rendered block), whose binding holds again after the call."""
+    rendered block), as a count that serves none reads them; a read that serves rows
+    checks the items again, by no count's answer."""
     _removals(monkeypatch, ())
     noted: list[Any] = []
     monkeypatch.setattr(namespace_labels.request_work, "note_admitted", lambda *a: noted.append(a))
     rendered = per_item_scope.resolve(per_item_scope.CensusClass.RENDERED, None, _FACTS)
     with label_scope.per_item_ceiling(Rows.NONE), per_item_scope.bound(rendered):
         found = await namespace_labels.scope_with_items(ORG, ["d", "c", "c~derived"])
-        assert per_item_scope.current() is rendered
+        assert per_item_scope.current() is rendered and not label_scope.counts_items()
     assert (found.targets, found.per_item) == (("c", "d"), {SHADOW: frozenset({21, 22})})
     assert (found.unheld, found.summary_unread) == ({}, False)
     assert world.check.asked == [[A, B, C]] and noted == []
-    assert world.check.serves == [per_item_scope.Items.ADMITTED]
+    assert world.check.counting == [True]
+    assert (await _read()).per_item == {SHADOW: frozenset({21, 22})}
+    assert world.check.asked == [[A, B, C]] * 2 and world.check.counting == [True, False]
     # One item a list refuses refuses each set that carries it.
     namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
     world.check.admits = {A, C, D}

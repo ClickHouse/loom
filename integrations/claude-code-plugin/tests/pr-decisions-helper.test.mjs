@@ -300,6 +300,13 @@ test("row 6: nothing to show prints why and exits 0; with --apply it stores the 
   const both = { ...held, restricted: 1 };
   const lines = (await helper(dir, ["42"], { post: stubPost(answer({ decisions: [], withheld: both })) }))[1];
   assert.equal(lines.at(-1), `1 more ${items}.`);
+  // A count the server could not read (null) adds nothing and refuses nothing.
+  const unread = { ...alone, restricted: null };
+  assert.deepEqual(await helper(dir, ["42"], { post: stubPost(answer({ decisions: [], withheld: unread })) }), [
+    0,
+    [`${head()}its runs (${RUN}) recorded no decisions; nothing to add.`],
+    [],
+  ]);
   const gh = stubGh();
   const stored = await helper(dir, ["42", "--apply"], {
     gh,

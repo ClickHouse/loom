@@ -749,9 +749,10 @@ class _Planner:
         (`moved`): a revision so labelled stores the next version in the namespace's derived
         shadow and deletes the one under the namespace (`SUPERSEDED_TRACE`). Their lines
         stay as the file holds them (`plan_cited`), for every caller alike, since the stored
-        label set decides, never the caller's lists. A set past the shadow's read cap counts
-        as one that carries items. Only a head deleted so is followed, so a plan whose lines
-        all stand reads nothing."""
+        label set decides, never the caller's lists. A set the loaded sets lack, past the
+        shadow's read cap or newer than the sets this replica caches, counts as one that
+        carries items. Only a head deleted so is followed, so a plan whose lines all stand
+        reads nothing."""
         moved = {
             (m.identity[0], shadow_of(m.namespace), *m.identity[2:]): m.identity
             for m in (c.memory for c in self.cited)
@@ -765,9 +766,8 @@ class _Planner:
             stored = await label_heads_by_identity_keys(list(moved))
             sets = await namespace_labels.shadow_sets(self.org, {k[1] for k in stored})
         for key, row in stored.items():
-            held = sets[key[1]]
-            items = {s.label_set_id: s.item_set_id for s in held.sets}
-            if items.get(int(row["label_set_id"] or 0), held.capped):
+            items = {s.label_set_id: s.item_set_id for s in sets[key[1]].sets}
+            if items.get(int(row["label_set_id"] or 0), True):
                 self.moved.add(moved[key])
 
     async def read_out_of_date(self) -> None:
@@ -1425,7 +1425,6 @@ async def _pass(p: _Planner) -> InstructionsPlanOutput | None:
     await p.locate()
     await p.read_refs()
     await p.forget_unreadable()
-    await p.name_private()
     p.index()
     await p.resolve_named()
     p.classify()
@@ -1433,6 +1432,7 @@ async def _pass(p: _Planner) -> InstructionsPlanOutput | None:
     p.find_cited()
     if not await p.read_heads():
         return None
+    await p.name_private()
     await p.read_moved()
     await p.read_out_of_date()
     p.judge_all()
