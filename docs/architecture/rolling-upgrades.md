@@ -21552,6 +21552,33 @@ in ClickHouse as before.
      `tests/unit/test_native_assistant.py` and `tests/unit/test_answer_metrics.py` check
      N's side; the mixed-version gate does not check this rule.
 
+886. **A vector index build fills a staging table and moves its parts in once their recall
+     is verified** (`444_vector_staging_tables.sql`: `loom.chunk_vectors_staging` and
+     `loom.memory_vectors_staging`; `IndexSpec.staging_migration`): N fills a build into
+     the staging table, builds its graphs there with a mutation, checks their recall
+     against an exact scan and moves the parts into the index table with
+     `REPLACE PARTITION`; N-1 builds in the index table itself and neither reads nor
+     erases a staging table. So N begins and moves no build while `loom.instances` holds
+     a live process below migration 444: no staging row exists that N-1's erasure would
+     miss, and N writes no phase N-1 does not know. Meanwhile N vouches for a ready index
+     as N-1 does, but begins no rebuild of it: a worn index is built again at its first
+     audit after the gate, and while a purge request waits for the gate the index is
+     vouched for but not audited. A `building` or `held` row, or one failed for the
+     index cache, that N-1 left in the middle of a build in the index table begins again
+     in the staging table once N-1 is gone (the count's reason `staging`); a row N-1
+     failed for the recall check stays failed until a newer reset, and a `ready` index
+     N-1 built keeps serving. N's retention pass gives `loom.memory_vectors_staging` the
+     TTL of `loom.memory_vectors`, which N-1's does not know. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for both staging tables to hold
+     no row as well
+     ([rollback](../operations/upgrades.md#rollback)): the builds drop each namespace's
+     staging rows with its index. `tests/unit/test_vector_index_worker.py` checks the gate
+     and the restart, `tests/unit/test_vector_staging_structure.py` that the gate names
+     the migration that creates the tables, and the mixed-version gate does not check
+     this rule: it runs every build with its background workers off until its last step,
+     where one process of the newest build holds the workers lease, so no build pass of
+     N-1 runs beside N and none leaves a row in the middle of a build for N to restart.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

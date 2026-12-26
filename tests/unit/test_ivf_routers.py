@@ -138,8 +138,8 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
     loads: list[str] = []
 
-    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
-        return values
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return index_state.SlotValues(values)
 
     async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
         loads.append(value)

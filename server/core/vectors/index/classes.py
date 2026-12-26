@@ -87,6 +87,12 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("memory_vectors", "embedding"): Excluded(
             "the memory graph table: a copy of memory_embeddings.embedding"
         ),
+        ("chunk_vectors_staging", "embedding"): Excluded(
+            "the documents staging table: a build's copy of chunks.embedding"
+        ),
+        ("memory_vectors_staging", "embedding"): Excluded(
+            "the memory staging table: a build's copy of memory_embeddings.embedding"
+        ),
         ("embedding_cache", "embedding"): Excluded(
             "a cache of provider embeddings by text; no search ranks it"
         ),

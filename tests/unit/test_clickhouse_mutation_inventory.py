@@ -182,6 +182,18 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
         # The same for the memory index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        # And for the staging table of each, which a build fills before it moves the
+        # parts in, dropped first.
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "chunk_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
@@ -1430,8 +1442,8 @@ GOVERNANCE_PATHS = (
 
 def test_governance_adds_no_in_place_path() -> None:
     """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
-    retention restamp's stamp rewrite, the redaction's scrubs and the index partitions an
-    erasure drops are the only ones."""
+    retention restamp's stamp rewrite, the redaction's scrubs and the index and staging
+    partitions an erasure drops are the only ones."""
     paths = sorted(
         path
         for path in Path("server").rglob("*.py")
@@ -1463,8 +1475,18 @@ def test_governance_adds_no_in_place_path() -> None:
                 ),
                 1,
             ),
-            ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
-            ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+            **dict.fromkeys(
+                (
+                    ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION")
+                    for table in (
+                        "chunk_vectors",
+                        "memory_vectors",
+                        "chunk_vectors_staging",
+                        "memory_vectors_staging",
+                    )
+                ),
+                1,
+            ),
         }
     )
 
