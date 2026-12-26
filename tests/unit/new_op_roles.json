@@ -34,6 +34,8 @@
   {"op": "erasure.status", "required_role": "viewer", "scope": "namespace", "id_addressed": true, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "erasure.suppressions_list", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "erasure.suppressions_remove", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
+  {"op": "governance.declassify", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/memory/history-and-provenance.md", "kind": "new"},
+  {"op": "governance.labelled_list", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/memory/history-and-provenance.md", "kind": "new"},
   {"op": "grants.create", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "grants.resolve", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "CLIENT_CALL", "doc_page": "docs/guides/tokens-and-grants.md", "kind": "new"},
   {"op": "grants.revoke", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},

@@ -1428,6 +1428,10 @@ settings:
   # [live]
   # label_removals_max: 10000
 
+  # Most rows one governance.declassify call may select; a larger selection is refused
+  # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. [live]
+  # declassify_rows_max: 100
+
   # Days a run's record of the namespaces it read is kept: a run begun within it may be
   # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
   # their expiry from the write, so a change applies to rows written after it. [live]
@@ -3524,6 +3528,11 @@ settings:
   # it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at
   # 50,000. [live]
   # erasure_keep_out_max_entries: 10000
+
+  # Seconds the words-kept-out list gives its count of documents kept out whole, all its
+  # statements together (at most the read timeout); past it the page answers without it.
+  # [live]
+  # erasure_held_out_read_s: 5.0
 
   # Namespaces with meetings or chats an org-wide person preview accepts, counted over
   # the requester's view; more are refused 422 preview_org_too_large. [live]

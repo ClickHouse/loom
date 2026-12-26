@@ -311,7 +311,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 | `frames` | `list[str]` | *(computed)* | qualified frames or raw trace lines, each at most 4,000 characters; normalised the way code.trace parses |
 | `kinds` | `list[str]` | *(computed)* | issue \| pr \| incident (incidents only through a restricted tracker namespace) |
 | `top_k` | `int` | `10` | At most this many items; the server caps it at 50. |
-| `legs` | `list[str]` | *(computed)* | the legs to run — lexical, fields, frames, mentions, vector; the default is all (the bench arms one at a time; `fields` are the equality boosts on the lexical leg and run only with it; `mentions` are the items the text names by number) |
+| `legs` | `list[str]` | *(computed)* | the legs to run — lexical, fields, frames, mentions, vector; the default is all (the bench arms one at a time; `fields` are the equality boosts on the lexical leg and run only with it; `mentions` are the items the text names by number). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

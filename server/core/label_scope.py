@@ -252,6 +252,19 @@ def entry_namespace(entry: str) -> str:
     return entry_parts(entry)[0]
 
 
+def label_names(entries: Iterable[str]) -> tuple[list[str], bool]:
+    """What a reader is shown of a label: the namespaces its `entries` name, sorted, a
+    person's entry left out, and whether one of them names a person."""
+    names: set[str] = set()
+    person = False
+    for entry in entries:
+        if is_person_entry(entry):
+            person = True
+        else:
+            names.add(entry_namespace(entry))
+    return sorted(names), person
+
+
 def entry_parts(entry: str) -> tuple[str, int]:
     """`(namespace, incarnation)` of a label entry or a removal's holder
     (`<namespace>#<incarnation>`); a person entry whole, at incarnation 0. The one parser

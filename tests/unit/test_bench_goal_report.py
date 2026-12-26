@@ -20,7 +20,7 @@ from bench import _gate
 from bench import goal_report as gr
 from bench import trace_decompose as td
 from bench.ablation_proofs import NO_DECISION_FIELDS
-from bench.goal_records import ClassRecall, Manifest, Row, load_manifest
+from bench.goal_records import ClassRecall, Manifest, Row, load_manifest, load_plan
 from tests.unit import _goal_report_world as gw
 
 FIXTURE = gw.FIXTURE
@@ -404,7 +404,7 @@ def test_an_answer_app_reads_quality_cost_and_latency_and_takes_no_time_verdict(
     r = run(tmp_path, gw.world(), capsys)
     section = r.md.split("## cohort-c", 1)[1].split("\n## ", 1)[0]
     app = section.split("###", 1)[0]
-    assert f"| {gr.NAMES['quality']} | unresolved: " in app
+    assert f"| {gr.NAMES['quality']} | unresolved (trusted: 140 labels, " in app
     assert f"| {gr.NAMES['cost_per_answer']} | A0 $" in app
     assert f"| {gr.NAMES['answer_latency']} | A0 p50 " in app
     assert f"| {gr.NAMES['answer_time']}, B vs A0 | " in app
@@ -425,7 +425,7 @@ def test_a_gated_answer_app_takes_its_answer_quality_verdict_and_no_sentence(
     assert (r.code, r.err) == (0, "")
     assert r.cohort("cohort-a")["gated"]
     assert r.cohort("cohort-a")["verdicts"].keys() == {"quality:a0"}
-    assert f"- {gr.NAMES['quality']}, B vs A0: pass: " in r.md
+    assert f"- {gr.NAMES['quality']}, B vs A0: pass (trusted: 140 labels, " in r.md
     assert "- Cost:" not in r.md and "- Time:" not in r.md
 
 
@@ -735,6 +735,7 @@ def test_a_judge_below_the_floor_runs_no_gate(
     monkeypatch.setattr(gr, "paired_gate", spy)
     w = gw.world()
     w.calibration = {**(w.calibration or {}), "tpr": 0.6, "fpr": 0.05}
+    w.trust_snapshot = None  # the run's calibration is the judge's only J
     r = run(tmp_path, w, capsys)
     assert calls == []
     assert r.code == 1
@@ -816,6 +817,7 @@ def test_the_aa_band_reads_b_on_the_aa_questions_and_scales_to_the_gate(tmp_path
     null = _gate.paired_gate(
         labels(r for r in w.rows if r.arm == "b" and r.case_id in aa),
         aa,
+        judge=None,  # the band reads the interval alone
         clusters={r.case_id: r.cluster for r in w.rows},
         resamples=FAST.resamples,
         seed=FAST.seed,
@@ -825,6 +827,172 @@ def test_the_aa_band_reads_b_on_the_aa_questions_and_scales_to_the_gate(tmp_path
     assert quality["n"] == 58
     band = round(_gate.band_from_null(null) * math.sqrt(20 / 58), 2)
     assert quality["band_pp"] == band != _gate.DEFAULT_BAND_PP
+
+
+# ---------------------------------------------------------------- the judge's trust
+
+GATED = gw.Cohort("cohort-a", 309)  # both answer-quality gates pass, at the judged-set floor
+STALE = "jf1:" + "0" * 32
+
+
+def _quality_cells(r: Run) -> list[dict[str, Any]]:
+    return [r.cohort("cohort-a")["pairs"][base]["quality"] for base in ("a0", "a5")]
+
+
+def test_a_trusted_judge_leaves_the_verdicts_the_statistics_give(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = run(tmp_path, gw.replay_world(GATED), capsys)
+    assert "judge_untrusted" not in r.codes
+    for cell in _quality_cells(r):
+        assert cell["verdict"] == "pass" and cell["statistical_verdict"] is None
+        assert cell["judge"] == gw.JUDGE_FINGERPRINT
+        assert cell["trust"] == "trusted: 140 labels, agreement lower bound 0.873, J 0.90"
+    assert (
+        gr.cost_sentence(gr.compute(manifest_of(tmp_path, gw.replay_world(GATED)))["cohorts"][0])
+        != 1
+    )
+    assert f"| {gr.NAMES['quality']} | pass (trusted: 140 labels, " in r.md
+
+
+@pytest.mark.parametrize(
+    "change, trust",
+    [
+        (
+            lambda w: setattr(w, "trust_snapshot", gw.trust_snapshot(fingerprint=STALE)),
+            f"the trust snapshot is for {STALE}, not {gw.JUDGE_FINGERPRINT}",
+        ),
+        (
+            lambda w: setattr(w, "trust_snapshot", None),
+            f"no trust snapshot for {gw.JUDGE_FINGERPRINT}",
+        ),
+        (
+            lambda w: w.plan["judge"].update(model="model-a-20250101"),
+            "circular judge: a0: model-a; a5: model-a; b: model-a",
+        ),
+        # No judged item carried gold, so no person checked any.
+        (lambda w: w.plan["judge"].update(gold=None), "gold no person wrote or verified"),
+    ],
+    ids=["stale snapshot", "no snapshot", "circular judge", "no gold checked"],
+)
+def test_an_untrusted_judge_reads_advisory_claims_no_saving_and_takes_a_notice(
+    change: Callable[[gw.World], None],
+    trust: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    w = gw.replay_world(GATED)
+    change(w)
+    r = run(tmp_path, w, capsys)
+    assert r.code == 0
+    for cell in _quality_cells(r):
+        assert (cell["verdict"], cell["statistical_verdict"], cell["trust"]) == (
+            "advisory",
+            "pass",
+            trust,
+        )
+    assert f"| {gr.NAMES['quality']} | advisory ({trust}; statistically pass): " in r.md
+    assert r.cohort("cohort-a")["verdicts"]["cost"]["sentence"] == 1
+    assert {(f["code"], f["arm"], f["severity"]) for f in r.report["lint"]} == {
+        ("judge_untrusted", "a0", "notice"),
+        ("judge_untrusted", "a5", "notice"),
+    }
+    assert f"notice judge_untrusted [cohort-a/a0]: the {gr.NAMES['quality']} verdict" in r.err
+    assert trust in r.err
+
+
+def test_a_changed_trust_snapshot_is_refused_naming_the_file_and_both_digests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    records = tmp_path / "records"
+    shutil.copytree(FIXTURE, records, ignore=shutil.ignore_patterns("expected"))
+    snapshot = records / "trust_snapshot.json"
+    pinned = json.loads((records / "manifest.json").read_text())["trust_snapshot"]["sha256"]
+    snapshot.write_text(snapshot.read_text().replace('"labels": 140', '"labels": 141'))
+    code = gr.main(["--from", str(records / "manifest.json"), "--out", str(tmp_path / "out")])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "trust_snapshot.json" in err and pinned in err and gw.digest(snapshot) in err
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda p: p.update(plan_version=4), "the plan's version is 4, not 5; write it again"),
+        (lambda p: p["judge"].pop("fingerprint"), "fingerprint"),
+        (lambda p: p["judge"].update(fingerprint="judge-model"), "is not a fingerprint"),
+        (lambda p: p["judge"].update(gold="model_written"), "judge.gold 'model_written' is not"),
+        (lambda p: p["judge"].pop("gold"), "gold"),
+        (
+            lambda p: p["gate"]["trust_thresholds"].update(min_j=2),
+            "gate.trust_thresholds: trust thresholds min_j: 2 is outside [-1, 1]",
+        ),
+    ],
+)
+def test_a_plan_without_its_judges_identity_gives_no_judged_verdict(
+    tmp_path: Path, edit: Callable[[dict[str, Any]], Any], message: str
+) -> None:
+    raw = json.loads((FIXTURE / "run" / "plan.json").read_text())
+    assert load_plan(FIXTURE / "run" / "plan.json").judge_gold == raw["judge"]["gold"]
+    edit(raw)
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match=re.escape(message)) as e:
+        load_plan(path)
+    assert str(e.value).startswith("plan.json")
+
+
+def _gate_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The keyword arguments of every answer-quality and A/A band gate the report runs."""
+    calls: list[dict[str, Any]] = []
+    real = _gate.paired_gate
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gr, "paired_gate", spy)
+    return calls
+
+
+def _aa_world(**snapshot: Any) -> gw.World:
+    """A gated cohort with an A/A arm on its first 60 questions."""
+    w = gw.replay_world(dataclasses.replace(GATED, shapes={**gw.SHAPES, "aa": gw.B}))
+    w.aa_rows = [r for r in w.rows if r.arm == "aa" and case(r) < 60]
+    w.rows = [r for r in w.rows if r.arm != "aa"]
+    w.proofs = gw.proofs_of(w.rows + w.aa_rows)
+    if snapshot:
+        w.trust_snapshot = gw.trust_snapshot(**snapshot)
+    return w
+
+
+def test_the_band_and_quality_gates_read_one_judge_and_the_snapshots_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _gate_calls(monkeypatch)
+    m = manifest_of(tmp_path, _aa_world())
+    report = gr.compute(m)
+    # one A/A band gate, then one answer-quality gate per baseline arm
+    assert len(calls) == 3
+    assert all(c["judge"] == gr.judge_context_for(m) for c in calls)
+    snapshot = m.trust_snapshot
+    assert snapshot is not None and snapshot.tpr != m.calibration.tpr  # type: ignore[union-attr]
+    for c in calls:
+        assert (c["calibration"].tpr, c["calibration"].fpr) == (snapshot.tpr, snapshot.fpr)
+        assert c["calibration"].youden == pytest.approx(snapshot.youden_j)
+    cell = cohort_of(report, "cohort-a")["pairs"]["a0"]["quality"]
+    assert cell["trust"].endswith(f"J {snapshot.youden_j:.2f}")
+    assert report["judge"] == {"j": snapshot.youden_j, "source": "trust snapshot"}
+
+
+def test_a_snapshot_of_another_judge_leaves_the_runs_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _gate_calls(monkeypatch)
+    m = manifest_of(tmp_path, _aa_world(fingerprint=STALE))
+    report = gr.compute(m)
+    assert calls and all(c["calibration"] == m.calibration for c in calls)
+    assert report["judge"]["source"] == "calibration"
 
 
 # ---------------------------------------------------------------- proofs
@@ -1201,6 +1369,20 @@ def test_the_table_default_reads_b_only_where_the_table_arm_ran(fixture_manifest
     rows = gw.rows("cohort-a", {"b": gw.B, "b_table": gw.B}, 309, seed=23)
     rows += gw.rows("cohort-b", {"b": gw.B}, 30, seed=24)
     assert trigger("table_default_quality", with_rows(fixture_manifest, rows)).state == "met"
+
+
+def test_the_table_default_under_an_untrusted_judge_is_not_measurable(
+    fixture_manifest: Manifest,
+) -> None:
+    # An advisory verdict is neither met nor not met: the reason names the trust state.
+    rows = gw.rows("cohort-a", {"b": gw.B, "b_table": gw.B}, 309, seed=23)
+    m = dataclasses.replace(with_rows(fixture_manifest, rows), trust_snapshot=None)
+    state = trigger("table_default_quality", m)
+    assert (state.state, state.figure) == ("not measurable", "")
+    assert state.reason.startswith(
+        f"the judge is not trusted (no trust snapshot for {gw.JUDGE_FINGERPRINT}); "
+        "statistically pass: "
+    )
 
 
 # ---------------------------------------------------------------- names

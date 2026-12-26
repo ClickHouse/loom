@@ -316,6 +316,14 @@ class AssistantCitation(BaseModel):
         description="The name of the source that wrote the item, or the live source a call ran on.",
     )
     source_kind: str = Field(default="", description="The kind of that source, such as wiki.")
+    discussion: Literal["", "chat", "meeting"] = Field(
+        default="",
+        description="chat or meeting when the cited document is a discussion; '' otherwise.",
+    )
+    topic: Annotated[str, CONTENT] = Field(
+        default="",
+        description="A discussion's topic as its store names it, such as a channel; '' when none.",
+    )
     tags: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
         max_length=CITATION_TAGS_MAX,
@@ -478,10 +486,12 @@ class AssistantNotChecked(BaseModel):
     )
 
 
-# not settings: the wire bounds of a chart's declared title, of a column it names and of
-# the receipt digest it names
+# not a setting: the wire bound of a chart's declared title, which the `loom_chart`
+# schema states, and that schema is one constant so the provider's cached prefix never moves
 CHART_TITLE_MAX: Final = 120
+# not a setting: the wire bound of a column a chart names, which that schema states
 CHART_COLUMN_MAX: Final = 64
+# not a setting: the wire bound of the receipt digest a chart names, which that schema states
 CHART_RECEIPT_MAX: Final = 100
 # What a chart's title ends with when its counts are lower bounds.
 LOWER_BOUND_NOTE: Final = " (lower bound)"
@@ -669,7 +679,7 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     recorded_at: datetime
 
 
-class AssistantFeedbackListInput(AudienceInput):
+class AssistantFeedbackListInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     since: datetime | None = Field(

@@ -18,8 +18,8 @@ from typing import Final
 WRITES: Final = frozenset({
     "code.coverage.watch", "code.draft_doc", "code.repo.set_documents", "code.repo_group.set",
     "context.offload", "decision.outcome", "decision.record", "entity.decide", "experiment.record",
-    "hypothesis.record", "inbox.register", "knowledge.add", "knowledge.bulk_add",
-    "knowledge.corrections.apply", "knowledge.corrections.cancel",
+    "governance.declassify", "hypothesis.record", "inbox.register", "knowledge.add",
+    "knowledge.bulk_add", "knowledge.corrections.apply", "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint", "knowledge.corrections.close", "knowledge.corrections.open",
     "knowledge.dataset_approve", "knowledge.delete", "knowledge.draft_decide",
     "knowledge.legal_hold.place", "knowledge.legal_hold.release", "knowledge.legal_hold.update",

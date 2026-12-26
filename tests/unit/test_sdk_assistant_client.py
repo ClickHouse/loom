@@ -537,6 +537,8 @@ SHOWN = {
     "namespace": "handbook",
     "source": "team-wiki",
     "source_kind": "wiki",
+    "discussion": "chat",
+    "topic": "#deploys",
     "tags": ["deploys", "policy"],
     "snippet": "Deploys freeze from Friday noon until Monday morning.",
     "sql_digest": "sha256:5d1c",
@@ -571,6 +573,8 @@ def test_a_citation_carries_the_display_fields_the_server_sends() -> None:
         namespace="handbook",
         source="team-wiki",
         source_kind="wiki",
+        discussion="chat",
+        topic="#deploys",
         tags=("deploys", "policy"),
         snippet="Deploys freeze from Friday noon until Monday morning.",
         sql_digest="sha256:5d1c",
@@ -583,6 +587,7 @@ def test_a_citation_from_a_server_without_display_fields_reads_them_as_empty() -
     )
     assert cited == AssistantCitation("doc", SHOWN["text"], True, ref="handbook/deploys.md")
     assert (cited.title, cited.date_kind, cited.origin, cited.tags) == ("", "", None, ())
+    assert (cited.discussion, cited.topic) == ("", "")
 
 
 def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:

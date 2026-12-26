@@ -16416,7 +16416,10 @@ in ClickHouse as before.
        protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
        protected memory. A build that enforces the rule and does not skip refuses a whole
-       bulk call because of one protected row.
+       bulk call because of one protected row. One that enforces it and gives a derived
+       shadow rules of its own judges no labelled write by the target's rules: until every
+       replica runs N, such a replica stores one that N refuses. N's commits then hold the
+       memory under both names, and take the fence of a shadow's key that N-1 takes.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
@@ -21545,8 +21548,10 @@ in ClickHouse as before.
      (`document_purge._closing_records`): where N-1's wave wrote the newest, it deletes
      the change's versions too, so the closure stays empty until the ledger next changes,
      rather than serve the change's older record, which the catch-up would read as
-     derived. Nothing is stored, so a rollback needs no step: N-1 then stores at the
-     address again.
+     derived. It deletes only the versions at or below the newest one it read, so a record
+     N-1's wave writes after that read stays, and the next pass, whose residue counts it,
+     deletes it with the change's versions. Nothing is stored, so a rollback needs no step:
+     N-1 then stores at the address again.
      `tests/unit/test_code_closing_address.py`, `tests/unit/test_code_closing.py` and
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
@@ -21634,6 +21639,125 @@ in ClickHouse as before.
      full stop's restore, and the grants an org admin wrote on N stay in force on N-1. No
      gate holds the rollout. `tests/unit/test_org_admin_administers_access.py` and
      `tests/integration/test_org_admin_administers_access.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+889. **A request's ledger row names no labelled row it touched** (migrations
+     `446_idempotency_touched_labelled.sql` and, under the Postgres authority,
+     `174_idempotency_touched_labelled.sql`: one `touched_labelled` column on
+     `loom.idempotency` in each store, 0 or null for none; a stored form: the ledger
+     `args` key `args_withheld`). N's row in `loom.agent_events` of a request that wrote,
+     removed or was served a row stored in a derived shadow, or carrying a removal, keeps
+     no payload and holds `args_withheld = "true"`: an empty `memory_key`, its op, run,
+     outcome, spend, numeric work counters, how its idempotency key answered it and its
+     label's writer rule and kind. N stores, with the answer of a keyed call, whether the
+     call touched such a row, and the row of a replay of that answer keeps no payload
+     either, nor does any other resend of that call. In an org that holds or held a label
+     set, or holds a removal entry, the row of a keyed call refused before its key's store
+     answered, by a check of its arguments, a rate tier, the bot's cost, admission, a
+     history policy or the idempotency gate, keeps no argument and carries the mark, as
+     does the row of an `assistant.ask` refused as a repeat of its turn key in any org.
+     N's history policy leaf that compares arguments counts the rows with `args_withheld`
+     in its window that meet its `success` condition, that its predicates did not match
+     and that lack an argument it compares, and reports protected history where they could
+     change its verdict ([labels](labels.md#the-request-ledger-of-labelled-rows)).
+     No release before N stores a labelled write: 1.4 ends at migration 119 and computes
+     no label, and N is the first release after 1.4, whose upgrade is a full stop. So no
+     1.4 process writes a ledger row of such a request, stores the answer of one or
+     judges a policy over N's rows while N serves, and no answer 1.4 stored is of a call
+     that touched a labelled row, which is how N reads an answer without the column. A
+     rollback is the full stop's restore, and the column stays.
+     `tests/unit/test_ledger_labelled_requests.py`,
+     `tests/unit/test_assistant_turn_keys.py`,
+     `tests/unit/test_working_memory_labels.py`, `tests/unit/test_working_memory_pg.py`,
+     `tests/unit/test_mcp_post_rows.py` and `tests/integration/test_labelled_audit_rows.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+890. **A writer types the entities its memory names** (`447_entity_type_writes.sql`:
+     `typed_at` on `loom.entity_type_rows`, `DEFAULT toDateTime64(0, 3)`, no gate). N
+     writes type rows for the `entity_types` of `memory.set`, `memory.pin`,
+     `memory.update`, `memory.update_by_id` and each `memory.bulk_set` entry, stamped
+     with the write's time, or 1 ms past the row's latest typing of those entities when
+     that is later, and for a map sent to a key that held a row a clear row (an empty
+     type) for each entity the write or the row it replaces names that is typed in the
+     value the row now holds and that the map leaves out, both found by a read of those
+     entities' type rows; its vote and its `namespace.list_ontology` counts take each
+     row's latest typing. N-1 reads and inserts the table by named columns, so its rows
+     carry `typed_at` 0, and its vote counts accepted types only: it leaves the clear
+     rows out and counts a row's first type by name. Types only label entities, so
+     nothing is gated. While both serve:
+     - N-1 ignores `entity_types` on the point writes and `with_entity_types` on
+       `memory.get` and `memory.get_by_id`, and names them in `ignored_args`; the SDKs
+       raise `NotAppliedError`, and the Memory inspector shows the entities without
+       types. A bulk entry's `entity_types` N-1 drops unnamed: its answer has no
+       `types_resolved`, from which the SDKs raise.
+     - A `memory.update` or `memory.update_by_id` N-1 serves that changes the value with
+       no `entity_types` writes no kept typing under the new value: the row reads
+       untyped on both builds until a writer types it again, where N keeps the types of
+       the entities the new value still names.
+     - A type a writer re-typed or cleared can read as before on N-1's replicas, and in
+       the counts they serve, and a rename N-1 repairs copies a clear row at `typed_at`
+       0, which then leaves the typed row of the same instant its vote.
+
+     A rollback to N-1 keeps the column and the rows, which it reads as above.
+     `tests/unit/test_entity_type_rows_sql.py` and `tests/unit/test_entity_types.py` check
+     N's side, and the mixed-version gate checks the fields N-1 ignores, N's clear of an
+     unchanged value, N's re-type over a type row N-1 wrote at `typed_at` 0, and N-1's
+     read of the rows N wrote.
+
+891. **A one-document Remove is confirmed with the address, which N-1 refuses** (no
+     migration; `erasure.suppressions_remove`'s `address`). N's op, given `address`,
+     takes one hash out of the entry's `added_sha256` and checks that `confirm` equals
+     the address, never the entry id (`confirm_is_entry_id`). N-1 ignores `address` and
+     refuses any `confirm` other than the entry id with 422 `CONFIRM_REQUIRED`, so a
+     request routed there removes nothing, where one confirmed with the entry id would
+     remove the whole entry. N's dashboard, CLI and Python SDK map that code, for a
+     request that carried an address, to "This server cannot remove one document yet;
+     nothing was removed." and never resend; N itself answers `VALIDATION_FAILED` for a
+     wrong confirmation, never that code. N-1 reads an entry N wrote as it reads any
+     version. N's Removes of an entry take a claim on it, which N-1's whole-entry Remove
+     does not, so while N-1 serves, a let-back on N and a Remove of the same entry on
+     N-1 can still build their versions from one row, the higher version winning. A
+     rollback needs no step. `tests/unit/test_keep_out_remove_address.py` and
+     `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
+     gate checks the refusal (`one_document_remove_on_the_base`).
+
+892. **`audit.reads` filters by run** (no migration, nothing stored): N's `audit.reads`
+     takes `run` and lists only the receipts of that run. The field is not `run_id`, the
+     identity key every SDK call carries, which N would read as a filter and N-1 would
+     drop without naming it. N-1 names `run` in `ignored_args` and lists the receipts of
+     every run, so a page an N-1 replica answers is not filtered; a client that filters
+     during a rollout reads `ignored_args` on each answer. A continuation's filters digest
+     holds `run` only when the request sets it, so the `next` cursor of a request without
+     it pages across both builds. The cursor N issues for a request with it is refused as
+     not issued by N-1, which digests the request without the field; the `next` call N-1
+     issues for such a request carries no `run`, since N-1 dropped it. The Audit log's
+     Reads tab sends `run` only while its Run filter is set. A rollback needs no step.
+     `tests/unit/test_audit_reads.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+893. **A `grants.create` row leaves out every argument its input does not declare** (no
+     migration, no statement; the stored form is the `args` map of a `grants.create` row
+     of `loom.agent_events`, its `_sha256`): N marks `preview_sha256` `LEDGER_HIDDEN`, as
+     rule 712 marks its fields, so N builds the map of a `grants.create` call and its
+     digest without every argument the input does not declare, except a key the
+     transports read and the mark of a restricted namespace (`event_args.read_args`); the
+     row of a `policy.check` call reads the `grants.create` call it judges the same way.
+     N-1 keeps them. Both builds leave `preview_sha256` itself out, as an argument named
+     for a SHA-256. The hash is an unkeyed SHA-256 over the collection's live grants, its
+     label settings and the removal entries the grant lapses, which the dry run's
+     `grants.public_preview` row and the call's audit row hold only keyed
+     (`public_previews.keyed`); sent under another name, such as `previewSha256`, which
+     the call refuses 422, it lands in N-1's digest, against which a reader tests a
+     guessed preview. For a call that sends only declared arguments both builds store the
+     same map and digest. Each build writes its own rows and no build rewrites one, so a
+     row N-1 wrote keeps its digest for the window of rule 712. One reader compares these
+     digests: a history rule whose leaf names `_sha256` in `args_equal`, on the gate and
+     in `policy.check`. On N two `grants.create` calls that differ only in undeclared
+     arguments are one call to such a leaf; for a call that sends an undeclared argument,
+     such a leaf matches only the rows of the build that judges the call, until every
+     replica runs N and the leaf's window has passed. Rolled back, N-1 reads the rows N
+     wrote for such a call as rows of another call, and keeps the undeclared arguments in
+     the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
      mixed-version gate does not check this rule.
 
 ## What checks them
@@ -21888,6 +22012,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build refuses an audience the Python SDK sends, in the header as well as the
   object, before the answer starts (`answer_sets_across`, rule 879; skipped where the
   base build reads the object);
+- a one-document Remove of a keep-out entry, confirmed with the document's address, is
+  refused by a base build that does not know `address` with a 422 `CONFIRM_REQUIRED`,
+  the entry still holding the address, and this build then lets the document back while
+  the entry stays active (`one_document_remove_on_the_base`, rule 891; the base build's
+  part skipped where it knows `address`);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

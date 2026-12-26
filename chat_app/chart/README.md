@@ -38,6 +38,7 @@ The install steps, from registering the app's bot in Loom, are in
 | `store.embedded`         | `{size: 1Gi, storageClassName: ""}`                              | embedded: the claim                                                                                                    |
 | `replicas`               | `null`                                                           | `null` runs 2 with postgres and 1 embedded                                                                             |
 | `config`                 | `{}`                                                             | the app's [config file](../README.md#configuration), less what the chart sets                                          |
+| `homeMarkdown`           | `""`                                                             | the welcome text, Markdown of at most 3,000 characters, mounted as `ui.home_markdown_file`; empty keeps the default    |
 | `secrets.loomKey`        | `{name: "", key: key.pem}`                                       | the bot's private key, used with `config.loom.client_id`                                                               |
 | `secrets.loomToken`      | `{name: "", key: token}`                                         | or a token another process keeps renewed; exactly one of the two                                                       |
 | `secrets.platform`       | `{name: "", keys: {bot_token: bot-token, app_token: app-token}}` | the platform's credentials, each by the Secret key holding it                                                          |
@@ -57,16 +58,21 @@ The install steps, from registering the app's bot in Loom, are in
 The chart sets these config keys from the values and the mounts, and refuses a `config`
 that sets one: `loom.key_file` or `loom.token_file`, `platform.credential_files`,
 `store.dsn_file` or `store.embedded_file`, `readiness.status_file`,
+`ui.home_markdown_file`, the mount of `homeMarkdown` when it is set,
 `telemetry.service_name`, the release's full name, `telemetry.otlp_endpoint`, from
 `telemetry.otlpEndpoint`, and, with `delegation.enabled`, `delegation.enabled` and
 `delegation.state_key_file`, the mount of `secrets.stateKey`. With delegation off the
-chart adds nothing to `config.delegation`, so a build without delegation loads the
-config too during a rolling update. The templates make these
-refusals, and those of one replica on the embedded store, at least one nameserver and
-HTTPS egress, a store egress under postgres, one Loom credential, an image digest,
-alerts with an endpoint, and delegation with the bot's key, the state key and
-`delegation.ingressFrom`, so `--skip-schema-validation` skips none of them. The bounds and patterns of the other
-values, such as `replicas` at most 64, are in `values.schema.json` alone.
+chart adds nothing to `config.delegation`, and without `homeMarkdown` nothing to
+`config.ui`, so a build that lacks either feature loads the config too during a rolling
+update. A new `homeMarkdown` rolls the Pods, since the app reads the file once at start.
+The templates make these refusals, and those of one replica on the embedded store, at
+least one nameserver and HTTPS egress, a store egress under postgres, one Loom
+credential, an image digest, alerts with an endpoint, and delegation with the bot's key,
+the state key and `delegation.ingressFrom`, so `--skip-schema-validation` skips none of
+them. The bounds and patterns of the other values, such as `replicas` at most 64, are in
+`values.schema.json` alone. Its bound on `homeMarkdown`, 3,001 characters, leaves room
+for a block scalar's final newline: the app refuses at start a text over 3,000
+characters, past the space around it, or one that does not fit one message.
 
 ## Probes
 

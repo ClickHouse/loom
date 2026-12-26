@@ -35,6 +35,7 @@ from server.erasure.app.speaker_saga import request_audit_subject
 from server.erasure.app.suppressions import (
     handle_erasure_suppressions_list,
     handle_erasure_suppressions_remove,
+    remove_audit_subject,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 from server.operations.reply_shape import ReplyShape
@@ -174,7 +175,7 @@ erasure_suppressions_remove = Operation(
     audit=True,
     # Later syncs store the person's turns again: a client asks before it runs one.
     destructive=True,
-    audit_subject=lambda i, r: {"entry_id": i.entry_id, "removed": r["removed"]},
+    audit_subject=remove_audit_subject,
 )
 
 

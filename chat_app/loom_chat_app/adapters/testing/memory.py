@@ -1,23 +1,24 @@
 """A chat platform held in memory: conversations and their members, messages and the
 threads they reply in, people, posts with their payload and metadata, private posts,
-marks, session statuses, acks, an event queue, the scopes the app uses and is granted,
-and how long its connection has been down. Tests drive it through `emit`,
-`conversations`, `members_of`, `messages`, `thread_of`, `people`, the `*_error` fields,
-`fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`, `updates`,
-`deleted`, `marks`, `statuses`, `calls` and `lookups`. A person's direct conversation
-with the app is `dm_conversation(user_id)`. Each post of the app is also a message,
-sent at `now()`, which reads of the conversation return."""
+marks, session statuses, Home views, suggested prompts, acks, an event queue, the scopes
+the app uses and is granted, and how long its connection has been down. Tests drive it
+through `emit`, `conversations`, `members_of`, `messages`, `thread_of`, `people`, the
+`*_error` fields, `fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`,
+`updates`, `deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls` and `lookups`.
+A person's direct conversation with the app is `dm_conversation(user_id)`. Each post of
+the app is also a message, sent at `now()`, which reads of the conversation return."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import itertools
+import re
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
@@ -31,12 +32,16 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
     ThreadRef,
 )
 from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits
+
+_MENTION: Final = re.compile(r"<[@!]([^<>|]+)>")
 
 
 def member(user_id: str, **changes: Any) -> Person:
@@ -45,12 +50,38 @@ def member(user_id: str, **changes: Any) -> Person:
     return dataclasses.replace(person, **changes)
 
 
+# What one message takes: the first platform's limits, with tables shown as code.
+LIMITS: Final = Limits(
+    blocks_per_message=50,
+    chars_per_block=3000,
+    chars_per_message=12000,
+    table_rows=20,
+    table_cols=20,
+    table_chars_per_message=10000,
+    tables_per_message=0,
+)
+
+
+def _buttons(doc: ir.Document) -> list[list[str]]:
+    return [
+        [b.action, b.text, b.value]
+        for n in doc.nodes
+        if isinstance(n, ir.Actions)
+        for b in n.buttons
+    ]
+
+
 def render(doc: ir.Document) -> ir.Payload:
-    """The document as plain text, one line per node with text, and its buttons beside:
+    """The document as plain text, one line per block with text, and its buttons beside:
     how the test platforms render."""
-    text = "\n".join(n.text for n in doc.nodes if n.text and not isinstance(n, ir.Button))
-    buttons = [[n.action, n.text, n.value] for n in doc.nodes if isinstance(n, ir.Button)]
+    text = "\n".join(t for n in doc.nodes if (t := ir.plain_blocks((n,))))
+    buttons = _buttons(doc)
     return ir.Payload({"text": text, "buttons": buttons} if buttons else {"text": text}, text)
+
+
+def plain_mentions(text: str) -> str:
+    """The test platforms' mention syntax, `<@user>` and `<!broadcast>`, as `@` names."""
+    return _MENTION.sub(lambda m: "@" + m.group(1), text)
 
 
 def message(
@@ -144,6 +175,7 @@ class MemoryPlatform:
     SETTLED: ClassVar[frozenset[str]] = frozenset({"no_post", "no_mark"})
     GONE: ClassVar[frozenset[str]] = frozenset({"conversation_gone"})
     name: str = "testing"
+    limits: Limits = LIMITS
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
     # The thread each reply is in, by its root's key; a message not listed is in none.
     thread_of: dict[MessageRef, str] = field(default_factory=dict)
@@ -164,6 +196,8 @@ class MemoryPlatform:
     deleted: list[Posted] = field(default_factory=list)
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)  # placed, not removed
     statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
+    homes: list[tuple[str, ir.Rendered]] = field(default_factory=list)  # (user id, view)
+    prompts: list[tuple[ThreadRef, tuple[Prompt, ...]]] = field(default_factory=list)
     status_kinds: frozenset[ConversationKind] = frozenset({"direct", "public", "private"})
     acks: list[PlatformEvent] = field(default_factory=list)
     lookups: Counter[str] = field(default_factory=Counter)  # person and conversation lookups
@@ -246,6 +280,9 @@ class MemoryPlatform:
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
 
+    async def plain_mentions(self, text: str) -> str:
+        return plain_mentions(text)
+
     async def _call(self, method: str) -> None:
         """One platform call: its wait, then the next error injected for it, if any."""
         self.calls.append(method)
@@ -310,6 +347,17 @@ class MemoryPlatform:
     ) -> None:
         await self._call("set_status")
         self.statuses.append((ref, state, title))
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        await self._call("publish_home")
+        self.homes.append((user_id, view))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        await self._call("set_prompts")
+        self.prompts.append((ref, tuple(prompts)))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:  # a `Target.dm`: nothing names its conversation

@@ -56,11 +56,41 @@ const CITATIONS = [
   },
 ];
 
-/** The answer as the route streams it: a few chunks, usage, its checked citations, then the end. */
-function streamed(text: string): string {
+/** A bar chart over a query result the answer ran, as a `loom.chart` event carries one. */
+const CHART = {
+  title: "Invoices by month",
+  mark: "bar",
+  x: "month",
+  y: "invoices",
+  color: null,
+  receipt: "sha256:ab12/40",
+  points: 3,
+  lower_bound: false,
+  spec: {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    title: "Invoices by month",
+    data: {
+      values: [
+        { x: "2026-01", y: 120 },
+        { x: "2026-02", y: 95 },
+        { x: "2026-03", y: 140 },
+      ],
+    },
+    mark: { type: "bar" },
+    encoding: {
+      x: { field: "x", type: "ordinal", sort: null, title: "month" },
+      y: { field: "y", type: "quantitative", title: "invoices" },
+    },
+  },
+};
+
+/** The answer as the route streams it: a few chunks, usage, its charts, its checked citations,
+ *  then the end. */
+function streamed(text: string, charts: object[] = []): string {
   const pieces = text.match(/[\s\S]{1,40}/g) ?? [];
   const events = pieces.map((p) => ({ id: "chatcmpl-1", choices: [{ index: 0, delta: { content: p } }] }));
   events.push({ id: "chatcmpl-1", choices: [], usage: { prompt_tokens: 900, completion_tokens: 120 } } as never);
+  for (const chart of charts) events.push({ object: "loom.chart", id: "chatcmpl-1", choices: [], chart } as never);
   events.push({
     object: "loom.citations",
     id: "chatcmpl-1",
@@ -162,6 +192,30 @@ for (const width of [1400, 375]) {
       expect(overflow).toBeLessThanOrEqual(0);
       expect(await violations(page)).toEqual([]);
       if (SCREENSHOT && width === 1400) await panel(page).screenshot({ path: SCREENSHOT });
+    });
+
+    test("an answer's chart draws its text at 10 px or more", async ({ page }) => {
+      await openChat(page);
+      await page.route("**/v1/assistant/chat/completions", (r) =>
+        r.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: streamed("Invoices rose in March.", [CHART]),
+        }),
+      );
+      await ask(page, "How many invoices a month?");
+      const figure = conversation(page).getByRole("figure");
+      await expect(figure.getByRole("img", { name: "Bar chart of invoices by month, 3 points." })).toBeVisible();
+      // The size each label is drawn at on the page: its font size times the drawing's scale.
+      const sizes = await figure
+        .locator("svg text")
+        .evaluateAll((texts) =>
+          texts.map(
+            (t) => parseFloat(getComputedStyle(t).fontSize) * ((t as SVGGraphicsElement).getScreenCTM()?.a ?? 0),
+          ),
+        );
+      expect(sizes.length).toBeGreaterThan(0);
+      expect(Math.min(...sizes)).toBeGreaterThanOrEqual(10);
     });
   });
 }

@@ -18,9 +18,13 @@ exceptions. It writes report.md and report.json:
   run          the triggers a replay can measure, whether the decision fields on hits
                raise tokens per question outside the goal cohorts, and the lint findings
 
-The lint turns every verdict that breaks the decision rule into `withheld`, naming the
-rule, and the command exits 1. `--check` regenerates the report and fails on any byte
-that differs from the stored report.md or report.json.
+Each answer-quality verdict passes through the trust of the run's label judge: without a
+passing trust snapshot of the plan's judge fingerprint, under a judge of the run model's
+family, or over gold no person wrote or verified, it reads `advisory`, claims no saving,
+and the lint adds the notice `judge_untrusted`. The lint turns every verdict that breaks
+the decision rule into `withheld`, naming the rule, and the command exits 1. `--check`
+regenerates the report and fails on any byte that differs from the stored report.md or
+report.json.
 
     PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py --from DIR/manifest.json \
         [--out DIR] [--check]
@@ -53,8 +57,10 @@ from bench._gate import (
     FEW_CLUSTERS,
     JUDGE_J_FLOOR,
     GateResult,
+    JudgeContext,
     WithheldResult,
     band_from_null,
+    circular_arms,
     judged_set_size,
     majority_label,
     paired_gate,
@@ -131,8 +137,8 @@ COHORT_NAMES: Final[Mapping[str, str]] = {DECISION_QUESTIONS: "decision question
 
 # not a setting: the sentences docs/benchmarks/methodology.md states, chosen in order.
 COST_SENTENCES: Final = (
-    "Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is "
-    "claimed.",
+    "Quality was not shown non-inferior (`fail`, `advisory`, `unresolved` or `withheld`): no "
+    "saving is claimed.",
     "Tokens per question or time to answer is not below A0 (the B/A0 upper bound on tokens per "
     "question or time to answer is not below 1): the cohort's cutover is held until a lever "
     "closes the gap or the owner records a named exception with the figures.",
@@ -390,6 +396,22 @@ def _labels(arm: _Arm) -> dict[str, list[str]]:
     }
 
 
+def judge_context_for(m: Manifest) -> JudgeContext:
+    """The run's label judge as its gates read it: the plan's fingerprint, gold and trust
+    thresholds, the manifest's trust snapshot, and the circular check of the judge model
+    against the run's model, which answers in every arm."""
+    plan = m.plan
+    assert plan is not None
+    return JudgeContext(
+        fingerprint=plan.judge_fingerprint,
+        judge_models=(plan.judge_model,),
+        snapshot=m.trust_snapshot,
+        gold=plan.judge_gold,
+        thresholds=plan.trust_thresholds,
+        circular=circular_arms((plan.judge_model,), {arm: (plan.model,) for arm in plan.arms}),
+    )
+
+
 def _quality_gate(
     m: Manifest, a: _Arm, b: _Arm, *, band_pp: float, min_delta_pp: float
 ) -> tuple[GateResult | WithheldResult, dict[str, list[str]], dict[str, list[str]]]:
@@ -397,16 +419,20 @@ def _quality_gate(
     arm's rows show is judged, so one broken in both arms or labelled in neither stays in
     the broken share or reads unfinished. The one question the rows cannot show is one
     without gold evidence whose every trial broke before the judge in both arms: it leaves
-    the inventory and both broken shares."""
+    the inventory and both broken shares. The run's label judge and its trust decide what
+    the verdict may claim. A trust snapshot of the plan's judge is the calibration, else
+    the run's calibration.json: a snapshot of another judge says nothing about this one."""
     la, lb = _labels(a), _labels(b)
     judged = a.judged | b.judged
+    judge = judge_context_for(m)
     result = paired_gate(
         la,
         lb,
+        judge=judge,
         clusters={**a.clusters, **b.clusters},
         band_pp=band_pp,
         min_delta_pp=min_delta_pp,
-        calibration=m.calibration,
+        calibration=judge.calibration or m.calibration,
         resamples=RULES.resamples,
         seed=RULES.seed,
         expected=sorted(judged),
@@ -460,6 +486,9 @@ def _quality(m: Manifest, a: _Arm, b: _Arm, null: Null, j: float | None) -> dict
     return {
         "verdict": result.verdict,
         "reason": result.reason,
+        "judge": result.judge,
+        "trust": result.trust,
+        "statistical_verdict": result.statistical_verdict,
         "n": result.n,
         "clusters": result.clusters,
         "delta_pp": result.delta_pp,
@@ -989,6 +1018,7 @@ def _cohort(
             verdicts[f"quality:{base}"] = {
                 "verdict": quality["verdict"],
                 "reason": quality["reason"],
+                **({"trust": quality["trust"]} if "trust" in quality else {}),
             }
         c["verdicts"] = verdicts
         if plan.guarded:
@@ -1068,7 +1098,10 @@ def _arm_figures(arm: _Arm) -> dict[str, Any]:
 
 
 def _judge_j(m: Manifest) -> tuple[float | None, str]:
-    """The label judge's Youden J: the run's calibration, else the plan's."""
+    """The label judge's Youden J: its trust snapshot's, the run's calibration, else the
+    plan's; the gates' Δ/J correction reads the same calibration (`_quality_gate`)."""
+    if m.plan is not None and (own := judge_context_for(m).calibration) is not None:
+        return round(own.youden, 4), "trust snapshot"
     if m.calibration is not None:
         return round(m.calibration.youden, 4), "calibration"
     if m.plan is not None and m.plan.judge_youden_j is not None:
@@ -1449,11 +1482,13 @@ def _table_quality(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
             f"{result.n} judged questions and {trials} trials; the floor is {need} and "
             f"{need * RULES.trials}"
         )
-    return _state(
-        result.verdict == "pass",
-        f"{result.verdict}: {result.delta_pp:+.1f} points (95% CI {result.lb_pp:+.1f} to "
-        f"{result.ub_pp:+.1f})",
-    )
+    figure = f"{result.delta_pp:+.1f} points (95% CI {result.lb_pp:+.1f} to {result.ub_pp:+.1f})"
+    if result.verdict == "advisory":  # an untrusted judge's labels tell neither state
+        return _unmeasurable(
+            f"the judge is not trusted ({result.trust}); statistically "
+            f"{result.statistical_verdict}: {figure}"
+        )
+    return _state(result.verdict == "pass", f"{result.verdict}: {figure}")
 
 
 TRIGGERS: Final = (
@@ -1828,6 +1863,20 @@ def _cohort_findings(
         if problems:
             error("window_change", "the decomposition window holds " + "; ".join(problems))
 
+    for slot in [s for s in verdicts if s.startswith("quality:")]:
+        base = slot.split(":", 1)[1]
+        quality = pairs.get(base, {}).get("quality") or {}
+        if quality.get("verdict") == "advisory":
+            out.append(
+                Finding(
+                    "judge_untrusted",
+                    name,
+                    base,
+                    f"the {NAMES['quality']} verdict against {base} is advisory, and no saving "
+                    f"is claimed on it: {quality.get('trust')}",
+                    "notice",
+                )
+            )
     if _verdict_cohort(c) and c["guarded"] and c["units"] < RULES.min_units:
         out.append(
             Finding(
@@ -2004,6 +2053,10 @@ def _quality_text(cell: Mapping[str, Any]) -> str:
         return f"withheld ({cell['withheld_by']}): {cell['reason']}"
     if "delta_pp" not in cell:
         return f"{cell['verdict']}: {cell['reason']}"
+    state = cell.get("trust") or ""
+    if cell.get("statistical_verdict"):
+        state += f"; statistically {cell['statistical_verdict']}"
+    verdict = f"{cell['verdict']} ({state})" if state else cell["verdict"]
     calibrated = cell.get("calibrated")
     judged = (
         f"; judge-calibrated {calibrated['delta_pp']:+.1f} points (95% CI "
@@ -2012,9 +2065,9 @@ def _quality_text(cell: Mapping[str, Any]) -> str:
         else ""
     )
     return (
-        f"{cell['verdict']}: {cell['delta_pp']:+.1f} points (95% CI {cell['lb_pp']:+.1f} to "
-        f"{cell['ub_pp']:+.1f}; margin −{cell['margin_pp']:g} points, band ±{cell['band_pp']:.1f}, "
-        f"n {cell['n']}){judged}"
+        f"{verdict}: {cell['delta_pp']:+.1f} points (95% CI "
+        f"{cell['lb_pp']:+.1f} to {cell['ub_pp']:+.1f}; margin −{cell['margin_pp']:g} points, "
+        f"band ±{cell['band_pp']:.1f}, n {cell['n']}){judged}"
     )
 
 
@@ -2090,7 +2143,8 @@ def _verdict_text(verdict: Mapping[str, Any]) -> str:
         return f"withheld ({verdict['withheld_by']}). {verdict['text']}"
     if "text" in verdict:
         return str(verdict["text"])
-    return f"{verdict['verdict']}: {verdict['reason']}"
+    trust = f" ({verdict['trust']})" if "trust" in verdict else ""
+    return f"{verdict['verdict']}{trust}: {verdict['reason']}"
 
 
 def _cohort_name(name: str) -> str:
