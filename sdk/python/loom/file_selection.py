@@ -246,8 +246,7 @@ def _declarations(
     return (path,) if ("." + symbol).endswith("." + next(iter(anchors))) else ()
 
 
-def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
-    """Suggest implementation files for triage. The caller keeps the full preview."""
+def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]:
     state = preview.get("as_of")
     rows = preview.get("results")
     if (
@@ -259,13 +258,14 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         or not isinstance(rows, list)
         or not 1 <= len(rows) <= 3
     ):
-        return ()
+        return {}
     commit = state.get("commit")
     if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
-        return ()
-    files = _preview_files(rows, namespace, commit)
-    if not files:
-        return ()
+        return {}
+    return _preview_files(rows, namespace, commit)
+
+
+def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
@@ -273,3 +273,51 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     return chosen
+
+
+def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
+    """Suggest implementation files for triage. The caller keeps the full preview."""
+    files = _checked_files(namespace, preview)
+    return _choices(query, preview["results"], files) if files else ()
+
+
+def _first_file(
+    topic: str, rows: list[Any], files: dict[str, str], choices: tuple[str, ...]
+) -> str | None:
+    if len(files) == 1 and len(choices) == 1:
+        return choices[0]
+    if not topic.isidentifier():
+        return None
+    # Match the module declaration itself, including case and indentation.
+    name = re.escape(topic)
+    declaration = re.compile(rf"[0-9]+\t(?:(?:async )?def {name}[ \t]*\(|class {name}[ \t]*[(:])")
+    if not any(row["symbol"] for row in rows):
+        # A blank anonymous opening has no source that can distinguish the files.
+        if any(line.partition("\t")[2].strip() for r in rows for line in r["body"].split("\n")):
+            return None
+        matches = [r for r in rows if r.get("via") != "vector"]
+    else:
+        matches = [
+            r
+            for r in rows
+            if r["path"].endswith(".py")
+            and r.get("kind") in ("function", "class", "class_skeleton")
+            and files.get(r["path"], "").rsplit(".", 1)[-1] == topic
+            and declaration.match(r["body"])
+        ]
+    if len(matches) == 1 and matches[0].get("via") == "both" and matches[0]["path"] in files:
+        return str(matches[0]["path"])
+    return None
+
+
+def tool_files(
+    topic: str, namespace: str, preview: Mapping[str, Any]
+) -> tuple[str | None, tuple[str, ...]]:
+    """Choose display order and hints from the same verified server ranking."""
+    files = _checked_files(namespace, preview)
+    if not files:
+        return None, ()
+    rows = preview["results"]
+    choices = _choices(topic, rows, files)
+    first = _first_file(topic, rows, files, choices)
+    return first, choices if not first or first in choices else ()
