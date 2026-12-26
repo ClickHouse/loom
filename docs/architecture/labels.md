@@ -2173,12 +2173,13 @@ head they are built from, so no selection finds a labelled row there
 alone, so it would serve the row to readers its items refuse.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
-title of each row the caller's own label scope admits (at most 50), the other rows grouped
-by how many of their label namespaces the caller does not read, the namespaces dropped,
-and `preview_sha256`. The hash covers the target, the selector, the entries dropped and
-each selected row's table, key and version, never counts or titles. A confirm sends the
-hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`, reason
-`preview_changed`. A selection past `declassify_rows_max` rows (100 by default) is
+title of each row the caller's own label scope admits (at most 50), a document's as a read
+of the document answers it ([field classes](sharing.md#field-classes)), the other rows
+grouped by how many of their label namespaces the caller does not read, the namespaces
+dropped, and `preview_sha256`. The hash covers the target, the selector, the entries
+dropped and each selected row's table, key and version, never counts or titles. A confirm
+sends the hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`,
+reason `preview_changed`. A selection past `declassify_rows_max` rows (100 by default) is
 refused 422 `SCOPE_TOO_LARGE`. Under the Postgres memory authority the selection reads
 memory heads, working-memory blocks and document heads from Postgres: the versions a
 rewrite holds each row to. A row's written time, which the time range and the lists read,
@@ -2260,22 +2261,25 @@ rather than a review that settles nothing.
 
 A title is served only for a row the caller's own label scope admits, and a row's id never
 names its content; a label namespace or a cited item is named only when the caller reads
-it, and the rest are counted. A document whose address a read leaves out (a copy of an
-assigned source whose connection nobody verified within the bound, or a native source's
-document while its withhold applies: `copy_freshness`) is listed, in a dry run too, as a
-row the caller does not read, and a cited one is counted. A Declared complete row names
-the namespaces of its label whose declassify role the caller holds, which its Declassify
-drops. Removal lapsed lists a row for an entry that lapsed in the row's own target: one
-entry can lapse in one target, where the default label was narrowed, and still hold in
-another. The audit log is read by namespace, from at most 90 days back: one target, a
-page's targets, or the review targets the `namespaces` view lists. The `namespaces` view
-runs a fixed number of statements whatever it lists. Its `pending` counts what each role
-reviews: a label namespace's runs of labelled rows, a target's runs of Declared complete
-writes. A row's cited items are those its last `memory.set` or `knowledge.upsert` sent.
-They are read from the page's oldest version, then, for the rows whose write that read did
-not find, from when what they hold was first written (a memory's key, a document's
-revision), so a later version of the row, such as a declassify, keeps them; a row last
-written by either op more than 90 days ago shows none.
+it, and the rest are counted. A document's title, a listed row's, a cited item's or a
+declared write's, is answered as a read of the document answers it, so each value it holds
+under a [field class](sharing.md#field-classes) hidden from the request reads `masked`. A
+document whose address a read leaves out (a copy of an assigned source whose connection
+nobody verified within the bound, or a native source's document while its withhold
+applies: `copy_freshness`) is listed, in a dry run too, as a row the caller does not read,
+and a cited one is counted. A Declared complete row names the namespaces of its label
+whose declassify role the caller holds, which its Declassify drops. Removal lapsed lists a
+row for an entry that lapsed in the row's own target: one entry can lapse in one target,
+where the default label was narrowed, and still hold in another. The audit log is read by
+namespace, from at most 90 days back: one target, a page's targets, or the review targets
+the `namespaces` view lists. The `namespaces` view runs a fixed number of statements
+whatever it lists. Its `pending` counts what each role reviews: a label namespace's runs
+of labelled rows, a target's runs of Declared complete writes. A row's cited items are
+those its last `memory.set` or `knowledge.upsert` sent. They are read from the page's
+oldest version, then, for the rows whose write that read did not find, from when what they
+hold was first written (a memory's key, a document's revision), so a later version of the
+row, such as a declassify, keeps them; a row last written by either op more than 90 days
+ago shows none.
 
 With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
 per run of its labelled rows to each label namespace's declassify-role holders, however
