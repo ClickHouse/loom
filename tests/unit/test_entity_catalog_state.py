@@ -89,7 +89,7 @@ async def test_a_written_state_reads_back_whole_by_key_namespace_and_deployment(
     """Fails when a field of the state is lost on its way through the row, a read takes
     another namespace's row or another prefix's, or a write sets the version itself."""
     ch = _table()
-    await store.write_state("acme", "eng", "inventory:services", STATE, ch=ch)
+    await store.write_catalog_state("acme", "eng", "inventory:services", STATE, ch=ch)
     # Another kind of state row in the same table, which no catalogue read takes.
     await ch.insert(
         STATE_TABLE,
@@ -124,9 +124,9 @@ async def test_a_written_state_reads_back_whole_by_key_namespace_and_deployment(
 
 async def test_a_rewrite_reads_as_the_newest_state() -> None:
     ch = _table()
-    await store.write_state("acme", "eng", "inventory:services", STATE, ch=ch)
+    await store.write_catalog_state("acme", "eng", "inventory:services", STATE, ch=ch)
     fresh = STATE.model_copy(update={"state": "fresh", "failures": 0, "spec_digest": "d2"})
-    await store.write_state("acme", "eng", "inventory:services", fresh, ch=ch)
+    await store.write_catalog_state("acme", "eng", "inventory:services", fresh, ch=ch)
     assert await store.read_state("acme", "eng", "inventory:services", ch=ch) == fresh
     assert ch.inserted(STATE_TABLE)[-1]["state_value"] == "d2"
 

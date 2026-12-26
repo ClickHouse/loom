@@ -377,6 +377,9 @@ class Entry:
     block_issues: Sequence[tuple[str, str]] = ()
     # its blocks as read, for a preview
     blocks: machine_blocks.Evaluated | None = None
+    # no stored row names the owner (`_entry_of`): it takes its record's label columns
+    # (`_headed`), and its link tombstones keep those of the rows they retire (`_link_rows`)
+    headless: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,10 +596,10 @@ async def plan(
     under other label columns than the owner head's (`_relabelled`) for the links and
     facet values, which carry them; with `relabel`, a write that keeps no record does so
     for an owner whose live links of `asserters` carry other label columns than its own
-    (`_links_relabelled`). With `retract` a live
-    row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
-    which lets its assertions state the decision relations. It writes nothing: a preview
-    runs it alone."""
+    (`_links_relabelled`). An owner with no stored row takes its record's (`_headed`).
+    With `retract` a live row of a retired relation is tombstoned too. Only decision
+    lineage passes `lineage`, which lets its assertions state the decision relations. It
+    writes nothing: a preview runs it alone."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
     owners = [e.item.owner_uri for e in entries]
     reads_links = bool(asserters) or any(e.links for e in entries)
@@ -634,6 +637,7 @@ async def plan(
         )
         kept, capped = cap(kept, max(0, settings.knowledge_links_per_item_max - others))
         record = stored.get(uri)
+        e = _headed(e, record)
         pending = record is not None and record.state == "pending"
         # An owner whose label columns changed writes its links and facet values again,
         # which carry them; an alias carries none.
@@ -720,8 +724,9 @@ async def plan(
 
 def _link_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     e = o.entry
-    # A tombstone carries the owner head's label columns, as every new version does.
-    label = e.item.label_columns()
+    # A tombstone carries the owner head's label columns, as every new version does; with
+    # no head (`Entry.headless`), those of the row it retires, which the live read holds.
+    label = {} if e.headless else e.item.label_columns()
     return (
         [
             store.link_row(
@@ -809,6 +814,18 @@ def _recorded(o: Owned) -> dict[str, str]:
         if kept := digest_parts(o.record.profile_digest).get(KEYS_CLASS):
             digests[KEYS_CLASS] = kept
     return digests
+
+
+def _headed(e: Entry, record: DerivationRecord | None) -> Entry:
+    """`e`, a headless owner with its record's label columns: with no head to take them
+    from, the record it writes, pending or retracted, and its facet tombstones, whose live
+    read holds no label column, keep those its record was written under."""
+    if not e.headless or record is None:
+        return e
+    item = replace(
+        e.item, label_set_id=record.label_set_id, reach_removed=tuple(record.reach_removed)
+    )
+    return replace(e, item=item)
 
 
 def _relabelled(record: DerivationRecord, e: Entry) -> bool:
@@ -1689,7 +1706,8 @@ async def _derive(
     kind's gate whose fleet cannot be read the gate's refusal (`source_profile.kind_gate`),
     and a failed read as the store raised it, before anything is written, so the wave's
     items read `pending`. An owner held back until every live build copies label columns
-    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`)."""
+    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`). That
+    gate's fleet unread refuses too, before anything is written."""
     pairs, held = await _held_back(pairs)
     items = await _derived_items(org, pairs)
     classes = derive_classes()
@@ -1801,12 +1819,20 @@ _DERIVE_WORKER: Final = "item_links"
 async def held_back(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     """The positions of the owner `heads`, each a head's namespace and label columns, that
     derive nothing yet: until every live build copies an owner head's label columns onto
-    the links, facet values and record derived from it (`labels.derivation_gated`), an
+    the links, facet values and record derived from it (`labels.derivation_gate`), an
     owner that is a shadow row or carries a label set or removals derives none, since an
     older build's rewrite of one would drop them. Those held back are counted in
-    `loom.labels.derivation_skipped`; the gate is read only when there is one."""
+    `loom.labels.derivation_skipped`; the gate is read only when there is one. A fleet
+    that cannot be read (the gate's None) raises the gate's refusal, since a held-back
+    owner's rows are withdrawn and a build that copies label columns may have written
+    them."""
     held = frozenset(i for i, head in enumerate(heads) if not derivable([head], gated=False)[0])
-    if not held or await labels.derivation_gated():
+    if not held:
+        return frozenset()
+    gate = await labels.derivation_gate()
+    if gate is None:
+        raise rollout_refusal()
+    if gate:
         return frozenset()
     count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
     return held
@@ -1910,9 +1936,11 @@ async def _retract(
 
 def _entry_of(org: str, namespace: str, uri: str, row: DocumentRow | None, actor: str) -> Entry:
     """The owner at `uri` as its last stored row names it, so its record and tombstones
-    go with the row's user; with no row, the bare owner."""
+    go with the row's user; with no row, the bare owner, which keeps its record's label
+    columns (`_headed`)."""
     if row is None:
-        return Entry(ItemRef(org, namespace, uri, 0), Writer(actor=actor, source_class=""))
+        bare = ItemRef(org, namespace, uri, 0)
+        return Entry(bare, Writer(actor=actor, source_class=""), headless=True)
     return Entry(
         ItemRef(org, namespace, uri, row.revision, _source_key(row), **_head_label(row)),
         _writer(row, actor),
@@ -2082,21 +2110,21 @@ type _Failed = tuple[str, DocumentRow | None, DocumentRow | None, str, str | Non
 async def _mark_pending(
     org: str, namespace: str, failed: Sequence[_Failed], *, failed_alone: bool = False
 ) -> None:
-    """A `pending` record for every document of a failed wave, so a sync's catch-up, a
-    sync that marks copies behind or a repair finds it: named by its stored row or,
-    deleted, the row before it, and a stored row no source wrote under source name ''.
-    With `failed_alone` it counts `FAILED_ALONE`, so the catch-up leaves it for
-    FAILED_RETRY_S. It holds the `keys` digest the document's chunks were keyed or
-    checked under, which the derive that repairs it keeps (`_recorded`), or with none, as
-    for a write that stored no new chunks or a catch-up, the replaced record's `keys`
-    part, which still names the profile its chunks were keyed under. Best effort: its
-    own failure is logged. None at a closing owner (`_is_closing_owner`), whose record is
-    the change's, so no repair reads a document there again: a write there that failed
-    leaves the document without its lookup alias until an exempt route writes it again
-    (the org's alias walk, a backfill that runs once, reaches it only while unfinished),
-    and a deletion there that failed leaves the rows the document owned, at an address
-    a reader finds no document at, until a privacy purge of it or the namespace's
-    erasure."""
+    """A `pending` record for every document of a failed wave, so a sync's catch-up, a sync
+    that marks copies behind or a repair finds it: named by its stored row or, deleted, the
+    row before it (with neither, under its record's label columns, `_headed`), and a stored
+    row no source wrote under source name ''. With `failed_alone` it counts `FAILED_ALONE`,
+    so the catch-up leaves it for FAILED_RETRY_S. It holds the `keys` digest the document's
+    chunks were keyed or checked under, which the derive that repairs it keeps
+    (`_recorded`), or with none, as for a write that stored no new chunks or a catch-up, the
+    replaced record's `keys` part, which still names the profile its chunks were keyed
+    under. Best effort: its own failure is logged. None at a closing owner
+    (`_is_closing_owner`), whose record is the change's, so no repair reads a document there
+    again: a write there that failed leaves the document without its lookup alias until an
+    exempt route writes it again (the org's alias walk, a backfill that runs once, reaches
+    it only while unfinished), and a deletion there that failed leaves the rows the document
+    owned, at an address a reader finds no document at, until a privacy purge of it or the
+    namespace's erasure."""
     failed = [f for f in failed if not _is_closing_owner(f[0])]
     if not failed:
         return
@@ -2106,10 +2134,10 @@ async def _mark_pending(
         stored = await store.derivation_records(org, namespace, [uri for uri, *_ in failed])
         rows = []
         for uri, row, prior, actor, keys in failed:
-            e = _entry_of(org, namespace, uri, row or prior, actor)
+            r = stored.get(uri)
+            e = _headed(_entry_of(org, namespace, uri, row or prior, actor), r)
             if row is not None and not written_by_source(row):
                 e = replace(e, item=replace(e.item, source_name=""))
-            r = stored.get(uri)
             if keys is None and r is not None:
                 keys = digest_parts(r.profile_digest).get(KEYS_CLASS)
             at = passing(now_ns, r.version) if r else now_ns

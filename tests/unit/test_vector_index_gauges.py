@@ -320,3 +320,26 @@ def test_the_disagreements_gauge_exports_each_index(levels, monkeypatch) -> None
     assert _read(_gauges(), "loom.vector_index.loaded_bytes_disagreed_total") == {
         (("index", "chunk_vectors"),): 3
     }
+
+
+def test_the_cold_and_timeout_gauges_export_each_replica_and_index() -> None:
+    """The ready indexes cold on each replica, as this process's last build pass found
+    them, and the graph reads past their limit since it started."""
+    from server.core.vectors.index import warm
+
+    warm.reset()
+    try:
+        made = _gauges()
+        assert _read(made, "loom.vector_index.cold_scopes") == {}
+        warm.record_cold("chunk_vectors", {"ch-1": 2, "ch-2": 0})
+        warm.note_read_timeout("chunk_vectors")
+        warm.note_read_timeout("chunk_vectors")
+        assert _read(made, "loom.vector_index.cold_scopes") == {
+            (("index", "chunk_vectors"), ("replica", "ch-1")): 2,
+            (("index", "chunk_vectors"), ("replica", "ch-2")): 0,
+        }
+        assert _read(made, "loom.vector_index.read_timeouts_total") == {
+            (("index", "chunk_vectors"),): 2
+        }
+    finally:
+        warm.reset()

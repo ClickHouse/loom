@@ -17,6 +17,7 @@ from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import governance_journal, label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.logging_config import log_value
 from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT
 from server.identity.api.models_labels import (
     ADMINS_NAMED_MAX,
@@ -402,7 +403,7 @@ async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, 
             "preview_sha256": preview_sha256,
         },
     )
-    log.info("label settings changed on %s/%s", org, namespace)
+    log.info("label settings changed on %s/%s", log_value(org), log_value(namespace))
 
 
 def _journalled(org: str, namespace: str, facts: NamespaceLabelFacts) -> dict[str, Any]:

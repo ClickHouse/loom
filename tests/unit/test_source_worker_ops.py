@@ -4152,6 +4152,33 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     assert counted == [(PUT, "implicit")]
 
 
+def test_an_upload_refused_before_it_is_stored_records_no_removal_entries(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's label state is stored before its write is judged: one the
+    embedding call's refusal answers `over_budget` would leave removal entries behind for
+    a copy never stored."""
+    world.assign()
+    claim = _claim().claim
+    recorded: list[str] = []
+    record_write = turns.write_labels.record_write
+
+    async def recording(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        recorded.append(target)
+        await record_write(org, target, label, actor=actor)
+
+    def refused() -> None:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(turns.write_labels, "record_write", recording)
+    library.embedder.during = refused
+    assert _put(claim).status == "over_budget"
+    assert recorded == []
+    library.embedder.during = None
+    assert _put(claim).status == "stored"
+    assert len(recorded) == 1
+
+
 def test_a_put_whose_embedding_call_was_not_sent_for_its_endpoint_raises_that_error(
     world: _World, library: _Library
 ) -> None:
