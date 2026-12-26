@@ -713,3 +713,22 @@ def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
         "#[allow(clippy::large_enum_variant)]\n#[serde(untagged)]\npub enum Either {"
         in em.declarations["Either"]
     )
+
+
+def test_a_field_whose_change_only_removes_nested_fields_keeps_its_type(monkeypatch) -> None:
+    # Fails when an output row whose change only removes nested fields (`removes`) leaves
+    # its field another type, or a generated struct denies unknown fields: an older
+    # server's extra nested field decodes as before.
+    from server.operations.deprecations import DEPRECATIONS
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    narrowed = [
+        (row.op, row.field)
+        for row in DEPRECATIONS
+        if row.removes and row.contract == OPERATIONS_BY_NAME[row.op].contract
+    ]
+    assert ("memory.bulk_set", "written") in narrowed
+    text = gen.build()
+    assert "deny_unknown_fields" not in text
+    assert "pub written: Vec<BulkSetResult>," in text

@@ -162,7 +162,9 @@ _FROM, _TO = "profile:from", "profile:to"
 _STORED_AS: Final = frozenset({"signature_stripped", "range_unchecked", extraction.READ_IN_PART})
 # The sources, by profile digest, whose extractors this build does not run were logged.
 _UNLOADABLE_LOGGED = LogOnce()
-# Each profile's compiled facet patterns and path lookups by the digest of its facet
+# The facet rule digests whose patterns this build cannot compile were logged.
+_FACETS_UNLOADABLE_LOGGED = LogOnce()
+# Each profile's compiled facet patterns and map lookups by the digest of its facet
 # rules of every kind (`facets_digest`); equal profiles share one entry.
 _FACET_COMPILED: TtlCache[str, Mapping[str, Any]] = TtlCache(
     3600, name="knowledge.facets.compiled", maxsize=512
@@ -532,7 +534,8 @@ async def validate_all(
     if index is not None and p.links:
         validate(p, index)
     await validate_extractors(p, specs, index, own=own)
-    validate_facets(p, unread=unread, before=before)
+    # In a worker thread, as the extractors compile: each pattern costs milliseconds.
+    await asyncio.to_thread(validate_facets, p, unread=unread, before=before)
     validate_blocks(p, index)
     validate_boilerplate(p)
     validate_worker_rules(p, specs, kind)
@@ -1208,33 +1211,46 @@ async def source_extractors(
     return loaded
 
 
-def compiled_facets(stored: StoredProfile, *, source: str = "") -> Mapping[str, Any]:
-    """Each facet rule's pattern compiled and each path map's lookup built
-    (`facets.path_lookup`), by rule id, cached by the digest of the facet rules
-    (`facets_digest`). Read on the event loop and passed to the derive
-    (`DeriveInput.facet_compiled`): the cache is not thread-safe. A stored pattern this
-    build cannot compile is left out, and the rule's values are counted
-    `pattern_unloadable` on each item; logged once per digest, by rule id and never the
-    pattern."""
-    p = stored.profile
-    if not (digest := profiles.facets_digest(p)):
-        return {}
-    if (hit := _FACET_COMPILED.get(digest)) is not None:
-        return hit
+def _compile_facets(p: SourceProfile) -> tuple[dict[str, Any], list[str]]:
+    """Each facet rule's map lookup built (`facets.lookup`) and pattern compiled, by rule
+    id, and the ids of the stored patterns this build cannot compile, left out."""
     out: dict[str, Any] = {}
     skipped: list[str] = []
     for r in p.facets:
-        if isinstance(r.rule, facets.PathMapRule):
-            out[r.id] = facets.path_lookup(r.rule)
+        if (built := facets.lookup(r)) is not None:
+            out[r.id] = built
         elif (pattern := facets.patterned(r)) is not None:
             try:
                 out[r.id] = compile_caller_regex(pattern)
             except ValidationError:
                 skipped.append(r.id)
-    if skipped:
+    return out, skipped
+
+
+async def compiled_facets(
+    stored: StoredProfile, *, org: str, namespace: str, name: str
+) -> Mapping[str, Any]:
+    """Each facet rule's pattern compiled and each map rule's lookup built
+    (`_compile_facets`), by rule id, for the derive or preview of source `name`,
+    registered in `namespace` (`DeriveInput.facet_compiled`). Cached by the digest of the
+    facet rules (`facets_digest`), read and filled on the event loop, since the cache is
+    not thread-safe; a miss compiles in a worker thread, as `compiled_extractors` does,
+    since a profile's patterns cost milliseconds each. A stored pattern this build cannot
+    compile is left out, and the rule's values are counted `pattern_unloadable` on each
+    item; logged once per digest, with the org and source that first met it, by rule id
+    and never the pattern."""
+    p = stored.profile
+    if not (digest := profiles.facets_digest(p)):
+        return {}
+    if (hit := _FACET_COMPILED.get(digest)) is not None:
+        return hit
+    out, skipped = await asyncio.to_thread(_compile_facets, p)
+    if skipped and _FACETS_UNLOADABLE_LOGGED.first(digest):
         log.warning(
-            "source profile facet patterns not loaded: source=%s digest=%s rules=%s",
-            source,
+            "source profile facet patterns not loaded: org=%s source=%s/%s digest=%s rules=%s",
+            org,
+            namespace,
+            name,
             digest,
             ",".join(skipped),
         )
@@ -1673,7 +1689,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             known,
             loaded.unloaded_ids,
             loaded.container,
-            compiled_facets(after.applied, source=src.source_id),
+            await compiled_facets(
+                after.applied, org=src.org, namespace=src.namespace, name=src.name
+            ),
         )
         async with contextlib.aclosing(_texts(src, namespace, checked)) as chunks:
             async for rows, served in chunks:
@@ -2091,7 +2109,8 @@ def _facets(o: Owned) -> tuple[list[PreviewFacet], dict[str, int], int]:
     added: list[PreviewFacet] = []
     kept: list[PreviewFacet] = []
     for v in res.values:
-        held = facets.FacetKey(v.field, v.value) in o.facets_held
+        live = o.facets_live.get(facets.FacetKey(v.field, v.value))
+        held = live is not None and not live.removed
         (kept if held else added).append(
             PreviewFacet(
                 field=v.field,

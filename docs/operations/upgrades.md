@@ -1402,6 +1402,51 @@ reads no shadow: it leaves a labelled row behind without refusing, so run
 350 once a labelled row is stored: a build before it reads a shadow as an ordinary
 namespace.
 
+## Undeclared bot writes
+
+A bot's write that declares nothing after its runs read nothing is refused 422
+`VALIDATION_FAILED` with reason `derivation_required` on every op that labels what it
+stores, and stores nothing. `memory.set`, `memory.bulk_set`, `knowledge.bulk_add` and
+`working_memory.set` are at contract 2: a bulk entry is refused on its own result, and no
+answer carries `label_unchecked_reason`
+([stable contracts](../reference/operations.md#stable-contracts)). Before the upgrade,
+read `loom.write.derivation_missing` by op: each write it counts is refused after the
+upgrade. Make each such bot send `derived_from`, `derived_from_run` or `labels` (`[]` for
+content from outside Loom)
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
+During the upgrade a replica of the previous release still stores such a write unlabelled,
+answers `label_checked: false` and counts it with no `outcome`; this release's replicas
+refuse it and count it with `outcome` `refused`. Read the counter's sum over both.
+
+The Python SDK sends a burst of `memory.set` calls as one `memory.bulk_set`, and one that
+predates the resend of an entry refused for its label
+([coalesced sets](../architecture/labels.md#each-entry-of-a-bulk-write)) reads an entry
+refused this way as a write that changed nothing, with no error. Upgrade such a bot to
+this release's SDK before the server, or build its `Agent` with `coalesce_sets=False`, so
+each refused set raises. The Dify, n8n, Langflow and Hermes integrations send such a
+write once more with `labels: []`, the text they write coming from outside Loom. So do
+the SDK framework adapters that write `memory.set`, from this release's SDKs: in Python,
+CrewAI's `remember`, AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`,
+LangGraph's `put` and Strands' `add`; in TypeScript, LangGraph.js's `put`, Mastra's
+`LoomMemoryStorage` and Strands' `add`. Each write such a token sends before any of its
+writes is stored counts one refusal: one for writes sent one after another, one per write
+for writes sent at once. A set the Python SDK coalesces into `memory.bulk_set` counts
+under that op, and can count again under `memory.set` when the SDK sends it alone before
+another write is stored. Once one write is stored, the token's later writes count none.
+An adapter of an earlier SDK has each such write refused, so upgrade the SDK of a bot
+that uses one before the server.
+
+Three changes to bot writes reach every bot, each applied by the release named:
+
+- A bot's undeclared write on a stable op is refused: this release.
+- A labelled row is stored in and served from its target's derived shadow: the release
+  that runs migration 373 ([labelled writes](#labelled-writes)).
+- Every credential that is not a person's own follows the bot writer rules, agents from
+  `loom init --agent` and plugin self-signup, service-account tokens, `loom token create`,
+  `admin/token.mint`, and minted and workload subjects included: the release whose tokens
+  name their credential kind
+  ([which writer rule a credential follows](../guides/headless-bots.md#which-writer-rule-a-credential-follows)).
+
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and

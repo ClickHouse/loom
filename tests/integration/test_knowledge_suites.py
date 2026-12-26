@@ -997,7 +997,7 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
     base = {"org": org, "namespace": ns}
     key = "policy/refund-window"
-    wrote = {**base, "agent": "bot", "memory_key": key}
+    wrote = {**base, "agent": "bot", "memory_key": key, "labels": []}
     first = _ok(url, writer, "memory.set", {**wrote, "value": "Refunds within thirty days."})
     pin = {"kind": "memory_version", "key": key}
     published = _ok(
@@ -1109,10 +1109,15 @@ def test_a_pin_of_another_namespace_or_of_no_item_is_refused_alike(
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
     key, users_key = "policy/payroll-dates", "policy/my-refund-window"
     held = {"org": org, "namespace": other, "agent": "bot", "memory_key": key}
-    _ok(url, elsewhere, "memory.set", {**held, "value": "Payroll runs on the 25th."})
+    _ok(url, elsewhere, "memory.set", {"labels": [], **held, "value": "Payroll runs on the 25th."})
     base = {"org": org, "namespace": ns}
     users = {**base, "agent": "bot", "user_id": "u-7", "memory_key": users_key}
-    _ok(url, writer, "memory.set", {**users, "value": "My refund window is sixty days."})
+    _ok(
+        url,
+        writer,
+        "memory.set",
+        {"labels": [], **users, "value": "My refund window is sixty days."},
+    )
 
     def refused(pin: dict[str, str]) -> dict[str, Any]:
         r = _post(

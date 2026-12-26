@@ -729,6 +729,31 @@ def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None
     assert "Facet counts" not in plain["content"][0]["text"]
 
 
+def test_facet_counts_that_list_no_value_print_no_fence_note() -> None:
+    """Fails when the note on the fence markers is printed for a counts block that fenced
+    nothing: each field `none`, or only its other and no-value counts."""
+    from server.memory.domain import prompt_fence
+    from server.transport.mcp_tools import search_answer
+
+    counted = {
+        "owner": {"values": [], "other_count": 0, "distinct_values": 0, "missing": 0},
+        "team": {"values": [], "other_count": 4, "distinct_values": 3, "missing": 1},
+    }
+    payload = {
+        **{name: {"results": []} for name in ("memory", "knowledge", "profile", "conversations")},
+        "facet_counts": counted,
+    }
+    text = str(search_answer(payload, {"query": "q"}, "team")["content"][0]["text"])
+    assert "Facet counts" in text and prompt_fence.UNTRUSTED_NOTE not in text
+    listed = {**counted, "team": {**counted["team"], "values": [{"value": "ops", "count": 2}]}}
+    text = str(
+        search_answer({**payload, "facet_counts": listed}, {"query": "q"}, "team")["content"][0][
+            "text"
+        ]
+    )
+    assert prompt_fence.UNTRUSTED_NOTE in text
+
+
 @pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
 @pytest.mark.parametrize(
     "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
