@@ -162,6 +162,7 @@ describe("a scope's phase, progress and serving line", () => {
   // test_cli_vector_search_progress.py asserts from the same figures.
   it("round a half up, as the command line does", () => {
     for (const { seconds, text } of progress.rounding.durations) expect(durationText(seconds)).toBe(text);
+    for (const { bytes, text } of progress.rounding.sizes) expect(size(bytes)).toBe(text);
     for (const { org_budget, line } of progress.rounding.budgets) expect(budgetText(org_budget)).toBe(line);
   });
 

@@ -294,9 +294,10 @@ def budget_line(out: dict[str, Any]) -> list[str]:
     held = out.get("org_budget")
     if not held:
         return []
-    if held.get("memory_share") is None:
-        return ["Organization budget use: index memory budget switched off"]
-    line = f"Organization budget use: memory {percent(held['memory_share'])}%"
+    memory = held.get("memory_share")
+    line = "Organization budget use: " + (
+        "index memory budget switched off" if memory is None else f"memory {percent(memory)}%"
+    )
     if held.get("parts_share") is not None:
         line += f", parts {percent(held['parts_share'])}%"
     return [line]

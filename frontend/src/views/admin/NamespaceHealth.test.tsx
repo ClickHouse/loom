@@ -433,10 +433,14 @@ describe("NamespaceHealthPanel", () => {
     const heading = await screen.findByRole("heading", { name: "Vector method" });
     return within(heading.closest("section") as HTMLElement).getAllByRole("listitem");
   };
+  // The threshold watch's findings are read for an admin of the namespace only.
+  const asAdmin = () =>
+    useStore.setState({ myNamespaces: [{ namespace: "team", role: "admin", status: "active" } as never] });
 
   // Fails when a scope past its method's threshold is not said, or said without the way to
   // change it.
   it("says a memory scope is past its method's threshold and links its Vector search settings", async () => {
+    asAdmin();
     vi.mocked(vectorSearchStatus).mockResolvedValue(vectors(THRESHOLD));
     render(<NamespaceHealthPanel />);
     const [line] = await lines();
@@ -462,6 +466,7 @@ describe("NamespaceHealthPanel", () => {
 
   // Fails when a graph that is not helping gets no row, or two rows give two answers.
   it("says a graph is not helping, once, beside a threshold row", async () => {
+    asAdmin();
     vi.mocked(vectorSearchStatus).mockResolvedValue(
       vectors(
         {
@@ -501,6 +506,7 @@ describe("NamespaceHealthPanel", () => {
 
   // Fails when a mirror's row recommends a method it cannot take, or drops its link.
   it("says a mirror's method cannot change, and still links its settings", async () => {
+    asAdmin();
     vi.mocked(vectorSearchStatus).mockResolvedValue(vectors({ ...THRESHOLD, recommended: [] }, "documents", "mirror"));
     render(<NamespaceHealthPanel />);
     const [line] = await lines();
@@ -513,6 +519,7 @@ describe("NamespaceHealthPanel", () => {
   // Fails when a clear scope or a failed read adds a row, or the read's failure hides the
   // other sections.
   it("adds nothing for a clear scope or a failed read", async () => {
+    asAdmin();
     vi.mocked(vectorSearchStatus).mockResolvedValue(vectors({ ...THRESHOLD, threshold_state: "clear", flags: [] }));
     render(<NamespaceHealthPanel />);
     expect(await screen.findByText("25%")).toBeInTheDocument();
@@ -522,6 +529,15 @@ describe("NamespaceHealthPanel", () => {
     render(<NamespaceHealthPanel />);
     expect(await screen.findByText("25%")).toBeInTheDocument();
     expect(screen.getByText("bge-small")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
+  });
+
+  // Fails when the page reads the status for a caller whose answer carries no finding.
+  it("reads no vector status below admin", async () => {
+    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors(THRESHOLD));
+    render(<NamespaceHealthPanel />);
+    expect(await screen.findByText("25%")).toBeInTheDocument();
+    expect(vectorSearchStatus).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
   });
 });

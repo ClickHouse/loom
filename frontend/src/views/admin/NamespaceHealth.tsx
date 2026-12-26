@@ -22,6 +22,7 @@ import { methodAlert, vectorSettingsLink } from "../../lib/vectorMethods";
 import { PageLink } from "../../components/PageLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
+import { useOpReason } from "../../lib/useOpReason";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { toast, toastError } from "../../components/Toast";
 import { Unavailable } from "../../components/ui/Unavailable";
@@ -64,8 +65,8 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
  * picked above the report (memory.health), its weekly user-correction rate (from the same
  * read) and the caller's own corrections (memory.user_corrections.list), the similarity
  * gates calibration gives it (calibration.get), its newest extraction batches
- * (memory.extraction_status), and a vector scope past its method's threshold or whose graph
- * is not helping (knowledge.vector_search_status).
+ * (memory.extraction_status), and, for an admin of the namespace, a vector scope past its
+ * method's threshold or whose graph is not helping (knowledge.vector_search_status).
  */
 export function NamespaceHealthPanel() {
   const identity = useIdentity();
@@ -78,7 +79,12 @@ export function NamespaceHealthPanel() {
   const [calibration, rereadCalibration] = useRead((signal) => getCalibration(identity, { signal }), deps);
   const [batches, rereadBatches] = useRead((signal) => getExtractionBatches(identity, { signal }), deps);
   const [corrections, rereadCorrections] = useRead((signal) => listUserCorrections(identity, { signal }), deps);
-  const [vector] = useRead((signal) => vectorSearchStatus(identity, { signal }), deps);
+  // The threshold watch's findings are an admin's to read: a viewer's status carries none.
+  const admin = useOpReason("knowledge.vector_search_set", identity.namespace) === null;
+  const [vector] = useRead(
+    (signal) => (admin ? vectorSearchStatus(identity, { signal }) : Promise.resolve(null)),
+    [...deps, admin],
+  );
 
   return (
     <div className="space-y-6">
@@ -102,7 +108,9 @@ export function NamespaceHealthPanel() {
           <MemoryReport health={h} />
         ))}
       </div>
-      {vector && "value" in vector && <VectorMethod namespace={identity.namespace} status={vector.value} />}
+      {vector && "value" in vector && vector.value && (
+        <VectorMethod namespace={identity.namespace} status={vector.value} />
+      )}
       {health && "value" in health && <CorrectionRate rate={health.value.user_corrections ?? null} />}
       {section(corrections, "user corrections", rereadCorrections, (c) => (
         <YourCorrections events={c.events} reread={rereadCorrections} />

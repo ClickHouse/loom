@@ -446,13 +446,15 @@ def budget_refusal(
 
 
 def size(count: int) -> str:
-    """A byte count as a person reads it: `1.3 GiB`."""
+    """A byte count as a person reads it: `1.3 GiB`, halves rounded up as the dashboard's
+    `toFixed` rounds them, where a format spec rounds them to even. A count over a power of
+    1024 is exact, so a half stays a half."""
     value = float(count)
     for unit in ("B", "KiB", "MiB", "GiB"):
         if value < 1024:
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+            return f"{value:.0f} {unit}" if unit == "B" else f"{whole(value * 10) / 10:.1f} {unit}"
         value /= 1024
-    return f"{value:.1f} TiB"
+    return f"{whole(value * 10) / 10:.1f} TiB"
 
 
 def duration_text(seconds: float) -> str:
