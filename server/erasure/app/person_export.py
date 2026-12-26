@@ -13,9 +13,9 @@ exported, as the requester reads it now:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label
-  and, for a label that carries items, every item's list admits it, or with no caller
-  under any label, as the preview lists it; a row built from the person's copies behind
-  a mirror line only where every such copy's list admits it; never a row stored in a
+  and, for a label that carries items, every item's list admits it, so with no caller
+  only under a label that carries none; a row built from the person's copies behind a
+  mirror line only where every such copy's list admits it; never a row stored in a
   mirror), with their current text, each once however many namespaces' items it was
   found from. A row left out is in no figure of the export. A memory's text is its head
   in the memory authority (`_memory_heads`), and a high-sensitivity one comes with its
@@ -597,16 +597,13 @@ def _high(h: derived_rows.MemoryHead) -> dict[str, Any]:
     return {"sensitivity": "high", "version": h.version}
 
 
-class _Labels:
+class _Labels(speaker_outside.ReadableLabels):
     """Whether the export serves a row by where it is stored and its label set. A shadow
-    row's set must be one of the target's shadow whose every namespace the requester reads
-    (`speaker_outside.readable_labels`, which applies the label scope's per-item check),
-    read once a target. With no caller every set is, as the preview lists the rows, except
-    under a `none` ceiling one that carries items: a caller's scope leaves those out too."""
-
-    def __init__(self, org: str) -> None:
-        self._org = org
-        self._ids: dict[str, frozenset[int] | None] = {}
+    row's set must be one the requester reads in the target's shadow, read once a target:
+    with a caller, one whose every namespace the caller reads, as the label scope's
+    per-item check narrows them (`speaker_outside.readable_labels`); with no caller, one
+    that carries no items, since the per-item check admits no item to a request with no
+    caller and the preview leaves such a row out as per-item."""
 
     async def serves(self, namespace: str, label_set_id: int) -> bool:
         """Whether the export serves a row stored in `namespace` with `label_set_id`: never
@@ -615,20 +612,16 @@ class _Labels:
         target = target_of(namespace)
         if is_mirror_name(target):
             return False
-        if not is_shadow(namespace):
-            return True
-        if target not in self._ids:
-            self._ids[target] = await self._readable(target)
-        ids = self._ids[target]
-        return ids is None or label_set_id in ids
+        return not is_shadow(namespace) or await self.reads(target, label_set_id)
 
-    async def _readable(self, target: str) -> frozenset[int] | None:
-        """The readable label sets of `target`'s shadow; None: every one."""
-        ids = await speaker_outside.readable_labels(self._org, target)
-        if ids is not None or label_scope.lets_in_per_item():
+    async def load(self, target: str) -> frozenset[int]:
+        """`target`'s readable label sets; with no caller, its shadow's sets that carry no
+        items."""
+        ids = await super().load(target)
+        if ids is not None:
             return ids
         shadow = shadow_of(target)
-        held = await namespace_labels.shadow_sets(self._org, [shadow])
+        held = await namespace_labels.shadow_sets(self.org, [shadow])
         return frozenset(s.label_set_id for s in held[shadow].sets if not s.item_set_id)
 
 

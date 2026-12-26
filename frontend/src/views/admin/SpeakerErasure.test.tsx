@@ -43,7 +43,7 @@ vi.mock("../../api/admin", async (importOriginal) => {
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn() }));
 import { exportErasureScope } from "../../api/admin";
-import { requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
+import { SPEAKER_PREVIEW_MS, requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
 import { toast } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 
@@ -1129,7 +1129,8 @@ describe("SpeakerErasure", () => {
         await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
         expect(await screen.findByRole("status")).toHaveTextContent("The file is saved: 1 page, 1 row written.");
         // Fails when a page is aborted at the preview's bound, short of the export op's.
-        expect(timeout.mock.calls).toEqual([[LONG_CALL_MS]]);
+        expect(timeout).toHaveBeenCalledWith(LONG_CALL_MS);
+        expect(timeout).not.toHaveBeenCalledWith(SPEAKER_PREVIEW_MS);
       } finally {
         timeout.mockRestore();
       }

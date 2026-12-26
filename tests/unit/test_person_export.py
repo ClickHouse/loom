@@ -1182,13 +1182,13 @@ async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
 
 
 @pytest.mark.parametrize("sent", [True, False])
-async def test_with_no_caller_a_shadow_row_is_exported_under_any_label_as_the_preview_lists_it(
+async def test_with_no_caller_a_shadow_row_is_exported_only_under_a_label_that_carries_no_items(
     record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
 ) -> None:
-    """With no caller (auth off) the preview lists a shadow row whatever its label, and so
-    does the export: every shadow row and decision when the request sends
-    `include_per_item` true, and under false those whose label carries no items, which a
-    caller's scope leaves out too. A row stored in a mirror stays out either way."""
+    """With no caller (auth off) the per-item check admits no item, so a shadow row or
+    decision whose label carries items is absent whatever the request sends as
+    `include_per_item`, and one under a label that carries none is served. A row stored in
+    a mirror stays out."""
     for decision in (DECISION_OPEN, DECISION_PER_ITEM):
         value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
         record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(decision), value)
@@ -1196,8 +1196,8 @@ async def test_with_no_caller_a_shadow_row_is_exported_under_any_label_as_the_pr
         (rows, after), (decisions, then) = await _export_rows(
             record, monkeypatch, hidden=True, limit=10, caller=None
         )
-    assert [r["key"] for r in rows] == ["plain", "open"] + (["withheld"] if sent else [])
-    assert [r["key"] for r in decisions] == ["decision-open"] + (["decision-items"] if sent else [])
+    assert [r["key"] for r in rows] == ["plain", "open"]
+    assert [r["key"] for r in decisions] == ["decision-open"]
     assert after is None and then is None
 
 

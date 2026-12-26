@@ -484,6 +484,27 @@ async def readable_labels(org: str, target: str) -> frozenset[int] | None:
     return frozenset(scope.shadows.get(shadow_of(target), ()))
 
 
+class ReadableLabels:
+    """The label sets of each target's derived shadow whose every namespace the caller
+    reads, read once a target: `readable_labels`, which a subclass narrows in `load`."""
+
+    def __init__(self, org: str) -> None:
+        self.org = org
+        self._ids: dict[str, frozenset[int] | None] = {}
+
+    async def reads(self, target: str, *label_set_ids: int) -> bool:
+        """Whether the caller reads every namespace of each of `label_set_ids` in
+        `target`'s shadow."""
+        if target not in self._ids:
+            self._ids[target] = await self.load(target)
+        ids = self._ids[target]
+        return ids is None or ids.issuperset(label_set_ids)
+
+    async def load(self, target: str) -> frozenset[int] | None:
+        """`target`'s readable label sets; None: every one."""
+        return await readable_labels(self.org, target)
+
+
 @dataclass(frozen=True, slots=True)
 class PreviewRows:
     """What a preview answers of the rows earlier erasures left."""
@@ -509,7 +530,7 @@ async def preview(
     holding = sorted(counts)
     admin = await bounded_gather(ADMIN_CHECKS, [may_admin(ns) for ns in holding])
     mine = [ns for ns, ok in zip(holding, admin, strict=True) if ok]
-    labels: dict[str, frozenset[int] | None] = {}
+    labels = ReadableLabels(org)
     rows: list[SpeakerOutsideRow] = []
     after: tuple[str, str] | None = None
     while len(rows) < LISTED_MAX and (
@@ -517,7 +538,7 @@ async def preview(
             org, mine, hashes, kinds=_KINDS, after=after, limit=LISTED_MAX
         )
     ):
-        rows += [_listed(r) for r in page if await _label_readable(org, r, labels)]
+        rows += [_listed(r) for r in page if await _label_readable(r, labels)]
         if len(page) < LISTED_MAX:
             break
         after = (page[-1].namespace, page[-1].row_key)
@@ -530,20 +551,11 @@ def _stored_namespace(r: outside_rows.Listed) -> str:
     return key_of(r.row_key)[0] if r.kind == DECISION else derived_rows.parse_key(r.row_key)[1][0]
 
 
-async def _label_readable(
-    org: str, r: outside_rows.Listed, labels: dict[str, frozenset[int] | None]
-) -> bool:
+async def _label_readable(r: outside_rows.Listed, labels: ReadableLabels) -> bool:
     """Whether the caller reads every namespace of each label the row was left under:
-    always for a row outside a derived shadow. `labels`: each target's readable label
-    sets, read once."""
+    always for a row outside a derived shadow."""
     stored = _stored_namespace(r)
-    if not is_shadow(stored):
-        return True
-    target = target_of(stored)
-    if target not in labels:
-        labels[target] = await readable_labels(org, target)
-    readable = labels[target]
-    return readable is None or readable.issuperset(r.label_set_ids)
+    return not is_shadow(stored) or await labels.reads(target_of(stored), *r.label_set_ids)
 
 
 def _listed(r: outside_rows.Listed) -> SpeakerOutsideRow:
@@ -570,6 +582,7 @@ __all__ = [
     "LEFT",
     "LISTED_MAX",
     "PreviewRows",
+    "ReadableLabels",
     "Test",
     "basis_test",
     "held",
