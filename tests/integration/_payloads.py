@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_session_brief import SessionBriefGetInput
 
@@ -264,7 +265,7 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if model is SessionBriefGetInput:
         # Without a key, a session or a project it is refused: read tenant A's canary brief.
         hints["brief_key"] = seed.brief_key
-    if {"citations", "text"} <= model.model_fields.keys():
+    if model is KnowledgeCitationsCheckInput:
         # knowledge.citations.check takes `citations` or a draft in `text`, one of them:
         # the citation of tenant A's canary.
         del hints["text"]

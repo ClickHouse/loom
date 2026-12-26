@@ -9956,7 +9956,10 @@ stand in the draft:
 
 A marker stays on one line. An address, a section, a memory key and a path hold no
 square bracket, so a marker left open is not a citation and the next marker is found on
-its own.
+its own. A bare link ends at the first space, quote, square or angle bracket or
+parenthesis, and runs to at most 2,048 characters after its scheme: a link whose path
+holds parentheses, such as `https://example.com/wiki/Retention_(policy)`, is read up to
+its `(`, so cite that document by its address in a `[doc:...]` marker.
 
 Each entry holds `kind` (`doc`, `memory`, `live`, `link`, `help`, `code` or `sql`),
 `start` and `end` (the citation's place in `text`), `ref` (the address, memory key,
@@ -9985,7 +9988,9 @@ upgrades](../architecture/rolling-upgrades.md)).
 | `kind_not_checked`                              | A help, code or sql citation, or a memory citation of a chunk (`chunk:` key), which keeps no version history.                                                                                      |
 | `live_not_retained`                             | A live citation: Loom keeps no live result to check it against.                                                                                                                                    |
 | `withheld`                                      | The memory version's text matches a deletion and is not served.                                                                                                                                    |
-| `redacted`, `withdrawn`, `not_retained`         | What `memory.get` answers for the cited version.                                                                                                                                                   |
+| `policy`                                        | A [history policy](tasks-and-decisions.md#history-policies) refuses the `memory.get` read of the cited version, as it would refuse that call made directly. Nothing is read.                       |
+| `pending`                                       | The key's version history has not caught up with its newest write yet: check again later.                                                                                                          |
+| `redacted`, `withdrawn`, `not_retained`         | What `memory.get` answers for the cited version; any other verdict it answers is passed on the same way.                                                                                           |
 | `too_large`, `revision_not_recorded`, and so on | A quoted document citation, as the [structured form](#why-a-citation-is-unchecked) answers it.                                                                                                     |
 
 **Documents and links.** One read takes the head of every cited address and every link:
@@ -10011,25 +10016,28 @@ doc citation is not checked, since the op keeps no index of sections.
 
 **Memory.** Each memory citation is read as `memory.get` reads one version of a key, for
 the request's `user_id` and `session_id` and under any agent of that user: send
-`user_id` for a memory written for a user. The read leaves the read receipt, the
-sensitive-read audit row and the exposure-ledger row a `memory.get` leaves, and does not
-change the key's read counts. A version the key has moved past reads `stale` with
-`changed`, or `deleted` when the key is gone. A quote is looked for in the version's
-value, folded as a document's is; a value that is an object is compared as its JSON
-text.
+`user_id` for a memory written for a user. A history policy judges each read as it
+judges that `memory.get` call, and a read it refuses is not made and answers `policy`.
+The read leaves the read receipt, the sensitive-read audit row and the exposure-ledger
+row a `memory.get` leaves, and does not change the key's read counts. A version the key
+has moved past reads `stale` with `changed`, or `deleted` when the key is gone. A quote
+is looked for in the version's value, folded as a document's is; a value that is an
+object is compared as its JSON text.
 
 **Live.** A live citation always reads `unresolved` with `live_not_retained`.
 
 The draft check reads the request's namespace alone, since a marker names no namespace,
 and a citation of an address only another namespace holds answers `missing`. So does a
 document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
-out, whether it is cited or carries the cited link. The lookup by source link reads
-every document row of the namespace, because a source link is not part of the table's
-key: `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it
-reads, and past it each link that is no document's address reads `over_budget`. No
-link, no lookup. A draft check is priced as its own budget shape, `draft`, which
-`ops.capabilities` lists, so its memory reads and link lookup do not count against the
-structured check's budget.
+out, whether it is cited or carries the cited link. The lookup by source link scans the
+namespace's document rows, because a source link is not part of the table's key; a
+bloom filter index on the source link skips the blocks that hold none of the links, and
+`knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it reads
+when the index skips few. Past the bound each link that is no document's address reads
+`over_budget`. No link, no lookup. A draft check that reads memory or looks a link up
+is priced as its own budget shape, `draft`, which `ops.capabilities` lists, so those
+reads do not count against the structured check's budget; one that does neither is
+priced as a structured check.
 
 ```python
 draft = open("answer.md").read()

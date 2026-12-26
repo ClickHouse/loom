@@ -5,10 +5,11 @@ request's namespace alone, as the current principal.
 A document citation and a link resolve when the namespace holds a live document at the
 address, or, for a link, a live document whose source link it is, that the request's
 label scope admits; a quoted one is then checked by `check_citations` on the folded
-text. A memory citation is read as memory.get reads one version of a key, so it leaves
-the receipt, the audit row and the exposure row that read leaves. Everything the check
-cannot read answers as an address that holds nothing. No source text is returned and
-nothing is stored.
+text. A memory citation is read as memory.get reads one version of a key, once the
+history policy admits that memory.get call, so it leaves the receipt, the audit row and
+the exposure row that read leaves; a read the policy refuses is not made and answers
+`policy`. Everything else the check cannot read answers as an address that holds
+nothing. No source text is returned and nothing is stored.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from itertools import chain
 from server.assistant.domain.citation_fields import read_text
 from server.core import quotes
 from server.core.errors import KnownAsOfInFutureError
+from server.identity.app import policy_gate
 from server.knowledge.api.models_citations import (
     MAX_CITATIONS,
     Citation,
@@ -39,6 +41,7 @@ from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
 from server.memory.app.handlers import handle_memory_get
 from server.memory.app.read_receipts import records_receipts
 from server.observability.budget_shape import note_budget_shape
+from server.operations.base import Operation
 
 TEXT_NOTE = (
     "Citations are found by shape. A quote is compared after whitespace, case and markup "
@@ -48,8 +51,9 @@ TEXT_NOTE = (
     "result to check it against."
 )
 
-# The shape of a draft check (`OP_SHAPE_BUDGETS_P99_MS`): its memory reads, link lookup
-# and comparison priced together, apart from the structured form's.
+# The shape of a draft check that reads memory or looks links up by source link
+# (`OP_SHAPE_BUDGETS_P99_MS`): those reads and the comparison priced together, apart from
+# the structured form's.
 DRAFT_SHAPE = "draft"
 
 # memory.get as its op serves it, receipt included.
@@ -58,6 +62,7 @@ _memory_get = records_receipts()(handle_memory_get)
 _Answer = tuple[CitationState, str]
 _MISSING: _Answer = ("unresolved", "missing")
 _OVER_BUDGET: _Answer = ("unresolved", "over_budget")
+_POLICY: _Answer = ("unresolved", "policy")
 _RESOLVED: _Answer = ("resolved", "")
 
 
@@ -74,7 +79,7 @@ async def check_text(
         if (decided := _decided_by_input(c)) is not None:
             answers[n] = decided
     pending = [(n, c) for n, c in enumerate(checked) if n not in answers]
-    await _documents(
+    looked_up = await _documents(
         org,
         namespace,
         [(n, c) for n, c in pending if c.kind == "doc"],
@@ -82,7 +87,9 @@ async def check_text(
         answers,
     )
     memories = [(n, c) for n, c in pending if c.kind == "memory"]
-    await _memories(org, namespace, memories, answers, user_id=user_id, session_id=session_id)
+    read_memory = await _memories(
+        org, namespace, memories, answers, user_id=user_id, session_id=session_id
+    )
 
     cited = [
         TextCitation(
@@ -98,9 +105,11 @@ async def check_text(
     ]
     state_counts: dict[str, int] = dict.fromkeys(CITATION_STATES, 0)
     state_counts.update(Counter(c.state for c in cited))
-    # Noted last: a memory read and the comparison note shapes of their own, which this
-    # one prices.
-    note_budget_shape(DRAFT_SHAPE)
+    if looked_up or read_memory:
+        # Noted last: a memory read and the comparison note shapes of their own, which this
+        # one prices. A draft that did neither costs about what a structured check of its
+        # documents costs, and keeps the shape its comparison noted.
+        note_budget_shape(DRAFT_SHAPE)
     return KnowledgeCitationsCheckOutput(
         citations=[],
         verdict_counts=dict.fromkeys(VERDICTS, 0),
@@ -138,14 +147,15 @@ async def _documents(
     docs: Sequence[tuple[int, DraftCitation]],
     links: Sequence[tuple[int, DraftCitation]],
     answers: dict[int, _Answer],
-) -> None:
+) -> bool:
     """Answers the document citations and the links: one head read of every address
     cited and every link, then, for the links no head answered, one lookup by source
     link and one head read of the documents it found. The quoted document citations
     whose heads match are compared in one `check_citations` call, which reads their
-    heads again before their text, as it does for the structured form."""
+    heads again before their text, as it does for the structured form. Returns whether
+    the lookup by source link ran."""
     if not docs and not links:
-        return
+        return False
     listed = keys_that_fit(chain((c.ref for _, c in docs), (c.ref for _, c in links)))
     heads = await _heads(org, namespace, listed)
     # The links no document's address answers: looked up by the documents' source links.
@@ -193,6 +203,7 @@ async def _documents(
         for (n, _), answer in zip(quoted, compared.citations, strict=True):
             assert answer.state is not None  # check_citations sets every answer's
             answers[n] = (answer.state, answer.reason)
+    return bool(looked_up)
 
 
 async def _heads(org: str, namespace: str, addresses: Iterable[str]) -> dict[str, RevisionHead]:
@@ -211,31 +222,46 @@ async def _memories(
     *,
     user_id: str,
     session_id: str,
-) -> None:
+) -> bool:
     """Answers the memory citations: one read of each cited version, in text order, under
     any agent of the user. A read for a version leaves the key's usage counters as they
-    are. A version memory.get refuses as stamped after now names nothing yet."""
-    # None for a version memory.get refused.
-    read: dict[tuple[str, str], MemoryGetOutput | None] = {}
+    are. Returns whether any version was read."""
+    from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this plane
+
+    op = OPERATIONS_BY_NAME["memory.get"]
+    # Each cited version's answer from memory.get, or the answer of one not read.
+    read: dict[tuple[str, str], MemoryGetOutput | _Answer] = {}
     for n, c in memories:
         cited = (c.ref, c.version)
         if cited not in read:
-            try:
-                read[cited] = await _memory_get(
-                    MemoryGetInput(
-                        org=org,
-                        namespace=namespace,
-                        agent="-",
-                        user_id=user_id,
-                        session_id=session_id,
-                        memory_key=c.ref,
-                        version=c.version,
-                    )
-                )
-            except KnownAsOfInFutureError:
-                read[cited] = None
+            read[cited] = await _read_version(
+                op,
+                MemoryGetInput(
+                    org=org,
+                    namespace=namespace,
+                    agent="-",
+                    user_id=user_id,
+                    session_id=session_id,
+                    memory_key=c.ref,
+                    version=c.version,
+                ),
+            )
         got = read[cited]
-        answers[n] = _MISSING if got is None else _memory_answer(got, c.quote)
+        answers[n] = _memory_answer(got, c.quote) if isinstance(got, MemoryGetOutput) else got
+    return any(isinstance(got, MemoryGetOutput) for got in read.values())
+
+
+async def _read_version(op: Operation, model: MemoryGetInput) -> MemoryGetOutput | _Answer:
+    """memory.get's answer for the version `model` names, read once the history policy
+    admits the call as it admits the same memory.get call made directly
+    (`policy_gate.admits_nested`); a refused read is not made and answers `policy`. A
+    version memory.get refuses as stamped after now names nothing yet."""
+    if not await policy_gate.admits_nested(op, model, model.org, model.namespace):
+        return _POLICY
+    try:
+        return await _memory_get(model)
+    except KnownAsOfInFutureError:
+        return _MISSING
 
 
 def _memory_answer(got: MemoryGetOutput, quote: str) -> _Answer:
