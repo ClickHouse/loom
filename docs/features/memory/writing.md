@@ -997,11 +997,12 @@ standard output instead: `dry_run`, `rows`, `duplicates`, `secret_holds`, `secre
 `batches`, `complete`, `totals`, `withheld`, `reasons` (each `outcome:reason` with its
 count) and `checkpoint`.
 
-`withheld`, which the checkpoint keeps too, counts the rows the server stored for only some
-readers of the namespace: kept or labelled after a per-item read by the credential, or
-labelled with items whose access lists leave readers out. Such rows are counted as written
-too, and when there are any, a line on standard error says how many and points to the
-migration guide's
+`withheld`, which the checkpoint keeps too, counts the written rows that draw on restricted
+items and are labelled with them or kept apart, so they may not reach every reader of the
+namespace: those whose result carries `withheld` or a `withheld_from_readers` above 0. They
+are counted as written too. A row held, skipped or refused stored nothing and is not
+counted, whatever its result carries. When there are any, a line on standard error says
+how many and points to the migration guide's
 [refusals and kept writes](../../guides/migrate-agent-framework.md#refusals-and-kept-writes).
 
 The command exits 0 when every row was written, already held or left as stored, 1 when a
