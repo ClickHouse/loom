@@ -242,8 +242,8 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     ]
 
 
-# The statements that delete content keys by name: a memory's, a source's, and a source's
-# that a rotation makes again.
+# The statements that delete content keys by name: a memory's, a source's, and a rotated
+# source's.
 _KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS", "ROTATED_KEYS"}
 _MARK = re.compile(
     r"await (content_keys\.mark_deleted|_mark_keys_deleted)\(conn, org(, saga|, \*sagas)?\)$"
