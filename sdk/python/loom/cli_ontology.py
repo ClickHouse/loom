@@ -1376,9 +1376,11 @@ async def _registered(
     a relation's fields on another kind: said as what it is. A refused code ref is named
     as sent: its position counts the stored refs too, and a long ref is not quoted. A term
     changed after the command read it stops with who changed it and the command that shows
-    it as it is now, and a term past the namespace's live terms with the limit. A spelling
-    another relation of the namespace stores is noted with that relation's retire, and one
-    in the inverse, which no `loom ontology` command sends, with the call that sends one."""
+    it as it is now, and a term past the namespace's live terms with the limit. A word
+    another relation holds is noted with the command that frees it: the hide of a seed
+    relation, never of a decision relation, or, for a stored spelling, the retire of the
+    namespace's own relation. A refused inverse, which no `loom ontology` command sends,
+    is noted with the call that sends one."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
     except PreconditionFailed as e:
@@ -1395,26 +1397,17 @@ async def _registered(
         if reason == "relation_fields_on_kind":
             if body.get("kind") == "entity_type" and "aliases" in body:
                 raise _Stop(1, _OLDER_SERVER_ALIASES) from e
-        # A decision relation is never hidden, so its refusal gets no hide.
-        elif (
-            detail.get("other_origin") == "seed"
-            and detail.get("other")
-            and not detail.get("other_reserved")
-        ):
-            hide = ["loom", "ontology", "hide", str(detail["other"])]
-            hide += ["--kind", str(detail.get("other_kind") or "relation_verb")]
-            command = cli_output.printed_command(
-                hide, cli_output.session_words(args), ["--namespace", agent.namespace]
-            )
-            e.add_note(f"hide {_line(detail['other'])} with `{command}`")
         elif reason == "relation_spelling_taken":
             name = str(body["name"])
             for note in (
-                _retire_note(args, agent.namespace, name, detail),
-                _inverse_note(args, agent.namespace, body, detail),
+                _retire_note(args, agent.namespace, name, detail)
+                or _hide_note(args, agent.namespace, name, detail),
+                _inverse_note(args, agent.namespace, detail),
             ):
                 if note:
                     e.add_note(note)
+        elif note := _hide_note(args, agent.namespace, str(body["name"]), detail):
+            e.add_note(note)
         elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
             e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
         elif note := _type_note(args, agent, body, detail):
@@ -1776,21 +1769,39 @@ def _retire_note(
     return f"retire {_line(other)} with `{command}`"
 
 
-def _inverse_note(
-    args: argparse.Namespace, namespace: str, body: Mapping[str, Any], detail: Mapping[str, Any]
+def _hide_note(
+    args: argparse.Namespace, namespace: str, name: str, detail: Mapping[str, Any]
 ) -> str:
-    """How to send another inverse, or none, for a refusal of the inverse a register keeps
-    or takes from the seed when `body` leaves it out, as every `loom ontology` register
-    does; '' for a refusal of another field."""
-    if detail.get("field") != "inverse" or "inverse" in body:
+    """The hide of the seed relation a refusal of `name` names as holding its word, the
+    way out a seed relation takes in place of a retire; '' for any other holder, for a
+    decision relation (`other_reserved`), which is never hidden, and for `name` itself."""
+    other = str(detail.get("other") or "")
+    if detail.get("other_origin") != "seed" or other in ("", name):
+        return ""
+    if detail.get("other_reserved"):
+        return ""
+    argv = ["loom", "ontology", "hide", other]
+    argv += ["--kind", str(detail.get("other_kind") or "relation_verb")]
+    command = cli_output.printed_command(
+        argv, cli_output.session_words(args), ["--namespace", namespace]
+    )
+    return f"hide {_line(other)} with `{command}`"
+
+
+def _inverse_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, Any]) -> str:
+    """How to send another inverse for a refusal of the inverse a register keeps, or takes
+    from the seed, since no `loom ontology` register sends one; '' for a refusal of another
+    field. An empty inverse is left to the server's text: a seed relation with no other
+    relation field would follow the seed again, and be refused again."""
+    if detail.get("field") != "inverse":
         return ""
     call = ["loom", "call", REGISTER_OP, "--data", "@FILE"]
     command = cli_output.printed_command(
         call, cli_output.session_words(args), ["--namespace", namespace]
     )
     return (
-        'this command sends no inverse: add one ("" for none) to the register_ontology body '
-        f"it prints with --json and no --apply, and send that body with `{command}`"
+        "this command sends no inverse: add another one to the register_ontology body it "
+        f"prints with --json and no --apply, and send that body with `{command}`"
     )
 
 

@@ -1948,6 +1948,9 @@ describe("StructureTab team vocabulary", () => {
       );
       expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
       expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus();
+      // Given back as a closing menu gives it: no tooltip covers the row's inline action.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.queryByRole("tooltip")).toBeNull();
     });
 
     it("says a server without the op does not support the change yet", async () => {
@@ -2572,6 +2575,54 @@ describe("StructureTab team vocabulary", () => {
         expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([used, "stop_using_for_memory_facts"]),
       );
       expect(vi.mocked(api.setInherited).mock.lastCall?.[1].sha256).toBe(ROW);
+    });
+
+    // Fails if an Undo refused as moved on a decision relation's row, which has no open
+    // button, leaves the focus anywhere but on the row's menu button, or, when the row is
+    // not drawn (here the re-read leaves it out, as a Show more cut can), on the row drawn
+    // where it was.
+    it.each([
+      ["the row's menu button", true, "Actions for supersedes"],
+      ["the row drawn where it was", false, "Edit Order"],
+    ])("gives the focus of an Undo refused as moved to %s", async (_, drawn, focused) => {
+      const used = decision("supersedes", "superseded_by", { memory_facts: true, memory_facts_own: true, sha256: ROW });
+      const stopped = decision("supersedes", "superseded_by", { memory_facts_own: true, sha256: "e".repeat(64) });
+      const [account, order] = [term("entity_type", "Account"), term("entity_type", "Order")];
+      listed(account, used, order);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce({
+          entry: stopped,
+          previous: used,
+          written: true,
+          consequence: "supersedes is no longer used for memory facts in team.",
+          folds: [],
+        })
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "moved",
+            detail: { reason: "ontology_entry_moved", changed_by: "bob@acme.com", changed_at: "" },
+          }),
+        );
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      // The read after the change.
+      listed(...(drawn ? [account, stopped, order] : [account, order]));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "supersedes is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      await waitFor(() =>
+        expect(screen.queryAllByRole("button", { name: "Actions for supersedes" })).toHaveLength(drawn ? 1 : 0),
+      );
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed supersedes/), "info"),
+      );
+      expect(screen.getByRole("button", { name: focused })).toHaveFocus();
     });
 
     // Fails if a decision relation's row an earlier build retired cannot be shown, or its

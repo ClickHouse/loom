@@ -74,6 +74,7 @@ import { docsCount, docsText, shortCommit } from "../lib/docsText";
 import { DerivedRuleDialog } from "../flows/DerivedRuleDialog";
 import { andList, fmtInt, relativeTime } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
+import { giveFocusBack } from "../lib/place";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
@@ -976,16 +977,24 @@ function Vocabulary({
     if (focusLost()) placeAt(was.index)?.focus();
   }, [shown]);
   // An Undo's opener, its toast, leaves as the Undo runs, so a refused Undo puts the focus
-  // on its row's menu button, else on the row's open button, or, when the row is not drawn,
-  // where the row was drawn when its action ran (`index`).
+  // on its row's menu button, else on the row's name, or, when the row is not drawn, where
+  // the row was drawn when its action ran (`index`). The name is the open button, or a
+  // decision relation's name, which has none; both carry `data-key`. The focus is given
+  // back as a closing menu gives it: no tooltip covers the row's inline action.
   const undoRefused = (key: string, index: number) => {
     if (!focusLost()) return;
-    const open = TERM_ROWS.rows(list.current).find(([k]) => k === key)?.[1];
-    const menu = open?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
-    (menu ?? open ?? placeAt(index))?.focus();
+    const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+    const menu = name?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    const target = menu ?? name ?? placeAt(index);
+    if (target) giveFocusBack(target);
   };
-  // Where the row of `key` is drawn now, for `undoRefused`.
-  const drawnAt = (key: string) => TERM_ROWS.rows(list.current).findIndex(([k]) => k === key);
+  // Where the row of `key` is drawn now, for `undoRefused`: the count of open buttons
+  // before its name, `placeAt`'s index, which a decision relation's row has too.
+  const drawnAt = (key: string) => {
+    const names = [...(list.current?.querySelectorAll<HTMLElement>("[data-key]") ?? [])];
+    const at = names.findIndex((el) => el.dataset.key === key);
+    return at < 0 ? -1 : names.slice(0, at).filter((el) => el.hasAttribute("data-row-open")).length;
+  };
 
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
   // a term its filter does not list is said so. Find, and an Origin that hides the term, are

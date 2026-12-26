@@ -1750,6 +1750,8 @@ def _check_spellings(
         text = _TEXT["relation_spelling_seed"].format(
             name=candidate.name, role=role, holder=holder, free=free, way=way, **words
         )
+    # A decision relation takes no hide, so a client names none (`_who`).
+    reserved = origin == "seed" and relations.is_reserved(hit.other)
     raise ValidationError(
         text,
         reason=hit.reason,
@@ -1758,6 +1760,7 @@ def _check_spellings(
         other=hit.other,
         other_origin=origin,
         other_spelling=hit.other_spelling,
+        **({"other_reserved": True} if reserved else {}),
         **words,
     )
 
