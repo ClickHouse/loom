@@ -98,6 +98,7 @@ from server.memory.store.pg_memory import AdmissionContendedError, ContendedBefo
 from server.memory.store.rows import (
     Identity,
     identity_key,
+    json_column,
     row_field,
     serves_unread_text,
     version_over,
@@ -1596,7 +1597,7 @@ async def _write_revision(
     memory_row = memory_repo.build_memory_version_row(
         existing,
         value=serialized_value,
-        value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
+        value_json=json_column(new_value, serialized_value),
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=_revision_run_id(input, existing),

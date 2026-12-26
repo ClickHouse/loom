@@ -348,6 +348,37 @@ async def test_a_row_whose_text_holds_the_other_spelling_is_served_so_until_it_i
     assert "Date" not in types and json.loads(rendered) == WRITTEN, (types, rendered)
 
 
+# An object whose keys, read as paths, give one path two values: the JSON column refuses it.
+REPEATED: dict[str, Any] = {"plain": "a tide", "tide.high": 1.0, "tide": {"high": 2, "low": None}}
+
+
+async def test_an_object_that_gives_one_path_two_values_is_stored_as_written(
+    client: httpx.AsyncClient, me: dict[str, str]
+) -> None:
+    """Fails when such an object reaches the JSON column: the insert is refused, the call
+    answers 500, and the key's fences hold its next write until they expire."""
+    first = await _ok(
+        client, me, "memory.set", memory_key="tide", value=REPEATED, wait_for_verdict=True
+    )
+    served = await _served(client, me, "tide", first["memory_id"])
+    assert served == {op: [REPEATED] for op in served}
+    text = json.dumps(REPEATED)
+    for op, body in (("memory.search", {"query": "a tide"}), ("namespace.snapshot", {})):
+        answer = await _ok(client, me, op, **body)
+        assert any(text in t for t in _texts(answer)), f"{op}: {json.dumps(answer)[:600]}"
+
+    # The other writers of a value, and a version written without a new one.
+    revised = {**REPEATED, "plain": "a neap tide"}
+    updated = await _ok(client, me, "memory.update", memory_key="tide", value=revised)
+    await _ok(client, me, "memory.lock", memory_key="tide", reason="kept")
+    got = await _ok(client, me, "memory.get", memory_key="tide")
+    assert (got["value"], got["content_sha256"]) == (revised, updated["content_sha256"])
+    entry = {"memory_key": "bulk-tide", "value": {**REPEATED, "plain": "a spring tide"}}
+    await _ok(client, me, "memory.bulk_set", entries=[entry])
+    got = await _ok(client, me, "memory.get", memory_key="bulk-tide")
+    assert got["value"] == entry["value"]
+
+
 async def test_what_the_json_column_drops_is_served_as_before(
     client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, control_plane_url: str
 ) -> None:

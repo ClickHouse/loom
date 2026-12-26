@@ -48,7 +48,12 @@ from server.memory.domain.observation_tags import (
     is_self_referential,
 )
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+from server.memory.store.rows import (
+    MemoryRow,
+    build_memory_version_row,
+    json_column,
+    version_over,
+)
 from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
@@ -445,7 +450,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
             "memory_key": memory_key,
             "memory_type": "episodic",
             "value": serialized,
-            "value_json": serialized,
+            "value_json": json_column(value, serialized),
             "confidence": 1.0,
             "capture_demote_days": days,
             "source_trace": "observe.record",

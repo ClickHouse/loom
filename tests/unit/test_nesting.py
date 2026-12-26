@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, PrivateAttr
 
-from server.core.nesting import MAX_NESTING, cut_copy, nests_past
+from server.core.nesting import MAX_NESTING, cut_copy, nests_past, repeats_a_path
+from server.memory.store.rows import json_column
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 
 def _arrays(depth: int, leaf: Any = "leaf") -> Any:
@@ -180,3 +183,58 @@ def test_a_cut_copy_of_a_model_keeps_its_fields_set_and_private_attributes() -> 
     assert kept.model_fields_set == {"value"} == answer.model_fields_set
     assert kept._note == "kept"
     assert kept.model_dump(exclude_unset=True) == {"value": [[None]]}
+
+
+# Whether the JSON column refuses each object: two of its members have one path.
+_PATHS: list[tuple[dict[str, Any], bool]] = [
+    ({"a.b": 1, "a": {"b": 2}}, True),
+    ({"a": {"b": 1}, "a.b": 1}, True),
+    ({"a.b": [], "a": {"b": 2}}, True),
+    ({"a.b": {"c": 1}, "a": {"b": {"c": 2}}}, True),
+    ({"a.b.c": 1, "a.b": {"c": 2}}, True),
+    ({"list": [{"a.b": 1, "a": {"b": 2}}]}, True),
+    ({"list": [[1, {"a.b": 1, "a": {"b": 2}}]]}, True),
+    ({"a": {"": 2}, "a.": 3}, True),
+    ({"a.b": None, "a": {"b": 2}}, False),
+    ({"a.b": {}, "a": {"b": 2}}, False),
+    ({"a.b": {"c": 1}, "a": {"b": 2}}, False),
+    ({"a.b": {"c": 1}, "a": {"b": {"d": 2}}}, False),
+    ({"a": 1, "a.b": 2}, False),
+    ({"list": [{"a.b": 1}, {"a": {"b": 2}}], "b": 1}, False),
+    ({"b": 1, "a": {"b": 1}, "list": [{"b": 1}]}, False),
+]
+
+
+@pytest.mark.parametrize(("value", "refused"), _PATHS, ids=lambda v: json.dumps(v))
+def test_an_object_that_gives_one_path_two_values_stays_out_of_the_json_column(
+    value: dict[str, Any], refused: bool
+) -> None:
+    assert repeats_a_path(value) is refused
+    text = json.dumps(value)
+    assert json_column(value, text) == ("{}" if refused else text)
+
+
+def test_a_value_that_is_no_object_has_an_empty_json_column() -> None:
+    for value in ("text", 1, None, [{"a": 1}]):
+        assert json_column(value, json.dumps(value)) == "{}"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_json_column_refuses_the_objects_that_repeat_a_path() -> None:
+    """Fails when ClickHouse reads a path otherwise than `repeats_a_path` does: an object it
+    refuses fails its whole insert, and one kept out for nothing leaves the SQL views blank."""
+    setup = ["CREATE TABLE loom.kept (at UInt8, held JSON) ENGINE = Memory"]
+    accepted = [v for v, refused in _PATHS if not refused]
+    rows = ", ".join(f"({at}, '{json.dumps(v)}')" for at, v in enumerate(accepted))
+    [row] = run(
+        [*setup, f"INSERT INTO loom.kept VALUES {rows}"], "SELECT count() AS n FROM loom.kept"
+    )
+    assert int(row["n"]) == len(accepted)
+    # One call for all: a cast that refuses its object gives NULL.
+    refused = [json.dumps(v) for v, bad in _PATHS if bad]
+    texts = ", ".join(f"'{t}'" for t in refused)
+    kept = run(
+        [],
+        f"SELECT accurateCastOrNull(t, 'JSON') IS NOT NULL AS kept FROM (SELECT arrayJoin([{texts}]) AS t)",
+    )
+    assert [int(r["kept"]) for r in kept] == [0] * len(refused)

@@ -139,7 +139,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, IdentityKey, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -310,10 +310,8 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     rows = []
     for entry in input.entries:
         value = json.dumps(entry.value)
-        value_json = value if isinstance(entry.value, dict) else "{}"
-        rows.append(
-            {**scope, "memory_key": entry.memory_key, "value": value, "value_json": value_json}
-        )
+        column = json_column(entry.value, value)
+        rows.append({**scope, "memory_key": entry.memory_key, "value": value, "value_json": column})
     # A head the caller's label scope leaves out counts as none: an entry that passed for
     # saying what it says would tell the caller its text.
     label = await label_scope.scope(input.org, [input.namespace])

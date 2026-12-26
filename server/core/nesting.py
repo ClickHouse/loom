@@ -61,6 +61,38 @@ def nests_past(value: Any, limit: int) -> bool:
     return False
 
 
+def repeats_a_path(value: dict[str, Any]) -> bool:
+    """Whether two members of one object in `value` have one path, each key read as the
+    path its dots spell: `{"a.b": 1, "a": {"b": 2}}` names `a.b` twice. The JSON column
+    refuses such an object, and with it the whole insert. As the column reads an object, a
+    null member and an empty object have no path, and an array has one, whatever it holds;
+    each object in an array has paths of its own."""
+    objects = [value]
+    while objects:
+        paths: set[str] = set()
+        inner: list[tuple[str, dict[str, Any]]] = [("", objects.pop())]
+        while inner:
+            at, node = inner.pop()
+            for key, member in node.items():
+                path = at + key
+                if isinstance(member, dict):
+                    inner.append((f"{path}.", member))
+                    continue
+                if member is None:
+                    continue
+                if path in paths:
+                    return True
+                paths.add(path)
+                arrays = [member] if isinstance(member, list) else []
+                while arrays:
+                    for item in arrays.pop():
+                        if isinstance(item, dict):
+                            objects.append(item)
+                        elif isinstance(item, list):
+                            arrays.append(item)
+    return False
+
+
 def _shallow(node: Any) -> Any:
     if isinstance(node, BaseModel):
         return node.model_copy()  # keeps `model_fields_set` and the private attributes
