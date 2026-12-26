@@ -1742,7 +1742,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";

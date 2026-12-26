@@ -63,6 +63,7 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.add",
@@ -680,6 +681,7 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.add",
@@ -1331,6 +1333,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         replays=False,
+    ),
+    "assistant.feedback.submit": OpSpec(
+        "assistant.feedback.submit",
+        "AssistantFeedbackSubmitInput",
+        "AssistantFeedbackSubmitBody",
+        "AssistantFeedbackSubmitOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "audit.list": OpSpec(
         "audit.list",
@@ -3509,10 +3523,11 @@ OPS: dict[str, OpSpec] = {
         "InsightsCatalogOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         20,
         False,
         True,
+        contract=1,
     ),
     "insights.query": OpSpec(
         "insights.query",
@@ -3521,10 +3536,11 @@ OPS: dict[str, OpSpec] = {
         "InsightsQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         2000,
         False,
         True,
+        contract=1,
     ),
     "insights.sql_access": OpSpec(
         "insights.sql_access",
@@ -3678,6 +3694,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         False,
+        contract=1,
     ),
     "knowledge.bulk_delete": OpSpec(
         "knowledge.bulk_delete",
@@ -3978,6 +3995,7 @@ OPS: dict[str, OpSpec] = {
         30,
         False,
         True,
+        contract=1,
     ),
     "knowledge.grep": OpSpec(
         "knowledge.grep",
@@ -4179,10 +4197,11 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         1500,
         False,
         True,
+        contract=1,
     ),
     "knowledge.query_history.add": OpSpec(
         "knowledge.query_history.add",
@@ -5327,6 +5346,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        contract=1,
     ),
     "memory.chain": OpSpec(
         "memory.chain",
@@ -6197,6 +6217,7 @@ OPS: dict[str, OpSpec] = {
         250,
         False,
         False,
+        contract=1,
     ),
     "memory.set_aside": OpSpec(
         "memory.set_aside",
@@ -7859,10 +7880,11 @@ OPS: dict[str, OpSpec] = {
         "SearchQueryOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         3500,
         False,
         True,
+        contract=1,
     ),
     "session.brief_close": OpSpec(
         "session.brief_close",
@@ -8075,10 +8097,11 @@ OPS: dict[str, OpSpec] = {
         "StewardshipGetOutput",
         True,
         "viewer",
-        "experimental",
+        "stable",
         300,
         False,
         True,
+        contract=1,
     ),
     "stewardship.list": OpSpec(
         "stewardship.list",
@@ -8740,6 +8763,7 @@ OPS: dict[str, OpSpec] = {
         160,
         False,
         False,
+        contract=1,
     ),
 }
 
@@ -10549,7 +10573,7 @@ class AssistantHistoryUsed(TypedDict, total=False):
 
 
 class AssistantCompletion(TypedDict, total=False):
-    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome."
+    "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and"
 
     cost_usd: Required[Optional[float]]
     cost_status: Required[Literal["reported", "estimated", "unknown"]]
@@ -10564,6 +10588,8 @@ class AssistantCompletion(TypedDict, total=False):
     turn_key_checked: NotRequired[Optional[bool]]
     effort_applied: NotRequired[bool]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
+    feedback_recorded: NotRequired[bool]
+    feedback_note_chars: NotRequired[int]
 
 
 class AssistantUsage(TypedDict, total=False):
@@ -10574,6 +10600,27 @@ class AssistantUsage(TypedDict, total=False):
     cache_read: Required[int]
     cache_write: Required[int]
     reasoning: NotRequired[Optional[int]]
+
+
+class AssistantFeedbackSubmitInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    note: NotRequired[str]
+
+
+class AssistantFeedbackSubmitBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    note: NotRequired[str]
+
+
+class AssistantFeedbackSubmitOutput(TypedDict, total=False):
+    run_id: Required[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    labeler_kind: Required[Literal["person", "automation"]]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
 
 
 class AuditListInput(TypedDict, total=False):
@@ -22036,6 +22083,13 @@ class InsightsCatalogBody(TypedDict, total=False):
 
 
 class InsightsCatalogOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     tables: Required[list["CatalogTable"]]
     max_result_rows: Required[int]
     max_execution_s: Required[float]
@@ -22097,14 +22151,19 @@ class InsightsQueryBody(TypedDict, total=False):
 
 class InsightsQueryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     columns: NotRequired[list["AnalysisColumn"]]
     rows: NotRequired[list[list[Any]]]
     row_count: NotRequired[int]
-    truncated: NotRequired[bool]
     sql_digest: NotRequired[str]
     doc_sets: NotRequired[list["DocSetReport"]]
     statement: NotRequired[str]
-    coverage: NotRequired[Optional["Coverage"]]
 
 
 class AnalysisColumn(TypedDict, total=False):
@@ -26641,10 +26700,16 @@ class KnowledgeQueryBody(TypedDict, total=False):
 
 class KnowledgeQueryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     columns: Required[list["QueryResultColumn"]]
     rows: Required[list[list[Any]]]
     row_ids: NotRequired[list[list[int]]]
-    truncated: NotRequired[bool]
     complete: Required[bool]
     incomplete: NotRequired[list[str]]
     receipt: Required["QueryReceipt"]
@@ -32159,10 +32224,16 @@ class SynthesizeCalculation(TypedDict, total=False):
     "The calculation run for the task: knowledge.query's result (its columns, rows,"
 
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     columns: Required[list["QueryResultColumn"]]
     rows: Required[list[list[Any]]]
     row_ids: NotRequired[list[list[int]]]
-    truncated: NotRequired[bool]
     complete: Required[bool]
     incomplete: NotRequired[list[str]]
     receipt: Required["QueryReceipt"]
@@ -36868,6 +36939,7 @@ class MemoryHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     rows: Required[list["MemoryHistoryRow"]]
     next_cursor: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class MemoryHistoryRow(TypedDict, total=False):
@@ -38767,6 +38839,7 @@ class MemoryRecordHistoryBody(TypedDict, total=False):
 class MemoryRecordHistoryOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     rows: Required[list["MemoryRecordRow"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class MemoryRecordRow(TypedDict, total=False):
@@ -43474,6 +43547,7 @@ class OpCapability(TypedDict, total=False):
     request_fields: NotRequired[list[str]]
     response_fields: NotRequired[list[str]]
     toolsets: NotRequired[list[str]]
+    contract: NotRequired[int]
 
 
 class ExtractorRoute(TypedDict, total=False):
@@ -46639,14 +46713,17 @@ class SearchQueryOutput(TypedDict, total=False):
 
     audience: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     searched: NotRequired[str]
     facet_counts: NotRequired[Optional[dict[str, "FacetFieldCounts"]]]
-    applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
-    set_changed: NotRequired[Optional[bool]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
@@ -47936,6 +48013,13 @@ class StewardshipGetBody(TypedDict, total=False):
 
 class StewardshipGetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
     found: Required[bool]
     item: NotRequired[Optional["StewardshipItem"]]
     reviews: NotRequired[list["StewardshipReviewRow"]]

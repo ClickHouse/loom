@@ -113,6 +113,19 @@ async def test_the_entities_step_keys_the_stored_emails_in_the_confirmations_rea
     assert await speaker_saga.speaker_residue(run) == {}
 
 
+async def test_the_entities_step_reaches_the_mirrors_a_namespace_admin_s_request_includes(
+    world: World,
+) -> None:
+    """Fails when a namespace admin's erasure leaves the person's mention links, and its
+    census leaves them uncounted, in a mirror whose copies its decisions and rewrite steps
+    reach."""
+    world.entity_rows = {"loom.item_links": 1}
+    run = _run(world, mirrors={MIRROR: "include", OTHER_MIRROR: "leave"})
+    assert await speaker_saga.step_entities(run) == 1
+    assert await speaker_saga.speaker_residue(run) == {}
+    assert [bound for _keys, bound in world.entity_scopes] == [[NS, MIRROR], [NS, MIRROR]]
+
+
 async def test_the_entities_step_of_a_scope_with_no_email_reads_nothing(world: World) -> None:
     world.entity_rows = {"loom.entity_records": 1}
     run = _run(world, emails=[], slack_ids=[SLACK_ID])

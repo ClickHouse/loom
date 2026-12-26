@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from server.core import github_values
 from server.core.errors import BadConfigError, NotFoundError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
@@ -549,7 +550,7 @@ class KnowledgeSource:
 def source_not_found(namespace: str, name: str) -> NotFoundError:
     """The 404 every source op answers for a source `namespace` does not hold."""
     return NotFoundError(
-        f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
+        f"no document source {shown(name)} in {quoted_name(namespace)}", code="SOURCE_NOT_FOUND"
     )
 
 

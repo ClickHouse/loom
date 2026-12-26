@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -57,7 +57,7 @@ from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations, metrics
 from server.settings import settings
 
-log = logging.getLogger("server.memory.app.entity_read")
+log = logging.getLogger(__name__)
 
 MAX_ADDRESSES: Final = 500  # not a setting: one resolve call's addresses; callers batch
 TARGETS_MAX: Final = 10  # not a setting: the tied records one resolution names
@@ -133,8 +133,9 @@ class AssumedDecision:
 
 def node_state(resolution: Resolution) -> Literal["live", "unresolved"]:
     """The state an entity end shows: `live` when one record or a verified join answers
-    it strongly, `unresolved` otherwise. Every link read takes an entity node's state
-    from here, so the graph and a fetch never show two states for one link."""
+    it strongly, `unresolved` otherwise. Every links read sets an entity node's state
+    from here once the answer's links are served (`item_links_read._with_entities`), so
+    two reads never show two states for one link."""
     return "live" if resolution.strength == "strong" else "unresolved"
 
 
@@ -561,10 +562,8 @@ async def _suggested(
     kinds = sorted({found[a].ref.kind for a in names})
     nss = sorted({ns for k in kinds for ns in readable.get(k, ())})
     settled = [d.suggestion for d in assume if d.suggestion is not None]
-    out = set(
-        await entity_pairs.open_suggestion_forms(
-            org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
-        )
+    out = await entity_pairs.open_suggestion_forms(
+        org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
     )
     for d in assume:
         if d.opens and d.row.namespace in readable.get(d.row.kind, ()):
@@ -634,8 +633,8 @@ async def preview_links(
 
 
 def _counted(answers: list[Resolution]) -> list[Resolution]:
-    for got in answers:
-        metrics.record_entity_resolution(got.outcome)
+    for outcome, n in Counter(got.outcome for got in answers).items():
+        metrics.record_entity_resolution(outcome, n)
     return answers
 
 

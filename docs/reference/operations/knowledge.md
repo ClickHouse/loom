@@ -90,7 +90,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 Batched ingestion: many documents in one CH round-trip.
 
-`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · stable
+`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -158,10 +158,10 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `coverage` | `Coverage \| None` |  |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
-| `truncated` | `bool` |  |
-| `cut` | `Cut \| None` |  |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
@@ -238,10 +238,10 @@ List the namespace's approved composite reads with their parameters and parts.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `coverage` | `Coverage \| None` |  |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
-| `truncated` | `bool` |  |
-| `cut` | `Cut \| None` |  |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
@@ -696,7 +696,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 Fetch a single document by source_uri, or a `catalog://` catalogue card, or several by `items`.
 
-`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · stable
+`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1318,7 +1318,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves.
 
-`POST /v1/knowledge.query` · MCP `loom_knowledge_query` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.query` · MCP `loom_knowledge_query` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1342,10 +1342,16 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` | True when more rows matched than `limit` returned. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `columns` | `list[QueryResultColumn]` | The result's columns, in order. |
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and a facets dataset groups a field whose class your access does not include as `masked`, with null for every aggregate of it but `count`. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
-| `truncated` | `bool` | True when more rows matched than `limit` returned. |
 | `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
@@ -2172,10 +2178,10 @@ Every source of the org, a page at a time, for an org admin.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `coverage` | `Coverage \| None` |  |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
-| `truncated` | `bool` |  |
-| `cut` | `Cut \| None` |  |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |

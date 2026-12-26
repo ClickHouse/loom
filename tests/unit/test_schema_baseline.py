@@ -89,6 +89,10 @@ TRANSIENT_TABLES = {
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
     "run_reads": "a run older than run_reads_retention_days can no longer be cited",
+    "answer_feedback": (
+        "answer labels and notes, kept for the retention an admin sets"
+        " (answer_feedback_retention_days)"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -542,6 +546,7 @@ def test_the_journal_files() -> None:
         "439_person_erasure_copies_gate.sql",
         "440_documents_source_link_index.sql",
         "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
     ]
 
 

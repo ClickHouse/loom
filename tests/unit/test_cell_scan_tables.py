@@ -21,6 +21,7 @@ _DATA_TABLES = frozenset(
         "loom.agent_runs",
         "loom.agent_turn_usage",
         "loom.analysis_canary",
+        "loom.answer_feedback",
         "loom.audit_log",
         "loom.blacklist",
         "loom.delegation_consents",

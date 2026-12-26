@@ -866,12 +866,15 @@ async def _github_installation(
         raise
     checks.append(CheckLine("credential", "passed", answers))
     if pulls and not github.pulls_readable(inst.permissions):
-        names = [f"{github.PULLS_PERMISSION}:read"]
+        needed = f"{github.PULLS_PERMISSION}:read"
         checks.append(CheckLine("permissions", "refused", _PULLS_LINE))
         raise CredentialRefused(
-            "the installation must read pull requests for an item that sets pulls: "
-            + ", ".join(names),
-            detail={"reason": "permission_refused", "permissions": names, "checks": _wire(checks)},
+            f"the installation must read pull requests for an item that sets pulls: {needed}",
+            detail={
+                "reason": "permission_refused",
+                "permissions": [needed],
+                "checks": _wire(checks),
+            },
         )
     if boards and not github.boards_readable(inst.permissions):
         checks.append(CheckLine("permissions", "refused", _BOARDS_LINE))

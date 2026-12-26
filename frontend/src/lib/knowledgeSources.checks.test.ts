@@ -134,7 +134,7 @@ describe("a GitHub add's body", () => {
       backfill_stamp: "2026-03-01T10:00:00Z",
     };
     expect(pullsStatusLine({ ...state, pulls_status: "backfilling" })).toBe(
-      "Reading the earlier pull requests over the next passes (listed from 2026-03-01 on).",
+      "Reading the earlier pull requests over the next passes (listed up to 2026-03-01 so far).",
     );
     expect(pullsStatusLine({ ...state, pulls_status: "deferred", backfill_stamp: "" })).toBe(
       "Reading the earlier pull requests waits for GitHub's rate limit.",

@@ -24,6 +24,8 @@ table it carries. A region's name picks its renderer:
   where its record is filed, from `server.core.governance_fields`
 - `mcp_footprint`: the size of the `tools` array each MCP connection lists, from the
   listing `server.transport.mcp_tools` builds for it
+- `deprecations`: the wire fields an op is retiring or changing at a contract, from
+  `server.operations.deprecations.DEPRECATIONS`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -901,6 +903,25 @@ def render_journalled_removals() -> str:
     )
 
 
+def render_deprecations() -> str:
+    """Each announced or made change to an op's wire fields, from `DEPRECATIONS`, by op
+    then contract."""
+    from server.operations.deprecations import DEPRECATIONS
+
+    rows = [
+        f"| `{row.op}` | {_code(row.field) or 'the op'} | {row.side} | {row.status} "
+        f"| {row.contract} | {_cell(row.instead)} |"
+        for row in sorted(DEPRECATIONS, key=lambda r: (r.op, r.contract, r.field))
+    ]
+    return "\n".join(
+        [
+            "| Op | Field | Side | Status | Contract | Instead |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 def render_journalled_fields() -> str:
     """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `ROW_KINDS`,
     `OVERRIDE_LIMITS`, `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this
@@ -1213,6 +1234,7 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "journalled_fields": render_journalled_fields,
     "widening_redo": render_widening_redo,
     "mcp_footprint": render_mcp_footprint,
+    "deprecations": render_deprecations,
 }
 
 

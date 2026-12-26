@@ -3696,6 +3696,38 @@ async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await count_by_namespace(every, **notes)
 
 
+async def _answer_feedback(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """An answer's record and a label on its run as the store builds and inserts them, and
+    the run's answer row as `assistant.feedback.submit` reads it."""
+    from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
+    from server.assistant.store import feedback
+
+    run_id = "assistant-" + "0" * 32
+    cited = CitedItem("memory", "n2", "k1", 1, -1, True)
+    answer = FinishedAnswer(ORG, NS, run_id, "a" * 64, (NS, "n2"), (cited,), "")
+    answered = _DT.replace(tzinfo=None)
+    record = AnswerRecord(
+        ORG, NS, run_id, answered, "a" * 64, (NS, "n2"), "", "u1", "human:u1", 365
+    )
+    who: dict[str, Any] = {"user_id": "u1", "actor": "human:u1"}
+    await feedback.insert_rows(
+        [
+            feedback.answer_row(answer, answered_at=answered, retention_days=365, **who),
+            feedback.label_row(
+                record,
+                labeler="u1",
+                labeler_kind="person",
+                label="wrong",
+                note="",
+                fingerprint="",
+                source_class="asserted",
+                **who,
+            ),
+        ]
+    )
+    await feedback.answer_by_run(ORG, run_id, retention=365)
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
@@ -4282,6 +4314,9 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
+    )
+    out.append(
+        Case("assistant_answer_feedback", "server.assistant.store.feedback", _answer_feedback, {})
     )
     out.append(
         Case(
