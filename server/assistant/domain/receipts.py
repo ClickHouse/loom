@@ -11,14 +11,13 @@ gives no receipt, never an error. Pure: the app layer's charts read them
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.assistant.domain import live_cites
+from server.core.hashing import sha256_value
 
 QUERY_OPS: Final = frozenset({"insights.query", "knowledge.query", "live.query"})
 # How a column's values read on an axis.
@@ -68,14 +67,6 @@ class QueryReceipt:
     rows: tuple[tuple[Any, ...], ...]
     lower_bound: bool
     rows_cut: bool
-
-
-def canonical(value: Any) -> bytes:
-    """`value` as compact JSON with sorted keys, its text as written: the bytes a digest
-    is taken over and values are compared by. A value JSON cannot hold is its text."""
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
-    ).encode()
 
 
 def bare(digest: str) -> str:
@@ -143,12 +134,11 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     if rows is None:
         return ()
     ran = {"sql": receipt.get("sql"), "params": receipt.get("params")}
-    statement = "sha256:" + hashlib.sha256(canonical(ran)).hexdigest()
+    statement = "sha256:" + sha256_value(ran)
     names = tuple(name for name, _ in columns)
-    named = ["knowledge.query", arguments, statement, names, rows]
     return (
         QueryReceipt(
-            digest=hashlib.sha256(canonical(named)).hexdigest(),
+            digest=sha256_value(["knowledge.query", arguments, statement, names, rows]),
             op="knowledge.query",
             part="",
             statement_digest=statement,
@@ -187,7 +177,9 @@ def _live_call(call: Mapping[str, Any]) -> QueryReceipt | None:
         kinds=tuple(_inferred_kind(row[at] for row in rows) for at in range(len(columns))),
         rows=rows,
         lower_bound=call.get("status") == "partial",
-        rows_cut=_cut(call) or bool(call.get("handle")) or call.get("status") == "cut_off",
+        # A handle alone leaves no row out: a reduction's names the input it grouped, and a
+        # reply cut short says so with `cut`.
+        rows_cut=_cut(call) or call.get("status") == "cut_off",
     )
 
 
@@ -277,7 +269,6 @@ __all__ = [
     "Kind",
     "QueryReceipt",
     "bare",
-    "canonical",
     "find_receipt",
     "query_receipts",
 ]

@@ -282,12 +282,7 @@ def _messages(*receipts: Receipt, sends_search_results: bool) -> list[dict[str, 
     calls = [ToolCall(f"call-{i}", "loom_knowledge_search", "{}") for i in range(len(receipts))]
     messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "refunds?"}]
     agent._append(
-        messages,
-        calls,
-        list(receipts),
-        shown=[r.result for r in receipts],
-        nonce="f1xed",
-        sends_search_results=sends_search_results,
+        messages, calls, list(receipts), nonce="f1xed", sends_search_results=sends_search_results
     )
     return messages
 
