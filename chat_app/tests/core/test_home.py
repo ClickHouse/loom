@@ -146,6 +146,26 @@ async def test_a_person_refused_the_home_namespace_reads_that_there_is_none(
     assert len(fake_loom.catalog_asked) == 1
 
 
+async def test_a_person_loom_refuses_to_act_for_at_the_catalogue_read_reads_why(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    home_views: list[str],
+) -> None:
+    refused = {"code": "AUTH_INSUFFICIENT", "message": "no", "reason": "subject_refused"}
+    fake_loom.catalog_error = (403, refused)
+    runner = make_runner(ui={"help_pointer": "#help"})
+    await runner.home.home_opened(home_opened(platform))
+    assert home(platform) == (
+        "home_limited",
+        f"{WELCOME}\nYour account can't use this app. For help: #help.",
+    )
+    # The refusal is not kept: the next open reads again.
+    fake_loom.catalog_error = None
+    await runner.home.home_opened(home_opened(platform))
+    assert (home_views, len(fake_loom.catalog_asked)) == (["refused", "published"], 2)
+
+
 async def test_a_view_the_platform_refuses_counts_failed(
     platform: MemoryPlatform,
     fake_loom: FakeLoom,

@@ -515,10 +515,14 @@ the reason.
   when the wait began; a channel whose membership the platform does not answer is left
   out until it does. A person Loom does not let read the home namespace has no source
   to list.
-- `status` says "Answering normally.", "Answers are slow right now." while questions
-  wait for a slot over half of `limits.queue_wait_s` or Loom refused a request of the
-  replica for want of room in the last 5 minutes, or "Answers are unavailable right
-  now.", then the namespaces the asker's sources are in.
+- `status` says "Answering normally.", "Answers are slow right now." while a question
+  has waited for a slot over half of `limits.queue_wait_s` or Loom refused a request of
+  the replica for want of room in the last 5 minutes, or "Answers are unavailable right
+  now.", then the namespaces the asker's sources are in. A follow-up waiting for the
+  asker's earlier answer in its thread is not waiting for a slot.
+
+A person Loom refuses to act for, revoked or deprovisioned, reads "Your account can't
+use this app." in reply to `sources` or `status`, as in reply to a question.
 
 Each word is one word of at most 32 characters, and `""` turns its command off; a word
 with a space is refused with `command_word_space`, and two commands with one word with

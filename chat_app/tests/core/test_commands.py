@@ -186,6 +186,30 @@ async def test_a_person_refused_the_home_namespace_has_no_source_and_the_view_is
     assert len(fake_loom.catalog_asked) == 1
 
 
+@pytest.mark.parametrize("word", ["sources", "status"])
+async def test_a_person_loom_refuses_to_act_for_reads_why_as_for_a_question(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    word: str,
+) -> None:
+    runner = make_runner(ui={"help_pointer": "#help"})
+    refused = {"code": "AUTH_INSUFFICIENT", "message": "no", "reason": "subject_refused"}
+    fake_loom.catalog_error = (403, refused)
+    first = await put(store, platform, "m1", text=word)
+    await both_passes(store, runner)
+    fake_loom.catalog_error = None
+    second = await put(store, platform, "m2", text=word)
+    await both_passes(store, runner)
+    done = await turn(store, first)
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "subject_refused")
+    assert platform.posts[0].payload.entry == "revoked"
+    assert replies(platform)[0] == "Your account can't use this app. For help: #help."
+    # The refusal is not kept: once Loom acts for the person again, the next read shows it.
+    assert ((await turn(store, second)).outcome, len(fake_loom.catalog_asked)) == ("command", 2)
+
+
 async def test_status_asks_no_model(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:

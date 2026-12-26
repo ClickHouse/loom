@@ -921,14 +921,20 @@ with the unavailable note, as it answers a question.
   pointer, with no Loom call.
 - `sources` lists the asker's catalogue view.
 - `status` says whether answers run: `unavailable` while a readiness check fails;
-  `slow` while the oldest due turn has waited over half of `limits.queue_wait_s`
-  (`State.store_lag_s`, which the readiness pass reads from the store), or while Loom
-  refused a request of this replica for want of room (`OVERLOADED` or `RATE_LIMITED`)
-  in the last 300 seconds (`LoomClient.no_room_within`, on the clock that kept the
-  refusal's time); `normal` otherwise. Its
-  second line names the namespaces of the answer set the asker's view lists a source
-  of, in the answer set's order. A namespace the asker cannot read lists no source, so
-  it is never named; with no view, or no such source, the line names none.
+  `slow` while a turn has waited for a slot over half of `limits.queue_wait_s`
+  (`State.slot_wait_s`, which the readiness pass reads with `Store.slot_wait`), or while
+  Loom refused a request of this replica for want of room (`OVERLOADED` or
+  `RATE_LIMITED`) in the last 300 seconds (`LoomClient.no_room_within`, on the clock
+  that kept the refusal's time); `normal` otherwise. The wait is that of the turns
+  `Store.expire_queued` takes: a follow-up held back by its asker's earlier open turn in
+  the thread waits for that turn, not for a slot, and a retry's wait starts at its next
+  attempt. Its second line names the namespaces of the answer set the asker's view
+  lists a source of, in the answer set's order. A namespace the asker cannot read lists
+  no source, so it is never named; with no view, or no such source, the line names none.
+- An asker Loom refuses to act for at the catalogue read (`AUTH_INSUFFICIENT` with
+  reason `subject_refused`: the person is revoked or deprovisioned) gets what a question
+  of theirs gets: `sources` and `status` post `revoked` and settle `failed`, outcome
+  `refused`, reason `subject_refused`.
 
 **The catalogue view** (`catalog.Catalog.view`) is read with `knowledge.catalog`, made
 as an answer is asked: acting for the person, as the app for an automation, or as the
@@ -939,10 +945,12 @@ the server's), so a larger answer set takes a read per 20, all sent at once; the
 namespace's cards come from the first read. A read asks for no items and only the
 `pending_notice` part of each card, and never follows the answer's `next`: the view
 holds the first 20 sources of the first pages and how many more those pages list. A
-failed read fails the view, except `AUTH_INSUFFICIENT`: Loom refused the home namespace
-to whom it reads for, which no retry changes, so the view lists no source. A source shows
-its name and the first sentence of its description, at most 160 characters, as plain
-text: nothing Loom or a person wrote is parsed as markup.
+failed read fails the view. `AUTH_INSUFFICIENT` with reason `subject_refused` refuses
+the person instead, as Loom refuses a question of theirs. Neither is kept. Any other
+`AUTH_INSUFFICIENT` means Loom refused the home namespace to whom it reads for, which no
+retry changes, so the view lists no source. A source shows its name and the first
+sentence of its description, at most 160 characters, as plain text: nothing Loom or a
+person wrote is parsed as markup.
 
 A channel waiting for confirmation before Loom reads it comes from a card's
 `pending_notice`. Only one whose `private` is `false` is a candidate, a missing field
@@ -971,14 +979,16 @@ each, then hands it to `home.Home`, which runs it as a task of its own, eight at
 per replica. Opening the Home checks the replica's readiness, the identity decision and,
 for a mapped person, Loom's confirmation that it acts for them, reads the person's
 catalogue view, the one the sources command reads, and publishes the `home` entry, or
-`home_limited` with why the sources are not listed (`Adapter.publish_home`). A view is
-no message: it carries no metadata and is never part of a conversation's history. A bot
-gets none, an automation `identity.automations` lists included. A new conversation in
-the platform's agent view gets the configured suggested prompts (`Adapter.set_prompts`,
-at most four) and the `welcome` entry, posted with no turn (`inventory.post_untracked`),
-once per conversation within an hour on a replica, with no Loom call. A redelivery that
-reaches another replica may post a second welcome: no row is stored for a message that
-holds no question.
+`home_limited` with why the sources are not listed (`Adapter.publish_home`): a refusal,
+the identity decision's or the catalogue read's, shows the sentence a question of the
+person's would get and counts `refused`. A view is no message: it carries no metadata
+and is never part of a conversation's history. A bot gets none, an automation
+`identity.automations` lists included. A new conversation in the platform's agent view
+gets the configured suggested prompts (`Adapter.set_prompts`, at most four) and the
+`welcome` entry, posted with no turn (`inventory.post_untracked`), once per conversation
+within an hour on a replica, with no Loom call. A redelivery that reaches another
+replica may post a second welcome: no row is stored for a message that holds no
+question.
 
 **Only stable ops that read.** `knowledge.catalog` is the only op these call, besides
 the `/v1/whoami` confirmation every question makes.

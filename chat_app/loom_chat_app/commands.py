@@ -4,8 +4,9 @@ A message whose whole text, stripped and with case folded, is one of the configu
 (`ui.commands`) is answered by the app itself, after every check a question passes and in
 the same order as the asker's questions. Help reads the configured welcome text and the
 words; sources reads the asker's catalogue, acting for them (`catalog`); status reads the
-replica's state and the namespaces the asker's catalogue lists. None of them writes, and
-each reads only stable, read-only ops.
+replica's state and the namespaces the asker's catalogue lists. An asker Loom refuses to
+act for gets the refusal a question of theirs gets. None of them writes, and each reads
+only stable, read-only ops.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from typing import Final, Literal, get_args
 
 from loom_chat_app import inventory
+from loom_chat_app.admission import Refused
 from loom_chat_app.catalog import Catalog, CatalogView, Reader
 from loom_chat_app.config import ChatAppConfig, CommandWords
 from loom_chat_app.loom_client import LoomClient
@@ -22,8 +24,8 @@ CommandName = Literal["help", "sources", "status"]
 # Every command, in the order the help line names them; none writes.
 COMMANDS: Final[tuple[CommandName, ...]] = get_args(CommandName)
 Status = Literal["normal", "slow", "unavailable"]
-# An OVERLOADED or RATE_LIMITED answer from Loom this recent makes the status slow.
-OVERLOADED_RECENT_S: Final = 300.0
+# A request Loom refused for want of room this recently makes the status slow.
+NO_ROOM_RECENT_S: Final = 300.0
 
 
 def match(text: str, words: CommandWords) -> CommandName | None:
@@ -50,14 +52,14 @@ def help_vars(cfg: ChatAppConfig) -> dict[str, str]:
 
 
 def status_state(state: State, cfg: ChatAppConfig, *, no_room: bool) -> Status:
-    """Whether answers run now: unavailable while a readiness check fails; slow while the
-    oldest due turn has waited over half of `limits.queue_wait_s`, or when Loom refused a
+    """Whether answers run now: unavailable while a readiness check fails; slow while a
+    turn has waited for a slot over half of `limits.queue_wait_s`, or when Loom refused a
     request for want of room lately (`no_room`); else normal."""
     # The runner's not-ready gate answers a command before it runs: this holds only when
     # a readiness pass ended in between.
     if not state.ready:
         return "unavailable"
-    if no_room or state.store_lag_s > cfg.limits.queue_wait_s / 2:
+    if no_room or state.slot_wait_s > cfg.limits.queue_wait_s / 2:
         return "slow"
     return "normal"
 
@@ -81,16 +83,19 @@ async def run(
     state: State,
     loom: LoomClient,
     request_id: str,
-) -> tuple[str, dict[str, str]]:
-    """The command's reply to `reader`: its inventory entry and vars."""
+) -> tuple[str, dict[str, str]] | Refused:
+    """The command's reply to `reader`: its inventory entry and vars; or the refusal
+    when Loom refuses to act for the asker."""
     if cmd == "help":
         return "command_help", help_vars(cfg)
     view = await catalog.view(reader, request_id=request_id)
+    if isinstance(view, Refused):
+        return view
     if cmd == "status":
-        no_room = loom.no_room_within(OVERLOADED_RECENT_S)
+        no_room = loom.no_room_within(NO_ROOM_RECENT_S)
         return "command_status", status_vars(status_state(state, cfg, no_room=no_room), view)
     if view is None:
         return "command_sources_unavailable", {"request_id": request_id}
-    if not view.cards and not view.waiting:
+    if not view.cards:
         return "command_sources_none", {"help": inventory.help_text(cfg.ui.help_pointer)}
     return "command_sources", catalog.sources_vars(view)

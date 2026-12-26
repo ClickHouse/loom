@@ -134,8 +134,9 @@ class State:
     # The last count of each group an audience names; one missing or unchecked counts as
     # incomplete.
     groups: Mapping[str, GroupState] = field(default_factory=dict)
-    # How long the oldest due turn has waited for a pass; 0 when the store was not read.
-    store_lag_s: float = 0.0
+    # How long the turn that has waited longest for a slot has waited; 0 when the store
+    # was not read.
+    slot_wait_s: float = 0.0
 
     @property
     def ready(self) -> bool:
@@ -358,16 +359,16 @@ class Readiness:
         self._alerts = await self._audience_read() if owned else None
         public, groups = self._alerts or ([], {})
         warnings = (*self._token_warnings(p), *self._audience_warnings(public, groups))
-        lag = await self._store_lag() if owned else 0.0
-        state = State(now, failures, warnings, self._answer_set, groups, lag)
+        wait = await self._slot_wait() if owned else 0.0
+        state = State(now, failures, warnings, self._answer_set, groups, wait)
         self._report(state, p)
         return state
 
-    async def _store_lag(self) -> float:
-        """The oldest due turn's wait, which the status command reads; 0 when the store
+    async def _slot_wait(self) -> float:
+        """The longest wait for a slot, which the status command reads; 0 when the store
         cannot be read, as the store check then fails the pass."""
         try:
-            return (await self._store.due()).oldest_s
+            return await self._store.slot_wait()
         except StoreUnavailable:
             return 0.0
 

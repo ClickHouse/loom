@@ -7,7 +7,9 @@ Loom reads them. A read names the home namespace, which the op checks the caller
 and up to `CATALOG_NAMESPACES_MAX` more, so a larger answer set takes a read per that
 many, all at once. A read never follows the answer's cursor: the view shows the first
 page of each and how many more. A person Loom refuses the home namespace to reads no
-source here, which asking again does not change: their view lists none.
+source here, which asking again does not change: their view lists none. A person Loom
+refuses to act for, revoked or deprovisioned, gets the refusal a question of theirs
+gets, and no view.
 
 A waiting channel is listed only when it is public and the person is a member: its
 membership is looked up on the platform, kept as long as a conversation's members are
@@ -32,6 +34,7 @@ from typing import Any, Final
 
 from loom_chat_app import inventory, logs
 from loom_chat_app.adapters.base import ConversationRef, PlatformError
+from loom_chat_app.admission import Refused
 from loom_chat_app.audience import Directory
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import Asker, LoomClient, LoomFailure
@@ -49,8 +52,11 @@ SENTENCE_CHARS: Final = 160
 # bound.
 CATALOG_NAMESPACES_MAX: Final = 20
 _DAY_S: Final = 86_400
-# The code Loom refuses a read with when whom it reads for may not read the home namespace.
+# The code Loom refuses a read with when whom it reads for may not read the home namespace,
+# or, with the reason `subject_refused`, when it refuses to act for the person.
 _REFUSED: Final = "AUTH_INSUFFICIENT"
+# What a person Loom refuses to act for reads: the refusal a question of theirs gets.
+_SUBJECT_REFUSED: Final = Refused("revoked", "refused", "subject_refused")
 # Where a wait with no recorded start sorts: after every dated one.
 _UNDATED: Final = datetime.max.replace(tzinfo=UTC)
 _SENTENCE_END: Final = re.compile(r"[.!?](?=\s|$)")
@@ -151,8 +157,9 @@ class Catalog:
             CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=monotonic
         )
 
-    async def view(self, reader: Reader, *, request_id: str) -> CatalogView | None:
-        """The reader's view, as kept or read now; None when Loom did not answer."""
+    async def view(self, reader: Reader, *, request_id: str) -> CatalogView | Refused | None:
+        """The reader's view, as kept or read now; the refusal when Loom refuses to act
+        for the person; None when Loom did not answer. Neither of the last two is kept."""
         if (kept := self._views.get(reader)) is not None:
             return kept
         try:
@@ -161,6 +168,8 @@ class Catalog:
             if f.code != _REFUSED:
                 logs.warning("catalog_read_failed", request_id=request_id, error=f.code)
                 return None
+            if f.reason == "subject_refused":
+                return _SUBJECT_REFUSED
             sources = []  # the reader may not read the home namespace: no source here
         cards = tuple(
             Card(

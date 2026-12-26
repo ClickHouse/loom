@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from conftest import READY, Clock
+from conftest import READY, Backend, Clock
 from fake_loom import FakeLoom
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
@@ -29,15 +29,15 @@ async def status(store: Store, platform: MemoryPlatform, runner: Runner, key: st
     return replies(platform)[-1]
 
 
-def lagging(lag_s: float) -> State:
-    return State(0.0, (), (), ("handbook",), store_lag_s=lag_s)
+def waiting(wait_s: float) -> State:
+    return State(0.0, (), (), ("handbook",), slot_wait_s=wait_s)
 
 
 async def test_a_queue_within_half_its_wait_answers_normally(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
     fake_loom.catalogs[ASKER] = answer(card("Team wiki"))
-    runner = make_runner(readiness=lambda: lagging(60), limits={"queue_wait_s": 120})
+    runner = make_runner(readiness=lambda: waiting(60), limits={"queue_wait_s": 120})
     assert await status(store, platform, runner) == (
         "Answering normally.\nI answer from: handbook."
     )
@@ -47,9 +47,27 @@ async def test_a_queue_within_half_its_wait_answers_normally(
 async def test_a_queue_past_half_its_wait_is_slow(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    runner = make_runner(readiness=lambda: lagging(61), limits={"queue_wait_s": 120})
+    runner = make_runner(readiness=lambda: waiting(61), limits={"queue_wait_s": 120})
     reply = await status(store, platform, runner)
     assert reply.startswith("Answers are slow right now.\n")
+
+
+async def test_a_follow_up_waiting_behind_its_asker_s_answer_is_no_wait_for_a_slot(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+) -> None:
+    for key in ("q1", "q2"):  # two direct messages in a row
+        await put(store, platform, key, requester="member-2", conversation="dm-2")
+        admitting = await store.pick_stored("replica-b", 30)
+        assert admitting is not None
+        assert await store.mark_admitted(admitting.turn_id, "replica-b")
+    assert await store.pick("replica-b", 30) is not None  # the first one's answer runs
+    backend.clock.advance(20)  # the second waits behind it, past half of 30 s
+    state = waiting(await store.slot_wait())
+    runner = make_runner(readiness=lambda: state, limits={"queue_wait_s": 30})
+    assert (await status(store, platform, runner)).split("\n")[0] == WORDS["normal"]
 
 
 @pytest.mark.parametrize(("ago_s", "said"), [(200, "slow"), (300, "slow"), (301, "normal")])

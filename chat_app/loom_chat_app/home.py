@@ -7,10 +7,11 @@ ack loses one Home refresh or one welcome; the next Home open publishes again.
 Opening Home publishes the person's view: the welcome text, then their sources as the
 sources command lists them (`catalog`), after the checks a question passes before it is
 asked: a ready replica, the identity decision and, for a mapped person, Loom's
-confirmation that it acts for them. A person refused there reads the refusal's sentence
-in place of the sources, a replica that is not ready says answers are unavailable, and a
-catalogue Loom did not answer says the sources could not be listed. A view is no message:
-it carries no metadata and is never part of a conversation's history.
+confirmation that it acts for them. A person refused there, or by Loom's catalogue read,
+reads the refusal's sentence in place of the sources, a replica that is not ready says
+answers are unavailable, and a catalogue Loom did not answer says the sources could not
+be listed. A view is no message: it carries no metadata and is never part of a
+conversation's history.
 
 A new conversation gets the configured suggested prompts and the welcome, once per
 conversation within `WELCOME_SEEN_S` on this replica, with no Loom call. A redelivery
@@ -115,20 +116,23 @@ class Home:
             # Loom could not confirm the person, or refused the app's own setup.
             return await self._publish(ev, "home_limited", {"note": limited["unread"]}, "failed")
         if isinstance(who, Refused):
-            note = {"note": self._sentence(who, request_id)}
-            return await self._publish(ev, "home_limited", note, "refused")
+            return await self._refused(ev, who, request_id)
         reader = Reader(ev.workspace, ev.requester, identity.asker(who))
         view = await self._catalog.view(reader, request_id=request_id)
         if view is None:
             return await self._publish(ev, "home_limited", {"note": limited["unread"]}, "failed")
-        if not view.cards and not view.waiting:
+        if isinstance(view, Refused):  # Loom refuses to act for the person
+            return await self._refused(ev, view, request_id)
+        if not view.cards:
             return await self._publish(ev, "home_limited", {"note": limited["none"]}, "published")
         return await self._publish(ev, "home", self._catalog.sources_vars(view), "published")
 
-    def _sentence(self, refused: Refused, request_id: str) -> str:
-        """The refusal's sentence, as a question of the person reads it."""
+    async def _refused(self, ev: PlatformEvent, refused: Refused, request_id: str) -> HomeResult:
+        """Publish the refusal's sentence in place of the sources, as a question of the
+        person reads it."""
         vars = inventory.note_vars(refused.entry, self._cfg.ui.help_pointer, request_id)
-        return inventory.text(refused.entry, vars)
+        note = {"note": inventory.text(refused.entry, vars)}
+        return await self._publish(ev, "home_limited", note, "refused")
 
     async def _publish(
         self, ev: PlatformEvent, entry: str, vars: dict[str, str], result: HomeResult

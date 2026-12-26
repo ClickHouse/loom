@@ -57,6 +57,26 @@ async def test_two_platform_people_of_one_subject_each_read_their_own(
     assert len(fake_loom.catalog_asked) == 2
 
 
+async def test_a_person_loom_cannot_name_is_read_for_as_the_app_naming_them(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    for who in ("ada", "bob"):
+        platform.people[who] = member(who, email=f"{who}@acme.test")
+    fake_loom.catalogs[""] = answer(card("Team wiki"))
+    runner = make_runner(identity={"unmapped": "service", "email_domains": ["example.com"]})
+    await runner.home.home_opened(home_opened(platform, "ada"))
+    assert await sources(store, platform, runner, "m1", "ada") == (
+        "Sources you can search:\n• Team wiki"
+    )
+    await sources(store, platform, runner, "m2", "bob")
+    # Ada's Home and command share her view; Bob's is his own.
+    assert [
+        (h["X-Loom-On-Behalf-Of"], h["X-Loom-Unmapped-Person"]) for _, h in fake_loom.catalog_asked
+    ] == [("", "ada"), ("", "bob")]
+    [(user, view)] = platform.homes
+    assert (user, view.entry) == ("ada", "home")
+
+
 async def test_the_view_is_read_again_once_ten_minutes_passed(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:

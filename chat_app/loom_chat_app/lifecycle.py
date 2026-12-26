@@ -289,8 +289,9 @@ class Runner:
 
     async def _command(self, turn: Turn, ctx: TurnContext, cmd: commands.CommandName) -> None:
         """Answer the command with the app's own reply, where the answer goes, and settle
-        the turn `command` with the command as its reason: no model is asked."""
-        entry, vars = await commands.run(
+        the turn `command` with the command as its reason: no model is asked. An asker
+        Loom refuses to act for is refused as a question of theirs is."""
+        reply = await commands.run(
             cmd,
             Reader(turn.workspace, turn.requester, ctx.asker),
             cfg=self.cfg,
@@ -299,6 +300,10 @@ class Runner:
             loom=self.loom,
             request_id=turn.request_id,
         )
+        if isinstance(reply, Refused):
+            await self._refuse(turn, reply, ctx.kind)
+            return
+        entry, vars = reply
         target = self.answer_target(turn)
         await self.post(turn, target, entry, vars, part="answer", kind=ctx.kind)
         await self.finish(turn, "posted", "command", cmd)

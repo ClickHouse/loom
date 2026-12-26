@@ -384,3 +384,8 @@ class Store(Protocol):
 
     async def due(self) -> DueTurns:
         """The open turns due for a pass, read over the open turns only."""
+
+    async def slot_wait(self) -> float:
+        """How long, in seconds, the open turn that has waited longest for a slot has
+        waited, of the turns `expire_queued` would take: one held back by its requester's
+        earlier open turn in its thread is not waiting for a slot. 0 when none waits."""
