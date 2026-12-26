@@ -679,6 +679,14 @@ _INSTEAD: dict[str, str] = {
         "calls off or on",
         "the CLI's `loom call` with this operation",
     ),
+    "content.screen_terms.set": person_decision(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms set --file` (the SDK CLI)",
+    ),
+    "content.screen_terms.list": operator_read(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms list` (the SDK CLI)",
+    ),
     "admin.users": (
         f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "
         f"operation; to read who reaches one namespace, call grants.list. {_TELL_THE_USER}"
