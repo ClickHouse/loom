@@ -155,7 +155,7 @@ def test_remember_refused_for_declaring_nothing_goes_once_more_declaring_outside
     fake = _RefusingMemory()
     record = _memory(fake, user_id="alice").remember("Alice prefers aisle seats")
     assert record is not None
-    kw = {"tags": None, "user_id": "alice"}
+    kw = {"tags": None, "user_id": "alice", "wait_for_verdict": True}
     assert fake.calls == [
         ("refused", (record.id, "Alice prefers aisle seats"), kw),
         ("set", (record.id, "Alice prefers aisle seats"), {**kw, "labels": []}),

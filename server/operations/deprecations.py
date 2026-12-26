@@ -10,6 +10,7 @@ The operations reference renders the rows (`scripts/codegen/docs_reference.py`).
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from typing import Literal
 
@@ -34,8 +35,9 @@ class Deprecation:
     # The nested paths (`written[].x`) a `changed` output row's change removes, when that
     # is all it changes (`stable_contracts.check_bumps` refuses a row whose field changes
     # otherwise too): an answer that still sends them decodes as before, since no client
-    # model refuses a field it does not know.
-    removes: tuple[str, ...] = ()
+    # model refuses a field it does not know. Keyword-only, so a row with one argument too
+    # many is refused rather than read as one that names `removes`.
+    removes: tuple[str, ...] = dataclasses.field(default=(), kw_only=True)
 
 
 DEPRECATIONS: tuple[Deprecation, ...] = (

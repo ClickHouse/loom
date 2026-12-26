@@ -25,7 +25,7 @@ from server.assistant.app import routes, runtime
 from server.auth.route_models import WhoamiAnswer
 from server.core.read_envelope import Envelope
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
-from server.operations.deprecations import DEPRECATIONS, Deprecation
+from server.operations.deprecations import DEPRECATIONS, Deprecation, Side, Status
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.route_contracts import ROUTE_CONTRACTS, RouteContract
 from server.operations.stable_contracts import (
@@ -613,12 +613,14 @@ def test_a_renamed_model_is_no_change() -> None:
 
 def _row(
     field: str,
-    status: str = "removed",
+    status: Status = "removed",
     contract: int = 2,
-    side: str = "output",
+    side: Side = "output",
     removes: tuple[str, ...] = (),
 ) -> Deprecation:
-    return Deprecation("x.read", field, side, status, contract, "Read `total` instead.", removes)  # type: ignore[arg-type]
+    return Deprecation(
+        "x.read", field, side, status, contract, "Read `total` instead.", removes=removes
+    )
 
 
 def test_bump_rules() -> None:
