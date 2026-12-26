@@ -1194,8 +1194,10 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
 def _note_trail(text: str, answer: Answer) -> None:
     """Put the checked answer's quality trail on its ledger row and count it in
     `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. A mirrored answer's checks run as private work, which
-    notes and counts nothing. Never raises."""
+    unverified or a name unknown. An answer held for the outbound screen is graded as the
+    model wrote it, as its row's searches and coverage are taken before the screen; its
+    row's outcome (`completion.build`) is the answer as sent. A mirrored answer's checks
+    run as private work, which notes and counts nothing. Never raises."""
     try:
         abstained = is_abstention(text)
         failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)

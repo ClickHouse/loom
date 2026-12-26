@@ -2330,17 +2330,23 @@ then ends (a client that leaves after the checks, for one):
 
 | Arg                  | What it holds                                                                                                                                                                                |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `out_support`        | the answer's [support](#support): `supported`, `unsupported`, `unchecked` or `none`                                                                                                          |
+| `out_support`        | the answer's [support](#support) as the model wrote it: `supported`, `unsupported`, `unchecked` or `none`                                                                                    |
 | `out_abstain`        | `true` when the answer holds the abstention sentence                                                                                                                                         |
 | `out_check_failed`   | `true` when a citation failed its check or the answer names an operation or setting the build neither serves nor documents                                                                   |
 | `out_words`          | the words of its prose, fenced code and citations left out; words joined by an apostrophe or a hyphen count once                                                                             |
 | `out_long_sentences` | its sentences of more than 30 words, a fixed bar and not a setting; a sentence ends at `.`, `!` or `?` before a space and at a line break, so a heading, a table row or a list item ends one |
 
-An answer that ends before its checks run (a provider error, the deadline, the output
-bound) has no trail and is not counted. A mirrored answer has none either: its checks run
-as private work, which puts nothing on the row's bag and records no metric. The figures
-are counts and closed words, never text. `loom.answer.support` counts the same answers by
-`grade`, `check_failed` and `abstain`, with no namespace or org attribute.
+An answer held for the [outbound screen](security.md#outbound-screen) is graded as the
+model wrote it, before the screen runs, as its row's search count and coverage are: the
+trail and `loom.answer.support` measure the model's answers, and `out_outcome` the answer
+as sent. A row whose answer lost its one verified citation to the screen carries
+`out_support` `supported` with `out_outcome` `ok_unsupported`, and one whose answer the
+screen withheld, `out_outcome` `no_answer`. An answer that ends before its checks run (a
+provider error, the deadline, the output bound) has no trail and is not counted. A
+mirrored answer has none either: its checks run as private work, which puts nothing on
+the row's bag and records no metric. The figures are counts and closed words, never text.
+`loom.answer.support` counts the same answers by `grade`, `check_failed` and `abstain`,
+with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
 `loom.config.changed_at_seconds` is the later of this build's first start among the live
 processes and the newest live-settings override; a process with no live read of the

@@ -63,15 +63,7 @@ async def handle_content_screen(inp: ContentScreenInput) -> ContentScreenOutput:
             reason="screen_text_too_long",
             field="text",
         )
-    try:
-        destination = reach.parse_audience(inp.destination)
-    except ValidationError as e:
-        # The audience reader names its own argument; this op's is `destination`.
-        raise ValidationError(
-            "destination must be group:<id>, everyone, public or user:<person>",
-            reason="audience_unresolved",
-            field="destination",
-        ) from e
+    destination = reach.parse_audience(inp.destination, field="destination")
     enabled = bool(settings.outbound_screen_enabled)
     if not beyond_caller(inp.org, destination):
         return ContentScreenOutput(

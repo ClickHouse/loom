@@ -2129,8 +2129,7 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
 
 
 # What clears each reason the outbound screen could not run
-# (`server.knowledge.app.outbound_screen.Reason`). A text past outbound_screen_max_chars is
-# one answer's size, which Health does not show.
+# (`server.knowledge.app.outbound_screen.Reason`).
 _OUTBOUND_SCREEN_FIX: Final[Mapping[str, str]] = {
     "load": "Check that ClickHouse answers: each screen reads the org's terms from it.",
     "over_limit": "Remove terms until the org's list fits outbound_screen_terms_max "
@@ -2141,6 +2140,8 @@ _OUTBOUND_SCREEN_FIX: Final[Mapping[str, str]] = {
     "clear the setting.",
     "llm_disabled": "Clear outbound_screen_classifier_model, or choose an LLM in Settings → "
     "Models & keys or set LOOM_LLM_PROVIDER: LOOM_LLM_PROVIDER=none runs no classifier.",
+    "too_long": "Raise outbound_screen_max_chars, or lower assistant_max_output_chars: the "
+    "screen reads an answer with its citations, coverage and charts.",
 }
 
 

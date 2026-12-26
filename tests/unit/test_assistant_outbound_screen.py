@@ -6,13 +6,14 @@ in every frame sent, what a destination shows of a citation (every field of text
 addresses and fixed words, a decision's line and people included), the searches the
 answer lists and the names its coverage shows are screened with it, a citation whose
 address holds a term or an email address is left out with its marker and no longer backs
-the answer's support while a long id in its link is no phone number, a coverage link or
-ref is read as an address and masked in place, a card number in a citation's locator is
-masked while a long offset is kept, a chart whose title, columns or
-values hold a term, or whose numbers hold a card number, is left out whole and listed as
-screened while the titles of the charts the answer left out are masked, a chart of long
-counts is no phone number, a masked snippet is cut to its wire bound, and a screen that
-cannot run withholds. The same answer to its asker alone streams unscreened."""
+the answer's support, while its ledger row's quality trail grades what the model wrote,
+and a long id in its link is no phone number, a coverage link or ref is read as an
+address and masked in place, a card number in a citation's locator is masked while a long
+offset is kept, a chart whose title, columns or values hold a term, or whose numbers hold
+a card number, is left out whole and listed as screened while the titles of the charts
+the answer left out are masked, a chart of long counts is no phone number, a masked
+snippet is cut to its wire bound, and a screen that cannot run withholds. The same answer
+to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
@@ -29,8 +30,11 @@ from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.citation_fields import SNIPPET_CHARS
 from server.auth import reach
+from server.core import request_work
 from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
+from server.observability import metrics
+from server.observability.event_args import request_work_columns
 from tests.unit._assistant_script import (
     NAMESPACE,
     ORG,
@@ -302,7 +306,15 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
     assert [c.ref for c in alone.citations if c.verified] == [ref], "unscreened, it is cited"
     assert alone.support == "supported"
-    answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+    bag = request_work.RequestWork()
+    grades: list[str] = []
+    record = ledger_facts.record
+    monkeypatch.setattr(ledger_facts, "record", lambda _, state, **f: record(bag, state, **f))
+    monkeypatch.setattr(
+        metrics, "record_answer_support", lambda *, grade, **_: grades.append(grade)
+    )
+    with request_work.bind(bag):
+        answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
     assert answer.citations == [] and _citations(events) == []
     assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
     assert "falcon" not in json.dumps(events)
@@ -310,6 +322,10 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     (checked,) = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"]
     assert answer.support == checked["support"] == "unsupported"
     assert _done(events)["completion"]["outcome"] == "ok_unsupported"
+    # The row grades what the model wrote, counted once, and its outcome is what was sent.
+    row = request_work_columns(bag)
+    assert (row["out_support"], row["out_outcome"]) == ("supported", "ok_unsupported")
+    assert grades == ["supported"]
 
 
 @pytest.mark.parametrize(

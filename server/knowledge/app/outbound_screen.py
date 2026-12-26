@@ -264,11 +264,9 @@ def _unavailable(
 ) -> ScreenOutcome:
     """A screen that could not run: counted, kept for Health and logged by its org, its
     reason and the type of the error behind it, never the error's message, which could
-    quote what it read. A text past `outbound_screen_max_chars` is not kept for Health:
-    its size is one answer's, not a fault of this process."""
+    quote what it read."""
     global _last_unavailable
-    if reason != "too_long":
-        _last_unavailable = (utc_now(), reason)
+    _last_unavailable = (utc_now(), reason)
     metrics.record_outbound_screen_unavailable(reason)
     request_work.note_screen("unavailable", "", revision)
     error = type(cause).__name__ if cause is not None else ""

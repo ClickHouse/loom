@@ -1382,14 +1382,14 @@ group, a channel, `everyone`) is screened before its first byte leaves: the answ
 is held back, screened with the searches and names it lists, with every field of text or
 names its citations show (a title, a passage, a key, a link, tags, a source, a decision's
 line and the people it names), with the names its coverage shows and with its charts'
-titles, columns and values, and only then sent. A citation's key, link and namespace, and the links and refs its coverage shows, are
-read by the terms and the email detector only, since an id in a link is often a long run
-of digits. Every number the answer shows, such as a chart's values or a citation's page,
-is read by the terms and the card detector only, since a count or a timestamp is too. A
-citation whose key, link or namespace held a redacted span is left out, with its marker,
-and the answer's support counts only the citations it sends; a chart that held one is
-left out and listed in `charts_dropped` with the reason `screened`; a coverage link or
-ref stays masked in place.
+titles, columns and values, and only then sent. A citation's key, link and namespace, and
+the links and refs its coverage shows, are read by the terms and the email detector only,
+since an id in a link is often a long run of digits. Every number the answer shows, such
+as a chart's values or a citation's page, is read by the terms and the card detector
+only, since a count or a timestamp is too. A citation whose key, link or namespace held a
+redacted span is left out, with its marker, and the answer's support counts only the
+citations it sends; a chart that held one is left out and listed in `charts_dropped` with
+the reason `screened`; a coverage link or ref stays masked in place.
 A host compares `namespaces_read` and `audience` with what it asked for and does not show
 them, so they are not screened. An answer for the asker alone streams unscreened.
 
@@ -1412,17 +1412,15 @@ classifier fails, gives no clear verdict or is set while `LOOM_LLM_PROVIDER=none
 server-side LLM, or the answer is longer than `outbound_screen_max_chars`) withholds the
 answer: it is never sent unscreened. `content.screen` then answers 503
 `screen_unavailable`, to retry, or 409 `LLM_DISABLED` for a classifier set under `none`,
-which no retry ends. With the
-classifier set, an org whose admin switched its model calls off (`org.set_model_calls`)
-gets no screen: `content.screen` is refused 403 `MODEL_CALLS_DISABLED` whatever the text
-holds, as every model call for that org is, and the org gets no assistant answer either.
-A withheld answer has no text, citations or charts, its outcome is `no_answer`, its
-coverage counts `withheld.screen` and names nothing, and `loom.done` and the
-`assistant.ask` answer carry `screen_withheld` (`block` or `unavailable`). The chat app then tells the asker, in a
-private note, that the screen held the answer back. Health shows
-`outbound_screen_unavailable`, with what clears its reason, while a replica could not run
-the screen; an answer past `outbound_screen_max_chars` is no fault of the replica, and
-only `loom.outbound_screen.unavailable` counts it.
+which no retry ends. With the classifier set, an org whose admin switched its model calls
+off (`org.set_model_calls`) gets no screen: `content.screen` is refused 403
+`MODEL_CALLS_DISABLED` whatever the text holds, as every model call for that org is, and
+the org gets no assistant answer either. A withheld answer has no text, citations or
+charts, its outcome is `no_answer`, its coverage counts `withheld.screen` and names
+nothing, and `loom.done` and the `assistant.ask` answer carry `screen_withheld` (`block`
+or `unavailable`). The chat app then tells the asker, in a private note, that the screen
+held the answer back. Health shows `outbound_screen_unavailable`, with what clears its
+reason, while a replica could not run the screen.
 
 The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
 screen terms**, or from a terminal:

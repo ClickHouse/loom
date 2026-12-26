@@ -5340,14 +5340,17 @@ held.
   text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage
   counts `withheld.screen` and names nothing; nothing is sent unscreened.
   `content.screen` answers 503 `screen_unavailable` instead. Health shows each reason
-  with what clears it (`outbound_screen_unavailable`), but not a text past
-  `outbound_screen_max_chars`, which is one answer's size and no fault of the replica.
+  with what clears it (`outbound_screen_unavailable`), a single answer past
+  `outbound_screen_max_chars` included, so that a limit set below what answers reach is
+  seen.
 - **Never quoted.** No screen answer names the term that matched, and no refusal, log
   line, metric or ledger row quotes a term or the screened text. A span names its place
   and kind, and a refused term its index. The ledger keeps the verdict, the span kinds
   with their counts and the revision. An answer's own facts on its row, such as how
-  many searches it ran and its coverage's leg states, are taken before the screen, so a
-  withheld answer's row still counts what it searched.
+  many searches it ran, its coverage's leg states and its
+  [quality trail](assistant.md#quality-trail), are taken before the screen, so a withheld
+  answer's row still counts what it searched and grades what the model wrote; its
+  `out_outcome` is the answer as sent.
 
 The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
 it on every screen with one read of the rows' newest version and their count, so a set

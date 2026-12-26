@@ -356,8 +356,8 @@ async def test_a_text_past_the_limit_is_not_screened_in_part(
     # An answer's addresses count with its texts.
     out = await outbound_screen.screen("acme", ["x" * 600], ["y" * 600])
     assert (out.verdict, out.reason) == ("unavailable", "too_long")
-    # One answer's size, not a fault of the process: Health names nothing.
-    assert outbound_screen.recent_unavailable() == ""
+    # A limit set below what answers reach withholds them all, so Health names it.
+    assert outbound_screen.recent_unavailable() == "too_long"
 
 
 async def test_a_stalled_classifier_withholds_at_the_timeout(
@@ -690,12 +690,12 @@ _FIX_NAMES = {
     "timeout": "outbound_screen_timeout_ms",
     "classifier": "outbound_screen_classifier_model",
     "llm_disabled": "LOOM_LLM_PROVIDER=none",
+    "too_long": "outbound_screen_max_chars",
 }
 
 
 def test_health_shows_a_screen_that_could_not_run_with_what_clears_its_reason() -> None:
-    # Every reason Health can show: a text past the limit is one answer's, not shown.
-    assert set(get_args(outbound_screen.Reason)) - {"", "too_long"} == set(_FIX_NAMES)
+    assert set(get_args(outbound_screen.Reason)) - {""} == set(_FIX_NAMES)
     for reason, named in _FIX_NAMES.items():
         (found,) = _screen_problems(reason)
         assert reason in found.message and named in found.fix
