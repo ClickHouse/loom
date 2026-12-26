@@ -11,7 +11,8 @@ connection::
         result = await tools.execute(call.name, call.arguments)
 
 The server cuts a long result to the connection's reply budget and says how to read
-the rest; the text is returned whole. A field the server answered without raises
+the rest. Only an explicit `compact_paths` callback can shorten the model text.
+A field the server answered without raises
 `NotAppliedError` whatever `raise_errors` says.
 """
 
@@ -19,7 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Mapping
+import inspect
+import json
+import re
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from loom._canonical_json import canonical_json
@@ -51,6 +55,64 @@ __all__ = ["ToolSource", "ToolsetTools"]
 _LOOM_OP = "loom_op"
 #: The `X-Loom-Client` a toolset's calls send unless the caller names one.
 DEFAULT_CLIENT: Final = "loom-sdk"
+
+
+def _path_lines(answer: dict[str, Any], text: str) -> str | None:
+    """Only the complete, low-risk shortlist can leave its receipt with the host."""
+    if answer.keys() - {
+        "results",
+        "retrieval_risk",
+        "retrieval_confidence",
+        "as_of",
+        "trace_run_id",
+        "note",
+    }:
+        return None
+    confidence, revision = answer.get("retrieval_confidence"), answer.get("as_of")
+    trace, rows = answer.get("trace_run_id"), answer.get("results")
+    if (
+        answer.get("retrieval_risk") != "low"
+        or isinstance(confidence, bool)
+        or not isinstance(confidence, (float, int))
+        or not 0 <= confidence <= 1
+        or not isinstance(revision, dict)
+        or revision.keys() != {"commit"}
+        or not isinstance(revision["commit"], str)
+        or not re.fullmatch("[0-9a-f]{7,64}", revision["commit"])
+        or not isinstance(trace, str)
+        or not re.fullmatch("[0-9a-f]{32}", trace)
+        or ("note" in answer and answer["note"] != "More hits with bodies=auto.")
+        or not isinstance(rows, list)
+        or not 1 <= len(rows) <= 5
+    ):
+        return None
+    lines: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {"path"}:
+            return None
+        path = row["path"]
+        if (
+            not isinstance(path, str)
+            or not re.fullmatch(r"[A-Za-z0-9_@.$+/-]{1,1024}", path)
+            or path.startswith("-")
+            or any(part in ("", ".", "..") for part in path.split("/"))
+            or path in lines
+        ):
+            return None
+        lines.append(path)
+    # No allowed key or value contains a colon. An extra member separator
+    # catches duplicate keys that a JSON decoder would silently collapse.
+    expected = canonical_json(answer)
+    if text.count(":") != expected.count(":"):
+        return None
+    try:
+        if canonical_json(json.loads(text)) != expected:
+            return None
+    except (ValueError, RecursionError):
+        return None
+    if "note" in answer:
+        lines.append(answer["note"])
+    return "\n".join(lines)
 
 
 class ToolsetTools:
@@ -191,11 +253,17 @@ class ToolsetTools:
         *,
         prompt_id: str | None = None,
         tool_call_id: str | None = None,
+        compact_paths: Callable[[str], Awaitable[None] | None] | None = None,
     ) -> str:
         """Run one tool call over MCP; the result is the text an MCP client of the same
         connection reads. `prompt_id` and `tool_call_id` name the model turn and the tool
         call on the call's ledger row. The call waits for its answer as long as an HTTP
-        call of its op does."""
+        call of its op does.
+
+        For a low-risk `code.search` with `bodies="paths"`, `compact_paths` accepts
+        the full text for the application before this returns file names and any
+        shortlist note to the model. Other replies keep their full text. A callback
+        failure propagates without repeating the search."""
         # Sent as headers: a value one cannot carry is refused by its argument's name.
         if prompt_id:
             check_header_value(MCP_PATH, prompt_id, "prompt_id")
@@ -227,6 +295,21 @@ class ToolsetTools:
                 raise refusal_error({**answer, "message": text}, reply.request_id)
             return text
         check_applied(op, inner, answer, headers=headers, request_id=reply.request_id, status=200)
+        if (
+            compact_paths is not None
+            and op == "code.search"
+            and inner.get("bodies") == "paths"
+            and not inner.get("explain")
+            and result.get("isError", False) is False
+            and result.keys() <= {"content", "structuredContent", "isError"}
+            and result.get("content") == [{"type": "text", "text": text}]
+        ):
+            lines = _path_lines(answer, text)
+            if lines is not None:
+                pending = compact_paths(text)
+                if inspect.isawaitable(pending):
+                    await pending
+                return lines
         return text
 
     async def close(self) -> None:

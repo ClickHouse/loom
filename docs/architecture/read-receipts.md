@@ -116,6 +116,15 @@ The op the caller invoked writes the receipts. A handler another op runs (the se
 inside `memory.ask`, the stack inside `context.pack`) notes into the outer op's notes and
 writes nothing itself, so one answer has one set of receipts.
 
+A part of a composite read is the one exception: `live.query` runs each part's op as a
+call of its own ([running a composite read](../features/knowledge.md#running-a-composite-read)),
+so each part's handler writes the receipts of the items its own answer carries, filed
+under the op the caller invoked as every receipt is. They are held apart
+(`apart`) until `live.query` has fitted the call's entry to the call's share of the reply
+budget. A part whose result the entry keeps passes them on (`keep_part`): to the
+request's held answers when a reply budget or a run record holds them, written at once
+otherwise. A part whose result the entry left out writes none.
+
 An answer that names a row and leaves its value out (`fields` on `memory.get`,
 `omit_high_value` on `memory.get_by_id`) still gets the row's receipt: the read held
 that revision.

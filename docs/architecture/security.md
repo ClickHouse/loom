@@ -4133,7 +4133,9 @@ when it is read. A missing or deferred item carries none.
 Over MCP the per-item `_meta` is left out of `structuredContent` and the text, a hit
 leaves out `members`, a label every hit of a section carries is stated once on the
 section, and the tool result's own `_meta.ifc` lists the label of every item the reply
-serves ([MCP results](../reference/mcp.md#result-_meta)). A client that posts a reply
+serves ([MCP results](../reference/mcp.md#result-_meta)). A `loom_query` result sets
+none, also when a composite call's parts serve hits or documents: each keeps its own
+label fields in its part's `result`. A client that posts a reply
 checks each item against the audience it posts to: `public` may reach anyone, `internal`
 any member of the org, and any other label only the readers it names. It treats a missing
 label, as from a server that does not label a section, as unknown and never as
@@ -5706,8 +5708,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `person.alias_remove`, the requester of `knowledge.source.remove` and
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
-  `knowledge.source.add` and `knowledge.source.update`, and the `alias_id` of
-  `person.alias_confirm`. The op's audit row holds an address or a text of such a field
+  `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
+  `grants.create`, and the `alias_id` of `person.alias_confirm`. The op's audit row holds an address or a text of such a field
   only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
   clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
   and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal

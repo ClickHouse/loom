@@ -200,6 +200,15 @@ class LoopResult:
     heads: list[RequestHead] = field(default_factory=list)  # one per paid request
 
 
+class RefusedRequest(httpx.HTTPStatusError):
+    """A model request the API refused, which `run_loop` raises with every request it
+    paid before it (`requests`)."""
+
+    def __init__(self, e: httpx.HTTPStatusError, requests: list[RequestUsage]) -> None:
+        super().__init__(str(e), request=e.request, response=e.response)
+        self.requests = requests
+
+
 class Dispatcher(Protocol):
     async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
         """A refused or failed call, HTTP or transport, returns ToolOutcome(is_error=True)
@@ -239,7 +248,8 @@ async def run_loop(
 
     A model request that still fails after its retries (429, 5xx, a transport error)
     ends the loop with `error` set and every request paid so far; any other HTTP error
-    (a request the API refuses, a bad key) raises, since every loop would fail alike."""
+    (a request the API refuses, a bad key) raises `RefusedRequest` with the requests paid
+    so far, since every loop would fail alike."""
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}, *after_first]
     requests: list[RequestUsage] = []
     heads: list[RequestHead] = []
@@ -276,7 +286,7 @@ async def run_loop(
             break
         except httpx.HTTPStatusError as e:
             if not _retried_out(e):
-                raise
+                raise RefusedRequest(e, requests) from e
             error = f"model request failed: {e}"
             break
         container = str((data.get("container") or {}).get("id") or container)
