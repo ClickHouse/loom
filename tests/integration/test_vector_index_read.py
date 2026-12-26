@@ -18,13 +18,18 @@ loaded it since its start, and an answer that names no method or no reason.
 
 The method row is written through the state module, to the store that holds the state,
 before the first write, so the server's writes carry their index rows; the build's
-turns run in the test's process. The removal entry is seeded to the store, as the label
-lapse tests seed one: no op writes it.
+turns run in the test's process. A server process keeps an org's state for one cache
+period, and the one that took the write read it before any build row, so each test
+searches once that period has passed since its write: every process then reads the
+build as ready. The removal entry is seeded to the store, as the label lapse tests
+seed one: no op writes it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -32,11 +37,13 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.vectors.index import domain as vi
 from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
 
-pytestmark = pytest.mark.oldest_clickhouse
+# Every case waits out one cache period of the org's state (`_Namespace.indexed`).
+pytestmark = [pytest.mark.oldest_clickhouse, pytest.mark.slow]
 
 NS = "docs"
 ANIMALS = (
@@ -100,15 +107,23 @@ class _Namespace:
         return await self.op("knowledge.search", query=query, namespace_scope="this", **asked)
 
     async def indexed(self) -> None:
-        """Sixty documents under an index that is ready."""
+        """Sixty documents under an index that is ready and that every server process
+        reads as ready. The process that took the write read the org's state before any
+        build row and keeps it for `vi.STATE_CACHE_SECONDS`: until it reads the state
+        again it ranks the namespace by its scan and names it `building`."""
         async with _in_process.stores():
             await _vector_index.set_method(self.org, NS)
         added = await self.op("knowledge.bulk_add", entries=_documents())
+        written = time.monotonic()
         assert len(added["written"]) == len(ANIMALS) * len(PLACES), added
         model = added["embedding_model"]
         async with _in_process.stores():
             state = await _vector_index.build_until_ready(self.org, NS, model=model)
         assert state.detail["rows"] == len(ANIMALS) * len(PLACES), state.detail
+        # A read from before the build is kept by a process that began it before the
+        # write was answered, so none is kept past this wait. A poll would show the
+        # state of the one process that answers it, and the server runs several.
+        await asyncio.sleep(max(0.0, written + vi.STATE_CACHE_SECONDS - time.monotonic()))
 
 
 def _rows(answer: dict[str, Any]) -> list[tuple[str, int]]:
@@ -253,7 +268,6 @@ async def test_a_filtered_search_reads_the_index_only_where_its_filter_keeps_eno
         assert set(_rows(then)) == herons
 
 
-@pytest.mark.slow
 async def test_label_removals_that_hide_most_rows_send_their_reader_to_the_scan(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
