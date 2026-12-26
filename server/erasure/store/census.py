@@ -687,9 +687,10 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.receipts",
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
-    # namespace erasure deletes the reads of the namespace, a user's the reads the user
-    # made or that were made for them, a session's the reads of the session, by the
-    # namespace its requests named as their own.
+    # namespace erasure deletes the reads of the namespace (an item's under its mirror), a
+    # user's the reads the user made or that were made for them, a session's the reads of
+    # the session, by the namespace its requests named as their own. A document's purge
+    # deletes the reads of its address (`item`).
     Substrate(
         "loom.run_reads",
         RUN_READ_READER_UP_TO,
@@ -772,10 +773,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
     # that held the row of a call addressed by a row's id, `handler_checks`, the
-    # namespaces the call's handler checked, and `served_namespaces`, the ones it noted it
-    # served from), so both scopes clear and count the
-    # org's rows (a cache — the cost is one miss per retried key); see
-    # delete_idempotency_by_user.
+    # namespaces the call's handler checked, `served_namespaces`, the ones it noted it
+    # served from, and `served_items`, the mirrors of the documents it served), so both
+    # scopes clear and count the org's rows (a cache — the cost is one miss per retried
+    # key); see delete_idempotency_by_user.
     Substrate(
         "loom.idempotency",
         "1",
@@ -1708,6 +1709,18 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.keyring_readers": "each process's host, pid and keyring refresh interval; 1-day TTL.",
     "loom.carry_acks": "each process's host, pid and column-list fingerprints; 1-day TTL.",
     "loom.storage_authority": "the deployment's memory authority, epoch and id; no tenant data.",
+    "loom.deployment_moves": (
+        "each `loom deployment move` and `loom instance absorb` this store took part in: its "
+        "id (an absorb's names its orgs, or `*` for all of them), role, the two stores' "
+        "addresses without credentials, their shapes, its state and who ran it (the "
+        "operator's process, or the platform admin who asked for an absorb through "
+        "`instance.absorb`); no tenant data."
+    ),
+    "loom.move_partitions": (
+        "the partitions a `loom deployment move` or `loom instance absorb` copied: table "
+        "name, partition id (a hash for a tenant key), the source part set's hash, row count "
+        "and checksum, and the org names an absorb copied; no tenant data."
+    ),
     "loom.authority_copy": (
         "whether a `loom authority migrate` pre-copy exists, its deployment id and copy id; "
         "no tenant data."
@@ -1778,6 +1791,15 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "purpose: a user erasure writes the user's addresses `erased` "
         "(`org_identity_members.rewrite`), which keeps them out of every later directory "
         "turn; deleted with the org."
+    ),
+    "loom.person_address_history": (
+        "org-scoped: each address a provisioning write dropped from a user row, and the "
+        "address of each alias row a user erasure deleted (its alias step, "
+        "`pg_person_aliases.delete` or `person_aliases.delete`), only as its org-salted "
+        "hash, with when it was first and last seen. A refusal record that outlives the "
+        "person on purpose: a user erasure leaves it, as it leaves the keep-out entries, so "
+        "a mail source's personal-mailbox guard still refuses a mailbox at an address that "
+        "was the person's; deleted with the org."
     ),
     "loom.org_identity_groups": (
         "org-scoped: the org identity source's directory groups, their ids, display names, "
@@ -2263,9 +2285,9 @@ async def residue_census(
     the user id among them, lower-cased: what a step keyed by spelling deletes under; its
     `contact_keys` the entity person keys of the user's verified emails. Bucket objects
     are not counted here: see `object_residue`, which a namespace scope's verify and
-    `evidence_census` add. Of a session, Postgres holds the thread head and the
-    extraction jobs alone, and a pre-copy nothing. Decision statements: a short count
-    passes an erasure with rows live."""
+    `evidence_census` add. A session scope counts in Postgres the thread head, the
+    message heads, the extraction jobs and the runs' reads alone, and in a pre-copy
+    nothing. Decision statements: a short count passes an erasure with rows live."""
     with decision_reads():
         named = await _user_named(org, scope_type, spellings, ch=ch)
         out = await table_residue(

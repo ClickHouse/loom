@@ -869,7 +869,7 @@ async def _replay_recorded(
     if recording is not None:
         checked = [*hit.handler_checks, hit.row_namespace]
         await run_reads.record_replay(
-            recording, op, namespace, hit.body, checked, hit.served_namespaces
+            recording, op, namespace, hit.body, checked, hit.served_namespaces, hit.served_items
         )
 
 

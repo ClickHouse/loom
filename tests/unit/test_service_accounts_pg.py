@@ -758,8 +758,9 @@ async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
 ) -> None:
     rows: dict[str, dict[str, Any]] = {}
 
-    async def save(row: dict[str, Any]) -> None:
+    async def save(row: dict[str, Any], *, replaces: str | None = None) -> bool:
         rows[row["name"]] = dict(row)  # one row a name, whichever org
+        return True
 
     async def get(name: str, *, active_only: bool) -> dict[str, Any] | None:
         row = rows.get(name)
@@ -868,8 +869,9 @@ async def test_a_release_drops_the_namespace_from_every_bot_in_postgres(
         row = rows.get(name)
         return dict(row) if row is not None and (row["active"] or not active_only) else None
 
-    async def save(row: dict[str, Any]) -> None:
+    async def save(row: dict[str, Any], *, replaces: str | None = None) -> bool:
         rows[row["name"]] = dict(row)
+        return True
 
     @contextlib.asynccontextmanager
     async def held(*_: Any) -> AsyncIterator[None]:
@@ -1139,6 +1141,7 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
         audience_groups=[],
         companion_writer="",
         declares_derivation=False,
+        isolates_contexts=False,
         replace=False,
         clear_flags=False,
     )

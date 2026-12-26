@@ -189,7 +189,8 @@ async def test_the_freeze_refuses_a_copy_no_longer_held_and_a_freeze_it_did_not_
     with pytest.raises(
         mover.Refused,
         match="^ClickHouse records `migrating` at epoch 5, which this Postgres's copy did not "
-        "write: point LOOM_PG_DSN at the Postgres whose `--apply` froze the deployment$",
+        "write: undo an offline switch's freeze with `loom authority switch --abort`, or "
+        "point LOOM_PG_DSN at the Postgres whose `--apply` froze the deployment$",
     ):
         await mover.freeze(ch, _COPY)
     store.row["frozen_epoch"] = 4  # a freeze of this copy that ClickHouse no longer holds

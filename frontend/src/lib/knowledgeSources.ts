@@ -14,6 +14,7 @@ import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { MailboxVerdict } from "../api/knowledgeSources";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
@@ -853,6 +854,10 @@ export interface KnowledgeSource {
   access_stale?: number | null;
   access_missing?: number | null;
   withheld_n1?: number | null;
+  /** Of a mail source, to a namespace admin alone: each mailbox it names with the guard's
+   *  verdict, decided on the worker's last report. Absent to anyone else and for any other
+   *  source. */
+  mailboxes?: MailboxVerdict[];
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -6415,6 +6420,7 @@ export const ASSIGNED_ROWS = {
   prefix: "Address prefix",
   derived: "Derived",
   ownerWebhook: "Erasure notice",
+  mailboxes: "Mailboxes",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";

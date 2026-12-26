@@ -323,8 +323,8 @@ async def wait_for_older_snapshots(
         await asyncio.sleep(1)
 
 
-# Whether the boot already sealed.
-_SEALED_MARK = "SELECT EXISTS (SELECT 1 FROM loom.content_seal)"
+# Whether a boot sealed this Postgres's plain rows; an absorb reads it on its source.
+SEALED_MARK = "SELECT EXISTS (SELECT 1 FROM loom.content_seal)"
 # Whether the tables $1 and their TOAST tables hold no page, as in a new deployment: no
 # row, plain or dead, is left to seal or to rewrite. A partitioned table's pages are those
 # of its leaf partitions.
@@ -347,7 +347,7 @@ async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
         return 0
     with query_tag("boot.content_seal"):
         async with pg.migration_session() as conn:
-            if await conn.fetchval(_SEALED_MARK):
+            if await conn.fetchval(SEALED_MARK):
                 return 0
             # Tried, never waited for: a statement waiting for it holds a snapshot older
             # than the seal, which `wait_for_older_snapshots` would wait for in turn. Held
@@ -356,7 +356,7 @@ async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
                 if await conn.fetchval("SELECT pg_try_advisory_lock($1)", _LOCK_KEY):
                     break
                 await asyncio.sleep(1)
-            if await conn.fetchval(_SEALED_MARK):
+            if await conn.fetchval(SEALED_MARK):
                 return 0
             names = [f"loom.{t.table}" for t in tables]
             sealed = 0

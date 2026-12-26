@@ -61,7 +61,8 @@ caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
 `ops.capabilities` reports it). A bot's token (an `sa:` subject) gets `flags` too, the
 flags the token carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
 `grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
-`require_audience` and `unknown`. A bot token with a flag this server does not enforce, or
+`require_audience`, `companion_writer`, `declares_derivation`, `isolates_contexts` and
+`unknown`. A bot token with a flag this server does not enforce, or
 a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
 `reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
 always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose

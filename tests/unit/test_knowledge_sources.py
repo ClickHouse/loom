@@ -745,7 +745,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"absent_held", "copies", "reader_stats", "failed_reasons"}
     assigned_only |= {"dropped_elements"}
-    assigned_only |= {"profile_changed", "fields", "identities"}
+    assigned_only |= {"profile_changed", "fields", "identities", "api_version_held"}
+    assigned_only |= {"objects_audio", "objects_video", "objects_document"}
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}

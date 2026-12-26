@@ -8,6 +8,32 @@ is the operator side. How a client sees unknown and removed fields is in the [HT
 reference](../reference/http-api.md#unknown-and-removed-fields). Which releases get fixes, and which
 SDK works with which server: [supported versions](./supported-versions.md).
 
+An upgrade keeps the deployment's stores and its type. Moving it onto others (Loom Lite to
+a ClickHouse server, a self-managed ClickHouse to ClickHouse Cloud, adding the Postgres
+memory authority) is a [deployment move](./deployment-moves.md), run with the build you
+upgraded to. The two never run at once: a ClickHouse deployment on 1.4 upgrades in place
+to this release, then moves to ClickHouse and Postgres, and `loom deployment move` refuses
+stores that are not at its build's version.
+
+## Which release upgrades to which
+
+A release upgrades from the release line before it (N-1), on the type the deployment has.
+This release upgrades from 1.4: every 1.4 build ends at ClickHouse migration 119 and
+Postgres migration 014. `loom migrate` and the boot refuse stores whose migration ledger
+stops short of those, with `this deployment is older than Loom 1.4, the release this
+version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
+to this one. A new deployment, with no ledger yet, is not an upgrade. From 1.4, a
+deployment that holds a code index runs the table rebuild of migration 165,
+`loom.code_chunks`, in step 2 of the [upgrade procedure](#upgrade-procedure) before the new
+build boots: the boot refuses the file while the old table holds rows. The deployment-moves
+gate (`scripts/gates/deployment_moves.py`) upgrades a ClickHouse deployment and a
+ClickHouse and Postgres deployment from the last release, with every kind of state, a
+volume of users, memories and documents with their original files, and an indexed
+repository, runs that rebuild, and reads them all back.
+
+[Consolidating installations](./consolidation.md) joins deployments of one type and one
+version: upgrade each team's deployment in place first.
+
 ## How migrations run
 
 The journal, numbering, runner directives and the rules for writing a migration are in
@@ -3760,6 +3786,23 @@ loom call delegation.revoke org=<org> consent_id=<consent_id>
 Then turn the setting on again, or keep it off while that build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
 
+Before rolling back to a build without `loom instance absorb`, wait for every absorb to
+end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
+previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
+one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 874). Under
+the ClickHouse memory authority:
+
+```sql
+DELETE FROM loom.instance_transfers WHERE kind = 'absorb'
+```
+
+Under the Postgres memory authority, where a transfer is a job:
+
+```sql
+DELETE FROM loom.jobs WHERE kind = 'instance_transfer' AND payload->>'kind' = 'absorb'
+```
+
 Before rolling back to a build older than the release that takes `withdraw_version` on
 `memory.delete_version`, pause the callers that send it and let the checks of their
 withdrawals finish. That build closes a withdrawal's check that is still owed without
@@ -3870,6 +3913,23 @@ Follow its lines:
   label set carries them, read from Postgres, since ClickHouse may not yet hold every row
   Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
   too. Erase those rows first, or roll forward instead.
+- `rollback_per_item_reads`, below the release that records per-item reads, warns while
+  any is held. Each names the person who read a mirrored document and the document's
+  address. In ClickHouse the older build purges a document without deleting its item
+  reads, and what it leaves expires at most `run_reads_retention_days` after its last
+  read. Under the Postgres memory authority none of its erasures, org deletions, document
+  purges or retention sweeps reads `loom.run_read_items`, so its rows stay until the
+  deployment rolls forward to a build that records per-item reads. Once no process of the
+  newer build serves, `DELETE FROM loom.run_read_items` removes them.
+- `rollback_isolating_bots`, below the release that records per-item reads, warns with
+  every active bot registered with `--isolates-contexts`. The tokens the newer build
+  minted for such a bot carry the flag, which the older build cannot read, so it refuses
+  them 503 `bot_flags_pending` until they expire. On the older build, restart the bot's
+  jobs so they mint new tokens from their proofs, which carry no flag, or re-create the
+  bot there with `loom bot create --replace`, which ends its earlier tokens. After the
+  roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
+  command the line prints, which carries every setting of its registry row; a bot that
+  signs in with a key also needs `--public-key` and its public key file.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
@@ -3940,4 +4000,5 @@ changed between two builds with `scripts/codegen/wire_changelog.py <previous> <n
 - [Deployment](./deployment.md#zero-downtime-pair): the pair that makes an upgrade a swap
 - [Migrations](../development/migrations.md): the rules a new migration follows
 - [Rolling upgrades](../architecture/rolling-upgrades.md): the rules for builds N-1 and N
+- [Deployment moves](./deployment-moves.md): onto other stores, with every row
 - [Troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)

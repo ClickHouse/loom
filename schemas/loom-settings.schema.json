@@ -4095,7 +4095,7 @@
           "default": 21600,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not)."
+          "description": "Seconds one export, upload, import or absorb may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not)."
         },
         "instance_transfer_work_dir": {
           "default": "",
@@ -4691,6 +4691,13 @@
           "maximum": 600,
           "type": "number",
           "description": "Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5."
+        },
+        "knowledge_mail_mailboxes_per_source_max": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Mailboxes one mail source names at most; the personal-mailbox guard reads every form of each address in one statement per person store."
         },
         "knowledge_mail_messages_per_thread_max": {
           "default": 1000,
@@ -5483,6 +5490,13 @@
           "minimum": 100,
           "type": "integer",
           "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+        },
+        "labels_token_run_window_s": {
+          "default": 28800,
+          "maximum": 604800,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts."
         },
         "langfuse_capture_io_level": {
           "default": "off",
@@ -7759,7 +7773,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds a per-process mentor profile of one (org, namespace, agent) under one label scope is cached; the profile as each token is told it for one audience is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,

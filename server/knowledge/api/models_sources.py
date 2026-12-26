@@ -23,6 +23,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.environment_tier import REASON_CHARS, Tier, TierCheckView
 from server.core.input_bounds import ClosedModel
+from server.core.keyed_hash import contains_contact
 from server.core.principals import READS_AS_MAX_LABELS
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
@@ -70,6 +71,7 @@ from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND_MIN_S,
 )
 from server.knowledge.domain.link_checks import REPORT_GROUPS
+from server.knowledge.domain.mail_guard import ADDRESS_MAX, ATTESTATION_TEXT_MAX
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -392,6 +394,7 @@ _WITHHELD_N1 = (
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
     *HOLD_FIELDS,
+    "mailboxes",
     *ACCESS_COUNT_FIELDS,
     "store_check",
     "retirements",
@@ -2836,6 +2839,101 @@ _DERIVATION = (
 )
 
 
+MAILBOXES_MAX = 500  # not a setting: the wire bound; the deployment's is lower
+_ATTESTATIONS = (
+    "A person admin's attestations to add or replace, by address; others are kept. "
+    "{address, withdraw: true} withdraws one, [] withdraws all. Each answers only a "
+    "mailbox the directory reports no type for, never a person's address, a user mailbox "
+    "or a credential rule. Sent only by a person holding admin on the namespace, over HTTP "
+    "(403 AUTH_INSUFFICIENT `person_only` otherwise); null keeps them."
+)
+_CREDENTIAL_ACK = (
+    "A person admin's acknowledgement that the credential's reach cannot be checked (the "
+    "provider cannot scope it, or the mapping reports no scope): the mailboxes are then "
+    "read and shown as `credential_scope_verified: false`. It never admits a credential "
+    "that reaches more than the named mailboxes. Sent only by a person holding admin on the "
+    "namespace, over HTTP; null keeps it."
+)
+_MAILBOXES = (
+    "The mailboxes or list archives a mail source reads, 1 to the deployment's "
+    "LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose "
+    "address is or was any person's, or that the worker reports as a user mailbox, is "
+    "refused 422 (`personal_mailbox`), and one with no evidence yet is stored and pending "
+    "until the worker reports its evidence. A new list replaces the stored one, and an "
+    "attestation of an address it drops is withdrawn. null keeps them."
+)
+
+
+class KnowledgeSourceMailboxAttestation(ClosedModel):
+    """A person admin's statement of one mailbox's purpose and owner, or with `withdraw`
+    the withdrawal of its attestation."""
+
+    address: str = Field(..., max_length=ADDRESS_MAX, description="The mailbox's address.")
+    purpose: str = Field(
+        "",
+        max_length=ATTESTATION_TEXT_MAX,
+        description="What the mailbox is for, never an email address; required unless withdraw.",
+    )
+    owner: str = Field(
+        "",
+        max_length=ATTESTATION_TEXT_MAX,
+        description="The team or function that owns the mailbox, never an email address; "
+        "required unless withdraw.",
+    )
+    withdraw: bool = Field(False, description="Withdraw this mailbox's attestation.")
+
+    @model_validator(mode="after")
+    def _stated(self) -> KnowledgeSourceMailboxAttestation:
+        if self.withdraw and (self.purpose or self.owner):
+            raise ValueError("a withdrawal sends the address alone")
+        if not self.withdraw and not (self.purpose.strip() and self.owner.strip()):
+            raise ValueError("an attestation states the mailbox's purpose and owner")
+        # Both are kept in clear on the card and in the journal, which no erasure reaches.
+        if contains_contact(self.purpose) or contains_contact(self.owner):
+            raise ValueError("an attestation's purpose and owner name no email address")
+        return self
+
+
+class KnowledgeSourceMailboxEvidence(BaseModel):
+    """What the worker last reported of one mailbox."""
+
+    # `shared`, `group`, `list`, `resource` or `user`; '' when the directory reports none.
+    type: str = ""
+    # `user` when the mailbox was converted from a user mailbox; '' otherwise.
+    converted_from: str = ""
+    # `mailboxes`: the credential is scoped to the named set; `wider`: it reaches more;
+    # `unscoped`: the provider cannot scope it; '' when the mapping reports none.
+    credential_scope: str = ""
+    # When the worker reported it, ISO UTC.
+    reported_at: str = ""
+
+
+class KnowledgeSourceMailbox(BaseModel):
+    """One mailbox a mail source names, with the guard's verdict."""
+
+    address: str
+    # `ok`: admitted; `pending`: stored, and each claim names it withheld until the worker
+    # reports evidence that admits it; `refused`: each claim names it withheld, and the
+    # copies kept stay.
+    verdict: Literal["ok", "pending", "refused"]
+    # The pending or refused rule; '' when ok. Never names a person.
+    rule: str = ""
+    # The line the card and the dialog show for the verdict.
+    text: str = ""
+    # "Credential scope unverified" for a mailbox read on the acknowledgement; ''
+    # otherwise.
+    scope_text: str = ""
+    # The refusal's full text for a refused mailbox, as a 422 states it; '' otherwise.
+    refusal: str = ""
+    credential_scope_verified: bool = True
+    # The evidence the worker last reported; null before its first report.
+    evidence: KnowledgeSourceMailboxEvidence | None = None
+    # The attestation's purpose and owner, as a person admin typed them: admin
+    # configuration that names no address; '' when none is given.
+    purpose: str = ""
+    owner: str = ""
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -3033,6 +3131,11 @@ class KnowledgeSourceEntry(BaseModel):
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
     table_contract: KnowledgeSourceTableContract | None = Field(
         default=None, description=_TABLE_CONTRACT
+    )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        default=None,
+        description="Of a mail source, to a namespace admin: each mailbox it names with the "
+        "guard's verdict as of the last check; absent otherwise.",
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
@@ -3908,6 +4011,19 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
     )
+    mailboxes: list[str] | None = Field(
+        None,
+        max_length=MAILBOXES_MAX,
+        description="Of a mail source, a card field: " + _MAILBOXES,
+    )
+    mailbox_attestations: list[KnowledgeSourceMailboxAttestation] | None = Field(
+        None,
+        max_length=MAILBOXES_MAX,
+        description="Of a mail source, a card field: " + _ATTESTATIONS,
+    )
+    mailbox_credential_ack: bool | None = Field(
+        None, description="Of a mail source, a card field: " + _CREDENTIAL_ACK
+    )
     derivation: Literal["cancel", "resume"] | None = Field(
         None,
         description="Cancel the re-derivation of the source's stored items that a profile "
@@ -4072,6 +4188,12 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default="",
         description="A reads_as dry run: send it with the same mapping to confirm it; '' "
         "otherwise. It covers the source and the mapping, never the counts.",
+    )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Of a mail source whose mail fields the call set: each mailbox with its "
+        "verdict; left out otherwise.",
     )
     profile: ProfileAnswer | None = Field(
         default=None,
@@ -4580,6 +4702,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     table_contract: KnowledgeSourceTableContract | None = Field(
         default=None, description=_TABLE_CONTRACT
     )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        default=None,
+        description="Of a mail source, to a namespace admin: each mailbox it names with the "
+        "guard's verdict as of the last check; absent otherwise.",
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -5073,6 +5200,17 @@ class WorkerAssignFields(BaseModel):
         "keeps the source's. Set only once every live process stores it (503 OVERLOADED "
         "`rollout_incomplete`).",
     )
+    shape: Literal["email_thread"] | None = Field(
+        None,
+        description="`email_thread`: the source is a mail source, which names the mailboxes "
+        "it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only "
+        "once every live process reads mail sources (503 OVERLOADED `rollout_incomplete`).",
+    )
+    mailboxes: list[str] | None = Field(None, max_length=MAILBOXES_MAX, description=_MAILBOXES)
+    mailbox_attestations: list[KnowledgeSourceMailboxAttestation] | None = Field(
+        None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS
+    )
+    mailbox_credential_ack: bool | None = Field(None, description=_CREDENTIAL_ACK)
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -5140,6 +5278,12 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     # Whether this call wrote the source's registry row or its card, false when the
     # assignment was already as sent; a contract change shows in `contract`.
     changed: bool = False
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Of a call that sends a mail field: each mailbox with the verdict decided "
+        "now; left out otherwise.",
+    )
     switch: AccessSwitch = Field(
         "",
         description="How this call switched who reads the source's copies: `narrow` "
@@ -5214,6 +5358,12 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
         "holders then read the copies; 0 otherwise. Readers by another path (a group's "
         "members, a grant on a collection the namespace sits under, a service account that "
         "inherits its creator's grants, a token's own claims) are not counted.",
+    )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Of a call that sends a mail field: each mailbox with the verdict decided "
+        "now, as the assignment would answer it; left out otherwise.",
     )
     preview_sha256: str = Field(
         "",
