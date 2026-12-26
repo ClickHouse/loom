@@ -939,10 +939,10 @@ async def drain_staged(
     """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
     drains ran, again only while a drain emptied the path queue and lookups remain, and
     until as many drains as lookups remain were held (`DrainResult.held`), so a target past
-    the read ceiling or a retry that fails again costs one try, not the budget. Every
-    path a drain tried spends the budget, skipped or failed too, and a drain that tried
-    none, such as one whose page held no paths, spends one. Returns the paths
-    re-extracted."""
+    the read ceiling or a retry that fails again is tried at most once for each lookup
+    remaining, not once per path of the budget. Every path a drain tried spends the budget,
+    skipped or failed too, and a drain that tried none, such as one whose page held no
+    paths, spends one. Returns the paths re-extracted."""
     drained = done = held = 0
     while budget > 0 and (rounds is None or done < rounds):
         if stop_after is not None and time.monotonic() >= stop_after:

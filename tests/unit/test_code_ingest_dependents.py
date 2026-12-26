@@ -720,6 +720,30 @@ def test_a_staged_drain_reads_past_a_held_lookup_to_the_next_then_stops() -> Non
     assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "1"
 
 
+def test_a_held_lookup_is_read_at_most_once_for_each_lookup_left_in_a_staged_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page smaller than the budget leaves the readable lookup more to read, so it comes
+    back behind the held one, which is read again before the leg stops: once for each
+    lookup left, never once per path of the budget."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 2)  # two-path pages
+    repo = _CeilingRepo(
+        4,
+        edges_to={
+            "hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)],
+            "cold": [_edge(f"c{i}.cpp", "cold") for i in range(4)],
+        },
+    )
+    scans = [["retired", ["hot"], ""], ["retired", ["cold"], ""]]
+    detail = {"since": 1, "scans": scans, "resume": None}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "2", "detail": json.dumps(detail)}
+    seen, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 2
+    assert [p for p, _ in seen] == ["c0.cpp", "c1.cpp"]
+    assert repo.reads == [1, 1, 1], "hot, the first page of cold, hot again"
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "2"
+
+
 def test_the_drain_publishes_no_page_once_another_writer_moved_the_queue() -> None:
     """The drain reads its page before it takes the queue's claim. A writer that queued
     paths meanwhile keeps them, and the lookup stays saved at its cursor."""
