@@ -11481,8 +11481,9 @@ in ClickHouse as before.
      `server/memory/domain/decision_schema.py`): the migration adds the
      `loom.decision_sources` columns `said_at`, `speaker`, `speaker_keys`, `record_ids`,
      `scope` and `stance`, each with a default, and the table `loom.decision_proposals`;
-     N-1 inserts the defaults and reads past them, and no writer of N sets a column or
-     writes a proposal. N's `SCHEMA_FIELDS` holds the decision record's people and version
+     N-1 inserts the defaults and reads past them; N's extractor sets the columns and
+     writes proposals once every live server keeps one record per mined decision (rule
+     923). N's `SCHEMA_FIELDS` holds the decision record's people and version
      keys as optional fields, which N's next decision write adds to a namespace's schema
      and writes `absent`. From this build on, N keeps a head's tags under
      `decision:owner:` and `decision:maker:` in exact case through every write that sets
@@ -22455,6 +22456,46 @@ in ClickHouse as before.
      that the staging gate changes the staging table. The mixed-version gate does not
      check this rule: it runs every build with its workers off, so no chunk build of N
      begins beside N-1.
+
+923. **A mined decision is placed among the extractor's decisions only once every live
+     build keeps one record per mined decision** (`459_decision_versions_gate.sql`, no
+     statement; `decision_versions.DECISION_VERSIONS_MIGRATION`). N's extractor adds a
+     document that restates a decision as an edge, writes a change as a version by said
+     time or as a proposal, folds sources past the lineage cap, writes an edge's
+     `said_at`, `speaker` and `stance`, and marks a thread's origin `email` or `issue`.
+     N-1 reads an extractor row as mined from the one document its edge or citation
+     names: it revises the row in place from any one of its sources, so an older source
+     would take the current version back, and deletes the row when one source stops
+     stating it, after which a later source's live edge reads the tombstone as a
+     person's delete; its wire model lists neither origin. So N places a candidate,
+     writes those columns and widens an origin only once `decision_gates.versions_ready`
+     holds: the people marks (rules 537 and 887) and migration 459 on every live
+     process. Before that every candidate is new and a thread's origin is `chat` or
+     `document`, as N-1 writes them. N-1's edge rewrite takes its own column list from
+     its copy of the edge and keeps the rest of the stored head, so a placed edge's said
+     time, speaker, stance, versions and scope survive it; N's rewrite takes the same
+     list until the gate holds, so a re-mine made while an older build is back keeps
+     them too. N's per-edge retire waits for no gate: while another document's live or
+     kept edge supports a version the decision holds, it drops only this document's edge
+     and keeps the decision, which N-1 deletes; otherwise it deletes the decision as N-1
+     does, first dropping every live edge of the decision, another document's naming a
+     proposal included, so no edge left live reads the tombstone as a person's delete.
+     **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
+     and its next mining of a source of a decision with several sources acts on that
+     decision as on one with a single source. N-1's world-time `memory.record.query`
+     reads as applying at `as_of` the record first written last among those started by
+     then, and serves it only while its interval holds: a version N placed in a
+     decision's history was written after the versions said after it, so from the end
+     of its interval onward, now included, N-1 serves nothing for that decision. An edge
+     N wrote with origin `email` or `issue` keeps it, and N-1 copies the stored origin
+     onto the decision's rows as it reads it (its models take the value unchecked and
+     serialize it as stored), so its answers name an origin its wire model does not
+     list: a typed SDK of N-1 refuses such a row, N-1's dashboard has no words for it and
+     does not render the decision's panel, and N-1's review queue, which lists meeting
+     and chat decisions, leaves the decision out. Roll forward to read those decisions
+     again; nothing stored is lost.
+     `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
+     older rewrite; the mixed-version gate does not check this rule.
 
 ## What checks them
 

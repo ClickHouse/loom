@@ -31,12 +31,12 @@ A draw takes a rule, every field optional:
 Each origin is drawn by its own share: its first rows in the order of a hash of the seed
 and each decision's key or document's address. A small origin is never crowded out by a
 large one; when an origin holds fewer items than the rule asks, its `short` count says by
-how many. A document's origin is read from its metadata as decision mining reads it, and
-that reading tells only `meeting`, `chat` and `document` apart: an email thread and an
-issue thread read as `chat` and fill its share, so `email` and `issue` draw nothing and
-read short by their whole share. The documents are drawn from the documents alone, never
-from what the miner made of them, so the labelling sample is fixed before any mined
-decision is shown. A document that holds a passage reads leave out
+how many. A document's origin is read from its metadata as decision mining reads it once
+every live server serves the `email` and `issue` origins: an email thread reads `email`
+and an issue thread `issue`. A decision whose first edge was written before then holds
+`chat` for either thread and is drawn in that share. The documents are drawn from the
+documents alone, never from what the miner made of them, so the labelling sample is fixed
+before any mined decision is shown. A document that holds a passage reads leave out
 ([hidden text](../knowledge.md#hidden-text)), such as an HTML comment or a held secret,
 is not drawn and joins no set, and its origin's share is taken from the rest: a report
 scores no such document (see [the report](#the-report)). A hidden slide or sheet is
