@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 333 tables + 8 views + 29 materialized views.
+-- Counts: 336 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (333)
+-- Tables (336)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -758,6 +758,78 @@ SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.chunk_vectors
 CREATE TABLE IF NOT EXISTS loom.chunk_vectors
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `source_uri` String,
+    `chunk_idx` UInt32,
+    `doc_version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    `created_at` DateTime DEFAULT now(),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+
+-- loom.chunk_vectors_2
+CREATE TABLE IF NOT EXISTS loom.chunk_vectors_2
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `source_uri` String,
+    `chunk_idx` UInt32,
+    `doc_version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    `created_at` DateTime DEFAULT now(),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+
+-- loom.chunk_vectors_3
+CREATE TABLE IF NOT EXISTS loom.chunk_vectors_3
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `source_uri` String,
+    `chunk_idx` UInt32,
+    `doc_version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    `created_at` DateTime DEFAULT now(),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, source_uri, chunk_idx, doc_version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1;
+
+-- loom.chunk_vectors_4
+CREATE TABLE IF NOT EXISTS loom.chunk_vectors_4
 (
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
