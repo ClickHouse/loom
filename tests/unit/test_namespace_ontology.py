@@ -24,6 +24,7 @@ from server.auth import context as auth_ctx
 from server.core import instances
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.log_every import LogEvery
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
@@ -824,6 +825,31 @@ async def test_a_register_warns_once_of_a_relation_it_cannot_read(
         "1 relation entries cannot be read and are left out, links under them are refused "
         "(first: rates)"
     ]
+
+
+async def test_reads_of_many_registries_warn_of_entries_they_cannot_read_once_a_minute(
+    table: Ontology,
+    fleet: list[int],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when every uncached read warns once per namespace: a relation check over a
+    fan-out runs on every request, while the rows a later release wrote stay."""
+    monkeypatch.setattr(onto, "_UNREAD_OF", LogEvery(60.0))
+    colour = json.dumps([{"name": "sev", "type": "colour"}])
+    rows = [
+        _stored("rates", attributes=colour),
+        _stored("rates", attributes=colour, namespace="ops"),
+    ]
+    await table.ch.insert("loom.namespace_ontology", rows)
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        for _ in range(3):
+            many = await onto.load_relations_of("acme", ["eng", "ops"])
+    assert [r.getMessage() for r in caplog.records if "cannot be read" in r.msg] == [
+        "2 relation entries cannot be read and are left out, links under them are refused "
+        "(first: rates)"
+    ]
+    assert "rates" not in many["eng"].spellings and "rates" not in many["ops"].spellings
 
 
 async def test_a_preview_whose_checks_read_no_relation_verb_warns_of_none(

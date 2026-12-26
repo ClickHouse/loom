@@ -16965,13 +16965,18 @@ in ClickHouse as before.
      `CURSOR_INVALID`, as N refuses one N-1 issued for a request that sent a filter, and
      the caller starts the search again. A page N parks holds the filters among the
      call's arguments: N reads its refs again under them, compiled for the documents
-     those refs name, and N-1 drops them as unknown arguments and serves the refs, which
-     the first answer filtered, with no link term. N-1 parks no filter, so N serves the
+     those refs name, and a page of a `search.query` listing by date compiles them over
+     the scope under their bounds for what it lists past its cursor; N-1 drops them as
+     unknown arguments and serves the refs, which the first answer filtered, with no
+     link term. N-1 parks no filter, so N serves the
      pages N-1 parked unfiltered, as N-1 served their first answer. Until every live
      replica runs the link tables' migration (`LINK_STORE_MIGRATION`), `linked_to` keeps
      no document and `not_linked` leaves none out. Nothing is stored, so a rollback
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
-     digest and N's pages; the mixed-version gate does not check this rule.
+     digest, N's pages and that a build without the two fields names them in
+     `ignored_args`. The mixed-version gate does not check this rule: N-1 serves the two
+     fields as it serves any field it does not know (`arg_check.ignored_block`), which
+     that test drives with N's input models less the two fields.
 
 724. **A tracker source's client follows the source's row in every process** (no
      migration; no stored form; no wire change). N builds a source's client again at the

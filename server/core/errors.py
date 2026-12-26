@@ -212,8 +212,9 @@ class ValidationError(LoomServerError):
     naming the rule and its part, such as `profile.backports[2].title`, and
     `worker_source_rule` for a strip rule or an extractor with a key output on a source
     assigned to a worker subject, whose put stores the text it was sent; an update
-    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
-    nothing was written.
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`,
+    and `derivation_alone`, with `field` `derivation`, for `derivation` sent beside any
+    other change; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -1407,7 +1408,10 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.source.update` with `profile` or `derivation` answers it with `reason:
     "profile_unreadable"` and the `row` of the source's stored link profile that this
     server cannot read (a later release wrote it): nothing was written; send the change
-    from a server of that release.
+    from a server of that release. With `derivation` it answers `reason:
+    "derivation_not_running"` for a `cancel` while the source has no re-derivation to
+    cancel, and `reason: "derivation_not_cancelled"` for a `resume` while it has no
+    cancelled one to resume: nothing was written.
     `knowledge.links.audit` answers it with `reason: "extractor_version_not_current"` for a
     `sample` or a `label` of a version the source's profile no longer runs: audit the
     current one. It answers a `label` with `reason: "audit_sample_stale"` when the sample's

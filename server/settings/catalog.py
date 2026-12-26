@@ -4286,6 +4286,16 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
     )
+    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
+    # and named in `applied`.
+    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
+    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+    # naming this setting. A step of a derived rule from more items stops the rule's walk
+    # with warning `seeds`.
+    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
     # The most linked items one search hit carries under `expand.links`, 0 to 100; a larger
     # request `limit` is served at this value and named in `applied`, and 0 turns expansion
     # off.
@@ -4322,16 +4332,6 @@ class KnowledgeSettings(BaseModel):
     # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
     # left a namespace a full window or stopped at its deadline (1 to 300).
     knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)
-    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
-    # and named in `applied`.
-    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
-    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
-    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-    # naming this setting. A step of a derived rule from more items stops the rule's walk
-    # with warning `seeds`.
-    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
-        default=50, ge=1, le=FETCH_ITEMS_CEILING
-    )
     # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
     # refused at register with 422 `derived_path_too_long`, and a rule stored longer
     # before the limit was lowered is skipped at read with warning `rule_too_long`.
