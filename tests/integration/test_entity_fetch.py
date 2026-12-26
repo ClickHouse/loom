@@ -1,0 +1,262 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
+"""`knowledge.get` of an entity address through the real router and MCP endpoint in this
+process, on the test's own ClickHouse: an entity record of `cat`, whose kind binds an
+operation of a live source registered there, mentioned by an item of `pub`.
+
+A reader of both namespaces fetches the record over HTTP and over MCP `loom_fetch` alike,
+with the call its kind binds and the item that mentions it, and the fetch runs no live leg;
+that call, sent as the reader's own `live.query`, answers the record's rows. A reader of
+`pub` alone gets the address answered byte for byte as an unknown one, and the item's
+links show the mention's end unresolved, with no title and no call; the reader of both
+sees it resolved, with the call.
+
+Skips without LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import AsyncIterator
+from datetime import timedelta
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from server.core.datetimes import naive_utc_now_ms
+from server.knowledge.domain.item_links import (
+    STATED_ASSERTER,
+    Authority,
+    Basis,
+    ItemRef,
+    LinkAssertion,
+    Writer,
+)
+from server.knowledge.store.item_links import link_row
+from tests.integration import _catalog, _in_process
+from tests.integration._links import insert_links
+from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
+    LiveTargets,
+    host,
+    live_targets,
+    post,
+)
+from tests.integration._resources import unique_org
+from tests.integration.fixtures_live import admin_token, registered
+
+pytestmark = pytest.mark.lite_differs(
+    "creates ClickHouse users; chDB runs every statement as its one user"
+)
+
+PUB, CAT = "pub", "cat"
+NAME, OPERATION, KIND, KEY = "inventory", "errors_of", "service", "api"
+ADDRESS = f"entity:{KIND}/{KEY}"
+ITEM = "kb://notes/runbook.md"
+# The run's error events of `api` (`fixtures_live`), every one the operation counts.
+API_ROWS = 4
+SPEC: dict[str, Any] = {
+    "description": "Error events of the example services, one row per logged error.",
+    "operations": [
+        {
+            "id": OPERATION,
+            "title": "Errors of a service",
+            "description": "How many errors one service logged.",
+            "sql": "SELECT service, count() AS n\nFROM errors\n"
+            "WHERE service = {service:String}\nGROUP BY service",
+            "params": [
+                {
+                    "name": "service",
+                    "type": "string",
+                    "required": True,
+                    "max_length": 128,
+                    "description": "The service whose errors are counted.",
+                }
+            ],
+            "columns": [{"name": "service", "type": "String"}, {"name": "n", "type": "UInt64"}],
+            "golden_params": {"service": KEY},
+        }
+    ],
+}
+LIVE = {"registration": NAME, "operation": OPERATION, "params": {"service": KEY}}
+
+
+@dataclasses.dataclass
+class Fetched:
+    """The org, a client of the server in this process, a viewer of `pub` and `cat`
+    (`both`) and one of `pub` alone, and every batch of live legs a run was asked for."""
+
+    client: Any
+    org: str
+    both: str
+    pub: str
+    runs: list[Any]
+
+    async def get(self, bearer: str, uri: str, **body: Any) -> dict[str, Any]:
+        """The answer of `knowledge.get` of `uri`, sent to `pub` with `body`."""
+        sent = {"org": self.org, "namespace": PUB, "source_uri": uri, **body}
+        r = await post(self.client, bearer, "knowledge.get", sent)
+        assert r.status_code == 200, r.text[:800]
+        return dict(r.json())
+
+
+def _spied(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Each batch of legs the broker is asked to run, for a caller or for Loom itself."""
+    from server.live.app import broker
+
+    real, runs = broker._run, []
+
+    async def run(legs: Any, *args: Any, **kw: Any) -> Any:
+        runs.append(legs)
+        return await real(legs, *args, **kw)
+
+    monkeypatch.setattr(broker, "_run", run)
+    return runs
+
+
+@pytest_asyncio.fixture
+async def fetched(
+    monkeypatch: pytest.MonkeyPatch, live_targets: LiveTargets, mint_test_token: Any, ch_client: Any
+) -> AsyncIterator[Fetched]:
+    from server.auth import machines
+    from server.core import keyed_hash
+    from server.knowledge.app import item_links_read, item_links_write
+    from server.memory.app import entity_read, entity_records
+    from server.memory.domain.entity_kinds import EntitySpec, LiveBinding, record_input
+    from server.memory.domain.provenance import cli_actor
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    # The gates are their own tests'; a test key keeps the deployment's out of this one.
+    for module in (machines, entity_read, item_links_read):
+        monkeypatch.setattr(module, "fleet_at_cached", opened)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    org = unique_org("entity-fetch")
+    kind = EntitySpec(
+        key_pattern="[a-z][a-z0-9-]{1,62}",
+        names=["name"],
+        live=LiveBinding(registration=NAME, operation=OPERATION, key_param="service"),
+    )
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [[org, CAT, "entity_type", KIND, "accepted", kind.model_dump_json()]],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+    async with _in_process.served(monkeypatch, live_hosts=host()) as client:
+        admin = admin_token(mint_test_token, org, CAT)
+        await registered(client, admin, org, CAT, name=NAME, spec=SPEC, targets=live_targets)
+        await entity_records.put_records(
+            org,
+            CAT,
+            KIND,
+            f"catalog:{NAME}/{OPERATION}",
+            [record_input(org, KIND, kind, key=KEY, names=["API"])],
+            actor=cli_actor("entity-import"),
+            source_class="external",
+        )
+        writer = mint_test_token(org=org, namespaces=[PUB], roles=["writer"], subject="ana")
+        added = await post(
+            client,
+            writer,
+            "knowledge.add",
+            {
+                "org": org,
+                "namespace": PUB,
+                "source_uri": ITEM,
+                "title": "Runbook",
+                "content": "What to do when the api service fails.",
+            },
+        )
+        assert added.status_code == 200, added.text[:800]
+        # The item mentions the entity, as an extractor states it: a lead.
+        mention = LinkAssertion(
+            "mentions", ITEM, ADDRESS, Basis.STATED, Authority.LEAD, STATED_ASSERTER
+        )
+        insert_links(
+            ch_client,
+            [
+                link_row(
+                    ItemRef(org, PUB, ITEM, 1),
+                    mention,
+                    Writer(actor="human:ana", source_class="derived", user_id="ana"),
+                    asserted_at=naive_utc_now_ms() - timedelta(minutes=1),
+                    version=1,
+                )
+            ],
+        )
+        yield Fetched(
+            client,
+            org,
+            mint_test_token(org=org, namespaces=[PUB, CAT], roles=["viewer"], subject="both"),
+            mint_test_token(org=org, namespaces=[PUB], roles=["viewer"], subject="pub-only"),
+            _spied(monkeypatch),
+        )
+
+
+async def test_a_fetch_over_http_and_mcp_answers_the_record_and_runs_nothing(
+    fetched: Fetched,
+) -> None:
+    """Fails when HTTP and MCP answer the address apart, when the record, its call or the
+    item that mentions it is missing, or when the fetch runs a live leg."""
+    http = await fetched.get(fetched.both, ADDRESS)
+    shown = await _catalog.mcp(
+        fetched.client,
+        fetched.both,
+        "loom_fetch",
+        {"namespace": PUB, "source_uri": ADDRESS},
+        "?toolset=context",
+    )
+
+    assert fetched.runs == []
+    entity = http["entity_record"]
+    assert (http["found"], http["namespace"]) == (True, CAT)
+    assert (entity["address"], entity["namespace"], entity["names"]) == (ADDRESS, CAT, ["API"])
+    assert (entity["state"], entity["live"]) == ("live", LIVE)
+    assert {n["address"]: n["hop"] for n in http["graph"]["nodes"]} == {ADDRESS: 0, ITEM: 1}
+    assert (shown["found"], shown["entity_record"]["address"], shown["entity_record"]["live"]) == (
+        True,
+        ADDRESS,
+        LIVE,
+    )
+    assert {n["address"] for n in shown["graph"]["nodes"]} == {ADDRESS, ITEM}
+
+
+async def test_the_live_call_runs_as_the_readers_own_live_query(fetched: Fetched) -> None:
+    """Fails when the call a fetch serves does not name an operation the reader may run,
+    or runs with other parameters than the record's key."""
+    live = (await fetched.get(fetched.both, ADDRESS))["entity_record"]["live"]
+    call = {
+        "id": "c0",
+        "op": f"{CAT}/{live['registration']}/{live['operation']}",
+        "params": live["params"],
+    }
+
+    r = await post(
+        fetched.client, fetched.both, "live.query", {"org": fetched.org, "calls": [call]}
+    )
+
+    assert r.status_code == 200, r.text[:800]
+    [answer] = r.json()["calls"]
+    assert answer["status"] == "ok", answer
+    [row] = answer["rows"]
+    assert row["service"] == KEY and int(row["n"]) == API_ROWS
+    assert fetched.runs  # the spy sees a run: the fetch's empty log is no blind spot
+
+
+async def test_the_record_follows_the_reach_of_its_namespace(fetched: Fetched) -> None:
+    """Fails when a reader of `pub` alone tells the record from an unknown address, or
+    sees the mention's end resolved, titled or carrying the call; or when the reader of
+    both namespaces does not (the positive control)."""
+    unknown = await fetched.get(fetched.pub, f"entity:{KIND}/unknown")
+    hidden = await fetched.get(fetched.pub, ADDRESS)
+    assert hidden == {**unknown, "source_uri": ADDRESS}
+    assert hidden["found"] is False and "API" not in str(hidden)
+
+    links = {"relations": ["mentions"], "authority": "all"}
+    for bearer, state in ((fetched.pub, "unresolved"), (fetched.both, "live")):
+        graph = (await fetched.get(bearer, ITEM, links=links))["graph"]
+        [end] = [n for n in graph["nodes"] if n["address"] == ADDRESS]
+        assert end["state"] == state, end
+        assert not end.get("title") and end.get("live") == (LIVE if state == "live" else None)
+    assert fetched.runs == []

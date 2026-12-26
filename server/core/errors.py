@@ -212,7 +212,10 @@ class ValidationError(LoomServerError):
     admin raise the setting.
     `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
     `links.relations` for a relation the namespace does not register, naming the ones it
-    does; nothing was read. `knowledge.links.audit` answers it with `reason` `audit_args`
+    does; nothing was read. `knowledge.get` of an entity address answers it with `reason`
+    `entity_option` and `fields` for the fields of a document's read it was sent (`lines`,
+    `chars`, `revision` and the like), which an entity record has none of; nothing was
+    read. `knowledge.links.audit` answers it with `reason` `audit_args`
     for `sample_id` or `label` sent with an action other than `label`, and for action
     `label` sent without both; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:

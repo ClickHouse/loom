@@ -21284,6 +21284,23 @@ in ClickHouse as before.
      `tests/unit/test_mail_guard_claim.py` check N's side; the mixed-version gate does not
      check this rule.
 
+876. **An entity address reads its entity record** (no migration; no stored form
+     changes). N answers `knowledge.get` of an `entity:<kind>/<key>` address, alone or
+     as an item, with the entity record the reader may read there in `entity_record`
+     and the items that mention it in `graph`, and as `found: false` where no record
+     the reader may read answers; N-1 looks the address up as a document and answers
+     `found: false`, which confirms nothing, and a client reads the record once N
+     serves the call. N refuses a writer's new document at an `entity:` address (422
+     `entity_address`) and writes over a live one there; N-1 stores either, and N lists,
+     searches, writes and deletes such a document as it does one any earlier build
+     stored there, but reads its address as the record's (`knowledge.list` with
+     `uri_prefix` `entity:` finds them, and `knowledge.delete` removes them). Nothing is
+     stored, so a rollback needs no step: N-1 then answers every entity address as a
+     missing document again. `tests/unit/test_entity_fetch.py` and
+     `tests/unit/test_catalog_uri.py` check N's side, and the mixed-version gate checks
+     that each build answers an entity address no record answers as `found: false`
+     (`entity_address_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -21322,6 +21339,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
+- each build answers `knowledge.get` of an `entity:` address no record answers as
+  `found: false`: this build as an unreadable record, a base build without entity
+  addresses as a missing document (`entity_address_across`, rule 876);
 - this build answers a `knowledge.get` whose `items` name two documents with both, in
   the order named, and a base build without `items` refuses it with 422 because it
   needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers

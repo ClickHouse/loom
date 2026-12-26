@@ -96,6 +96,7 @@ _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
 _label_summary_repaired: Any = None
+_entity_fetches: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -1017,8 +1018,9 @@ def _init_entity_instruments(meter: Any) -> None:
     """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
     tied, unresolved); and entity suggestions by the state they entered: `open` and
     `dropped` from the suggestion pass, `decided` when a decision on entity addresses
-    settles one, `reopened` when that decision's revoke opens it again."""
-    global _entity_resolutions, _entity_suggestions
+    settles one, `reopened` when that decision's revoke opens it again; and the reads of an
+    entity address by `outcome` (found, missing)."""
+    global _entity_resolutions, _entity_suggestions, _entity_fetches
     _entity_resolutions = meter.create_counter(
         name="loom.entity.resolution",
         description="Entity links resolved per served link, by outcome",
@@ -1030,6 +1032,11 @@ def _init_entity_instruments(meter: Any) -> None:
             "Entity suggestions by the state they entered: opened or dropped by the suggestion "
             "pass, decided by a decision on entity addresses, reopened by its revoke"
         ),
+        unit="1",
+    )
+    _entity_fetches = meter.create_counter(
+        name="loom.entity.fetch",
+        description="Reads of an entity address by knowledge.get, by outcome: found or missing",
         unit="1",
     )
 
@@ -3344,6 +3351,18 @@ def record_entity_resolution(outcome: str, n: int = 1) -> None:
         return
     try:
         _entity_resolutions.add(int(n), attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_entity_fetch(outcome: str) -> None:
+    """One tick of `loom.entity.fetch` for a `knowledge.get` of an entity address: `found`
+    or `missing`. It carries no kind, so its series stay few. Never raises."""
+    if _entity_fetches is None:
+        return
+    try:
+        _entity_fetches.add(1, attributes={"outcome": str(outcome)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
