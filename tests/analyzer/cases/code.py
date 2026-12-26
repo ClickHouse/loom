@@ -473,6 +473,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_hashes_for_symbols(
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
+    await repo.chunk_hashes_for_symbols(ORG, NS, ["s1", "s2"])
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
     # The ids a memory link's callees and callers are read by, with the members of a class
     await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
@@ -751,9 +752,15 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     prefix, indexed = "src/", ("src/", "lib/")  # bound parameters: no value moves a shape
     await repo.files_under_prefix(ORG, NS, prefix=prefix, indexed=indexed, limit=2_001)
-    await repo.outline_rows_for_paths(
-        ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS, max_rows=8_726
-    )
+    for revision in (False, True):
+        await repo.outline_rows_for_paths(
+            ORG,
+            NS,
+            ["src/a.py", "src/b.py"],
+            kinds=OUTLINE_DEFAULT_KINDS,
+            max_rows=8_726,
+            with_revision=revision,
+        )
     await repo.prefix_token_counts(
         ORG,
         NS,
@@ -835,6 +842,16 @@ async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
+async def _preview_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.code.store.index.preview_parts import Inventory, inventory
+    from server.code.store.index.preview_rows import candidates
+
+    repo = _repo(ch)
+    await inventory(repo._ch)
+    state = Inventory("node", (), frozenset({"code_term_df"}))
+    await candidates(repo._ch, ORG, NS, MODEL, state)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -842,6 +859,24 @@ def cases() -> list[Case]:
             "server.code.store.index.pr_decision_reads",
             _pr_decision_reads,
             {},
+        ),
+        Case(
+            "code_preview.inventory",
+            MODULE,
+            _preview_index,
+            {},
+            rows=rows_by_substring(
+                {
+                    "FROM loom.code_doc_stats": [{"n": 2, "avgdl": 10}],
+                    "FROM loom.code_chunks": [
+                        {
+                            "lexemes": "",
+                            "content": "",
+                            "context_description": "",
+                        }
+                    ],
+                }
+            ),
         ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
         Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),

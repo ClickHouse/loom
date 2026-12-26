@@ -47,7 +47,7 @@ REPO_DOCUMENTS_COLLECTION_MIGRATION: Final = 303
 # The gate migration whose build gives each remote under one `repo` name a host of its own
 # (`repos.repo_host`): the pass brings the documents of a host an older build does not
 # know over once every live process runs it.
-HOST_PER_REMOTE_MIGRATION: Final = 452
+HOST_PER_REMOTE_MIGRATION: Final = 457
 
 DEFAULT_PATHS: tuple[str, ...] = ("**/*.md",)
 MAX_PATHS = 20  # not a setting: the wire's bound on the option's globs

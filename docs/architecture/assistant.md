@@ -436,6 +436,22 @@ the version whose quote it states, to name a decision maker or owner only as a
 and never to infer either. The server builds the line once, so a client shows it and
 never composes one.
 
+Over MCP, the fields a citation copies of the item it matched (`title`, `snippet`,
+`topic`, `tags` and `origin`) and its decision's `source_title`, `speaker`,
+`decision_maker`, `owner` and `line` are fenced as data whatever the class
+([provenance](../features/provenance.md#copied-text-reaching-a-model)): the citation names
+no class of the item or of the row it read the people from, and a decision's title and
+speaker are its source document's words. That covers a document's title taken from its
+live row when the read carried none, and a decision's statement, which is the `snippet`
+when a memory read's row is the item. A decision's `line` is fenced whole, the origin and
+date Loom writes into it included. A help, live or sql citation copies no item's text and
+is not fenced over MCP. A live citation's `operation_title` is the title an admin wrote in
+the live source's approved spec, text written in Loom rather than copied from outside it;
+the assistant lists the same titles in its system block in a `data` fence
+(`context.LIVE_HEADING`), since that block is otherwise its instructions, and a title there
+must not read as one. A sql citation's `doc_sets[].tags` are the tags the answer's own call
+filtered on. Over HTTP they are served as built.
+
 ### Citing a document-set statement
 
 An answer cites a SQL result as a fenced `sql` block. A statement that reads document sets
@@ -832,12 +848,16 @@ a refusal, which never holds its title ([steps](#steps)).
 
 The charts go out once the answer passes its checks, after its text: a streamed answer
 sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
-"chart"}`, between `loom.text_done` and `loom.citations`, which carries
-`charts_dropped`; `assistant.ask` and the whole chat response carry `charts` and
-`charts_dropped`. An answer that fails its checks sends no chart. The answer's ledger row
-holds `out_charts`, each chart as `<12 hex of its receipt>:<mark>:<points>`, and
-`out_charts_dropped`, each reason and how often (`reason:n`), never a title, a column or
-a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
+"chart"}`, between `loom.text_done` and `loom.citations`, which carries `charts_dropped`;
+`assistant.ask` and the whole chat response carry `charts` and `charts_dropped`. An answer
+that fails its checks sends no chart. An answer held for the [outbound
+screen](security.md#outbound-screen) sends a chart only when the screen masked nothing in
+its title, its columns or its values, and lists each other one in `charts_dropped` with
+the reason `screened`; the titles there are screened too, and a withheld answer sends
+neither. The answer's ledger row holds `out_charts`, each chart as
+`<12 hex of its receipt>:<mark>:<points>`, and `out_charts_dropped`, each reason and how
+often (`reason:n`), never a title, a column or a value, and
+`loom.assistant.charts_dropped` counts each dropped chart by reason
 ([telemetry](../features/observability/telemetry.md)). The three settings are live and
 read once when an answer starts, so a change applies from the next answer.
 
@@ -1160,6 +1180,8 @@ A tool message holds the call's result without the time its read took
   took `LOOM_VECTOR_COLD_READ_MS`);
 - from each `doc_sets` entry: `resolve_ms`;
 - from the `stats` of each call of a live request: `elapsed_ms`;
+- from each part of a composite live call: `elapsed_ms`, and from a live part's result,
+  which is its call's answer, the `elapsed_ms` of its `stats`;
 - nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
   `properties`), whatever its keys are named.
 
@@ -2100,7 +2122,11 @@ cannot be verified gets the 404 of a missing run. So a team's ledger and rules s
 the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
-a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+a newer label replaces the earlier one, and `retracted` takes no note. The operation keeps
+no stored answer for a keyed call (`replays` false): the asker and audience paths admit the
+caller on no namespace a repeat could be checked on, so a repeat runs and the handler
+decides it again; a repeat after a close stores a newer label, which waits again when it
+is a report. The label copies
 the answer's hash and the namespaces it read, and keeps the fingerprint of the online
 judge's definition in force when it was stored, so a label is read against the answer
 and the judge it saw.

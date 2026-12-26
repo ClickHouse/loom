@@ -2159,7 +2159,7 @@ async def test_a_write_that_starts_over_embeds_each_text_once() -> None:
             calls.extend(("document", text) for text in texts)
             return [[float(len(text))] for text in texts]
 
-    vectors = ReusedVectors(_Counting())
+    vectors = ReusedVectors(_Counting)
     assert await vectors.embed_many(["a", "bb", "a"]) == [[1.0], [2.0], [1.0]]
     assert await vectors.embed("bb") == [12.0]
     assert await vectors.embed_many(["ccc", "a"]) == [[3.0], [1.0]]
@@ -6633,10 +6633,13 @@ class _BusyTable:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", [False, True], ids=["a file", "a new deployment's first"])
 @pytest.mark.parametrize(("busy", "applied"), [(4, True), (5, False)])
 async def test_a_migration_waiting_on_a_lock_is_tried_five_times(
-    monkeypatch: pytest.MonkeyPatch, busy: int, applied: bool
+    monkeypatch: pytest.MonkeyPatch, busy: int, applied: bool, first: bool
 ) -> None:
+    """A new deployment's first file, which `_begin` records with its aim, is tried as every
+    other ordinary file is."""
     import asyncpg
 
     async def _no_sleep(_: float) -> None:
@@ -6644,12 +6647,21 @@ async def test_a_migration_waiting_on_a_lock_is_tried_five_times(
 
     monkeypatch.setattr(pg, "sleep", _no_sleep)
     conn = _BusyTable(busy)
+    files = pg_migrate.migration_files()
+    name = files[0].name if first else "002_x.sql"
+
+    async def migrate() -> None:
+        if first:
+            await pg_migrate._begin(conn, files, "loom")
+        else:
+            await pg_migrate._apply(conn, name, "ALTER TABLE t ADD COLUMN x int", "d")
+
     if applied:
-        await pg_migrate._apply(conn, "002_x.sql", "ALTER TABLE t ADD COLUMN x int", "d")
-        assert conn.recorded == ["002_x.sql"]
+        await migrate()
+        assert conn.recorded == [name]
     else:
         with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
-            await pg_migrate._apply(conn, "002_x.sql", "ALTER TABLE t ADD COLUMN x int", "d")
+            await migrate()
         assert conn.recorded == []
 
 
