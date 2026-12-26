@@ -30,6 +30,7 @@ from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
 from server.knowledge.domain.discussion import loom_titled
+from server.knowledge.domain.entry_links import without_entries
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.live_chunks import (
     SUPERSESSIONS_TABLE,
@@ -39,6 +40,7 @@ from server.knowledge.domain.live_chunks import (
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.domain.section_value import is_noise
 from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.unfurl import UnfurlMark, time_text
 from server.knowledge.store import chunk_terms, vector_recentre
 from server.settings import settings
 
@@ -194,11 +196,13 @@ def build_chunk_rows(
     author_kinds: Sequence[str] | None = None,
     written_at: datetime | None = None,
     head: Any = None,
+    unfurl: Sequence[UnfurlMark | None] | None = None,
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
     context (`chunk_context`) and vector, the sha256 of the text the vector was
-    computed from (`embedding_text`), the document's tags and metadata (JSON),
-    its own section metadata with the document revision and format it is written
+    computed from (`embedding_text`), the document's tags and metadata (JSON) but
+    the keys its row alone keeps (`entry_links.DOCUMENT_ONLY_KEYS`), its own section
+    metadata with the document revision and format it is written
     as (what a search hit and a citation name), exact keys and content hash (what
     upsert's duplicate count and the dedup report match on), and the document's
     provenance (`author`: agent, user_id, session_id, source_class) that search
@@ -215,12 +219,19 @@ def build_chunk_rows(
     `ingested_at`, for a write that keeps the time of its document's text (None: `now`);
     `created_at` is `now`, when the rows are stored. `head`: the document row the chunks
     are written for (a row or its insert dict), whose label set and removals each chunk
-    carries (none: the defaults)."""
+    carries (none: the defaults). `unfurl`: each chunk's quoted section, aligned with
+    `chunks` (None: none): a chunk cut from one is external text, whatever its writer's
+    class, and its metadata names the page and when it was read."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     kinds = author_kinds if author_kinds is not None else [""] * len(chunks)
-    labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
+    meta = json_object(metadata)
+    labels = _noise_labels(title, chunks, loom_titled=loom_titled(meta))
+    # The links and facets a worker's row declares are its document row's alone.
+    if (kept := without_entries(meta)) is not None:
+        metadata = json.dumps(kept, sort_keys=True)
     counted: dict[str, object] = {"hidden_spans": hidden_spans} if hidden_spans > 0 else {}
     head_label = label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS)
+    quoted = unfurl if unfurl is not None else [None] * len(chunks)
     return [
         {
             "org": org,
@@ -232,7 +243,14 @@ def build_chunk_rows(
             "tags": tags,
             "doc_metadata": metadata,
             "chunk_metadata": json.dumps(
-                {**chunk.meta, "revision": revision, "format": doc_format, **label, **counted},
+                {
+                    **chunk.meta,
+                    "revision": revision,
+                    "format": doc_format,
+                    **label,
+                    **counted,
+                    **_unfurl_meta(section),
+                },
                 sort_keys=True,
             ),
             "ingested_at": written_at or now,
@@ -246,7 +264,7 @@ def build_chunk_rows(
             "agent": author["agent"],
             "user_id": author["user_id"],
             "session_id": author["session_id"],
-            "source_class": author["source_class"],
+            "source_class": author["source_class"] if section is None else "external",
             "author_kind": kind,
             "keys": [] if held else list(chunk.keys),
             "embed_input_sha256": embed_input_digest(embedding_text(context, chunk.text)),
@@ -257,11 +275,18 @@ def build_chunk_rows(
             "label_set_id": head_label["label_set_id"],
             "reach_removed": list(head_label["reach_removed"]),
         }
-        for chunk, context, embedding, label, mark, kind in zip(
-            chunks, contexts, embeddings, labels, marks, kinds, strict=True
+        for chunk, context, embedding, label, mark, kind, section in zip(
+            chunks, contexts, embeddings, labels, marks, kinds, quoted, strict=True
         )
         for held in (mark.reason == hidden_text.HELD,)
     ]
+
+
+def _unfurl_meta(section: UnfurlMark | None) -> dict[str, object]:
+    """A quoted section's chunk metadata: the page it was read from and when."""
+    if section is None:
+        return {}
+    return {"unfurl": {"url": section.url, "fetched_at": time_text(section.fetched_at)}}
 
 
 def _noise_labels(

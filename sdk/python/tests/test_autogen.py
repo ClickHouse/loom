@@ -89,7 +89,7 @@ def test_add_writes_one_content_keyed_memory() -> None:
     asyncio.run(memory.add(MemoryContent(content={"seat": "aisle"}, mime_type=MemoryMimeType.JSON)))
     (first, again, as_json) = [c for c in fake.calls if c[0] == "set"]
     assert first[1][0] == again[1][0] and first[1][0].startswith("autogen/")
-    assert first[2] == {"tags": ["travel"], "user_id": "alice"}
+    assert first[2] == {"tags": ["travel"], "user_id": "alice", "wait_for_verdict": True}
     assert as_json[1][1] == '{"seat": "aisle"}'
 
 

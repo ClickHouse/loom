@@ -114,7 +114,7 @@ from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.clients.github_issues import Installation, InstalledRepo
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import native_write, sync_health
+from server.knowledge.app import native_write, source_unread, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
@@ -247,6 +247,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         result.kind_state[NO_ACCESS] = _unreadable(keys, kept)
         return result
     inst, installed = opened
+    # With no repository's stamp, the turn begins the source's first listing, from its start.
+    result.walk_began = bool(keys) and not any(
+        sync.valid_stamp(str((kept.get(k) or {}).get("stamp") or "")) for k in keys
+    )
     if whole:
         # Complete or not: a list that never completes (a page that keeps failing, or one
         # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
@@ -264,8 +268,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     go_on = True
     read: list[_Repository] = []
     for n, key in enumerate(keys[start:] + keys[:start]):
-        item = items[key]
-        repo = _Repository(key, item, dict(kept.get(key) or {}), github.ignore_digest(item))
+        repo = _Repository(
+            key, items[key], dict(kept.get(key) or {}), github.ignore_digest(items[key])
+        )
         repo.copies = by_repo.get(key, {})
         kept[key] = repo.state
         next_key = key
@@ -1066,7 +1071,8 @@ async def _entry(
 ) -> bool:
     """Handle one listed issue or pull request through `sync.sync_item`; False when the
     turn must stop. An issue whose stored copy lacks the node id its entry gives is
-    fetched again at an unchanged revision, so the copy gets it."""
+    fetched again at an unchanged revision, so the copy gets it. One an ignored label
+    keeps out is noted for the listing's unread record under that label."""
     n, title = int(entry["number"]), str(entry.get("title") or "")
     pull = "pull_request" in entry
     f = {
@@ -1083,6 +1089,8 @@ async def _entry(
     result.documents_seen += 1
     if why := github.ignored(entry, repo.item):
         repo.counts[f"ignored_{why}"] += 1
+        if label := github.ignored_label(entry, repo.item):
+            source_unread.note("ignored_label", f["uri"], rule_id=f"label:{label}")
         sync.forget_files(result, [f["id"]])  # never written while it is ignored
         if f["id"] in repo.copies:
             repo.ruled.add(f["id"])  # its stored copy is retired by the rule

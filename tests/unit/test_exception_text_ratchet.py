@@ -160,6 +160,10 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # DeliveryRefused, WebhookRefused and HintStoreUnavailable texts: Loom-written check
+    # names, logged or kept in a refusal the route answers without its text, never a
+    # header, the body or a secret.
+    "server/knowledge/app/source_push.py": 3,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
@@ -176,6 +180,9 @@ BASELINE = {
     "server/knowledge/app/source_sync_recording.py": 4,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
+    # A put's recording options (`MediaOptionsInvalid`) and its transcript's form
+    # (`TranscriptInvalid`): Loom-written, each names a field or a path and quotes no value.
+    "server/knowledge/app/worker_originals.py": 2,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
     # a string check: `_target`'s ValueError is one of two Loom-written words, and the
@@ -191,6 +198,9 @@ BASELINE = {
     # fragment of that pattern
     "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
+    # Unmapped.parameter: the name of a property in the caller's own spec, quoted in the
+    # refusal's `field` and `detail`.
+    "server/live/app/engines/mapped.py": 1,
     # PromqlUnreadable: Loom-written, fixed words with a bracket and a position in the
     # template's own query, or Loom's own length bound, and none of the query's other text.
     "server/live/domain/promql.py": 2,

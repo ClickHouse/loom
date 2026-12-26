@@ -3,8 +3,9 @@ opens and closes a turn of an assigned document source with, reads and uploads t
 source's copies inside it, and renews the turn's upstream share with. Their wire models
 are in `models_source_worker`.
 
-A claim names no namespace, so the gate admits a scoped token on its best role in the
-org (`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
+The gate checks no namespace for a claim, whose `namespace` only narrows the offers
+beside a source's `name`, so it admits a scoped token on its best role in the org
+(`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
 caller. An agent's claim reads the agent's own namespace; any other service account's
 reads the org's rows that name it and starts a turn only in a namespace where the caller
 holds the writer role, the role the turn's commit needs. A commit names its namespace,
@@ -49,6 +50,9 @@ from server.knowledge.app.source_worker_turns import (
 from server.operations.base import Operation, Role
 
 # The answer carries the turn's claim: no diagnostic keeps the arguments or the answer.
+# The `namespace` beside a source's `name` only narrows the offers, and a transport may
+# fill it from the caller's session: the handler offers a turn only in a namespace the
+# caller writes, so the gate checks none.
 knowledge_source_worker_claim = Operation(
     name="knowledge.source.worker.claim",
     maturity="experimental",
@@ -58,6 +62,7 @@ knowledge_source_worker_claim = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     row_scoped=True,
+    skip_namespace_authz=True,
     retains_no_payload=True,
     # The answer stays out of every store, the idempotency cache's included.
     replays=False,

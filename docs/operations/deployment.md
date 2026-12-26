@@ -671,12 +671,14 @@ then drop the copy by hand. To keep the change only the copy holds, run
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
-   deployment sets one (its environment, `.env`, the settings file, or a live override for
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`), pass that value on its line:
-   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` on `memory_embeddings`,
-   `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on `code_summaries`,
-   `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and
-   `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` on the rest. Where
+   deployment sets one (its environment, `.env`, the settings file, or a live override),
+   pass that value on its line: `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on
+   `code_summaries`, `LOOM_TRACKER_EMBED_FETCH_MULTIPLIER` on `qa_item_embeddings`, and on
+   every other line the `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_<CLASS>` of the column's vector
+   class (`server/core/vectors/index/classes.py`): `MEMORY` for `memory_embeddings` and
+   `memory_chunks`, `CODE` for `code_chunks` and `code_answers`, `CONVERSATIONS` for
+   `session_summaries` and `conversation_embeddings`, `ENTITIES` for `entity_vectors` and
+   `entity_summaries`, `DOCUMENTS` for `chunks` and `OTHER` for `categories`. Where
    `allow_suspicious_codecs` cannot be on, the tool refuses `--chain`. Skip the
    `entity_vectors` line and it stays as it is, plain or coded without the chain; or,
    where it is plain, rebuild it without `--chain` and keep quantization without the
@@ -1692,16 +1694,17 @@ serves HTTPS only, which encrypts the hop from the proxy to Loom
 
 Carry the choices in `deploy/proxy/nginx.conf` over to your own front end:
 
-| Setting                                    | Why                                                                                           |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `client_max_body_size 64m`                 | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request. |
-| `proxy_read_timeout 600s`                  | A strong-tier `memory.ask` can run for minutes.                                               |
-| `proxy_request_buffering` on (the default) | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.  |
-| `proxy_buffering off`                      | Streams responses as Loom writes them.                                                        |
-| `proxy_next_upstream off`                  | Never replays a POST on another upstream.                                                     |
-| `X-Forwarded-For $remote_addr`             | Replaces any client-sent chain, which this hop cannot tell from a forged one.                 |
-| `X-Forwarded-Proto` from the terminator    | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                        |
-| `access_log off`                           | The request ledger (`loom.agent_events`) is the access log.                                   |
+| Setting                                             | Why                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `client_max_body_size 64m`                          | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request.                                                                                                                                                                                                                                                                                                                                         |
+| `client_max_body_size 2g` on `/v1/knowledge.upload` | Loom bounds an upload itself (`LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`, a source worker's original `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`, at most 2 GiB) and answers its own 413. The proxy spools each body to its temp path before Loom, and so its auth, sees the request: give that disk room for the uploads in flight at this size, or lower it to your largest upload cap, or bound each client's uploads (`limit_conn`). |
+| `proxy_read_timeout 600s`                           | A strong-tier `memory.ask` can run for minutes.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `proxy_request_buffering` on (the default)          | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.                                                                                                                                                                                                                                                                                                                                          |
+| `proxy_buffering off`                               | Streams responses as Loom writes them.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `proxy_next_upstream off`                           | Never replays a POST on another upstream.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `X-Forwarded-For $remote_addr`                      | Replaces any client-sent chain, which this hop cannot tell from a forged one.                                                                                                                                                                                                                                                                                                                                                         |
+| `X-Forwarded-Proto` from the terminator             | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                                                                                                                                                                                                                                                                                                                                                                |
+| `access_log off`                                    | The request ledger (`loom.agent_events`) is the access log.                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### TLS on the Loom port
 

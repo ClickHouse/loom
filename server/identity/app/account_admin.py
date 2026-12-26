@@ -26,6 +26,7 @@ from server.auth.org_view import OrgWideView
 from server.core import bot_quota, label_scope, pg, pg_grants, pg_registry, principals
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, GrantBusyError
+from server.core.grant_sql import unended
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -294,8 +295,8 @@ async def link_plan(
                 "behind in it, and grants made to it must be made again"
             )
         grants = await _grants_under(org, was)
-    pending = [g for g in grants if g["revoked_at"] is None and g["status"] == "pending"]
-    live = [g for g in grants if g["revoked_at"] is None]
+    pending = [g for g in grants if unended(g) and g["status"] == "pending"]
+    live = [g for g in grants if unended(g)]
     was_linked = elsewhere = False
     if was:
         with own_write_reads():  # a link another process just made
@@ -329,10 +330,10 @@ async def link_plan(
             f"address was never verified): grant them to {row['owner_email']} if "
             "they were meant for this account, and revoke them first"
         )
-    # Each revoked row under the old address capped this account's tokens while the
-    # tie held, and when the address is another account's or another principal's
+    # Each revoked or expired row under the old address capped this account's tokens while
+    # the tie held, and when the address is another account's or another principal's
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
-    revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
+    revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
     if revoked:
         mine = await _namespaces_granted(org, str(row["owner_email"]))
         # Where the subject has a row of its own it caps its tokens already.
@@ -554,6 +555,7 @@ def bot_from(
     audience_groups: list[str] | None = None,
     companion_writer: str = "",
     declares_derivation: bool = False,
+    isolates_contexts: bool = False,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -573,7 +575,9 @@ def bot_from(
     may check (identity.members_in); they never enter a token. `companion_writer` names
     the bot that writes what this one reads, so a read-only bot's reads are recorded for
     its writes; `declares_derivation` says the bot declares what each write derives
-    from."""
+    from; `isolates_contexts` says the bot's host keeps the people and audiences it reads
+    for apart, so each write is attributed to the per-item reads of its own delegating
+    person and audience alone."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -680,6 +684,7 @@ def bot_from(
                 require_audience=require_audience,
                 companion_writer=companion_writer,
                 declares_derivation=declares_derivation,
+                isolates_contexts=isolates_contexts,
                 delegation=delegation,
                 redirect_uris=tuple(uris),
                 reads_as=tuple(labels_checked(reads_as or [])),
@@ -937,7 +942,9 @@ async def create_bot(
     for `require_audience` every replica past `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). A
     replace is the one way a flag or attribute changes: one that would leave unset a
     flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
-    as `loom bot create` takes it (`bot_flags.dropped`)."""
+    as `loom bot create` takes it (`bot_flags.dropped`). A bot that keeps contexts apart
+    (`isolates_contexts`) waits until every replica records per-item reads
+    (`label_scope.PER_ITEM_MIGRATION`): 503 `rollout_incomplete` before."""
     from server.core.ch import get_client
 
     name = bot["name"]
@@ -947,6 +954,9 @@ async def create_bot(
         await machines.require_fleet(get_client(), label_scope.LABEL_MIGRATION)
         if not await _companion_held(bot):
             raise ValueError(_NO_COMPANION)
+    if flags.isolates_contexts:
+        # Every replica records per-item reads, and reads the flag of a token, first.
+        await machines.require_fleet(get_client(), label_scope.PER_ITEM_MIGRATION)
     # Its own, later gate: an earlier replica refuses the bot's tokens 503. A fleet past
     # it is past the other flags' gate too, so the flag does not wait on that one.
     if flags.require_audience and not await machines.fleet_at(

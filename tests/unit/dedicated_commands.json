@@ -160,6 +160,40 @@
   },
   {
     "cli": "sdk",
+    "words": ["live", "catalogue", "confirm"],
+    "ops": ["live.catalogue.confirm"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "catalogue",
+      "confirm",
+      "--namespace",
+      "team",
+      "--name",
+      "directory",
+      "--operation",
+      "accounts",
+      "--partition",
+      "eu",
+      "--json"
+    ],
+    "answers": {
+      "live.catalogue.confirm": {
+        "source_name": "directory",
+        "operation": "accounts",
+        "partition": "eu",
+        "accepted_rows": 100,
+        "proposed_rows": 30,
+        "would_retire": 70,
+        "preview_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmed": false,
+        "refresh_requested": false
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["live", "query"],
     "ops": ["live.query"],
     "json": true,

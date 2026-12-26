@@ -42,11 +42,11 @@ def _live(mid: str, key: str, session: str, *, pinned: bool = False) -> dict:
 
 
 def test_older_rows_with_the_same_key_retire_behind_the_new_one() -> None:
-    new = [{"memory_id": "n1", "memory_key": "apple_ceo"}]
+    new = [{"memory_id": "n1", "memory_key": "fabrikam_ceo"}]
     live = [
-        _live("o1", "apple_ceo", "chunk-00000"),
-        _live("n1", "apple_ceo", "chunk-00005"),  # the new row itself
-        _live("o2", "abb_group_ceo", "chunk-00009"),  # another key: untouched
+        _live("o1", "fabrikam_ceo", "chunk-00000"),
+        _live("n1", "fabrikam_ceo", "chunk-00005"),  # the new row itself
+        _live("o2", "quarrow_group_ceo", "chunk-00009"),  # another key: untouched
     ]
     victims = same_key_victims(new, live)
     assert [(v["memory_id"], v["superseded_by"], v["session_id"]) for v in victims] == [
@@ -171,7 +171,7 @@ async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.Monk
 
 def test_variant_suffixes_fold_back_onto_the_attribute_key() -> None:
     assert (
-        strip_variant_suffix("andy_warhol_death_location_alternate") == "andy_warhol_death_location"
+        strip_variant_suffix("lise_ambry_death_location_alternate") == "lise_ambry_death_location"
     )
     assert strip_variant_suffix("user_pr_status_update") == "user_pr_status"
     assert strip_variant_suffix("user_employer_new") == "user_employer"
@@ -179,28 +179,28 @@ def test_variant_suffixes_fold_back_onto_the_attribute_key() -> None:
     assert strip_variant_suffix("user_employer_former") == "user_employer_former"
     assert strip_variant_suffix("user_current") == "user_current"
     facts = [
-        ExtractedFact("apple_ceo_updated", "Apple's CEO is Tim Cook."),
-        ExtractedFact("apple_ceo", "Apple's CEO is Tim Cook."),
+        ExtractedFact("fabrikam_ceo_updated", "Fabrikam's CEO is Rex Holt."),
+        ExtractedFact("fabrikam_ceo", "Fabrikam's CEO is Rex Holt."),
     ]
     out = strip_variant_suffixes(facts)
-    assert [f.memory_key for f in out] == ["apple_ceo", "apple_ceo"]
+    assert [f.memory_key for f in out] == ["fabrikam_ceo", "fabrikam_ceo"]
     assert out[1] is facts[1]  # untouched facts are the same object
 
 
 def test_in_batch_collision_keeps_the_later_statement() -> None:
     facts = [
-        {"key": "amy_winehouse_death_location", "value": "Amy Winehouse died in Camden Town."},
-        {"key": "hines_ward_position", "value": "Hines Ward plays wide receiver."},
-        {"key": "amy_winehouse_death_location", "value": "Amy Winehouse died in Sofia."},
+        {"key": "tess_moran_death_location", "value": "Tess Moran died in Camden Town."},
+        {"key": "teo_fenwick_position", "value": "Teo Fenwick plays wide receiver."},
+        {"key": "tess_moran_death_location", "value": "Tess Moran died in Sofia."},
         {"key": "", "value": "no key"},
     ]
     kept, dropped = keep_latest_per_key(facts)
     assert [f["value"] for f in kept] == [
-        "Hines Ward plays wide receiver.",
-        "Amy Winehouse died in Sofia.",
+        "Teo Fenwick plays wide receiver.",
+        "Tess Moran died in Sofia.",
         "no key",
     ]
-    assert dropped == ["amy_winehouse_death_location"]
+    assert dropped == ["tess_moran_death_location"]
     kept2, dropped2 = keep_latest_per_key(kept)
     assert kept2 == kept and dropped2 == []
     _ = replace  # ExtractedFact is a dataclass; replace is what strip_variant_suffixes uses
@@ -332,6 +332,13 @@ def test_only_entries_that_wrote_a_live_row_project_graph_facts() -> None:
     ]
     _index(state)
     assert projected() == (["user_city"], ["user_city"])
+    # Nor does a row with a label or removals: no graph read applies them.
+    state.memory_rows = [
+        {"memory_id": "id-user_city", "version": 1, "label_set_id": 7},
+        {"memory_id": "id-user_city", "version": 2, "reach_removed": ["ops#5:everyone"]},
+    ]
+    _index(state)
+    assert projected() == ([], [])
 
 
 async def test_follow_pairs_past_the_cap_or_in_a_failed_follow_go_to_the_repair(

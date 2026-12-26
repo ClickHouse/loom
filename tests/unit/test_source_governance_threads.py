@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import document_state, speaker_documents
@@ -33,6 +34,7 @@ from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_controls import Thread
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
+from server.knowledge.domain.unfurl import Sections, append
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import source_governance as gov_store
@@ -341,6 +343,51 @@ def test_a_participant_with_no_message_left_leaves_the_map(w: GovWorld, chat: Ch
     (other,) = [u for u in chat.heads if u != uri]
     assert [p.store_id for p in chat.heads[other].turn_map.participants] == [BEN]
     assert sorted(r["participants"] for r in chat.audited) == [0, 1]
+
+
+PLAN = "https://plans.example.com/export"
+AGENDA = "https://plans.example.com/demo"
+
+
+def _quoting(chat: Chat, uri: str, links: Sequence[str]) -> tuple[str, Sections]:
+    """The thread at `uri` with its i-th message ending in `links[i]` and its head quoting
+    each linked page after its text, as a source that unfurls writes it: the stored text
+    and its sections."""
+    messages = [
+        {**m, "text": f"{m['text']} {link}"}
+        for m, link in zip(chat.messages[uri], links, strict=True)
+    ]
+    r = _rendered(messages, messages[0]["ts"])
+    pages = [(PLAN, chat.w.now, "The export plan."), (AGENDA, chat.w.now, "The demo agenda.")]
+    content, sections = append(r.text, pages, item_sha256="item", skipped={})
+    d = chat.heads[uri]
+    row = d.row.model_copy(
+        update={"content": content, "unfurl_json": sections.json(row_sha256="row")}
+    )
+    chat.heads[uri] = replace(d, row=row, text=content, turn_map=r.turn_map)
+    chat.messages[uri] = messages
+    return content, sections
+
+
+def test_a_cut_takes_the_page_only_a_cut_message_linked_and_its_url(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Fails when a retention cut stores the page quoted for a link only a cut message
+    stated, or that link, in its text or in the sections it hands the write, or loses the
+    page a kept message links: the cut gives the head's sections to its rewrite."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    content, sections = _quoting(chat, uri, [PLAN, AGENDA])
+    tally, _ = _pass()
+    assert tally.shortened == 1
+    (write,) = chat.writes
+    text = write["body"].content
+    assert PLAN not in text and "The export plan." not in text
+    stored = write["unfurled"]
+    assert isinstance(stored, Sections) and [s.url for s in stored.sections] == [AGENDA]
+    (s,) = stored.sections
+    assert text[s.start : s.end] == content[sections.sections[1].start :]
+    assert stored.content_sha256 == sha256_text(text)
 
 
 def test_a_starter_with_no_message_left_takes_the_author_and_its_tag(

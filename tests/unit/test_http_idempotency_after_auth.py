@@ -188,9 +188,9 @@ def test_scoped_keys_differ_by_every_part() -> None:
 
 
 def test_a_key_without_a_pin_hashes_its_other_parts_alone() -> None:
-    """A token with no pin, and a call with no token, have the key the org, the subject,
-    the op and the client key alone hash to: the two keys below are fixed values, not
-    computed here."""
+    """A token with no pin and through no party, and a call with no token, have the key
+    the org, the subject, the op and the client key alone hash to: the two keys below are
+    fixed values, not computed here."""
     assert idempotency.scoped_key("k", org="acme", subject="alice", operation="memory.set") == (
         "99899cc97b87bb00cb65b7cf7f393dd7871834542968139128640ed1e2a7fdaa"
     )

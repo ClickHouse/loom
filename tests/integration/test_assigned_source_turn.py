@@ -22,8 +22,8 @@ from typing import Any, Literal
 
 import httpx
 import pytest
-from loom_source_worker.host import LOOM_REF, HostLimits, RunSummary, run_once
-from loom_source_worker.host_backend import READER
+from loom_source_worker.host import LOOM_REF, HostLimits, HostState, RunSummary, run_once
+from loom_source_worker.host_backend import READER, HostBackend
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.sync import ACCESS_LISTS
 from loom_source_worker.sync_binding import SyncBinding
@@ -39,7 +39,7 @@ from loom_source_worker.sync_types import (
 )
 
 from tests.integration._eventually import within_cache_life
-from tests.integration._resources import unique_org
+from tests.integration._resources import require_mirrored_sources, unique_org
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
 from tests.integration.test_source_worker_turn_ch import HOME, HOST, WORKER, _post, _shown
@@ -63,6 +63,10 @@ _NO_COUNTS = dict.fromkeys(
         "access_missing",
         "acl_stale",
         "withheld_n1",
+        "links_invalid",
+        "facets_invalid",
+        "links_capped",
+        "facets_dropped",
     ),
     0,
 )
@@ -85,6 +89,8 @@ class _Host:
         self.uploads: list[str] = []
         # The calls made on the upstream connection: `list_tools`, and each tool called.
         self.upstream: list[str] = []
+        # What the host's job keeps from one run to the next.
+        self.state = HostState()
         entries = json.loads((_FIXTURES / "tools.json").read_text())
         self._tools = [
             ToolDefinition(
@@ -164,6 +170,7 @@ class _Host:
                 org=self._org,
                 home_namespace=HOME,
                 limits=HostLimits(request_bytes=1_000_000),
+                state=self.state,
             )
 
     def puts(self) -> int:
@@ -185,7 +192,8 @@ def _assigned(
     """A fresh org whose agent has its home, and one source an administrator assigned to
     it with `access` on the mapping the host holds: the org, the administrator's token,
     the source's id and the agent's `host`. A mirrored source lists every document each
-    turn, so it is assigned without `changed_since`."""
+    turn, so it is assigned without `changed_since`; it skips on a server that takes no
+    new mirrored source."""
     org = worker_source_org(unique_org(label))
     ch_client.insert(
         "loom.namespaces",
@@ -201,6 +209,8 @@ def _assigned(
     mappings.mkdir()
     (mappings / "docs.json").write_bytes(_MAPPING)
     administrator = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    if access == "mirrored":
+        require_mirrored_sources(base, administrator)
     made = _post(
         base,
         administrator,
@@ -483,19 +493,18 @@ class _Permissioned:
         return "unknown"
 
 
-class _PermissionedBackend:
-    """The backend `run_once` builds, binding each source of the host's home namespace
-    to `reader`."""
+class _PermissionedBackend(HostBackend):
+    """The host backend `run_once` builds, binding each source of the host's home
+    namespace to `reader` in place of the mapped reader. Every other member is the host
+    backend's, run on the host's mapping and connections."""
 
-    def __init__(self, reader: _Permissioned, *_: Any, home_namespace: str, **__: Any) -> None:
-        self._reader, self._home = reader, home_namespace
+    def __init__(self, reader: SourceReader, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._reader = reader
 
     async def bind(self, binding: SyncBinding) -> SourceReader:
-        assert binding.namespace == self._home
+        assert binding.namespace == self._home_namespace
         return self._reader
-
-    async def still_bound(self, binding: SyncBinding) -> bool:
-        return True
 
 
 def _permissioned(monkeypatch: pytest.MonkeyPatch) -> _Permissioned:
@@ -531,7 +540,7 @@ def _live_copies(ch_client: Any, org: str) -> list[tuple[str, str, str]]:
     return [(row[0], row[1], row[2]) for row in rows]
 
 
-def _committed_counts(ch_client: Any, org: str) -> dict[str, int]:
+def _committed_counts(ch_client: Any, org: str) -> dict[str, Any]:
     """The counts the source's last commit carried, as its state row holds them."""
     (row,) = ch_client.query(
         "SELECT detail FROM loom.code_index_state FINAL "
@@ -571,11 +580,11 @@ async def test_a_server_without_lists_gets_no_permissioned_copy(
     counts = {**_NO_COUNTS, "listed": 2, "uploaded": 1, "withheld_n1": 1}
     assert turn.counts == counts and host.puts() == 1
     assert [copy[:2] for copy in _live_copies(ch_client, org)] == [(HOME, _copy(source_id, "open"))]
-    # The server holds every count it declares; a reader without a field profile did
-    # none of its work.
+    # The server holds every count it declares: a reader without a field profile did
+    # none of its work, and the relation registry refused none of its links.
     profiled = ("fields_dropped", "redactions_domain", "redactions_mask", "redactions_drop")
     zero = dict.fromkeys((*profiled, "profile_refused"), 0)
-    assert _committed_counts(ch_client, org) == {**counts, **zero}
+    assert _committed_counts(ch_client, org) == {**counts, **zero, "links_refused": {}}
 
 
 @pytest.mark.asyncio
@@ -627,6 +636,7 @@ class _Twenty:
     """A reader that lists twenty documents on one page and fetches each."""
 
     budgeted = True
+    absence_retires = True
     ids = [f"page-{n:02d}" for n in range(20)]
 
     async def list_since(

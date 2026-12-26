@@ -6,12 +6,24 @@ a person's words and items is refused, and the export's other scopes are served.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import ch
+from server.knowledge.app import assigned_sources as assigned
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    encode_assigned_source,
+)
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_feedback, mcp_call, mcp_op
+from tests.unit.principals import principal
 from tests.unit.test_hidden_op_says_why import _source_call
 from tests.unit.test_mcp_listing_budget import _listing
 
@@ -29,7 +41,7 @@ def test_a_channel_confirmation_is_refused_over_mcp_and_names_where_a_person_con
         org=ORG, namespace=NS, name="chat", confirm_channels=[CHANNEL], members_notified=True
     )
 
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
@@ -51,7 +63,7 @@ def test_a_reads_as_mapping_is_refused_over_mcp_and_names_the_command_to_run() -
         org=ORG, namespace=NS, name="drive", reads_as={"desk": ["group:eng@example.com"]}
     )
 
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
@@ -60,6 +72,25 @@ def test_a_reads_as_mapping_is_refused_over_mcp_and_names_the_command_to_run() -
     # A mapping that adds a target is stored only with its dry run's hash.
     assert "dry_run:=true" in shown["instead"] and "preview_sha256=" in shown["instead"]
     assert shown["instead"] == mcp_op._PERSON_FIELD_INSTEAD["reads_as"]
+
+
+def test_a_tier_override_reason_is_refused_over_mcp_and_a_tier_alone_is_not() -> None:
+    """Fails when an agent can record the override that lets a source of another
+    environment tier sync, or when the refusal names no place a namespace admin gives it;
+    a tier sent alone reaches the handler, which holds a mismatched source."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    given = op.input_model(
+        org=ORG, namespace=NS, name="drive", tier="staging", tier_override_reason="drill"
+    )
+
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"][0]) == ("OP_NOT_ON_MCP", "tier_override_reason")
+    assert "--tier-override-reason" in shown["instead"]
+    alone = op.input_model(org=ORG, namespace=NS, name="drive", tier="staging")
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, alone, {}, "req-1")) is None
 
 
 @pytest.mark.parametrize("field", sorted(mcp_op._PERSON_FIELD_INSTEAD))
@@ -81,7 +112,7 @@ def test_a_never_save_pattern_wider_than_the_namespace_is_refused_over_mcp(scope
     op = OPERATIONS_BY_NAME["blacklist.add"]
     wide = op.input_model(org=ORG, namespace=NS, pattern="card number", scope=scope, sweep=True)
 
-    refused = mcp_call._person_field_refusal(1, op, wide, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, wide, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
@@ -89,7 +120,7 @@ def test_a_never_save_pattern_wider_than_the_namespace_is_refused_over_mcp(scope
     assert "Settings → Memory → Never save" in shown["instead"]
     assert "`loom guardrails never-save add" in shown["instead"]
     own = op.input_model(org=ORG, namespace=NS, pattern="card number", sweep=True)
-    assert mcp_call._person_field_refusal(1, op, own, {}, "req-1") is None
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, own, {}, "req-1")) is None
 
 
 @pytest.mark.parametrize("loom_op", [False, True])
@@ -136,14 +167,14 @@ def test_a_recording_config_that_states_the_notice_is_refused_over_mcp() -> None
         org=ORG, namespace=NS, name="calls", config=people | {"participants_notified": True}
     )
 
-    refused = mcp_call._person_field_refusal(1, op, stated, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, stated, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
     assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["participants_notified"])
     assert "--participants-notified" in shown["instead"]
     unstated = op.input_model(org=ORG, namespace=NS, name="calls", config=people)
-    assert mcp_call._person_field_refusal(1, op, unstated, {}, "req-1") is None
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, unstated, {}, "req-1")) is None
 
 
 _PERSON_SCOPE = json.dumps(
@@ -164,7 +195,7 @@ def test_a_person_export_is_refused_over_mcp_and_names_where_a_person_exports() 
         org=ORG, scope_type="speaker", scope_value=_PERSON_SCOPE, requester="ops@example.com"
     )
 
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
@@ -187,4 +218,121 @@ def test_every_other_export_scope_stays_callable_over_mcp(
     given = op.input_model(
         org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@example.com"
     )
-    assert mcp_call._person_field_refusal(1, op, given, {}, "req-1") is None
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1")) is None
+
+
+DIGEST = "ab" * 32
+
+
+def _assign(**changed: Any) -> Any:
+    """A worker assignment of the source `wiki`, its fields as `changed` sets them."""
+    body: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "name": "wiki",
+        "worker_subject": "sa:fleet:scout",
+        "reader": "http_mapped",
+        "ref": "pages-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "selected",
+        "items": [{"id": "page-1"}],
+        **changed,
+    }
+    return OPERATIONS_BY_NAME["knowledge.source.worker_assign"].input_model(**body)
+
+
+def _held(digest: str = DIGEST) -> KnowledgeSource:
+    """The registry row of `wiki`, assigned the profile `digest`."""
+    return encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="wiki",
+        source_id="11111111-2222-4333-8444-555555555555",
+        worker_subject="sa:fleet:scout",
+        registrant="sa:host",
+        access=NAMESPACE_ACCESS,
+        config=AssignedSourceConfig(
+            version=1,
+            reader="http_mapped",
+            ref="pages-1",
+            generation=1,
+            profile_digest=digest,
+            selection="selected",
+            changed_since=False,
+            max_documents=2000,
+            paused=False,
+        ),
+        items=(AssignedItem(id="page-1"),),
+    )
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The source `get_source` answers, under "row": None for no source; an exception
+    is raised. Each read's (org, namespace, name) is kept under "reads", and whether it
+    read sequentially as a decision statement under "scopes"."""
+    state: dict[str, Any] = {"row": None, "reads": [], "scopes": []}
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        state["reads"].append((org, namespace, name))
+        state["scopes"].append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        if isinstance(state["row"], Exception):
+            raise state["row"]
+        return state["row"]
+
+    monkeypatch.setattr(assigned.store, "get_source", get_source)
+    return state
+
+
+def _refusal(given: Any) -> dict[str, Any] | None:
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign"]
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
+    return None if refused is None else refused["result"]["structuredContent"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [None, "other_digest", OSError("the registry did not answer")],
+    ids=["unknown_name", "another_digest", "unread"],
+)
+def test_binding_a_worker_profile_is_refused_over_mcp(registry: dict[str, Any], row: Any) -> None:
+    """Fails when a call that binds a source to a digest it is not assigned, creates an
+    assignment, or comes while the registry cannot be read is served over MCP, or the
+    refusal does not name the command a person runs and the dashboard form that creates
+    an assignment."""
+    registry["row"] = _held("cd" * 32) if row == "other_digest" else row
+    shown = _refusal(_assign())
+    assert shown is not None and shown["code"] == "OP_NOT_ON_MCP"
+    assert shown["fields"] == ["profile_digest"]
+    assert "loom knowledge source assign" in shown["instead"]
+    assert "--profile-digest" in shown["instead"]
+    assert "Add a source" in shown["instead"]
+    assert registry["reads"] == [(ORG, NS, "wiki")]
+
+
+def test_an_assignment_that_keeps_its_digest_is_served_over_mcp(
+    registry: dict[str, Any],
+) -> None:
+    """Fails when the registration is read on a replica that may not have seen a
+    person's rebinding, or as a statement that may answer from the condition cache."""
+    registry["row"] = _held()
+    assert _refusal(_assign(items=[{"id": "page-2"}], paused=True)) is None
+    assert registry["scopes"] == [(True, True)]
+
+
+def test_a_caller_the_role_gate_refuses_is_told_that_first(
+    registry: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the registry is read for a caller the gate refuses, so a caller without
+    the role learns whether a source is assigned a digest."""
+    monkeypatch.setattr(mcp_call.gates, "authorize", AsyncMock(side_effect=PermissionError("no")))
+    role_refusal = {"isError": True, "structuredContent": {"code": "AUTH_INSUFFICIENT"}}
+    monkeypatch.setattr(mcp_call, "forbidden_result", AsyncMock(return_value=role_refusal))
+    monkeypatch.setattr(mcp_call, "_emit_refused", lambda *_a, **_k: True)
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign"]
+    viewer = principal("viewer", org=ORG, namespaces=(NS,))
+    answer = asyncio.run(mcp_call._authorize_call(7, op, _assign(), {}, viewer, "req-1"))
+    assert isinstance(answer, dict)
+    assert answer["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert registry["reads"] == []

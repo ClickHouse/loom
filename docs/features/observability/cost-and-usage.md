@@ -50,12 +50,15 @@ flowchart LR
    counters. Work done for saved memories also names the agent, user, session and run
    that caused it, where the memory or the request names them: `worker.extraction_queue`
    (one row for each replay of a deferred `memory.set_from_messages` that spent),
-   `worker.observe_extract` (one for each session distilled), `worker.link_suggestions`,
-   `worker.embedding` and `worker.entity_extractor`. One embedding or entity call can hold
-   the memories of several sessions or runs. Its bill is split among those whose texts the
-   provider answered, by the input tokens of each, or by the length of their texts when
-   these pass 200,000 characters, into rows that add up to it, with `args['split']` set to
-   `estimated`, or to `estimated_unpriced` when the bill holds a call with no price:
+   `worker.observe_extract` (one for each session distilled), `worker.set_verdict` (the
+   embedding of a `memory.set` that
+   [answered before its verdict](../memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
+   `worker.link_suggestions`, `worker.embedding` and `worker.entity_extractor`. One
+   embedding or entity call can hold the memories of several sessions or runs. Its bill is
+   split among those whose texts the provider answered, by the input tokens of each, or by
+   the length of their texts when these pass 200,000 characters, into rows that add up to
+   it, with `args['split']` set to `estimated`, or to `estimated_unpriced` when the bill
+   holds a call with no price:
    `unpriced_calls` counts such a call on one of the rows alone. A bill makes at most 1,000
    rows: past that, the smallest shares are one row that names no session, and names the
    namespace only when the call held one. A row whose token count is Loom's, because the

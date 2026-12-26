@@ -1,0 +1,338 @@
+"""The checks that prove a table and its database user meet the table contract, as
+`loom-source-sync table-check` prints them and as each turn of a table source runs the
+cheap ones before its first read. Each check judges what a statement answered and
+answers a `Finding`; nothing here sends a statement.
+
+The checks, in the order they run:
+
+1. `profile`: the profile loads (`spec_check`).
+2. `connect`: the origin answers the session's first statement.
+3. `readonly`: the session's `readonly` setting is 2.
+4. `grants`: every grant of the user, its roles' included, is a reader's (`grants`).
+5. `columns`: each mapped column exists, of a type ADMITTED_TYPES names for it, and
+   each other column a field profile keeps exists, whatever its type.
+6. `access_columns`: a namespace profile reads from a table with no access column, or
+   says it reads none (`acl_columns: ignore`).
+7. `clock`: no row a listing names has an `updated_at` ahead of the table server's
+   clock by more than CLOCK_SKEW_S, so a listing by time names every row.
+8. `unique_id`: no two current rows a listing names share an id.
+9. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
+10. `access_freshness`: how many per-document rows are served to nobody for an access
+    list that is missing or older than the profile's lag; never a failure.
+
+A turn runs 2 to 7 before its first read and 8 at the start of a full listing; a failure
+ends the turn with the check's code (KIT_CODES). A failure's text names a column, a type
+or a grant, never a row's value or a user's name.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final, Literal, NamedTuple
+
+from .._syntax import escaped_for_terminal
+from ..sync_types import ReaderCode
+from .grants import review_grants
+from .table_contract import ACCESS_COLUMNS, row_mime
+
+Status = Literal["PASS", "FAIL", "INFO"]
+
+# The types each logical column may have, once `normalised`. `FixedString(*)` admits a
+# FixedString of any length, and `Enum8(*)` an enum whose labels are body formats the
+# contract names.
+ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
+    "id": ("String",),
+    "title": ("String", "Nullable(String)"),
+    "body": ("String", "Nullable(String)"),
+    "link": ("String", "Nullable(String)"),
+    "updated_at": ("DateTime", "DateTime64(0)", "DateTime64(1)", "DateTime64(2)", "DateTime64(3)"),
+    "date": ("DateTime", "DateTime64(3)", "Nullable(DateTime)", "Nullable(DateTime64(3))"),
+    "revision": ("String", "UInt32", "UInt64", "Int64", "FixedString(*)"),
+    "tags": ("Array(String)",),
+    "deleted": ("UInt8", "Bool"),
+    "private": ("UInt8", "Bool", "Nullable(UInt8)", "Nullable(Bool)"),
+    "fresh_until": ("DateTime", "DateTime64(3)"),
+    "container": ("String",),
+    "acl_emails": ("Array(String)",),
+    "acl_groups": ("Array(String)",),
+    "acl_domains": ("Array(String)",),
+    "acl_anyone": ("Bool", "UInt8"),
+    "acl_checked_at": ("Nullable(DateTime64(3))", "DateTime64(3)"),
+    "author": ("String",),
+    "created_at": ("Nullable(DateTime64(3))", "DateTime64(3)", "DateTime"),
+    "body_format": ("String", "Enum8(*)"),
+    # A JSON array of link objects, as text.
+    "links": ("String",),
+    "facets": ("Map(String, Array(String))",),
+    # The namespaces a row was produced from, and the run it derives from.
+    "labels": ("Array(String)",),
+    "derived_from_run": ("String",),
+}
+# Not a setting: the skew a row's time may run ahead of the table server's clock, the
+# one an access list's check time may run ahead of the server's.
+CLOCK_SKEW_S: Final = 300
+# The longest failure text a turn reports with its last commit.
+DETAIL_CHARS: Final = 200
+# The code a turn ends with when a check fails.
+KIT_CODES: Final[Mapping[str, ReaderCode]] = {
+    "readonly": "tool_not_allowed",
+    "grants": "tool_not_allowed",
+    "access_columns": "tool_not_allowed",
+    "columns": "mapping_changed",
+    "clock": "protocol",
+    "unique_id": "protocol",
+}
+# `system.columns` lists a column only to a user that may select it, so a column it does
+# not list may exist without a column-level grant to the user.
+_UNLISTED = "missing or not granted to the user"
+
+_ZONED = re.compile(r"DateTime\('[^']*'\)")
+_ZONED64 = re.compile(r"DateTime64\((\d+),\s*'[^']*'\)")
+_LOW_CARDINALITY = "LowCardinality("
+_FIXED = re.compile(r"FixedString\(\d+\)")
+_ENUM = re.compile(r"Enum8\((.*)\)")
+_ENUM_LABEL = re.compile(r"'((?:[^'\\]|\\.)*)'\s*=\s*-?\d+")
+
+
+class Finding(NamedTuple):
+    """One check's verdict: `text` says what was found, naming a column, a type or a
+    grant and never a value. A type or a grant is the origin's text, so each place that
+    shows `text` escapes it (`escaped_for_terminal`)."""
+
+    check: str
+    status: Status
+    text: str
+
+    def line(self) -> str:
+        return f"{self.status} {self.check}: {escaped_for_terminal(self.text)}"
+
+
+@dataclass(frozen=True)
+class KitResult:
+    """What a turn's checks found: passed, or the check that failed and its text, which
+    a commit can always send."""
+
+    passed: bool
+    check: str = ""
+    detail: str = ""
+
+    @staticmethod
+    def failed(found: Finding) -> KitResult:
+        return KitResult(False, found.check, escaped_for_terminal(found.text)[:DETAIL_CHARS])
+
+
+def normalised(found: str) -> str:
+    """A type as ADMITTED_TYPES names it: without `LowCardinality(...)` and without the
+    time zone of a `DateTime` or `DateTime64`."""
+    text = _ZONED64.sub(r"DateTime64(\1)", _ZONED.sub("DateTime", found.strip()))
+    while (start := text.find(_LOW_CARDINALITY)) >= 0:
+        inner = end = start + len(_LOW_CARDINALITY)
+        depth = 1
+        while depth and end < len(text):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        if depth:
+            return text  # unbalanced: a type no column has, admitted nowhere
+        text = text[:start] + text[inner : end - 1] + text[end:]
+    return text
+
+
+def admitted(logical: str, found: str) -> bool:
+    """Whether a column of type `found` may be mapped as `logical`."""
+    kind = normalised(found)
+    for allowed in ADMITTED_TYPES[logical]:
+        if allowed == kind:
+            return True
+        if allowed == "FixedString(*)" and _FIXED.fullmatch(kind):
+            return True
+        if allowed == "Enum8(*)" and (enum := _ENUM.fullmatch(kind)):
+            labels = _ENUM_LABEL.findall(enum.group(1))
+            if labels and all(row_mime(label) is not None for label in labels):
+                return True
+    return False
+
+
+def answered_count(value: object) -> int | None:
+    """A `count()` a statement answered: a UInt64, which JSON writes as text by default;
+    None for anything else."""
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _first_values(rows: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Each row's first value: `SHOW GRANTS` answers one line a row, under a column named
+    after the user."""
+    return [str(next(iter(row.values()))) for row in rows if row]
+
+
+def judge_readonly(rows: Sequence[Mapping[str, Any]]) -> Finding:
+    found = rows[0].get("readonly") if len(rows) == 1 else None
+    if found == "2":
+        return Finding("readonly", "PASS", "the session's readonly is 2")
+    shown = found if isinstance(found, str) and found.isdigit() and len(found) < 4 else "unknown"
+    return Finding(
+        "readonly", "FAIL", f"the session's readonly is {shown}; the user needs readonly = 2"
+    )
+
+
+def judge_grants(
+    direct: Sequence[Mapping[str, Any]],
+    final: Sequence[Mapping[str, Any]],
+    roles: Sequence[Mapping[str, Any]],
+) -> Finding:
+    """The direct grants name the roles, FINAL adds what those roles grant, and the
+    enabled roles carry the admin options of the whole chain: a write grant held through
+    a role is refused too."""
+    refused = review_grants(_first_values([*direct, *final]), roles)
+    if refused is None:
+        return Finding("grants", "PASS", "the user and its roles hold read grants only")
+    return Finding("grants", "FAIL", refused.text())
+
+
+def judge_columns(
+    mapped: Mapping[str, str], described: Mapping[str, str], kept: Iterable[str]
+) -> list[Finding]:
+    """One FAIL for each column of `mapped` (logical name -> column) that `described`
+    (column -> type) does not hold, or holds as a type ADMITTED_TYPES does not name for
+    it, and for each column of `kept`, those a field profile reads besides, that it does
+    not hold, whatever its type; one PASS when there is none. A table that shows no
+    column at all fails once, naming why that is likely: `system.columns` lists the
+    columns of a table only to a user that may read it."""
+    if not described:
+        return [
+            Finding(
+                "columns",
+                "FAIL",
+                f"none of the {len(mapped)} mapped columns is visible: the table is "
+                "missing, or the user holds no SELECT on it",
+            )
+        ]
+    failed = []
+    for logical, column in mapped.items():
+        found = described.get(column)
+        if found is None:
+            unlisted = f"{logical} ({column}) is {_UNLISTED}"
+            failed.append(Finding("columns", "FAIL", unlisted))
+        elif not admitted(logical, found):
+            allowed = ", ".join(ADMITTED_TYPES[logical])
+            failed.append(
+                Finding("columns", "FAIL", f"{logical} ({column}) is {found}; admitted: {allowed}")
+            )
+    others = sorted(set(kept) - set(mapped.values()))
+    failed += [
+        Finding("columns", "FAIL", f"kept column {column} is {_UNLISTED}")
+        for column in others
+        if column not in described
+    ]
+    if failed:
+        return failed
+    text = f"{len(mapped)} mapped columns have admitted types"
+    if others:
+        text += ", and every other column the field profile keeps exists"
+    return [Finding("columns", "PASS", text)]
+
+
+def judge_access_columns(access: str, acl_columns: str, described: Mapping[str, str]) -> Finding:
+    """A namespace profile serves every copy to every reader of its namespace, so a table
+    whose rows carry access columns would be read past them, unless the profile says it
+    reads none."""
+    present = [name for name in ACCESS_COLUMNS if name in described]
+    if access == "namespace" and acl_columns != "ignore" and present:
+        return Finding(
+            "access_columns",
+            "FAIL",
+            f"acl_columns_present: the table has {', '.join(present)} and the profile "
+            "declares access namespace",
+        )
+    if access == "per_document":
+        text = "each row carries its own access list"
+    elif present:
+        text = "the profile reads none of the table's access columns"
+    else:
+        text = "the table has no access column"
+    return Finding("access_columns", "PASS", text)
+
+
+def judge_clock(rows: Sequence[Mapping[str, Any]]) -> Finding:
+    if len(rows) != 1:
+        return Finding("clock", "FAIL", "the newest updated_at could not be read")
+    if rows[0].get("ok") in (1, True):
+        return Finding(
+            "clock",
+            "PASS",
+            f"the newest updated_at is within {CLOCK_SKEW_S} s of the table server's clock",
+        )
+    return Finding(
+        "clock",
+        "FAIL",
+        f"the newest updated_at is ahead of the table server's clock by more than {CLOCK_SKEW_S} s",
+    )
+
+
+def judge_unique(rows: Sequence[Mapping[str, Any]]) -> Finding:
+    found = rows[0] if len(rows) == 1 else {}
+    rows_n, ids_n = answered_count(found.get("n")), answered_count(found.get("u"))
+    if rows_n is None or ids_n is None:
+        return Finding("unique_id", "FAIL", "the scope's rows and ids could not be counted")
+    if rows_n > ids_n:
+        repeated = rows_n - ids_n
+        verb = "repeats" if repeated == 1 else "repeat"
+        return Finding("unique_id", "FAIL", f"{repeated} of {rows_n} current rows {verb} an id")
+    return Finding("unique_id", "PASS", f"no id repeats among {_rows(rows_n)}")
+
+
+def judge_snapshot(listed: int | None, counted: int | None) -> Finding:
+    if listed is None or counted is None:
+        unread = "the listing's count" if listed is None else "count()"
+        return Finding("snapshot_count", "FAIL", f"{unread} could not be read")
+    if listed == counted:
+        return Finding("snapshot_count", "PASS", f"the listing's count and count() agree: {listed}")
+    return Finding(
+        "snapshot_count",
+        "FAIL",
+        f"the listing's count {listed} differs from count() {counted}",
+    )
+
+
+def judge_freshness(rows: Sequence[Mapping[str, Any]], lag_s: int) -> Finding:
+    found = rows[0] if len(rows) == 1 else {}
+    missing, stale = answered_count(found.get("missing")), answered_count(found.get("stale"))
+    if missing is None or stale is None:
+        return Finding("access_freshness", "INFO", "the rows' check times could not be counted")
+    have = "has" if missing == 1 else "have"
+    are = "is" if stale == 1 else "are"
+    return Finding(
+        "access_freshness",
+        "INFO",
+        f"{_rows(missing)} {have} no check time and {stale} {are} past {lag_s} s; they are "
+        "served to nobody",
+    )
+
+
+def _rows(n: int) -> str:
+    """`n` with the noun that agrees with it."""
+    return f"{n} row" if n == 1 else f"{n} rows"
+
+
+__all__ = [
+    "ADMITTED_TYPES",
+    "CLOCK_SKEW_S",
+    "DETAIL_CHARS",
+    "KIT_CODES",
+    "Finding",
+    "KitResult",
+    "admitted",
+    "answered_count",
+    "judge_access_columns",
+    "judge_clock",
+    "judge_columns",
+    "judge_freshness",
+    "judge_grants",
+    "judge_readonly",
+    "judge_snapshot",
+    "judge_unique",
+    "normalised",
+]

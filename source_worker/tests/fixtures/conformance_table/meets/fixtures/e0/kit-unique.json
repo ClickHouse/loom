@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/",
+    "query": {
+      "max_execution_time": "30",
+      "timeout_overflow_mode": "throw",
+      "max_result_rows": "1",
+      "max_result_bytes": "67108864",
+      "result_overflow_mode": "throw",
+      "param_id_bytes": "2048",
+      "param_item": "space"
+    },
+    "body": "SELECT count() AS n, uniqExact(sipHash128(`feed`.`documents`.`item_id`)) AS u FROM `feed`.`documents` WHERE length(`feed`.`documents`.`item_id`) BETWEEN 1 AND {id_bytes:UInt32} AND `feed`.`documents`.`changed_at` >= toDateTime64(0, 3) AND `feed`.`documents`.`space_id` = {item:String} FORMAT JSON"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"meta\":[],\"data\":[{\"n\":\"3\",\"u\":\"3\"}],\"rows\":1}"
+  }
+}

@@ -110,6 +110,25 @@ answers `mirrored: true` on that target: the copies in the mirror are kept and n
 counted, and their deferred retirements are not counted on the hold. No namespace admin's
 read reaches a mirror.
 
+### In the namespace's derived shadow
+
+A labelled document of the namespace is stored in its derived shadow
+(`<namespace>~derived`, [labels](labels.md)). It is the namespace's own document, stored
+apart under a label, so every target of the namespace's holds keeps it: a source, an
+address and a repository alike (`held_set_in`). A shadow holds no holds of its own, and its
+namespace is its name less the suffix, so no registry is read: the hold reads of a shadow
+(`active_rows`, `holds_versions`, `active_namespaces`, the erasure's held reads) take its
+namespace's active holds, and each statement built on the fragments binds the
+(shadow, namespace) pairs as `{held_shadows}` (`held_params`) beside `{held_mirrors}`. A
+namespace erasure, whose scope names the shadow, and a user's erasure, which reaches every
+held namespace's shadow, keep a held shadow document with a wait row as any held
+document, and the funnel refuses its tombstone. Unlike a mirror's, a shadow's documents
+are the namespace's own, so its wait rows count under the namespace for whoever reads the
+namespace's holds: an erasure's `held_skipped` and `waiting_on_holds`, a hold's
+`waiting_erasures` and a release's `would_run.erasures`, where a shadow document counts
+apart from the namespace's document at the same address. A hold's coverage counts the
+namespace's own documents alone.
+
 ## Three layers
 
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
@@ -144,9 +163,15 @@ When the holds of a namespace can't be read, every document of it is held. The o
 503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it for one document,
 under that document's claims or when the erasures waiting on its address or on the one it
 would take can't be read: that document stays, and the call keeps the other documents it
-moved (`detail.moved`). The funnel refuses the tombstone the same way; the internal callers
-keep the document. A namespace with more than 200 active holds, which the server never
-writes, also reads as unreadable.
+moved (`detail.moved`). A source worker's commit is the other exception: it also answers
+the code when a hold placed since its read kept a copy it reports gone, and for either
+cause the copies past retention it already removed for good stay removed
+([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last commit
+that reports revoked access is recorded while the holds are unread: the copies it
+reports gone are retired with the source's other copies, a retirement that keeps every
+copy the holds might cover. The funnel refuses the tombstone with the same 503; the
+internal callers keep the document. A namespace with more than 200 active holds, which
+the server never writes, also reads as unreadable.
 
 ## What a hold defers
 
@@ -228,13 +253,17 @@ it: the head, an older version whose row is stored, or the head of a deleted doc
 An open job needs the file it was uploaded with, the transcript it reads and the artifact it
 stored.
 Ahead of this step a purge of every version of an address deletes the address's jobs created
-before its removal under the ClickHouse authority, unless the address was written since the
-purge's first read, and only the finished ones under the Postgres authority, where an open one
-stays until a later pass; a purge below a revision or of named revisions deletes no job.
-An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
-until it ends or its row is dropped after its retention (at a merge under the ClickHouse
-authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
-original-blob GC then deletes what nothing names, once the namespace has no active hold.
+before its removal, open or finished, under either authority, unless the address was written
+since the purge's first read; a job created since the removal stays, and a purge below a
+revision or of named revisions deletes no job.
+So no job of an address purged whole, created before its removal, keeps an original of the
+purged versions; an open job of the address created since the removal keeps what it names, as an
+open job of any other address does.
+Where a purge leaves the document, an open job of the namespace keeps its file, its transcript
+and its artifact until it ends or its row is dropped after its retention (at a merge under the
+ClickHouse authority, by the `knowledge_pg_retention_sweep` worker under the Postgres
+authority), and the original-blob GC then deletes what nothing names, as it does an original
+only a deleted job named, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.
@@ -318,6 +347,12 @@ records that no active hold covers any more:
    every version; a deleted head is marked removed for the purge.
 4. A hold placed between the read and the delete keeps the record deferred. Unreadable
    holds run nothing in that namespace.
+5. Under the Postgres authority, before the leg cancels a record or marks one removed
+   whose document is not live, it asks, in the read a list delete uses, whether the
+   record's address has a head above the row it read, or a head and no row. With one,
+   the namespace's release fails with 409 (`HeadMoved`) as a failed statement does,
+   those records stay `deferred`, and the namespace is walked again next round
+   ([storage authority](storage-authority.md#knowledge-documents)).
 
 A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
 250,000-document namespace, so a release that lets 200,000 documents go runs in about 200
@@ -406,11 +441,11 @@ document, and nothing about the matter. A caller whose request is narrowed to an
 learns the same and no more, an admin included.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
-the org that the caller may read. It needs an org admin signed in itself, reads the
-visible namespaces before its `LIMIT`, and answers `partial` when restricted namespaces,
-repositories its reach does not cover or collections were left out. When the server can't
-tell which namespaces the caller may read, it refuses with `AUTH_INSUFFICIENT`,
-`detail.reason` `classification_unavailable`.
+the org that the caller may read. It needs an org admin signed in itself or a platform
+admin, reads the visible namespaces before its `LIMIT`, and answers `partial` when
+restricted namespaces, repositories its reach does not cover or collections were left
+out. When the server can't tell which namespaces the caller may read, it refuses with
+`AUTH_INSUFFICIENT`, `detail.reason` `classification_unavailable`.
 
 MCP lists `place`, `list` and `get`, and hides `update` and `release`: a release lets
 deferred deletions run, and a person decides that on the Holds and erasures page or with
@@ -456,7 +491,10 @@ at that migration (`machines.fleet_at`). The erasure's waits are migration
 rollback below either leaves rows nothing reads and documents deletable, so release holds
 before rolling back. Before `273_legal_hold_targets.sql` no hold names a mirrored source
 or a repository, so every statement reads what the build before it reads; release such
-holds before rolling back below it. The rules are in [rolling upgrades](rolling-upgrades.md).
+holds before rolling back below it. A build that reads no hold for a derived shadow
+deletes a held shadow document as it always did, so during an upgrade a shadow's
+documents are kept only by the newer build's reads. The rules are in
+[rolling upgrades](rolling-upgrades.md).
 
 ## A restore
 
@@ -599,7 +637,9 @@ erasure's second. After a Postgres restore it writes no wait row, since ClickHou
 them, and reads them to keep the held documents the erasure waits on (the filter by
 address, below), so a held head the record left out after a ClickHouse restore is not
 among them. A mirror is a held namespace while its namespace has an active hold,
-and its held documents are the copies its namespace's source targets cover.
+and its held documents are the copies its namespace's source targets cover. So is a
+derived shadow, whose held documents are those any target of its namespace's holds
+covers.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer

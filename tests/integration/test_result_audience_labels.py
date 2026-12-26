@@ -3,11 +3,11 @@ requires a bearer, so a bot can keep a reply to what its audience may see.
 
 The org is `_audience_world`'s: the caller `ana` reads the collections K, S, P and J; the
 group `g` reads K, everyone reads P, the group `h` reads J, and no one but ana reads S.
-`bob`, a member of `g` and `h`, reads K, P and J. K holds a memory of one user too. Read
-for an audience, a hit of a collection the grants decide reads as that audience, as the
-request spelled it; read for the caller alone it keeps its collection's label. A hit's
-label depends on the hit alone, never on what else its caller reads, and another org's
-collection of K's name keeps its own label.
+The person `bob` reads K and J by grants of his own, and P. K holds a memory of one user
+too. Read for an audience, a hit of a collection the grants decide reads as that
+audience, as the request spelled it; read for the caller alone it keeps its collection's
+label. A hit's label depends on the hit alone, never on what else its caller reads, and
+another org's collection of K's name keeps its own label.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import pytest
 from loom import postable
 
 from tests.integration._audience_world import (
+    OTHER,
     PHRASE,
     READER,
     World,
@@ -235,7 +236,7 @@ def test_a_hits_label_depends_on_the_hit_and_never_on_its_caller(
     """ana reads S besides what bob reads: each hit both are served carries one label in
     both answers, with no audience and for the group, and bob's answer holds nothing of
     S, nor a label that names it."""
-    bob = person_token(mint_test_token, world.org, "bob")
+    bob = person_token(mint_test_token, world.org, OTHER)
     body = {"namespace": world.k, "query": PHRASE}
     for audience in (None, f"group:{world.group}"):
         ours = world.ok("search.query", body, audience=audience)
@@ -288,7 +289,13 @@ def test_a_collection_of_the_same_name_in_another_org_reads_that_orgs_label(
     twin.ok("knowledge.upsert", {"namespace": world.k, "source_uri": "doc/twin", "content": text})
     twin.ok(
         "memory.set",
-        {"namespace": world.k, "agent": "a", "memory_key": f"twin-{world.tag}", "value": text},
+        {
+            "namespace": world.k,
+            "agent": "a",
+            "memory_key": f"twin-{world.tag}",
+            "value": text,
+            "wait_for_verdict": True,
+        },
     )
     body = {"namespace": world.k, "query": PHRASE}
     theirs, ours = twin.ok("search.query", body), world.ok("search.query", body)

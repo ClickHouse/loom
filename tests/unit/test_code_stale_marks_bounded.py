@@ -15,6 +15,7 @@ from server.code.domain.index.compiler_tiers import TIERS
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN, UNMOVED_APPLY
 from server.observability import degradations
+from tests.unit.code_fixtures import RepairState
 
 _MARKED_WHOLE = 5000
 
@@ -49,7 +50,7 @@ class _CH:
         return rows
 
 
-class _PackRepo(CodeRepo):
+class _PackRepo(RepairState, CodeRepo):
     async def call_misses_for_names(self, org: str, ns: str, names: list[str]) -> dict[str, Any]:
         return {}
 

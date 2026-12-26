@@ -514,6 +514,22 @@ def mirror_latch_world(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def first_mirror_waits() -> Iterator[None]:
+    """A namespace's first mirror is registered once the latch's keep window has passed
+    (`mirrors.ensure_mirror`): here that wait takes no time. A test of the window replaces
+    `mirrors._sleep` with a clock's. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import mirrors
+
+    async def wait(seconds: float) -> None:
+        return None
+
+    real = mirrors._sleep
+    mirrors._sleep = wait  # type: ignore[assignment]
+    yield
+    mirrors._sleep = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_retention_stamp_reads() -> Iterator[None]:
     """`ch.insert` stamps each row bound for a table under namespace retention from the
     namespace directory (`server/identity/app/retention_stamp.py`). The unit fakes of the
@@ -1004,9 +1020,9 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
     rules, a derive and an inspect read its link profile, and a source's add,
-    list, inspect and removal read or write its controls, changes, rules, governance row
-    and card (`server.knowledge.store.source_controls`,
-    `source_rules`, `source_governance`, `catalog`), a write and a turn read its card and
+    list, inspect and removal read or write its controls, changes, rules, governance row,
+    card and unread sample (`server.knowledge.store.source_controls`, `source_rules`,
+    `source_governance`, `catalog`, `source_unread`), a write and a turn read its card and
     its card tags' state, and list and inspect read the namespace's documents retention
     beside it. The unit fakes hold none of them: each read
     finds no row and no namespace retention and each write is dropped, unless a test is
@@ -1017,6 +1033,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     from server.knowledge.store import source_controls as controls
     from server.knowledge.store import source_governance as governance
     from server.knowledge.store import source_rules as rules
+    from server.knowledge.store import source_unread as unread
 
     async def _none(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -1104,6 +1121,11 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "write_card": _none,
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
+        },
+        unread: {
+            "insert": _none,
+            "read_listing": _no_rows,
+            "delete_namespaces": _none,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},
     }
@@ -2429,22 +2451,22 @@ def _grant_claims_in_memory() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _owed_dependents_claimed_in_memory() -> Iterator[None]:
+def _dependents_claimed_in_memory() -> Iterator[None]:
     """The writers of the dependents record claim it in process memory: the unit fakes
     have no lease table. No `monkeypatch`, as above."""
     from server.code.app.index import dependents
 
-    locks: dict[tuple[str, str], asyncio.Lock] = {}
+    locks: dict[tuple[str, str, str], asyncio.Lock] = {}
 
     @asynccontextmanager
-    async def claim(org: str, ns: str) -> AsyncIterator[None]:
-        async with locks.setdefault((org, ns), asyncio.Lock()):
+    async def claim(org: str, ns: str, key: str) -> AsyncIterator[None]:
+        async with locks.setdefault((org, ns, key), asyncio.Lock()):
             yield
 
-    before = dependents._owed_claim
-    dependents._owed_claim = claim  # type: ignore[assignment]
+    before = dependents._record_claim
+    dependents._record_claim = claim  # type: ignore[assignment]
     yield
-    dependents._owed_claim = before
+    dependents._record_claim = before
 
 
 @pytest.fixture(autouse=True)

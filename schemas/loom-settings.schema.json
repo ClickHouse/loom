@@ -1757,7 +1757,7 @@
         "code_ingest_dependents_pending_max": {
           "default": 5000,
           "type": "integer",
-          "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
+          "description": "Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A drain stages at least one path from a cursor even when the queue size is zero."
         },
         "code_ingest_enabled": {
           "default": true,
@@ -3674,6 +3674,17 @@
           "type": "integer",
           "description": "Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence arrives a few rows a day."
         },
+        "environment_tier": {
+          "default": "",
+          "enum": [
+            "",
+            "production",
+            "staging",
+            "development"
+          ],
+          "type": "string",
+          "description": "This deployment's environment tier. A document source or a live source of another tier needs a namespace admin's override reason to be added; a document source does not sync, and a live source serves no call, while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
+        },
         "erasure_compaction_interval_hours": {
           "default": 24,
           "minimum": 1,
@@ -4152,7 +4163,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails, the classifications also while one runs past 5 s."
         },
         "jwt_trusted_issuers": {
           "default": "",
@@ -4330,12 +4341,33 @@
           "type": "integer",
           "description": "Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600)."
         },
+        "knowledge_entity_catalog_auto_confirm_runs": {
+          "default": 0,
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Later refreshes that agree with a held partition's proposed count (within 1% or one row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms."
+        },
         "knowledge_entity_catalog_history_days": {
           "default": 180,
           "maximum": 3650,
           "minimum": 1,
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
+        },
+        "knowledge_entity_catalog_partition_keep_ratio": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "A catalogue partition whose refreshed row count falls below this share of its last accepted count is held: its previous records stay current until a namespace admin confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never holds."
+        },
+        "knowledge_entity_catalog_refresh_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 300,
+          "type": "integer",
+          "description": "Seconds between refreshes of each entity catalogue a live source's approved spec declares, 300 to 86,400. The worker checks every minute which catalogues are due, so a change applies at the next check; a failed run also waits this long."
         },
         "knowledge_entity_name_candidates_max": {
           "default": 4,
@@ -4734,14 +4766,14 @@
           "maximum": 10,
           "minimum": 0,
           "type": "integer",
-          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once."
+          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there, a source worker's mapped listing included; 0: stuck at once."
         },
         "knowledge_page_size_floor": {
           "default": 1,
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer; at this size a failing page is asked again at the same size."
+          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer, or, in a source worker's mapped listing, an answer too large to read; at this size a failing page is asked again at the same size."
         },
         "knowledge_query_history_enabled": {
           "default": false,
@@ -5217,6 +5249,13 @@
           "type": "number",
           "description": "Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it."
         },
+        "knowledge_source_worker_max_original_bytes": {
+          "default": 268435456,
+          "maximum": 2147483648,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod."
+        },
         "knowledge_source_worker_publication_timeout_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,
@@ -5337,6 +5376,32 @@
           "type": "number",
           "description": "Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored."
         },
+        "knowledge_unfurl_links_per_item_max": {
+          "default": 3,
+          "maximum": 20,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every source. A source may set less, never more."
+        },
+        "knowledge_unfurl_max_chars": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never more."
+        },
+        "knowledge_unfurl_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hosts or IP literals, no port, that unfurl may reach on a private address and over http on any port; list only a host that serves nothing else. \"\" = none."
+        },
+        "knowledge_unfurl_timeout_s": {
+          "default": 10,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the fetches of one item's links may take together, 1 to 30. A source may set less, never more."
+        },
         "knowledge_unresolved_samples_max": {
           "default": 20,
           "maximum": 200,
@@ -5411,6 +5476,13 @@
           "minimum": 100,
           "type": "integer",
           "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+        },
+        "labels_token_run_window_s": {
+          "default": 28800,
+          "maximum": 604800,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts."
         },
         "langfuse_capture_io_level": {
           "default": "off",
@@ -6817,7 +6889,7 @@
           "default": 3.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds facts.traverse waits, when it starts, for the graph projections of its namespace still in flight in this process and the others."
+          "description": "Seconds facts.traverse waits, when it starts, for the graph projections of its namespace still in flight in this process and the others, and for the conflict verdicts this process reaches after its memory.set answers."
         },
         "memory_facts_traverse_ttl_s": {
           "default": 60.0,
@@ -7153,21 +7225,6 @@
           "type": "integer",
           "description": "Body length (chars) for bodies=\"excerpt\"; a decision or constraint row keeps its stored excerpt."
         },
-        "memory_search_fact_codes_fetch_multiplier": {
-          "default": 3.0,
-          "type": "number",
-          "description": "Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10 on a quarter of queries)."
-        },
-        "memory_search_fact_codes_first": {
-          "default": "auto",
-          "enum": [
-            "auto",
-            "on",
-            "off"
-          ],
-          "type": "string",
-          "description": "Codes-first main fact leg (`vector_search_use_quantized_codes = 1`), safe only while loom.memory_embeddings has no patch part (ClickHouse skips the lazy rescore under patch parts). \"auto\" follows a 60 s system.parts probe (gauge loom.memory_embeddings.patch_parts); \"on\" / \"off\" pin it. The setting ships only where the replica probe finds it."
-        },
         "memory_search_fallback_max_llm_calls": {
           "default": 2,
           "type": "integer",
@@ -7490,6 +7547,19 @@
           "default": 48,
           "type": "integer",
           "description": "Max chunks per memory.set value (48 ≈ 34 KB); the tail is recorded in loom.memory_drops as chunk.split/truncated."
+        },
+        "memory_set_older_max": {
+          "default": 5,
+          "maximum": 5,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Earlier notes near a new one that a memory.set waiting for its verdict (every call over MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none, and their read is not sent."
+        },
+        "memory_set_verdict_steps_max": {
+          "default": 64,
+          "minimum": 0,
+          "type": "integer",
+          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict under ClickHouse alone: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,
@@ -10261,6 +10331,55 @@
           "type": "boolean",
           "description": "Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on."
         },
+        "vector_codes_first_multiplier_code": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of a code branch's chunks, summaries and answers, 1 to 100, as for documents."
+        },
+        "vector_codes_first_multiplier_conversations": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of conversations and session summaries, 1 to 100, as for documents."
+        },
+        "vector_codes_first_multiplier_documents": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are rescored at full precision. A leg that sends its own shortlist keeps it."
+        },
+        "vector_codes_first_multiplier_entities": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of entities, 1 to 100, as for documents."
+        },
+        "vector_codes_first_multiplier_memory": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of memories, 1 to 100, as for documents."
+        },
+        "vector_codes_first_multiplier_other": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for documents."
+        },
+        "vector_codes_first_multiplier_tracker": {
+          "default": 5.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents."
+        },
         "vector_codes_state_probe_seconds": {
           "default": 60,
           "type": "integer",
@@ -10272,6 +10391,34 @@
           "minimum": 1,
           "type": "integer",
           "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+        },
+        "vector_filter_fetch_multiplier": {
+          "default": 10.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "How many times its candidates, 1 to 100, a graph read under a filter, or under label removals counted to hide rows, asks for."
+        },
+        "vector_filter_postfilter_min_share": {
+          "default": 0.3,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan."
+        },
+        "vector_hnsw_ef_search": {
+          "default": 256,
+          "maximum": 10000,
+          "minimum": 16,
+          "type": "integer",
+          "description": "Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many."
+        },
+        "vector_hnsw_rescore_multiplier": {
+          "default": 8.0,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at full precision."
         },
         "vector_index_builds_in_flight": {
           "default": 2,
@@ -10286,6 +10433,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Of those, builds of one org at once, 1 to 32."
+        },
+        "vector_index_candidate_ceiling": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Most candidates a search asks of an HNSW graph, 100 to 10,000; a filtered read asks for at most this many. A search whose page needs more is ranked by the scan, and reads no `ivf` namespace's clusters and no namespace's coded copy either."
         },
         "vector_index_memory_budget_bytes": {
           "anyOf": [
@@ -10362,7 +10516,7 @@
             "ivf"
           ],
           "type": "string",
-          "description": "The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). Reported only: a search reads the namespace's `method` row, brute force with none, and no build begins from it."
+          "description": "The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it."
         },
         "vector_method_default_entities": {
           "default": "codes_first",
@@ -10380,7 +10534,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). Only the write-time conflict check's candidate read takes it, for a namespace with no `method` row; no search reads it."
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). The main fact leg reads codes first unless it is `exact`, and the write-time conflict check's candidate read takes it for a namespace with no `method` row."
         },
         "vector_method_default_other": {
           "default": "codes_first",
@@ -10460,11 +10614,6 @@
           "default": true,
           "type": "boolean",
           "description": "Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore."
-        },
-        "vector_search_quantized_fetch_multiplier": {
-          "default": 3.0,
-          "type": "number",
-          "description": "Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent."
         },
         "vector_search_quantized_min_shortlist": {
           "default": 90,

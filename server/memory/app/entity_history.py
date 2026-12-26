@@ -35,6 +35,7 @@ from server.memory.api.models_entity import (
     NameMember,
     UpgradeSeparated,
 )
+from server.memory.app import graph_support
 from server.memory.app import identity as identity_app
 from server.memory.app.entity_address_decide import history_for_address
 from server.memory.app.entity_views import (
@@ -130,12 +131,17 @@ def _lists(input: EntityHistoryInput, decided_by: str, prefix: str | None) -> se
 
 
 async def handle_entity_history(input: EntityHistoryInput) -> EntityHistoryOutput:
+    """A request that reads none of the namespace's graph (`graph_support.withheld`) is
+    answered no name, join or decision of it: the map and the names hold what rows the
+    request may not read hold."""
     if names_entity_address(input.entity):
         return await history_for_address(input)
     entity = stored_name(input.entity or "", "entity")
     prefix = fold_case(input.prefix) if input.prefix is not None else None
     decided_by = _decided_by(input, entity)
     _refuse(input, entity, decided_by)
+    if await graph_support.withheld(input.org, [input.namespace]):
+        return EntityHistoryOutput()
     lists = _lists(input, decided_by, prefix)
     digest = filters_digest(
         {

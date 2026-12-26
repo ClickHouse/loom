@@ -549,6 +549,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
+| `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -561,6 +562,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
 | `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, and how many it offers per input. |
 | `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
+| `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it); null without `counts` or when the count failed. |
 
 ## `namespace.mark_seen`
 
@@ -678,7 +680,8 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `registered` | `bool` | False = no change; record already matched |
+| `registered` | `bool` | False when the call wrote nothing: a dry run, or a previewed change sent without `preview_sha256`. |
+| `created` | `bool` | Whether this call created the namespace: false when it wrote a registered namespace's settings and when it wrote nothing. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |

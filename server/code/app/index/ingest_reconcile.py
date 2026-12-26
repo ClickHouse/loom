@@ -26,6 +26,7 @@ from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index import CodeRepo, build_row
+from server.core.numbers import float32
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -369,8 +370,8 @@ async def _reconcile_edges_and_misses(
     write_guards: bool = True,
 ) -> list[Edge]:
     """Derive this parse's edges and declined sites against the CURRENT name
-    table and key-diff them against the live rows: unchanged keys are kept
-    (never re-inserted), new ones inserted, vanished ones tombstoned. Shared
+    table. Keep unchanged rows, refresh moved sites, insert new keys and
+    tombstone those that vanished. Shared
     by the full ingest and the edges-only dependents path; returns the edges
     so the guard stage can derive its records from them. `write_guards`
     keeps the guard diff here (the dependents path, which re-resolves edges
@@ -395,11 +396,10 @@ async def _reconcile_edges_and_misses(
 
 
 def _edge_as_shipped(row: dict[str, Any], e: Any) -> bool:
-    """Snapshot mode: the live edge row holds every column of the record."""
+    """Snapshot mode also checks the endpoint names and the original commit."""
     return (
         _text(row, "from_qualified_name") == e.from_qualified_name
         and _text(row, "to_qualified_name") == e.to_qualified_name
-        and abs(float(row.get("confidence") or 0.0) - e.confidence) < 1e-6
         and not _at_other_commit(row, e)
     )
 
@@ -416,10 +416,11 @@ async def write_edge_diff(
     snapshot: bool = False,
 ) -> None:
     """Key-diff the edges `path` should hold against its live parser-tier rows: an
-    existing key is kept (never written again), a new one is inserted, one the file no
-    longer holds is tombstoned. Of each edge it reads `edge_kind`, `from_symbol_id`,
+    existing key is refreshed when its site ranges or stored confidence change.
+    A new key is inserted and one the file no longer holds is tombstoned.
+    Of each edge it reads `edge_kind`, `from_symbol_id`,
     `to_symbol_id`, `path`, `line`, `from_qualified_name`, `to_qualified_name` and
-    `confidence`.
+    `confidence` and optional `site_ranges`.
 
     `snapshot`: see the note on snapshot mode above. An existing key whose row differs
     from its record is then written again from the record."""
@@ -441,7 +442,13 @@ async def write_edge_diff(
         ekey = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
         new_edge_keys.add(ekey)
         held = existing_edge_keys.get(ekey)
-        if held is not None and (not snapshot or _edge_as_shipped(held, e)):
+        ranges = list(getattr(e, "site_ranges", ()))
+        if (
+            held is not None
+            and ranges == held.get("site_ranges", [])
+            and float32(held["confidence"]) == float32(e.confidence)
+            and (not snapshot or _edge_as_shipped(held, e))
+        ):
             continue
         edge_rows.append(
             build_row(
@@ -457,6 +464,7 @@ async def write_edge_diff(
                 from_qualified_name=e.from_qualified_name,
                 to_qualified_name=e.to_qualified_name,
                 confidence=e.confidence,
+                site_ranges=ranges,
                 indexed_commit=_commit(e, commit_sha, snapshot),
             )
         )
@@ -475,12 +483,9 @@ async def write_edge_diff(
 
 
 def _miss_as_shipped(row: dict[str, Any], m: Any) -> bool:
-    """Snapshot mode: the live row holds the record's caller name, call text and commit
-    (the caller compares the verdict)."""
-    return (
-        _text(row, "from_qualified_name") == m.from_qualified_name
-        and _text(row, "call_text") == m.call_text
-        and not _at_other_commit(row, m)
+    """Snapshot mode also checks the caller name and commit."""
+    return _text(row, "from_qualified_name") == m.from_qualified_name and not _at_other_commit(
+        row, m
     )
 
 
@@ -503,7 +508,8 @@ async def write_miss_diff(
     `known_empty` says the path has no live row, and the diff then reads none.
 
     `snapshot`: see the note on snapshot mode above. A live row is then refreshed in
-    place also when only its commit, its caller's name or its call text differs."""
+    place also when only its commit or its caller's name differs. All modes refresh
+    the call text and ranges together."""
     existing_misses = [] if known_empty else await repo.live_call_misses_for_path(org, ns, path)
 
     def miss_key(r: dict[str, Any]) -> tuple[str, str, int, str]:
@@ -516,6 +522,7 @@ async def write_miss_diff(
     for m in misses:
         mkey = (m.callee_name, m.path, m.line, m.from_symbol_id)
         new_miss_keys.add(mkey)
+        ranges = list(getattr(m, "site_ranges", ()))
         live = existing_miss_keys.get(mkey)
         if live is not None:
             # The key is the site; the verdict is not. A definition that appeared or
@@ -527,17 +534,20 @@ async def write_miss_diff(
             if (
                 str(live.get("disposition") or "") != m.disposition
                 or int(live.get("candidates") or 0) != cands
+                or ranges != live.get("site_ranges", [])
+                or _text(live, "call_text") != m.call_text
                 or (snapshot and not _miss_as_shipped(live, m))
             ):
-                names = {"from_qualified_name": m.from_qualified_name, "call_text": m.call_text}
                 miss_rows.append(
                     CodeRepo.moved_of(
                         "code_call_sites_unresolved",
                         live,
                         disposition=m.disposition,
                         candidates=cands,
+                        site_ranges=ranges,
                         indexed_commit=_commit(m, commit_sha, snapshot),
-                        **(names if snapshot else {}),
+                        call_text=m.call_text,
+                        from_qualified_name=m.from_qualified_name,
                     )
                 )
                 refreshed += 1
@@ -555,6 +565,7 @@ async def write_miss_diff(
                 call_text=m.call_text,
                 disposition=m.disposition,
                 candidates=min(m.candidates, 65535),
+                site_ranges=ranges,
                 indexed_commit=_commit(m, commit_sha, snapshot),
             )
         )

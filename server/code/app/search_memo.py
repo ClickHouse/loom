@@ -96,6 +96,9 @@ def enabled(inp: CodeSearchInput) -> bool:
             bool(settings.code_search_memo_enabled)
             and not bool(getattr(inp, "fresh", False))
             and not getattr(inp, "track_path", "")
+            and getattr(inp, "connectivity", "off") == "off"
+            and not getattr(inp, "focus_paths", None)
+            and not getattr(inp, "delivered_ranges", None)
         )
     except Exception:  # noqa: BLE001 — settings unavailable = tier off
         return False

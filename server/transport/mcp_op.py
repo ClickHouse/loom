@@ -584,10 +584,20 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "live.catalogue.confirm": person_decision(
+        "a namespace admin confirms a held catalogue partition in the dashboard (Library → "
+        "Sources → Live → Confirm)",
+        "with the CLI's `loom live catalogue confirm`",
+    ),
     "knowledge.composite.approve": person_decision(
         "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
         "composite's parts, its lint findings and the digest first",
         "the CLI's `loom call` with this operation, the composite's name and its digest",
+    ),
+    "knowledge.source.worker_approve": person_decision(
+        "a namespace admin approves a source worker profile by its digest under Worker "
+        "profiles in the Sources section of the dashboard's Documents page, over HTTP or an SDK",
+        "with `loom knowledge source worker-approve`",
     ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
@@ -767,6 +777,15 @@ _BOT_THREADS = (
     "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
     f"keep. {_NO_WORKAROUND}"
 )
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
@@ -780,6 +799,17 @@ _PERSON_FIELD_INSTEAD = {
         "dry_run:=true` answers in reads_as_preview the items each target admits, then the "
         "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
         f"the user which labels and principals to map. {_NO_WORKAROUND}"
+    ),
+    "tier_override_reason": (
+        "A namespace admin records a tier override, in the dashboard (the source's Tier) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> --tier <tier> "
+        "--tier-override-reason <why>`. Tell the user the tiers differ. "
+        f"{_NO_WORKAROUND}"
+    ),
+    "unfurl": (
+        "A namespace admin sets which hosts a source unfurls links from, in the dashboard "
+        "(the source's details → Unfurl links) or with `loom knowledge source update "
+        f"--namespace <ns> --name <source> --unfurl-host <host>`. {_NO_WORKAROUND}"
     ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
@@ -851,6 +881,14 @@ _PERSON_FIELD_INSTEAD = {
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
     ),
+    "profile_digest": (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
+    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -873,8 +911,10 @@ _PERSON_FIELD_INSTEAD = {
     ),
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
-# export's `scope_type` is refused only for a person's words and items.
+# export's `scope_type` is refused only for a person's words and items, and a grant's
+# `subject` only for `public`.
 _OP_FIELD_INSTEAD = {
+    ("grants.create", "subject"): _PUBLIC_GRANT,
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "
         "items and exports them on the Erasures tab of Holds and erasures in the dashboard "

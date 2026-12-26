@@ -91,6 +91,12 @@ _BY_NAME: dict[str, Any] = {
     "query": "deploy window",
     "seed_entity": "user",
     "entity": "user",
+    # A type filter the stub namespace does not accept refuses its read before any
+    # statement; `facts_type_filters` drives the filtered statements.
+    "subject_type": None,
+    "object_type": None,
+    "neighbor_type": None,
+    "node_types": None,
     "entity_a": "user",
     "entity_b": "clickhouse",
     "adapter_name": "adapter",
@@ -1182,18 +1188,39 @@ _INDEX_READ_ROWS = rows_by_substring(
 
 async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document search through a namespace's vector index: the state it reads, the
-    candidate statement and the keyed read of `loom.chunks`."""
+    counts of the rows a filter keeps and of those label removals leave, the candidate
+    statement and the keyed read of `loom.chunks`."""
+    from server.core import label_scope
+    from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as S
-    from server.knowledge.app import vector_index_read
+    from server.knowledge.app import search, vector_index_read
     from server.knowledge.app.search import HybridSearchQuery
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
+    from server.knowledge.store import vector_index as repo
 
     await S.org_build_states(DOCS, ORG, ch=ch)
     query = HybridSearchQuery(
         org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
     )
+    filters, bound = search._filters(
+        HybridSearchQuery(
+            org=ORG,
+            namespaces=(NS,),
+            embedding_model=MODEL,
+            query_vec=SMALL_VEC,
+            top_k=4,
+            tags=["policy"],
+            since_seconds=3600,
+        )
+    )
+    await repo.filter_matches(ORG, NS, model=MODEL, filters=filters, params=bound, ch=ch)
+    removed = label_scope.LabelScope(targets=(NS,), unheld={NS: ("acme/private#0:everyone",)})
+    labelled: dict[str, Any] = {}
+    term = vector_index_read._readable(removed, NS, labelled)
+    await repo.filter_matches(ORG, NS, model=MODEL, filters=[term], params=labelled, ch=ch)
+    leg = vector_index_read.LegPlan(NS, "hnsw", count=vi.CANDIDATE_FLOOR)
     try:
-        assert await vector_index_read.page(query, (NS,), ch) is not None
+        assert not (await vector_index_read.page(query, vector_index_read.Plan((leg,)), ch)).fell
     finally:
         vector_index_read.reset_skips()
 
@@ -2598,6 +2625,55 @@ async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
                 continue
             first, second = fact_relations.oriented_statements(where, past=past, **shape)
             await ch.query_all(first if c["read"] == "window" else second, params=params)
+
+
+async def _facts_type_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a `facts.list` filtered by entity type and of the type facet: the
+    labels of a page's names, with and without their clusters; the entities of a type set;
+    the counts of each accepted type; and the page of an unanchored filter whose set is
+    bound on the served end, on a plain page (a fact stored under an inverse tests its
+    other end) and on each half of an oriented one, with and without the support test."""
+    from server.core.ch_params import none_of, one_of
+    from server.memory.store import entity_type_rows, fact_relations
+
+    supported = bool(c["supported"])
+    accepted = ["person", "service", "team"]
+    clusters = {"alice": ("alice", "al")} if supported else None
+    await entity_type_rows.entity_types(
+        ch, org=ORG, namespace=NS, entities=["alice"], accepted=accepted, clusters=clusters
+    )
+    sql, params = entity_type_rows.type_set_sql(ORG, {NS: ["service", "api"]}, most=10_001)
+    await ch.query_all(sql, params=params)
+    sql, params = entity_type_rows.type_counts_sql(ORG, NS, accepted)
+    await ch.query_all(sql, params=params)
+    interval = fact_relations.interval_sql(past=False)
+    where = ["org = {org:String}", "namespace = {ns:String}", interval]
+    served, bound = one_of("subject", ["checkout"], "tsubj")
+    swapped, _ = one_of("object", ["checkout"], "tsubj")
+    stated, kept = none_of("relation", ["own_by"], "inv")
+    inverse, _ = one_of("relation", ["own_by"], "inv")
+    page = {"org": ORG, "ns": NS, "lim": 51, **bound, **kept}
+    plain = [*where, f"(({served} AND {stated}) OR ({swapped} AND {inverse}))"]
+    if supported:
+        for sql in fact_relations.list_statements(
+            plain, having="", sort_by="co_occur", past=False, named=False
+        ):
+            await ch.query_all(sql, params=page)
+    else:
+        await ch.query_all(
+            fact_relations.list_sql(plain, having="", sort_by="co_occur"), params=page
+        )
+    halves = {"ends": [], "backward": True, "symmetric": False, "min_co": False}
+    oriented = {**page, "fwd": ["own"], "bwd": ["own_by"], "shown": "owns"}
+    typed = [(served, swapped)]
+    if supported:
+        for sql in fact_relations.oriented_statements(
+            where, **halves, sort_by="co_occur", past=False, typed=typed
+        ):
+            await ch.query_all(sql, params=oriented)
+    else:
+        sql = fact_relations.oriented_list_sql(where, **halves, sort_by="co_occur", typed=typed)
+        await ch.query_all(sql, params=oriented)
 
 
 async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4383,6 +4459,14 @@ def cases() -> list[Case]:
                 "sort_by": ("co_occur", "recency"),
                 "past": (False, True),
             },
+        )
+    )
+    out.append(
+        Case(
+            "facts_type_filters",
+            "server.memory.store.entity_type_rows",
+            _facts_type_filters,
+            {"supported": (False, True)},
         )
     )
     out.append(

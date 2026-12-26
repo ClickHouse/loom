@@ -349,6 +349,12 @@ async def _embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
     return serial
 
 
+def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
+    """Whether `write_set_chunks` writes chunks for `value`: a value of a searchable type
+    that the row's own excerpt does not hold whole."""
+    return bool(_chunked_text(value, memory_type, memory_key, None))
+
+
 def plan_set_chunks(
     value: Any,
     memory_type: str,

@@ -666,6 +666,7 @@ async def _plan_identity(
         [d for p in writable for d in p.digests],
         org=ident["org"],
         namespace=ident["namespace"],
+        scope=None,  # the digests a pass stores from, as stored
     )
     allowed = {id(d) for d in qualified}
     verified = [p for p in writable if all(id(d) in allowed for d in p.digests)]

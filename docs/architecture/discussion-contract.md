@@ -395,10 +395,11 @@ read as a meeting that has none. A read without it is served without `discussion
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
-role); anyone else reads `null`. Each participant that holds person keys carries `person`,
-the person address its reader gets for it: the oldest person record that reader can read
-among those holding the participant's keys, or one key those records hold, `null` when
-there is none or more than 64 of them, a shared identity
+role); anyone else, and every read narrowed to an audience, reads `null`. Each participant
+that holds person keys carries `person`, the person address its reader gets for it: the
+oldest person record that reader can read among those holding the participant's keys, or
+one key those records hold, `null` when there is none or more than 64 of them, a shared
+identity
 ([one person address per reader](entity-identity.md#one-person-address-per-reader)).
 Only keyed participants are looked up, at most 500 a call, so a map written before
 identities were stamped makes no lookup, and neither does a read whose `fields` leave the

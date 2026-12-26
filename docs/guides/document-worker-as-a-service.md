@@ -28,19 +28,30 @@ A profile is a JSON file: the reader to run and that reader's configuration.
 - `reader` names a reader class the worker runs. A reader is registered under its name
   in `READERS` (`source_worker/loom_source_worker/service_backend.py`). The package
   registers `sitemap`, for
-  [a public documentation site](#a-public-documentation-site-from-its-sitemap), and
-  `table`, for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse); a
-  deployment adds its own there, as `pages` is here. The other keys are the reader's.
+  [a public documentation site](#a-public-documentation-site-from-its-sitemap), `table`,
+  for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse), and
+  `http_mapped` and `mcp_mapped`, for
+  [an upstream read through a mapping](#an-upstream-read-through-a-mapping); a deployment
+  adds its own there, as `pages` is here. The other keys are the reader's.
   A reader class is called with the profile and the keywords `transport`, `resolve` and
-  `sleep`: what it sends every request with, resolves the origin's name with and waits
-  any delay between requests with. [Qualification](#qualify-a-profile) replays a
-  recording through them, so a class that takes only the profile fails `harness_error`
-  on each claimed word whose check reads through a reader.
+  `paced`: what it sends every request with, what it resolves the origin's name with,
+  and whether a request waits for a delay or a pace of the upstream.
+  [Qualification](#qualify-a-profile) replays a recording through them, with `paced`
+  false since a recording answers at once, so a class that takes only the profile fails
+  `harness_error` on each claimed word whose check reads through a reader. Each reader
+  a class builds sets `budgeted`, whether the turn paces its steps to the source's share
+  of the upstream budget, and `absence_retires`, whether a complete listing retires
+  the copies it leaves unnamed (`True`, as the package's `sitemap` reader sets it). The
+  turn reads both, and a reader without them stops the worker. A reader whose removals
+  count only once [qualification](#qualify-a-profile) proved them also sets
+  `removal_needs_proof` true (`sync_types.RemovalNeedsProof`).
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
   that needs neither. An `http` origin is admitted only at a loopback address written
   as a literal, such as `http://127.0.0.1:8123`, and never beside a `credential_file`.
+  A `credential` block in place of the file has the worker mint the token with OAuth
+  [client credentials](#client-credentials).
 
 Put the file in the directory the settings name as `profiles_dir`, then print its
 digest with the worker version that will run:
@@ -108,7 +119,9 @@ The settings file, named by `LOOM_SOURCE_SYNC_CONFIG`:
 }
 ```
 
-`loom_ca_file` names PEM roots for a Loom served under a private CA. An unknown key, a
+`loom_ca_file` names PEM roots for a Loom served under a private CA.
+`call_timeout_seconds`, from 1 to 120 and 30 by default, bounds each upstream call of a
+mapped reader: the connection, the answer's headers and its whole body. An unknown key, a
 `loom_origin` that is not `https://host[:port]`, a `profiles_dir` that cannot be listed,
 a file that is not a profile, a profile its reader does not admit and a token file that
 cannot be read stop the process when it starts, with a message that names no value
@@ -141,6 +154,24 @@ most.
 - After a turn that ended, the next claim follows at once. When nothing is due the
   worker waits what the claim answered, `poll_seconds` at most. A turn that a rate limit
   of Loom ended is followed by the wait that answer asked, `poll_seconds` at most.
+- A turn moves its source on once it finishes a page, or once Loom stores one of its
+  uploads or answers `unchanged` for a copy it held. An upload Loom keeps out is
+  answered `unchanged` too, and moves nothing on. A turn the `pacing` cut sends the
+  batch of the page it cut before it is judged.
+- The turns of one mapped profile that run at once (`turn_concurrency`) share its
+  `pacing`: together they start requests no faster than `requests_per_second`, with at
+  most `concurrency` of them in flight.
+- A turn that a mapping's `pacing` ended leaves its profile out of the claims until its
+  next request may start, in two cases: it moved nothing on, or that request may start
+  so late that a turn claimed then would leave it less than `call_timeout_seconds`.
+- While a profile is left out, the other profiles' sources are claimed. When none of
+  them is due, the worker waits for the first profile left out, `poll_seconds` at most.
+- After any other turn the pace ended, the profile's next turn waits for the pace.
+- A turn that moved nothing on ends `timeout` when the `pacing` alone would have cut it:
+  one interval for each of its own requests since its listing's first already reaches
+  the turn's end at the request it cut. The `pacing` then leaves a turn too few
+  requests to read on. A wait for a qualification, the share or another turn's
+  requests, or a slow answer, does not count.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write
@@ -151,6 +182,15 @@ most.
   ([sync worker](../../source_worker/README.md#running-the-sync-worker)).
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.
+- A worker that puts originals (no reader shipped with this worker sends one) uploads a
+  document's file in place of its text once Loom's claims list `originals`
+  ([a source worker's originals](../features/knowledge.md#a-source-workers-originals)).
+  While it uploads one, or a put reads a transcript original back, each Loom process holds
+  up to five times
+  [`LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`](../reference/configuration.md#server-side-ingestion-knowledgeupload-knowledgeingest)
+  in memory (1.25 GiB at the default), apart from plain uploads: lower the setting on a
+  small pod. A proxy in front of Loom must take bodies up to that cap on
+  `/v1/knowledge.upload` ([proxy and TLS](../operations/deployment.md#proxy-and-tls)).
 - An upload carries the document's text, its media type (`text/plain` or
   `text/markdown`) and the reader's tags for it. Loom stores the tags after the three
   that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,
@@ -185,10 +225,10 @@ most.
   until the document's next revision is uploaded. It also holds no retirement: a turn
   through it retires every copy the listing no longer names.
 - `SIGTERM` stops the process. A request to Loom in flight is awaited to its answer and
-  none is sent after it; a wait a rate limit asked for ends at once. A turn that is
-  reading its upstream goes on until its next request to Loom, within the turn's lease,
-  and is cut with the process when that outlasts the grace period: a read holds no
-  write. The turn's lease ends by its age
+  none is sent after it; a wait a rate limit or a mapped reader's pace asked for ends at
+  once. A turn that is reading its upstream goes on until its next request to Loom,
+  within the turn's lease, and is cut with the process when that outlasts the grace
+  period: a read holds no write. The turn's lease ends by its age
   (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 at the default), and the next
   claim resumes the source from the committed checkpoint.
 - A call to Loom that fails during a turn, as it does while Loom restarts, ends the
@@ -204,9 +244,14 @@ most.
   ([pacing](../architecture/document-sources.md#a-worker-subjects-turn)). A Loom one
   release behind answers no share, and the turn paces as its reader does. A table
   source is paced only to a rate a namespace admin declared for it.
-- The log has one line a turn: the source's namespace and name, the outcome and the
-  counts, and for a turn a share paced a second,
-  `budget: rps=<r> renewals=<n> paused=<s>s`. No claim, title, text or header value is
+- The log has one line a turn: the source's namespace and name, its reader, the
+  outcome, the upstream calls of a mapped reader and the counts, and for a turn a share
+  paced a second,
+  `budget: rps=<r> renewals=<n> paused=<s>s`. A turn that an error from Loom ended has
+  one more, `source turn failed: source='<namespace>/<name>' code=<CODE>`, and one
+  whose last commit failed has
+  `source turn not committed: source='<namespace>/<name>' code=<CODE>`, each with the
+  code as for a claim that fails (below). No claim, title, text or header value is
   logged, and the process has no health endpoint.
 
 How old a copy can be, and when Loom retires the copies of a source no turn verified,
@@ -220,15 +265,16 @@ namespace, and the dashboard's source row shows the same
 ([every status](../features/knowledge.md#a-source-assigned-to-a-worker-subject)). For a
 service:
 
-| `status`          | `reason`                                                                  | For a service                                                                                                                          | Remedy                                                                                      |
-| ----------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                                                   | None.                                                                                       |
-| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.                                   | Replace the credential in the secret store, then run `sync_now`.                            |
-| `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it.                                  | Correct the assignment, or mount the changed profile and assign the source with its digest. |
-| `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                                                     | Run a worker build that registers the reader, then run `sync_now`.                          |
-| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, its access mode is not the assignment's, or its user is not read-only. | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                  |
-| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                                                               | None: the turn is retried by itself, each wait twice the last up to six hours.              |
-| `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                                                       | Assign the source again.                                                                    |
+| `status`          | `reason`                                                                  | For a service                                                                                                                                                                                                                                                                                                    | Remedy                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                                                                                                                                                                                                                             | None.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.                                                                                                                                                                                                             | Replace the credential in the secret store, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                                 |
+| `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it, or a mapped column is missing, not granted to the user or of another type, or a column the profile's `fields` keep is missing or not granted to the user, or the table shows the user none of its columns. | Correct the assignment, or mount the changed profile and assign the source with its digest. For a column, fix the column or the profile's mapping, or grant the user `SELECT` on the column; for a table that shows none, grant the user `SELECT` on the table. Check it with `loom-source-sync table-check`, then run `sync_now`.                                                                               |
+| `blocked`         | `api_version_changed`                                                     | The upstream reports another API version than the profile's mapping was reviewed against.                                                                                                                                                                                                                        | See [the upstream's API version](#the-upstreams-api-version).                                                                                                                                                                                                                                                                                                                                                    |
+| `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                                                                                                                                                                                                                               | Run a worker build that registers the reader, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                               |
+| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, its access mode is not the assignment's, its user is not read-only or holds more than read grants, or a namespace profile's table has access columns.                                                                                            | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                                                                                                                                                                                                                                                                                                                                       |
+| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                                                                                                                                                                                                                                         | None for a failure that passes: the turn is retried by itself, each wait twice the last up to six hours. For an `internal` that repeats, the worker's log names the code each such turn ended on (`source turn failed`): `MODEL_ENDPOINT_INSECURE` is an embedding call Loom does not send for its endpoint, see `model_endpoint_insecure` in `/v1/health` ([monitoring](../operations/monitoring.md#v1health)). |
+| `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                                                                                                                                                                                                                                 | Assign the source again.                                                                                                                                                                                                                                                                                                                                                                                         |
 
 A document whose text a [required regression suite](../features/regression-suites.md#a-document)
 holds is counted `failed` by the worker, and its turn goes on. The source's status
@@ -245,8 +291,9 @@ no file in `profiles_dir` has the assignment's `profile_digest`: `loom-source-sy
 A worker whose claim fails syncs nothing and shows no status either. Its log has the
 line `source claim failed: code=<CODE>`, once a day for each code: `AUTH_INVALID` for a
 token Loom does not accept, such as one that expired, `UNAVAILABLE` when Loom cannot be
-reached or the token file cannot be read, and `UNREADABLE` for an answer that is not
-Loom's, such as a proxy's error page. Any other code is the error code Loom answered
+reached or the token file cannot be read, and `UNREADABLE` for an answer the worker
+cannot read: one that is not Loom's, such as a proxy's error page, or one of Loom's
+that the worker's build does not read. Any other code is the error code Loom answered
 the claim with.
 
 ### A held retirement
@@ -299,13 +346,12 @@ and 1; at 1 no retirement is held
 
 The `loom-source-spec` skill of the coding-agent plugins
 (`/clickhouse-loom:loom-source-spec` under Claude Code, `$loom-source-spec` under Codex)
-drafts a read mapping from the API reference you give it. The readers a service runs
-read no mapping, so it writes a profile only for a reader you name that your worker
-runs. It maps read calls only, writes a credential only as the path of a file you
-mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
+drafts a read mapping from the API reference you give it, and writes a profile only for a
+reader you name. It maps read calls only, writes a credential only as the path of a file
+you mount, and runs `spec-check` until the files pass, at most three rounds. It calls no
 upstream: recording fixtures and qualifying on them stay with you, where the credential
-is, and the skill only checks that your worker runs the mapping
-(`qualify --offline --mapping`).
+is. The profile of the `http_mapped` or `mcp_mapped` reader holds the mapping at its
+`mapping` key ([an upstream read through a mapping](#an-upstream-read-through-a-mapping)).
 
 `spec-check` reads a mapping, a profile or both, offline:
 
@@ -402,11 +448,20 @@ loom-source-sync qualify --live --profile /etc/loom-source-sync/profiles/docs.js
 ```
 
 Both stages first build the profile's reader class over each recorded epoch with the
-`transport`, `resolve` and `sleep` [a reader class
-takes](#1-write-a-profile-and-print-its-digest): the recording answers every request, and
-no delay between requests is waited. The profile the class is given sends through the
-recording too, so a reader that sends its credential through the profile's `upstream`
-reaches no origin. `--live` then reads the upstream with the reader the worker runs.
+`transport`, `resolve` and `paced` [a reader class
+takes](#1-write-a-profile-and-print-its-digest): the recording answers every request,
+and no delay or pace between requests is waited. The profile the class is given sends
+through the recording too, so a reader that sends its credential through the profile's
+`upstream` reaches no origin. An `mcp_mapped` profile's recording holds tool calls
+rather than HTTP exchanges (`"transport": "mcp"`), so its reader calls the recorded
+tools through its mapping instead, with no session and no wait between calls. A mapped
+profile's reader reads its clock at the time the manifest's `clock` names, so a listing
+of what changed since asks the time the recording asked. `--live` then reads the
+upstream with the reader the worker runs. A mapped profile's live
+operations run the same way: on each recorded epoch with no wait, then against the
+upstream at the pace of the profile's readers. A live check whose next request that pace
+would start only past the check's deadline fails `deadline`, as one that ran out of time
+does: the upstream was not asked.
 
 The profile is read as the source it will serve. A reader that serves only the
 namespaces and items its profile names, as the `table` reader does, needs them named as
@@ -556,9 +611,13 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   a [Markdown source](#markdown-sources) is stored as that source. Otherwise the title is
   the page's `<title>`. The text is that of `<main>`, of the `<article>` elements in a
   page without `<main>`, and of the body otherwise, without scripts, styles,
-  navigation, page headers and footers, asides and forms. Headings, lists, code blocks,
-  table rows and link texts are kept. A page without a `<lastmod>`, or with one that is
-  not a date, is fetched every turn and uploaded when the SHA-256 of its text changed.
+  navigation, page headers and footers, asides, forms, images and embedded media.
+  Headings, nested lists, code blocks with their language, tables (as GFM tables) and
+  link texts are kept, and the source's `sync.dropped_elements` counts by kind what the
+  pages the last turn fetched left out, `{}` when it fetched none
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)). A page without
+  a `<lastmod>`, or with one that is not a date, is fetched every turn and uploaded when
+  the SHA-256 of its text changed.
 - **It retires what the site removed.** A copy is retired when its page answers 404 or
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,
@@ -640,8 +699,8 @@ HTML: code blocks, tables and headings as their author wrote them. With
   500 or another media type, is compressed, is over `max_page_bytes` or names a
   character set the reader does not decode leaves the page to be read as HTML, as
   without the option. A page with a query has no source, and a source `robots.txt`
-  disallows is not requested. A 429, a 503 with `Retry-After` or another 5xx ends the
-  turn, as for a page.
+  disallows is not requested. A 429 or a 503 with `Retry-After` ends the turn, and
+  another 5xx is an outage, as for a page.
 - **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, for its Markdown
   links on the origin, a relative link read against `index_path`, and counts its links
   to another origin, by `http` or `https`. An index that is not found, fails, is
@@ -802,16 +861,16 @@ does not hold.
 
 ### What ends a turn and what is counted
 
-| At the origin                                                                                             | Result                                                                                        |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                   |
-| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.                                           |
-| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule. |
-| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                         |
-| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                     |
-| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                               |
-| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                  |
-| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                  |
+| At the origin                                                                                             | Result                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                                                                                                                                                                                                                                    |
+| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | Reading the sitemap, the turn ends `failed` with `upstream_unavailable`. Reading a page, the page is counted `failed` and the next turn, a minute later, reads again from the checkpoint before it, three turns in a row at most; three such pages in a row end the turn `failed` with `upstream_unavailable`. |
+| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule.                                                                                                                                                                                                                  |
+| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                                                                                                                                                                                                                                          |
+| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                                                                                                                                                                                                                                      |
+| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                                                                                                                                                                                                                                                |
+| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                                                                                                                                                                                                                                   |
+| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                                                                                                                                                                                                                                   |
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.
@@ -819,6 +878,193 @@ six hours at the default full-listing interval.
 A page whose text a required regression suite holds is counted `failed` and the turn
 goes on; the source's status lists the page with its hash
 ([read the status](#read-the-status)).
+
+## An upstream read through a mapping
+
+A [read mapping](../architecture/source-mapping.md) names the calls that list an
+upstream's documents and fetch one, and how each result is read. The worker runs it over
+HTTP requests to the upstream's API (`http_mapped`), or over the tools of a protocol
+server at the upstream's origin (`mcp_mapped`). The mapping is held in the profile, so
+the profile's digest covers it: an edit of the mapping is a new digest to approve.
+
+```json
+{
+  "reader": "http_mapped",
+  "origin": "https://pages.example.com",
+  "credential_file": "/run/loom-source-sync/credentials/pages-token",
+  "mapping": {
+    "version": 2,
+    "link_origins": ["https://pages.example.com"],
+    "limits": {
+      "max_result_bytes": 200000,
+      "max_text_bytes": 100000,
+      "max_pages_per_turn": 8
+    },
+    "list": {
+      "http": {
+        "path": ["v1", "pages"],
+        "query": { "cursor": { "$value": "cursor" } }
+      },
+      "result": "structured",
+      "items_path": "$.data",
+      "id_path": "$.id",
+      "revision_path": "$.updated_at",
+      "next_cursor_path": "$.next_cursor",
+      "complete": true,
+      "changed_since": false
+    },
+    "fetch": {
+      "http": { "path": ["v1", "pages", { "$value": "document_id" }] },
+      "result": "structured",
+      "id_path": "$.id",
+      "title_path": "$.title",
+      "text_path": "$.body",
+      "link_path": "$.url"
+    },
+    "removed": { "mode": "listing" }
+  }
+}
+```
+
+The profile lists the pages of `/v1/pages` by cursor and fetches each at
+`/v1/pages/{id}`; `loom-source-sync spec-check --profile FILE` checks it
+([draft and check a spec](#draft-and-check-a-spec)). An `mcp_mapped` profile names the
+server's `path` at the origin as well, such as `"path": "/mcp"`, and every call of its
+mapping is a tool call. Each profile's origin is `https`. In place of the
+`credential_file` it may name a `credential` block
+([client credentials](#client-credentials)). Its `conformance` block, when it claims
+words ([qualify a profile](#qualify-a-profile)), is its own key beside `mapping`: one
+inside the mapping is refused. It takes no other key.
+
+- Every request goes to the one public address the origin's name resolved to, with the
+  credential file read before it, or a token minted from
+  [client credentials](#client-credentials), sent as a bearer token. No redirect is
+  followed, no proxy setting is read, and a next page the upstream names on another
+  origin is refused.
+- A tool is called only while the server advertises it read-only under the definition
+  the mapping pins: otherwise the turn ends `mapping_changed`. A `POST` goes only where
+  the mapping marks it a read.
+- Each call ends `call_timeout_seconds` after it starts, and each call of a turn, a
+  follow-up or a page of a listing level included, waits for the turn's share of the
+  upstream budget and for the mapping's `pacing`. The pacing spaces the requests that
+  open an `mcp_mapped` session and list its tools as well, and each of those requests
+  ends `call_timeout_seconds` after it starts. The wait for the pacing comes before a
+  call's or a request's time starts.
+- An answer that matches one of the mapping's `error_states` ends the turn in that
+  state. `upstream_disabled` reaches a Loom server that lists it among the claim's
+  `server_features`, with the mapping's `action` for the upstream's admin; any other
+  server records `upstream_unavailable`. Otherwise a `401` ends the turn
+  `reconnect_required` and a `429` ends it as a wait. An outage or a call past its
+  deadline costs that one document at a fetch, until three in a row end the turn, and
+  ends the turn at a listing. A `403`, `404` or `410` costs that one document, or ends
+  the turn `protocol` when it answers a page of the listing, and a failed follow-up call
+  costs its document, counted `follow_up_failed` in `sync.failed_reasons`.
+- A version 2 mapping retires a copy only on a removal the
+  [conformance harness](#qualify-a-profile) proved for its spec: an item its listing or
+  fetch marks removed once `removal_evidence` is proven, and a copy its complete listing
+  leaves unnamed once `complete_enumeration` is. Until then a marked item is not
+  fetched and proves nothing.
+
+### Client credentials
+
+An upstream that takes OAuth client credentials is read with a token the worker mints
+itself. The profile names a `credential` block in place of a `credential_file`:
+
+```json
+{
+  "reader": "http_mapped",
+  "origin": "https://api.example.com",
+  "credential": {
+    "kind": "client_secret",
+    "token_url": "https://login.example.com/oauth2/token",
+    "client_id": "acme-docs-reader",
+    "secret_file": "/run/loom-source-sync/credentials/docs-client-secret",
+    "scope": "pages.read"
+  },
+  "mapping": {
+    "version": 2,
+    "fetch": { "http": { "path": ["v1", "pages", { "$value": "document_id" }] } }
+  }
+}
+```
+
+The mapping is shortened as in the profile above.
+
+| Key           | Meaning                                                                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | `client_secret`: the secret is sent as the client's Basic authorization. `private_key_jwt`: the client signs an assertion with its private key (RFC 7523). |
+| `token_url`   | The token endpoint, an `https` URL with no user name.                                                                                                      |
+| `client_id`   | The client's id.                                                                                                                                           |
+| `secret_file` | `client_secret` only: the absolute path of the file that holds the secret.                                                                                 |
+| `key_file`    | `private_key_jwt` only: the absolute path of the PEM file that holds the private key.                                                                      |
+| `key_id`      | `private_key_jwt` only: the key's id, sent as the assertion's `kid`. Optional.                                                                             |
+| `alg`         | `private_key_jwt` only: `RS256` (the default), `ES256` or `EdDSA`.                                                                                         |
+| `audience`    | `private_key_jwt` only: the assertion's audience; the token URL when left out.                                                                             |
+| `scope`       | The scope asked for. Optional.                                                                                                                             |
+
+- The block names files and identifiers only. A secret, a password, a token or a key
+  written in it is refused when the profile loads, so the profile's digest, which
+  `--check` prints and Loom stores, covers no secret. Each file is a secret file, owned
+  by the worker's user or root with mode `0400` or `0440`.
+- The files are read again at each mint, so a rotated secret or key is used from the
+  next mint on, with no restart. A token lives only in the worker's memory and is minted
+  again five minutes before it expires, or a fifth of its life before then when that is
+  shorter. One mint runs at a time, and every turn of the process shares its token.
+- The token endpoint is asked as the origin is: at one public address, with no redirect
+  followed and its answer read to 64 KiB. A refusal of the client (`400`, `401`) ends
+  the turn `reconnect_required`, a wait it asks for `rate_limited`, an outage
+  `upstream_unavailable`, and any other answer that grants no bearer token `protocol`.
+  No answer body, form field or token reaches a log line, an error or Loom.
+- An origin that answers `401` is asked once more with a token minted again; a second
+  `401` ends the turn `reconnect_required`. The same holds for a `credential_file` whose
+  token changed in between.
+
+### The upstream's API version
+
+A mapping names the upstream API version it was reviewed against, and where the
+upstream reports the version it serves. The version is in the mapping, so in the
+profile's digest:
+
+```json
+{
+  "api_version": {
+    "value": "2026-01",
+    "request_header": "x-api-version",
+    "header": "x-api-version"
+  }
+}
+```
+
+- `value` is the reviewed version: letters, digits and `.`, `_`, `:`, `-`, at most 64.
+  A qualification report names it.
+- Exactly one place reports the served version: `header`, an answer header read on every
+  HTTP answer that carries it; `path` with `binding` (`list` or `fetch`), a JSON path
+  read in the first successful answer of that call in a turn, which must be read as
+  JSON, where a missing value reads as none; or `"server_info": true` for an
+  `mcp_mapped` profile, the version the protocol server names when its session opens.
+  `request_header` asks every HTTP request for `value` in that header.
+- A report of any other version ends the turn `api_version_changed` before the answer
+  is read. Loom records the version the upstream reported, cut to 64 visible ASCII
+  characters or `unprintable`, and blocks the source: the source list shows
+  `sync.api_version_held` with the `approved` version, from the profile's stored
+  qualification report, the `reported` one and when the turn ended. The source takes no
+  turn until a person acts.
+- To read the new version, review the mapping against it: set `value` and anything
+  else that changed, and record the fixtures of its `conformance` block again at the new
+  version, with their new `fixtures_sha256`, since a recorded answer that reports the
+  old version fails the harness's criteria. The reviewed profile is a revision
+  ([qualify and approve a revision](#qualify-and-approve-a-revision)): mount it beside
+  the assigned profile, ask for its qualification with `knowledge.source.sync_now`,
+  `qualify` and its `profile_digest`, and once its live report is recorded, assign the
+  source with its digest. The request starts the revision's turn while the source is
+  held, and the assignment is refused `revision_unqualified` until that turn reported.
+  The approval carries the revision's report over and ends the hold. A plain `sync_now`
+  instead runs one more turn on the assigned mapping, and a turn that ends any other way
+  than `api_version_changed` drops the hold: one that reads the reviewed version again,
+  and also one that fails, or reads no answer that reports a version, before it checks.
+  The source then shows that turn's status.
+- A Loom server that does not list `api_version_hold` among the claim's
+  `server_features` is sent `mapping_changed` instead, which blocks the source too.
 
 ## A table of documents in a team's own ClickHouse
 
@@ -835,26 +1081,30 @@ it says who reads the copies and how a document leaves the table.
 
 ### The table
 
-| Column                                    | Type                                            | Holds                                                                                                                                                                          |
-| ----------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                      | `String`, 1 to 2,048 bytes                      | The document's address within the table, or within its container. A row whose id is empty or longer is not listed and gets no copy.                                            |
-| `title`                                   | `String`                                        | The title. An empty one is replaced by the id.                                                                                                                                 |
-| `body`                                    | `String`                                        | The whole text, in the row's `body_format`.                                                                                                                                    |
-| `link`                                    | `String`                                        | An `https` link to the document, or `''`. Any other link, and one with a user name, a space or a backslash, is left out.                                                       |
-| `updated_at`                              | `DateTime` or `DateTime64`, to the millisecond  | When the row was last written. The reader lists by it.                                                                                                                         |
-| `date`                                    | a time; optional                                | The document's own date. Without it, `updated_at`.                                                                                                                             |
-| `revision`                                | `String`; optional                              | What names everything the copy holds, such as a hash of the title, body, link, date and tags: a row whose revision did not change is not read again. Without it, `updated_at`. |
-| `tags`                                    | `Array(String)`; optional                       | The document's tags.                                                                                                                                                           |
-| `deleted`                                 | a number; required with `deletion_mode: column` | Not 0 for a row whose document is gone.                                                                                                                                        |
-| `private`                                 | a number; optional                              | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                |
-| `fresh_until`                             | a time; optional                                | After the newest of these has passed, the rows are stale.                                                                                                                      |
-| `container`                               | `String`; optional                              | What splits the table into the items of its sources, such as a repository.                                                                                                     |
-| `acl_emails`, `acl_groups`, `acl_domains` | `Array(String)`; with `access: per_document`    | The addresses, upstream groups and mail domains that may read the row's document. A blank entry is left out.                                                                   |
-| `acl_anyone`                              | a number or `Bool`; with `access: per_document` | Not 0 when every signed-in reader may read the row's document.                                                                                                                 |
-| `acl_checked_at`                          | a time, `Nullable`; with `access: per_document` | When the row's access list was last read upstream.                                                                                                                             |
-| `author`                                  | `String`; optional                              | The document's author as a display name.                                                                                                                                       |
-| `created_at`                              | a time; optional                                | When the document was created upstream.                                                                                                                                        |
-| `body_format`                             | `String`; optional                              | The row's own format: `text`, `markdown` or `html`. Without it, or when empty, the profile's `body_format`.                                                                    |
+| Column                                    | Type                                                                      | Holds                                                                                                                                                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                      | `String`, 1 to 2,048 bytes                                                | The document's address within the table, or within its container. A row whose id is empty or longer is not listed and gets no copy.                                                               |
+| `title`                                   | `String` or `Nullable(String)`                                            | The title. An empty one is replaced by the id.                                                                                                                                                    |
+| `body`                                    | `String` or `Nullable(String)`                                            | The whole text, in the row's `body_format`.                                                                                                                                                       |
+| `link`                                    | `String` or `Nullable(String)`                                            | An `https` link to the document, or `''`. Any other link, and one with a user name, a space or a backslash, is left out.                                                                          |
+| `updated_at`                              | `DateTime`, or `DateTime64` to the millisecond                            | When the row was last written. The reader lists by it.                                                                                                                                            |
+| `date`                                    | `DateTime` or `DateTime64(3)`, either `Nullable`; optional                | The document's own date. Without it, `updated_at`.                                                                                                                                                |
+| `revision`                                | `String`, `UInt32`, `UInt64`, `Int64` or `FixedString`; optional          | What names everything the copy holds, such as a hash of the title, body, link, date, tags, links and facets: a row whose revision did not change is not read again. Without it, `updated_at`.     |
+| `tags`                                    | `Array(String)`; optional                                                 | The document's tags.                                                                                                                                                                              |
+| `deleted`                                 | `UInt8` or `Bool`; required with `deletion_mode: column`                  | Not 0 for a row whose document is gone.                                                                                                                                                           |
+| `private`                                 | `UInt8` or `Bool`, either `Nullable`; optional                            | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                                   |
+| `fresh_until`                             | `DateTime` or `DateTime64(3)`; optional                                   | After the newest of these has passed, the rows are stale.                                                                                                                                         |
+| `container`                               | `String`; optional                                                        | What splits the table into the items of its sources, such as a repository.                                                                                                                        |
+| `acl_emails`, `acl_groups`, `acl_domains` | `Array(String)`; with `access: per_document`                              | The addresses, upstream groups and mail domains that may read the row's document. A blank entry is left out.                                                                                      |
+| `acl_anyone`                              | `UInt8` or `Bool`; with `access: per_document`                            | Not 0 when every signed-in reader may read the row's document.                                                                                                                                    |
+| `acl_checked_at`                          | `DateTime64(3)` or `Nullable(DateTime64(3))`; with `access: per_document` | When the row's access list was last read upstream.                                                                                                                                                |
+| `author`                                  | `String`; optional                                                        | The document's author as a display name.                                                                                                                                                          |
+| `created_at`                              | `DateTime`, `DateTime64(3)` or `Nullable(DateTime64(3))`; optional        | When the document was created upstream.                                                                                                                                                           |
+| `body_format`                             | `String`, or an `Enum8` of those formats; optional                        | The row's own format: `text`, `markdown` or `html`. Without it, or when empty, the profile's `body_format`.                                                                                       |
+| `links`                                   | `String`; optional                                                        | The links the document declares, as a JSON array of objects with a `relation`, a `target` and optional string `attributes` ([links and facets](#links-and-facets)).                               |
+| `facets`                                  | `Map(String, Array(String))`; optional                                    | The document's facets: each field's name and its values ([links and facets](#links-and-facets)).                                                                                                  |
+| `labels`                                  | `Array(String)`; optional                                                 | The namespaces whose Loom reads produced the row's document, `[]` for content from outside Loom. A source assigned `--derived true` refuses a row that sends neither this nor `derived_from_run`. |
+| `derived_from_run`                        | `String`; optional                                                        | A run whose recorded reads the document derives from.                                                                                                                                             |
 
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
@@ -865,8 +1115,21 @@ Each listing statement orders the item's rows by `(updated_at, id)`, newest firs
 oldest first, and each read finds one row by its id. A large table needs a sort key or
 a projection that serves both, such as `ORDER BY (container, updated_at, id)` with a
 projection ordered by `(container, id)`. Without one every statement scans the item's
-rows, and a statement that takes 30 seconds ends the turn `failed` with `timeout` or
-`upstream_unavailable`.
+rows. A listing statement that takes 30 seconds ends the turn `failed` with `timeout`
+or `upstream_unavailable`; a row's read that does costs that row, and three such reads
+in a row end the turn the same way
+([what ends a table turn](#what-ends-a-table-turn-and-what-is-counted)). A full turn
+that starts a walk first counts the item's distinct ids (`unique_id`), which reads the
+id of every row of the item whatever the sort key, with `FINAL` when the profile sets
+it, within the same 30 seconds. A per-document source lists in full every turn, so each
+of its turns that starts a walk runs this count, and an item too large to count in that
+time ends each such turn the same way.
+
+Each column the profile maps must exist with a type the Type column names for it, and
+each other column the profile's `fields` keep must exist, whatever its type, or each
+turn ends `blocked` with `mapping_changed` before it reads; `table-check` names the
+column and the types it admits ([check the table](#check-the-table)). A
+`LowCardinality` wrapper and a time zone are read past.
 
 Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
 table or view:
@@ -877,7 +1140,10 @@ GRANT SELECT ON feed.documents TO docs_reader;
 ```
 
 `readonly = 2` is required: the user cannot write, and it can still set the limits the
-reader puts on each statement. A turn through any other session reads nothing.
+reader puts on each statement. A turn through any other session reads nothing. The user
+holds read grants only: `SELECT`, `SHOW` and `dictGet`, none `WITH GRANT OPTION`, and
+any role it holds is a default role that grants no more. A role that is not a default
+role cannot be checked, so it is refused too.
 
 ### The table profile
 
@@ -970,7 +1236,9 @@ the administrator who approves the profile approves them too.
   `acl_checked_at`. The profile maps all five and sets `permission_lag_s`. Such a source
   is assigned with `--access mirrored`, and its copies are kept in the namespace's
   mirror and shown to the readers each list admits
-  ([access lists on worker uploads](../architecture/access-lists.md)).
+  ([access lists on worker uploads](../architecture/access-lists.md)). A deployment
+  with `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off refuses a new mirrored assignment
+  with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`.
   `loom-source-sync qualify` reads such a profile as a mirrored source too.
 
 A row is sent with its list while the list is no older than the lag: the bound the
@@ -1007,13 +1275,13 @@ Upgrade the server before you change a per-document profile's `fields`.
 
 - `column`: the table marks each row whose document is gone, in the `deleted` column,
   which the profile maps. A row the table no longer holds keeps its copy, so a feed may
-  drop old rows. Only a marked or private row loses its copy. The copy of a dropped row
-  stays as it was made: after a change of the profile's `fields`, such copies keep what
-  the earlier field profile let through, and the source's `sync.profile_changed` stays
-  true while one is left. Write those rows back marked deleted to retire their copies,
-  and the next full listing that names every copy the source holds clears the mark. Or
-  remove the source and assign it again, which retires every copy and copies the rows the
-  table holds anew.
+  drop old rows. Only a row marked deleted or marked private loses its copy. The copy of
+  a dropped row stays as it was made: after a change of the profile's `fields`, such
+  copies keep what the earlier field profile let through, and the source's
+  `sync.profile_changed` stays true while one is left. Write those rows back marked
+  deleted to retire their copies, and the next full listing that names every copy the
+  source holds clears the mark. Or remove the source and assign it again, which retires
+  every copy and copies the rows the table holds anew.
 - `snapshot`: the table holds every document of the item. A row the table no longer
   holds loses its copy at the end of a full listing that read the item whole, under the
   share guard: a turn that would retire more than a tenth of a source of 20 copies or
@@ -1022,8 +1290,8 @@ Upgrade the server before you change a per-document profile's `fields`.
   first page and again after its last; when the two counts and the rows it named differ,
   as when a feed writes during the listing, the turn retires nothing by absence and the
   worker's log has the line `table snapshot changed during its listing`. Two rows of one
-  id and one time, as a `ReplacingMergeTree` holds before a merge unless the profile sets
-  `final`, are named once and counted twice, so they make every listing short.
+  id, as a `ReplacingMergeTree` holds before a merge unless the profile sets `final`,
+  end each full listing with `protocol` before it starts (`unique_id`).
 
 A profile that breaks the contract stops the worker at start, `--check` included, with
 `invalid reader profile <file>: <rule> (<code>)`. `loom-source-sync spec-check --profile`
@@ -1051,10 +1319,110 @@ source assign` with the same name and the new `--profile-digest`. The source kee
 id and its copies. Choose `column` for a table that marks its deletions and may drop
 rows, and `snapshot` only for a table that holds every document.
 
+### Check the table
+
+Before an administrator approves a profile, run every check of the contract against its
+table from the worker's host:
+
+```bash
+loom-source-sync table-check --profile /etc/loom-source-sync/profiles/widgets.json
+```
+
+It reads the profile as the worker does, connects with the profile's user and password
+file, and prints one line a check:
+
+```text
+PASS profile: table contract 1, access per_document, deletion_mode snapshot, permission_lag_s 3600
+PASS connect: clickhouse.example.com answers
+PASS readonly: the session's readonly is 2
+PASS grants: the user and its roles hold read grants only
+FAIL columns: acl_checked_at (acl_checked_at) is String; admitted: Nullable(DateTime64(3)), DateTime64(3)
+PASS access_columns: each row carries its own access list
+PASS clock: the newest updated_at is within 300 s of the table server's clock
+PASS unique_id: no id repeats among 1200 rows
+PASS snapshot_count: the listing's count and count() agree: 1200
+INFO access_freshness: 3 rows have no check time and 0 are past 3600 s; they are served to nobody
+table-check: 8 passed, 1 failed
+```
+
+| Check              | Passes when                                                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `profile`          | The profile loads and holds to the contract.                                                                                                                                       |
+| `connect`          | The origin answers with the profile's user and password.                                                                                                                           |
+| `readonly`         | The session's `readonly` setting is 2.                                                                                                                                             |
+| `grants`           | `SHOW GRANTS`, `SHOW GRANTS FINAL` and the enabled roles show read grants only.                                                                                                    |
+| `columns`          | Each mapped column is listed to the user (it exists and the user may select it) with an admitted type, and so is each other column the profile's `fields` keep, whatever its type. |
+| `access_columns`   | A namespace profile's table has no access column, or the profile sets `acl_columns: ignore`.                                                                                       |
+| `clock`            | No row a listing names has an `updated_at` more than 300 seconds ahead of the table server's clock, so a listing by time names every row.                                          |
+| `unique_id`        | No two rows of the item that a listing names, by an id of 1 to 2,048 bytes, share an id, as the table is read (with `FINAL` when the profile sets it).                             |
+| `snapshot_count`   | With `deletion_mode: snapshot`: the count a listing reads with its first page is the item's `count()`.                                                                             |
+| `access_freshness` | With `access: per_document`: never fails; says how many rows have no `acl_checked_at` or one older than `permission_lag_s`.                                                        |
+
+A failed `profile`, `connect`, `readonly` or `grants` check runs no further one. A table
+with a `container` column is checked for one item: `--item`, or the profile's first. No
+line holds a row's value, a user's name or the password. `table-check` exits 0 when no
+check fails, 1 when one does, and 2 when the profile file cannot be read or `--item` is
+not one of the profile's items.
+
+Each turn runs the checks from `connect` to `clock` before its first read, and a full
+turn that starts a walk runs `unique_id` before it. A per-document source lists in full
+every turn, so each of its turns that starts a walk runs that check. The
+last commit of each turn reports the profile's contract and what the checks found. The
+source's Contract section shows the contract to the namespace's admin, with the failed
+check and its finding.
+
+### Links and facets
+
+A table may give each row the links its document declares and its facets, in the
+`links` and `facets` columns. A link names a `relation`, a `target`, the address it
+points at, such as a web address, and optional string `attributes`, within the largest
+bounds the relation registry takes: a relation of up to 64 characters, a target of up to
+2,048, and up to 64 attributes, each named in up to 64 characters with a value of up to
+2,048. An upload keeps at most 200 links and 32 facet fields of 50 values each, within
+64 KiB of links and 16 KiB of facets; the copy's document row holds them with its
+metadata. A link without a relation or a target, a link holding `NaN`, `Infinity` or an
+escaped half of a surrogate pair, a value that is no string, text past its bound, an entry
+past the copy's size and a `links` value that is not a JSON array are left out, and each
+is counted: `links_invalid` and `facets_invalid` in the turn's counts. The row is still
+uploaded with what was kept. A revision must change when a row's links or facets do, or
+the change is not read until the revision changes.
+
+The copy's links and facets take effect under the source's
+[profile](source-profiles.md), which a namespace admin sets on an assigned source with
+`knowledge.source.update` and `profile` alone. Until one is set, a copy derives no link
+and no facet. Once one is, its field, extractor, facet and block rules read the copy
+too, as they read any source's item. The put stores the text it was sent, so the profile
+of an assigned source refuses strip rules and extractors with a key output
+(`worker_source_rule`). Under one with `link_edges` on, each declared link is a
+`declared` link from the copy, asserted as `field:links`, checked against the
+namespace's relation registry: an unknown relation, an attribute of another type or a
+target that is no address is not stored. A trust entry with `rule: entry` and
+`field: links` makes them strong where the relation's class lets it. A facet field is
+read by the profile's facet rule of the same id, which types its values; a value the
+type cannot read, and each value of a field no rule's id names, is not stored. A copy
+takes a new profile when it is next written, once its row's revision changes: no
+backfill derives the source's copies again.
+
+What the derive did not store is counted on the copy's derivation record, where a value
+of a field no rule names is `facet:undeclared`, and in the answer to its put. The turn
+adds those answers to its counts, and the source's row shows them as the last turn's:
+`links_refused`, by reason; `links_invalid`, beside the links the upload left out, with
+the links the derive held back, for a target that holds a contact, a person while
+`person_edges` is off or an entry that names no link; `links_capped`, the links past the
+copy's link cap; and `facets_dropped`, beside the facet values the upload left out. A
+source whose copies are in a mirror shows none of them.
+
+A server of the release before this one stores neither: a put names `links` and `facets`
+among its ignored fields, a batch drops them from each entry, and the copy is uploaded
+without them. A copy stored by such a server keeps no links or facets until the worker
+uploads its row again, as it does once the row's revision changes.
+
 ### What a table turn does
 
 - **It checks the session.** The reader reads the password file, resolves the origin's
-  name and reads the session's `readonly` setting. Any value but 2 ends the turn.
+  name, and runs the contract's checks from `connect` to `clock`
+  ([check the table](#check-the-table)). The first that fails ends the turn. A full
+  listing first checks that no two rows it would name share an id.
 - **It checks the table's freshness.** With a `fresh_until` column, the turn ends when
   the newest value among the item's rows has passed, by the clock of the table's
   ClickHouse. What fills the table has stopped, so the rows prove nothing about the
@@ -1075,8 +1443,11 @@ rows, and `snapshot` only for a table that holds every document.
 - **It reads what changed.** A row whose copy has the row's revision is not read. Any
   other row is read by its id, with the container's value again, and uploaded with its
   title, link, date and tags, and with its author and creation time to a server that
-  stores them. An `html` row is uploaded as Markdown; a `text` or `markdown` row as it
-  is. A per-document row is uploaded with its list, or not at all.
+  stores them. An `html` row is uploaded as Markdown, and `sync.dropped_elements`
+  counts what its conversion left out
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)); a `text` or
+  `markdown` row is uploaded as it is. A per-document row is uploaded with its list, or
+  not at all.
 - **It retires what the table marks.** A row marked deleted is reported gone and its
   copy is retired. So is a row marked private, unless the profile sets `allow_private`:
   it is never read, it is not counted as a failure, and the copy of a row that turned
@@ -1129,27 +1500,258 @@ does not hold.
 
 ### What ends a table turn and what is counted
 
-| At the table's ClickHouse                                                                                                                                                                          | Result                                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| The source's namespace or item is not in the profile                                                                                                                                               | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.            |
-| The profile's `access` is `per_document` and the source is not mirrored, the source is mirrored and the profile's `access` is `namespace`, or the source's bound is longer than `permission_lag_s` | The turn ends `blocked` with `tool_not_allowed`, before any request, and the worker's log names both sides.             |
-| A session whose `readonly` setting is not 2                                                                                                                                                        | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.                   |
-| A password file that cannot be read                                                                                                                                                                | The turn ends `needs_reconnect`.                                                                                        |
-| 429, or 503 with `Retry-After`                                                                                                                                                                     | The turn ends `failed` with `rate_limited`.                                                                             |
-| A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended                                         | The turn ends `failed` with `upstream_unavailable`.                                                                     |
-| A stale table                                                                                                                                                                                      | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                             |
-| A wrong password, a missing grant, a column that does not exist                                                                                                                                    | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                                    |
-| An `updated_at` column finer than a millisecond                                                                                                                                                    | The turn ends `failed` with `protocol` at the first row out of its statement's order, and no copy is retired.           |
-| A row whose body is over 4,000,000 bytes                                                                                                                                                           | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
-| A row whose body is `NULL`                                                                                                                                                                         | The row is counted in `sync.unconverted`, and the turn goes on.                                                         |
-| A row whose title, link, date or revision is `NULL`                                                                                                                                                | The row is imported without that value.                                                                                 |
-| A per-document row whose list is `NULL` or of another type                                                                                                                                         | The row is counted `access_missing`, nothing of it is sent, and the turn goes on.                                       |
-| A per-document row read with a list older than the lag                                                                                                                                             | The row is counted `acl_stale`, nothing of it is sent, and the turn goes on.                                            |
-| A row whose `body_format` is not `text`, `markdown` or `html`                                                                                                                                      | The row is counted in `sync.unconverted`, the worker's log names the format's length once a turn, and the turn goes on. |
-| An `html` row whose Markdown is over 4,000,000 bytes                                                                                                                                               | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
-| A snapshot table whose rows changed while it was listed                                                                                                                                            | The turn retires nothing by absence, and the next full listing reads the table again.                                   |
+| At the table's ClickHouse                                                                                                                                                                                                             | Result                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The source's namespace or item is not in the profile                                                                                                                                                                                  | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.                                                                                                                                                                                                     |
+| The profile's `access` is `per_document` and the source is not mirrored, the source is mirrored and the profile's `access` is `namespace`, or the source's bound is longer than `permission_lag_s`                                    | The turn ends `blocked` with `tool_not_allowed`, before any request, and the worker's log names both sides.                                                                                                                                                                                                      |
+| A session whose `readonly` setting is not 2                                                                                                                                                                                           | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.                                                                                                                                                                                                            |
+| A user or role that holds more than read grants, or a namespace profile's table that has access columns                                                                                                                               | The turn ends `blocked` with `tool_not_allowed`, and the Contract section names the grant or the columns.                                                                                                                                                                                                        |
+| A mapped column that is missing, not granted to the user or of a type the reader does not admit, such as an `updated_at` finer than a millisecond, or a column the profile's `fields` keep that is missing or not granted to the user | The turn ends `blocked` with `mapping_changed` before any row is read, and the Contract section names the column.                                                                                                                                                                                                |
+| A row a listing names whose `updated_at` is more than 300 seconds ahead of the table server's clock, or two such rows of one id at a full listing                                                                                     | The turn ends `failed` with `protocol`, before any row is read.                                                                                                                                                                                                                                                  |
+| A password file that cannot be read                                                                                                                                                                                                   | The turn ends `needs_reconnect`.                                                                                                                                                                                                                                                                                 |
+| 429, or 503 with `Retry-After`                                                                                                                                                                                                        | The turn ends `failed` with `rate_limited`.                                                                                                                                                                                                                                                                      |
+| A private address the profile does not allow                                                                                                                                                                                          | The turn ends `failed` with `upstream_unavailable`.                                                                                                                                                                                                                                                              |
+| A connection that fails, any other status that is not 200, an answer that was cut or that an exception ended                                                                                                                          | At a listing statement, the turn ends `failed` with `upstream_unavailable`. At a row's read, the row is counted `failed` and the next turn, a minute later, reads again from the checkpoint before it, three turns in a row at most; three such rows in a row end the turn `failed` with `upstream_unavailable`. |
+| A stale table                                                                                                                                                                                                                         | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                                                                                                                                                                                                                      |
+| A wrong password                                                                                                                                                                                                                      | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable` at its first statement.                                                                                                                                                                                                      |
+| A user without `SELECT` on the table                                                                                                                                                                                                  | `system.columns` shows the user none of the table's columns, so the turn ends `blocked` with `mapping_changed` before any row is read, and the Contract section says that none of the mapped columns is visible.                                                                                                 |
+| A row whose body is over 4,000,000 bytes                                                                                                                                                                                              | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                                                                                                                                                                                                                |
+| A row whose body is `NULL`                                                                                                                                                                                                            | The row is counted in `sync.unconverted`, and the turn goes on.                                                                                                                                                                                                                                                  |
+| A row whose title, link, date or revision is `NULL`                                                                                                                                                                                   | The row is imported without that value.                                                                                                                                                                                                                                                                          |
+| A per-document row whose list is `NULL` or of another type                                                                                                                                                                            | The row is counted `access_missing`, nothing of it is sent, and the turn goes on.                                                                                                                                                                                                                                |
+| A per-document row read with a list older than the lag                                                                                                                                                                                | The row is counted `acl_stale`, nothing of it is sent, and the turn goes on.                                                                                                                                                                                                                                     |
+| A row whose `body_format` is not `text`, `markdown` or `html`                                                                                                                                                                         | The row is counted in `sync.unconverted`, the worker's log names the format's length once a turn, and the turn goes on.                                                                                                                                                                                          |
+| A row whose `labels` is not an array of strings                                                                                                                                                                                       | The row is not sent, and the turn goes on.                                                                                                                                                                                                                                                                       |
+| A row of a source assigned `--derived true` that sends neither `labels` nor `derived_from_run`                                                                                                                                        | The row is refused `derivation_required` and not stored, and the turn goes on.                                                                                                                                                                                                                                   |
+| An `html` row whose Markdown is over 4,000,000 bytes                                                                                                                                                                                  | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                                                                                                                                                                                                                |
+| A snapshot table whose rows changed while it was listed                                                                                                                                                                               | The turn retires nothing by absence, and the next full listing reads the table again.                                                                                                                                                                                                                            |
+| A link or a facet value that is malformed or past its bound                                                                                                                                                                           | It is left out and counted `links_invalid` or `facets_invalid`, and the row is uploaded with the rest.                                                                                                                                                                                                           |
 
 A turn that failed retires no copy and is retried from the committed checkpoint.
+
+## Documents an owner's service pushes
+
+A `push` source is one whose documents the owner's own service sends: no worker process
+runs for it. The service account the service runs as is the source's worker subject, and
+the SDKs' `PushSession` runs one turn of the worker protocol from the service: a claim,
+`stored` to skip what is already stored, `put_batch` to send the rest, and commits.
+
+### Register a push source
+
+Every push source is assigned with the one push profile digest, the SHA-256 of the text
+"loom push contract 1" (`PUSH_PROFILE_DIGEST` in both SDKs), selection `listed` and the
+one item `*`:
+
+```bash
+loom knowledge source assign --namespace handbook --name pages \
+  --worker-subject sa:handbook-push --reader push --ref push --generation 1 \
+  --profile-digest 496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6 \
+  --selection listed --item '*'
+```
+
+Another digest, selection or item is refused `BAD_CONFIG` naming the field. A push
+source is assigned only once every live replica runs the build that serves the push
+contract: until then the assignment answers `OVERLOADED` with
+`reason: "rollout_incomplete"`, since an older build would read an incremental session's
+turn as the source's whole set. The service account needs the writer role on the
+namespace: a claim offers a turn only in a namespace its token writes. Add
+`--access mirrored` when each document carries the list of people who may read it (its
+`access`): a document without one is then not stored and is counted `access_missing`. A
+deployment with `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off refuses that assignment
+with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`. Search trusts a stored list for
+the source's `permission_lag_bound_s` after its `checked_at`, so a session sends a
+document again, with its current list, once the list its copy holds is older than half
+that bound, even at the same revision.
+
+### Run a session
+
+```python
+from loom import Agent, PushSession
+
+agent = Agent("acme", "handbook", "handbook-push")
+async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
+    for page in pages:
+        await push.put(
+            {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+        )
+    result = await push.finish()
+print(result.status, result.written, result.unchanged, result.retired, result.refused)
+```
+
+```typescript
+import { PushSession } from "@clickhouse/loom";
+
+const result = await PushSession.run(
+  agent,
+  { namespace: "handbook", source: "pages", full: true },
+  async (push) => {
+    for (const page of pages) {
+      await push.put({ id: page.id, title: page.title, text: page.text, revision: page.etag });
+    }
+    return push.finish();
+  },
+);
+```
+
+A session first asks for its turn (`knowledge.source.sync_now`), then claims it by the
+source's name, so the service never takes the turn of another source assigned to the
+same account. A claim answered `none` with no `attention` means that another turn of
+the source still runs or that the source is not due yet: the session claims again after
+the answer's `retry_after_s`, four claims and `max_wait_s` of waiting at most (60 seconds
+by default), and past them raises `PushNotDue` with that `retry_after_s`. An `attention`
+status such as `needs_reconnect` or `blocked` means a person must act: the session raises
+`PushNotDue` at once, with no wait, and `knowledge.source.inspect` names what to do.
+A document's `revision` changes whenever anything the document holds changes: one stored
+and searchable at its revision is not sent again and counts `unchanged`. A text over
+64 KiB is sent as gzip, and a batch carries at most 500 documents.
+
+A document the server refuses alone is counted in `result.refused` by its reason
+(`access_missing`, `too_large`, `over_cap`, `derivation_required`, …) and the session
+goes on. `put()` raises `ValueError` for a document without an id, title, text or
+revision, with an unknown media type or with more than 32 tags; one with a valid id is
+still named and counts `validation_failed`, so a full session keeps its stored copy. A
+field `put()` does not check, such as an author past its length, makes the server refuse
+the whole batch: the session sends the batch again in halves until that document goes
+alone, counts it `validation_failed`, or `too_large` for a request over the size cap, and
+goes on. A dependency the server reports down ends the turn: the session raises
+`PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
+Run the session again after the wait; the documents it already sent are found stored. An
+embedding call Loom does not send for its endpoint ends the turn the same way, with code
+`MODEL_ENDPOINT_INSECURE`, the category `configuration` and no wait: the session fails
+again until the endpoint is fixed
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)). An
+exception in the service's own code ends the turn as failed, and leaving the session
+without `finish()` ends it partial, or failed when sending what is left fails. A server
+that does not serve the push contract (`push_contract` in a claim's `server_features`),
+as during a rolling upgrade, gets its claimed turn ended and the session raises
+`NotAppliedError`.
+
+### Complete and incremental sessions
+
+- **Full** (`full=True`): the session names the source's whole set. `finish()` retires
+  every copy the session did not name, 40 a commit, under the share guard: a session that
+  would retire more than a tenth of a source of 20 copies or more retires none, and
+  answers `status: "held"` with `absent_held`, until a person accepts the loss
+  ([a held retirement](#a-held-retirement)).
+- **Incremental** (the default): the session adds and changes documents and retires none.
+- `finish(complete=False)` ends either kind partial: nothing is retired.
+- A full session that names no document retires nothing: `finish()` ends its turn partial
+  and raises `PushError` with the code `EMPTY_LISTING`, as an empty set is more likely an
+  export that failed than a source to empty. Remove the source to retire every copy.
+
+A push source's turn is full only when its owner asks for a full one: the age of its last
+full listing, which makes other sources' turns full, never does, so an incremental load
+is never read as the whole set. A full request waits until a full session serves it, so
+an incremental session that claims the turn it made full, such as after a full session's
+process stopped before its commit, ends that turn partial and leaves the request waiting.
+A full session's `sync_now` makes a plain request that waits a full one. When a running
+turn holds the plain request, the full one waits beside it, and should that turn end
+partial, a full session can still claim a turn that is not full: it ends that turn
+complete, which answers the plain request and retires nothing, and raises `PushError`.
+Run it again.
+
+No worker runs a push source on a timer, so its copies are served only while its owner's
+sessions keep ending without an error. Once the source's last turn without an error
+(`sync.verified_at`) is older than `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`
+(36 hours by default), its copies are withheld from search until a turn ends without
+one; past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` (7 days) they are retired
+([configuration](../reference/configuration.md)). An owner that pushes less often keeps
+them served with an empty incremental session:
+
+```python
+async with PushSession(agent, namespace="handbook", source="pages") as push:
+    await push.finish()
+```
+
+### A set larger than one turn
+
+A turn lasts `turn_ends_in_s`, the server's `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`
+(600 by default), and a full session must end within it. With less than 30 seconds left
+the session raises `PushTurnExpired`, naming the documents it sent. Load a larger set
+with incremental sessions, then run one full session that names the stored, unchanged
+documents with `keep()` instead of sending them:
+
+```python
+def document(page):
+    return {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+
+
+for start in range(0, len(pages), 20_000):  # the first load, a turn each
+    async with PushSession(agent, namespace="handbook", source="pages") as push:
+        for page in pages[start : start + 20_000]:
+            await push.put(document(page))
+        await push.finish()
+
+async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
+    due = set(await push.keep(page.id for page in pages if not page.changed))
+    for page in pages:
+        if page.changed or page.id in due:
+            await push.put(document(page))
+    await push.finish()
+```
+
+The full session sends ids alone for the kept documents, so it fits one turn, and it
+retires the copies whose documents the set no longer holds. The source's `max_documents`
+bounds its copies as any source's: a new document past it is counted `over_cap`.
+
+On a mirrored source, a kept document whose stored list is older than half the source's
+`permission_lag_bound_s` needs its list sent again: `keep()` returns those ids, which
+the session still names, and `put()` sends each with its current `access`. A kept
+document left unsent keeps its copy, which search stops serving once its list is older
+than the bound. On any other source `keep()` returns no id.
+
+### Owner webhook and derived documents
+
+A table or push source can name an owner webhook and say its documents are derived. Both
+are kept on the source's card and set by the assignment, which only the subject that
+assigned the source sends again; an assignment that leaves one out keeps the card's.
+`knowledge.source.update` does not set them, since any namespace admin edits a card's
+description and tags:
+
+```bash
+loom call webhook.register --org acme --namespace handbook url=https://owner.example.com/loom \
+  secret_ref=LOOM_WEBHOOK_SECRET_ACME__OWNER 'events:=["source.erasure_notice"]'
+loom knowledge source assign … --owner-webhook <its webhook_id> --derived true
+```
+
+- `--owner-webhook` names a webhook of the namespace that takes `source.erasure_notice`;
+  any other id is refused `VALIDATION_FAILED` with `reason: "owner_webhook_unknown"`, and
+  `''` clears it. A namespace admin reads it as `card.owner_webhook` in
+  `knowledge.source.list` and `inspect`. A webhook registered without `events` takes only
+  the memory events: the notice goes to a webhook that names it. Its body:
+
+  ```json
+  {
+    "type": "source.erasure_notice",
+    "event_id": "5f0c…",
+    "org": "acme",
+    "namespace": "handbook",
+    "source": "pages",
+    "source_id": "0b7e…",
+    "documents": 12,
+    "erasure_id": "er-1",
+    "raw_copy": "owner_managed",
+    "occurred_at": "2026-09-20T12:00:00.000Z"
+  }
+  ```
+
+  `raw_copy: "owner_managed"` says Loom erased its copies and not the owner's
+  ([owner-managed copies](../architecture/source-governance.md#owner-managed-copies)).
+  A namespace or person erasure that reaches the source's copies sends it once Loom's
+  own deletes are done; a source with no owner webhook gets an email at the verified
+  address of the account that assigned it, when the server sends mail. The erasure's
+  `erasure.status` lists each notice under `owner_notices` with its channel and state.
+
+- `--derived true` says the documents are produced from Loom reads. Each document then
+  declares the namespaces it was produced from (`labels`, `[]` for content from outside
+  Loom) or a run whose reads it derives from (`derived_from_run`); one that declares
+  neither is refused `derivation_required`. A table maps the `labels` and
+  `derived_from_run` columns ([the table](#the-table)); a push document sends them as
+  its own fields. `card.derived` shows the flag to every reader of the source.
+
+Both wait for every live replica: until each runs the build that stores them, the
+assignment answers `OVERLOADED` with `reason: "rollout_incomplete"`, and so does
+`webhook.register` with `source.erasure_notice`.
 
 ## Related
 

@@ -148,7 +148,9 @@ async def lessons_for_symbol(
             links, here, on_trunk=on_trunk, require_fingerprint=bool(fresh_at_commit)
         )
     if fresh_at_commit:
-        matched = [entry for entry in matched if entry[1] == "fresh"]
+        matched = _verified_matches(matched)
+        if not matched:
+            return []
     # a memory's state is that of its first matched link, as the ranking below reads it
     states: dict[str, str] = {}
     for a, state, _ in matched:
@@ -201,7 +203,10 @@ async def lessons_for_symbol(
         org,
         [row for _, row, _ in ranked],
         local_code_changes=local_code_changes,
+        verified_at=(code_namespace, fresh_at_commit) if fresh_at_commit else None,
         unchecked=trunk_only,  # the branch's files were not read: trunk's check is not theirs
+        # A definition comparison applies only to the namespace the whole read addresses.
+        namespace=namespaces[0] if fresh_at_commit and len(namespaces) == 1 else "",
     )
     return [
         lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
@@ -255,7 +260,12 @@ def lesson_tokens(lesson: Mapping[str, Any]) -> int:
 def fit_symbol_lessons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep whole lesson rows within the configured aggregate budget, the changed code they
     name last (`fit_dependencies`)."""
-    budget = settings.code_result_lessons_tokens
+    return fit_lessons(rows, settings.code_result_lessons_tokens)
+
+
+def fit_lessons(rows: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
+    """The lesson rows that fit `budget` estimated tokens (0: no cap), in order, each whole,
+    the changed code they name last (`fit_dependencies`)."""
     if not budget:
         return rows
     kept: list[dict[str, Any]] = []
@@ -506,6 +516,18 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
     if lock_wait.gave_up:
         raise TimeoutError
     return result
+
+
+def _verified_matches(
+    matched: list[tuple[LinkRow, str, str]],
+) -> list[tuple[LinkRow, str, str]]:
+    """Check every matching link before a branch or a permission check hides its marks."""
+    blocked = {
+        link["memory_id"]
+        for link, state, _ in matched
+        if state != "fresh" or link["deps_changed"] or link["deps_more"]
+    }
+    return [entry for entry in matched if entry[0]["memory_id"] not in blocked]
 
 
 def _matched(

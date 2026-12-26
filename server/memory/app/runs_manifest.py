@@ -221,7 +221,9 @@ async def fetch_manifest_rows(
         )
     from server.memory.store.summary_sources import current_summary_sources
 
-    digests = await current_summary_sources(ch, digests, org=org, namespace=namespace)
+    digests = await current_summary_sources(
+        ch, digests, org=org, namespace=namespace, scope=await label_scope.scope(org, [namespace])
+    )
     return merge_rows(list(observations or []), list(runs or []), list(digests or []), limit=limit)
 
 

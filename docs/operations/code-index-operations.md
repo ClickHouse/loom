@@ -247,10 +247,11 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
-that name where the remote is a path on the machine: one that starts, after any
-remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
-`:` and a `/` or a `\`
+host other than GitHub as `host/owner/name` in `repo`, with a host that is an IPv6
+address written in brackets, as the repository's remote spells it. Its repository id
+is the id of that name where the remote is a path on the machine: one that starts,
+after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter
+followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
 A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
 of these: its text is read as `host/owner/name`, so the entry has the id of
@@ -3459,7 +3460,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 840). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 875). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3807,7 +3808,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 840). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 875). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds, from its first apply or, after a full run, from that run's read of the

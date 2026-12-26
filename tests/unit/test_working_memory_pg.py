@@ -462,7 +462,7 @@ async def test_an_append_stores_the_union_set_with_its_row(
     )
     union = set_id(["r1#0", "r2#0"])
     assert _shapes(store)[4:6] == ["INSERT label set", "INSERT ... ON CONFLICT DO UPDATE"]
-    assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "")]
+    assert store.sets == [("o", "n~derived", pg_int64(union), ["r1#0", "r2#0"], "", 0, 0)]
     assert store.rows[SHADOW_KEY]["content"] == "secret\nmore"
     assert (out.input_namespaces, noted) == (["r1", "r2"], ["n"])
 

@@ -85,9 +85,14 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
         "live.source.approve",
+        # A person confirms a held catalogue partition: its missing records then retire.
+        "live.catalogue.confirm",
         # A person approves a composite read by its digest: it then runs under every
         # reader's authority, and an agent may have declared it.
         "knowledge.composite.approve",
+        # A person approves a source worker profile by its digest: what a worker reads
+        # the upstream with, and the profile a source is then assigned.
+        "knowledge.source.worker_approve",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",

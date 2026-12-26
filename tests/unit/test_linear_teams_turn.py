@@ -40,6 +40,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import access_list
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
@@ -313,6 +314,48 @@ def test_a_rate_limit_keeps_the_stream_where_it_stopped(
     result = _sync()
     assert result.changed == 1 and set(world.docs) == {_uri(1), _uri(2)}
     assert set(_streams(world)) == {"teams"}
+
+
+def test_a_team_the_source_gains_after_its_listing_ended_goes_on_with_that_listing(
+    world: _World, tracker: FakeTracker
+) -> None:
+    """Fails when a team added after the source's listing ended leaves that listing shown
+    as complete while the team's own stream reads its issues, none of which it counts, or
+    when the team's issues begin a listing of their own in its place, which would end as
+    the source's last complete listing with that team's issues alone."""
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    tracker.issue(3, ops, updated=12)
+    tracker.issue(4, ops, updated=13)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    finished = passes.ListingProgress.of(_detail(world))
+    assert finished is not None and finished.ended_at and finished.base_done == 2
+    # The new team's own stream stops at a rate limit, its newest issue written.
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    limited = httpx.Response(429, json={"errors": [{"extensions": {"code": "RATELIMITED"}}]})
+
+    def comments(request: httpx.Request) -> httpx.Response:
+        if uid(3) in request.content.decode():
+            return limited
+        del tracker.answers["IssueComments"]
+        try:
+            return tracker.answer(request)
+        finally:
+            tracker.answers["IssueComments"] = comments
+
+    tracker.answers["IssueComments"] = comments
+    _sync()
+    grown = passes.ListingProgress.of(_detail(world))
+    assert grown is not None and (grown.started_at, grown.ended_at) == (finished.started_at, "")
+    assert grown.base_done > finished.base_done
+    assert passes.kind_progress(world.sources[0], _detail(world)) == passes.KindProgress(1, 2)
+    tracker.answers.clear()
+    _sync()
+    done = passes.ListingProgress.of(_detail(world))
+    assert done is not None and done.ended_at and done.started_at == finished.started_at
+    assert done.base_done > grown.base_done
 
 
 def test_a_workspace_source_reads_every_public_team(world: _World, tracker: FakeTracker) -> None:
@@ -2450,3 +2493,79 @@ def test_a_fresh_read_of_a_copy_without_its_comment_time_compares_the_issue_alon
     tracker.issues[uid(1)]["updatedAt"] = at(30)
     got = _read_fresh(world, _uri(1))
     assert isinstance(got, Fresh) and (got.changed, got.revision) == (True, at(30))
+
+
+@pytest.mark.parametrize(
+    ("item", "visibility", "reached"),
+    [
+        # Moved to a project of a team the source does not read.
+        ({"type": "team", "include": ["documents"]}, "public", False),
+        # A workspace reads every public team's projects.
+        ({"type": "workspace", "include": ["documents"]}, "public", True),
+        # A private team the source withholds reaches nothing, on a workspace too.
+        ({"type": "workspace", "include": ["documents"]}, "private", False),
+    ],
+)
+def test_a_fresh_read_of_a_document_the_turn_wrote_reads_its_project_as_the_turn_does(
+    world: _World,
+    tracker: FakeTracker,
+    fresh_asked: list[str],
+    item: dict[str, Any],
+    visibility: str,
+    reached: bool,
+) -> None:
+    """A project document a team or workspace source wrote reads present, unchanged, in one
+    request while a team the source reads documents through reaches its project. Once its
+    project is reached only by another team, it reads `moved` where the turn's full listing
+    no longer reaches it and retires its copy, and present where the turn keeps it."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    doc = tracker.node(
+        "documents", 1, updated=10, url=link, project=project, teams=[eng], trashed=False
+    )
+    world.sources = [_teams_source({**item, "id": eng} if item["type"] == "team" else item)]
+    _sync()
+    assert link in world.docs
+    tracker.requests.clear()
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision, got.permalink) == ("present", False, at(10), link)
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
+    assert fresh_asked == []
+    other = tracker.team(2, "OPS", visibility=visibility)
+    tracker.sets["documents"][doc]["teams"] = [other]
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed) == (("present", False) if reached else ("moved", True))
+    assert fresh_asked == ([] if reached else [world.sources[0].name])
+    _full(world)
+    _sync()
+    assert (link in world.docs) is reached
+
+
+def test_a_fresh_read_of_an_archived_document_reads_it_as_the_turn_keeps_it(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """The turn keeps an archived project document's copy, marked archived: a fresh read
+    finds it present, archived and unchanged, and asks nothing."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    tracker.node(
+        "documents",
+        1,
+        updated=10,
+        url=link,
+        project=project,
+        teams=[eng],
+        trashed=False,
+        archivedAt=at(9),
+    )
+    world.sources = [_teams_source(_team(eng, include=["documents"]))]
+    _sync()
+    assert world.docs[link]["metadata"]["source_status"] == "archived"
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("present", "archived", False)
+    assert fresh_asked == []

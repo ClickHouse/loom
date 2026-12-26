@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from bench.client_receipts import CLIENT_NAME
 from bench.issue_fix_timeline import read
 
 Row = dict[str, Any]
@@ -22,11 +24,15 @@ ARMS = {
     "E": "read-only comparator",
     "F": "candidate",
 }
+MCP_PREFIX = r"mcp__[A-Za-z0-9_.-]+__"
 FIXED = ("model", "client", "revision", "cache_policy", "instructions", "oracle")
 USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 MEASURES = (
     "dollars",
     "server_dollars",
+    "child_dollars",
+    "task_dollars",
+    "elapsed_seconds",
     "wall_seconds",
     "answered_requests",
     *USAGE,
@@ -39,7 +45,7 @@ MEASURES = (
 
 def overlaps(events: list[Row]) -> int:
     """Count a local read once if it overlaps an earlier delivered range of the same blob."""
-    ranges = defaultdict(list)
+    ranges: dict[tuple[str, ...], list[tuple[int, int]]] = defaultdict(list)
     count = 0
     for event in events:
         if event["kind"] == "reset":
@@ -216,17 +222,34 @@ def _loom_code(tool: str) -> bool:
     )
 
 
+def _server_tool(prefix: object, names: Iterable[str]) -> bool:
+    """A saved receipt needs the same server prefix as the launcher and a tool after it."""
+    if not isinstance(prefix, str) or re.fullmatch(MCP_PREFIX, prefix) is None:
+        return False
+    return any(
+        name.startswith(prefix) and name != prefix and CLIENT_NAME.fullmatch(name) for name in names
+    )
+
+
+def _called_tools(row: Row) -> set[str]:
+    return {name for name, count in row["tool_calls"].items() if type(count) is int and count > 0}
+
+
 def stats(rows: list[Row]) -> Row:
     out: Row = {"sessions": len(rows)}
     graded = [r for r in rows if r.get("resolved") is not None]
     solved = sum(bool(r["resolved"]) for r in graded)
     out.update(graded=len(graded), solved=solved, solve_rate=ratio(solved, len(graded)))
+    out["ungraded"] = len(rows) - len(graded)
+    out["failed"] = len(graded) - solved
+    out["states"] = dict(Counter(r["state"] for r in rows if r.get("state")))
     for k in MEASURES:
         values = [r[k] for r in rows if r.get(k) is not None]
         if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in values):
             raise ValueError(f"invalid {k}")
         out[k] = {
             "known": len(values),
+            "sum_known": sum(values) if values else None,
             "sum": sum(values) if rows and len(values) == len(rows) else None,
             "median_known": statistics.median(values) if values else None,
         }
@@ -235,21 +258,23 @@ def stats(rows: list[Row]) -> Row:
         if all(r.get("dollars") is not None for r in graded)
         else None
     )
+    for metric in ("task_dollars", "elapsed_seconds"):
+        out[metric + "_per_solve"] = (
+            ratio(sum(r[metric] for r in graded), solved)
+            if all(r.get(metric) is not None for r in graded)
+            else None
+        )
     cost, requests = out["dollars"]["sum"], out["answered_requests"]["sum"]
     out["client_dollars_per_request"] = ratio(cost, requests) if cost is not None else None
-    out["no_calls"] = sum(not r["tool_calls"] for r in rows if r.get("stream_complete"))
+    streams = [(r, _called_tools(r)) for r in rows if r.get("stream_complete")]
+    out["no_calls"] = sum(not calls for _, calls in streams)
     out["external_tool_sessions"] = sum(
-        any(name.startswith(r["tool_prefix"]) for name in r["tool_calls"])
-        for r in rows
-        if r.get("stream_complete")
-        and isinstance(r.get("tool_prefix"), str)
-        and r["tool_prefix"].strip()
+        _server_tool(r.get("tool_prefix"), calls) for r, calls in streams
     )
-    out["observed_streams"] = sum(bool(r.get("stream_complete")) for r in rows)
+    out["observed_streams"] = len(streams)
     out["pointer_only"] = sum(
-        bool(r.get("pointers_delivered")) and not any(_loom_code(tool) for tool in r["tool_calls"])
-        for r in rows
-        if r.get("stream_complete")
+        bool(r.get("pointers_delivered")) and not any(_loom_code(tool) for tool in calls)
+        for r, calls in streams
     )
     return out
 
@@ -282,6 +307,11 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
         ):
             reasons["different listings"] += 1
         for row in (a, b):
+            if row.get("index_verified") is False:
+                reasons["index changed or unavailable"] += 1
+            calls = _called_tools(row)
+            if calls & {"Agent", "Task", "collab_tool_call"}:
+                reasons["delegation observed"] += 1
             arm, tools, hooks = row["arm"], row.get("listed"), row.get("hooks")
             if (
                 not row.get("stream_complete")
@@ -299,17 +329,17 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 reasons["unknown plugins"] += 1
             if arm == "A" and (
                 row.get("plugins")
-                or any(t.startswith(("mcp__", "loom_")) for t in (*tools, *row["tool_calls"]))
+                or any(t.startswith(("mcp__", "loom_")) for t in (*tools, *calls))
             ):
                 reasons["nonempty baseline"] += 1
             if arm in ("B", "C") and row.get("plugins"):
                 reasons["plugin in a code-only arm"] += 1
             if arm in ("B", "C") and any(
                 tool.startswith(("mcp__", "loom_")) and not _loom_code(tool)
-                for tool in (*tools, *row["tool_calls"])
+                for tool in (*tools, *calls)
             ):
                 reasons["other server tools in a code-only arm"] += 1
-            if any(t.startswith(("mcp__", "loom_")) and t not in tools for t in row["tool_calls"]):
+            if any(t.startswith(("mcp__", "loom_")) and t not in tools for t in calls):
                 reasons["unlisted server call"] += 1
             if arm in ("B", "C", "D") and not loom:
                 reasons["code listing missing"] += 1
@@ -325,18 +355,12 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 or pointers
                 or any(
                     t.startswith(("loom_", "mcp__loom__", "mcp__plugin_clickhouse-loom_loom__"))
-                    for t in (*tools, *row["tool_calls"])
+                    for t in (*tools, *calls)
                 )
             ):
                 reasons["Loom in comparison arm"] += 1
-            if arm in ("E", "F"):
-                prefix = row.get("tool_prefix")
-                if (
-                    not isinstance(prefix, str)
-                    or not prefix.strip()
-                    or not any(t.startswith(prefix) for t in tools)
-                ):
-                    reasons["comparison tools missing"] += 1
+            if arm in ("E", "F") and not _server_tool(row.get("tool_prefix"), tools):
+                reasons["comparison tools missing"] += 1
             if arm != "A" and not row.get("version"):
                 reasons["version missing"] += 1
     return {"verified": bool(pairs) and not reasons, "exceptions": dict(reasons)}
@@ -347,7 +371,15 @@ def _check_controls(by_pair: dict[tuple[str, int], Row]) -> None:
     fixed: dict[Any, Any] = {}
     for (task, _), cell in by_pair.items():
         for arm, row in cell.items():
-            for key in (*FIXED, "version", "long", "multi_file", "known_site", "tool_prefix"):
+            for key in (
+                *FIXED,
+                "protocol",
+                "version",
+                "long",
+                "multi_file",
+                "known_site",
+                "tool_prefix",
+            ):
                 scope = (
                     arm
                     if key in ("version", "tool_prefix")
@@ -416,6 +448,12 @@ def report(rows: list[Row], left: str, right: str, *, historical: bool = False) 
         "baseline": left,
         "candidate": right,
         "excluded_pairs": dict(excluded),
+        "assigned": None
+        if historical
+        else {
+            arm: stats([cell[arm] for cell in by_pair.values() if arm in cell])
+            for arm in (left, right)
+        },
         "excluded_costs": ["indexing", "hosting"],
         "historical": historical,
         "treatment": None if historical else treatment(pairs),
@@ -425,7 +463,8 @@ def report(rows: list[Row], left: str, right: str, *, historical: bool = False) 
 
 def timeline() -> list[Row]:
     root = Path(__file__).parent
-    rows, tasks = read.load(
+    load: Callable[[Path, Path], tuple[list[Row], list[Row]]] = read.load
+    rows, tasks = load(
         root / "results/issue_fix_timeline_sessions.tsv", root / "issue_fix_timeline/tasks.json"
     )
     flags = {t["id"]: (t["long"], t["multi_file"]) for t in tasks}

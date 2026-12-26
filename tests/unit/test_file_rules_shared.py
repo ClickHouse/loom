@@ -204,7 +204,11 @@ async def test_memory_set_stores_explicit_files_on_both_rows(
 
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
-        _set("Run the join benchmark first.", files=["./src/Interpreters/GraceHashJoin.cpp"])
+        _set(
+            "Run the join benchmark first.",
+            files=["./src/Interpreters/GraceHashJoin.cpp"],
+            wait_for_verdict=True,  # both rows before the answer
+        )
     )
     assert ch.rows("loom.memory")[0]["files"] == ["src/Interpreters/GraceHashJoin.cpp"]
     assert ch.rows("loom.memory_embeddings")[0]["files"] == ["src/Interpreters/GraceHashJoin.cpp"]
@@ -217,7 +221,9 @@ async def test_memory_set_detects_files_from_the_value(monkeypatch: pytest.Monke
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
         _set(
-            "Don't change the default bucket count in GraceHashJoin.cpp without the join benchmark."
+            "Don't change the default bucket count in GraceHashJoin.cpp "
+            "without the join benchmark.",
+            wait_for_verdict=True,
         )
     )
     assert ch.rows("loom.memory")[0]["files"] == ["GraceHashJoin.cpp"]
@@ -904,7 +910,7 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
 async def test_a_newer_row_stays_above_the_older_one_it_contradicts_through_the_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    old = _row("old", "retry on 115", actor=_ME, confidence=1.0, conflict_with=["id-new"])
     new = _row(
         "new",
         "never retry on 115: " + "the reason at length " * 7,
@@ -934,7 +940,7 @@ async def test_a_restored_copy_of_a_contradicting_pair_is_paired_in_its_own_name
 ) -> None:
     """A restored namespace keeps the ids: the caller's two namespaces hold the same older
     and newer row, and each newer row goes above the older one of its own namespace."""
-    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    old = _row("old", "retry on 115", actor=_ME, confidence=1.0, conflict_with=["id-new"])
     new = _row(
         "new",
         "never retry on 115",

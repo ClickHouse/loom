@@ -1720,6 +1720,10 @@
         "live": {
           "class": "LiveOps",
           "methods": {
+            "catalogue_confirm": [
+              "body",
+              "options"
+            ],
             "query": [
               "body",
               "options"
@@ -3189,6 +3193,7 @@
           "pattern",
           "regex",
           "path_prefix",
+          "focus_paths",
           "limit",
           "context_lines",
           "include_body",
@@ -3303,12 +3308,16 @@
           "langs",
           "namespaces",
           "repo_group",
+          "focus_paths",
+          "delivered_ranges",
+          "connectivity",
           "include_lessons"
         ],
         "symbol": [
           "name",
           "symbol_id",
           "include_body",
+          "source_mode",
           "include_history",
           "include_examples",
           "example_context_lines",
@@ -3440,6 +3449,7 @@
           "token_budget",
           "top_k",
           "mode",
+          "startup_pins_only",
           "include_knowledge",
           "include_conversations",
           "include_chunks",
@@ -3943,7 +3953,9 @@
           "min_co_occur",
           "as_of",
           "include_source_status",
-          "provenance"
+          "provenance",
+          "subject_type",
+          "object_type"
         ],
         "path": [
           "entity_a",
@@ -3958,7 +3970,8 @@
         "related": [
           "entity",
           "top_k",
-          "as_of"
+          "as_of",
+          "neighbor_type"
         ],
         "traverse": [
           "seed_entity",
@@ -3971,7 +3984,8 @@
           "hub_degree",
           "hub_share",
           "rank_by",
-          "closure"
+          "closure",
+          "node_types"
         ]
       }
     },
@@ -3983,7 +3997,11 @@
           "role",
           "granted_by",
           "replace",
-          "field_classes"
+          "field_classes",
+          "expires_at",
+          "reason",
+          "dry_run",
+          "preview_sha256"
         ],
         "list": [
           "limit",
@@ -3993,7 +4011,8 @@
           "subjects"
         ],
         "revoke": [
-          "subject"
+          "subject",
+          "dry_run"
         ]
       }
     },
@@ -4718,6 +4737,7 @@
           "char_limit",
           "relations",
           "dry_run",
+          "wait_for_verdict",
           "proposed",
           "citations",
           "private",
@@ -4767,6 +4787,7 @@
           "memory_key",
           "ttl_seconds",
           "clear_expiry",
+          "clear_expiry_at_version",
           "memory_keys",
           "on_expire",
           "expire_reason",
@@ -5689,6 +5710,12 @@
     "Publication",
     "PublicationError",
     "PublicationSet",
+    "PushDocument",
+    "PushError",
+    "PushNotDue",
+    "PushResult",
+    "PushSession",
+    "PushTurnExpired",
     "Question",
     "ROLE_RANK",
     "RateLimit",

@@ -2773,6 +2773,18 @@ async def test_an_entry_of_a_seed_name_declares_its_cardinality_for_the_seeds_al
     }
 
 
+async def test_a_fresh_snapshot_read_sees_another_replicas_registration(
+    table: Ontology,
+) -> None:
+    # Fails when a check that must see every registration, such as the one that keeps a
+    # spec from giving a bound operation an audience, is served this process's cache.
+    assert "renews_on" not in (await onto.load_snapshot("acme", "eng")).relations.relations
+    # Another replica's register: this process's cached snapshot is not dropped.
+    await table.ch.insert("loom.namespace_ontology", [_stored("renews_on")])
+    assert "renews_on" not in (await onto.load_snapshot("acme", "eng")).relations.relations
+    assert "renews_on" in (await onto.load_snapshot("acme", "eng", fresh=True)).relations.relations
+
+
 async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
     table: Ontology, fleet: list[int], clock: list[datetime], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -3351,6 +3363,29 @@ async def test_a_filtered_list_counts_the_accepted_entity_types(table: Ontology)
         "account": ["alias_ambiguous"],
         "customer": ["alias_ambiguous"],
     }
+
+
+async def test_a_list_with_counts_counts_every_accepted_entity_type(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the counts miss an accepted type the filter leaves out of the entries,
+    or are read for a list that did not ask for them."""
+    from server.memory.app import type_filter
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def counts(org: str, namespace: str, accepted: Any) -> dict[str, int]:
+        asked.append((org, namespace, sorted(accepted)))
+        return {"account": 0, "customer": 7}
+
+    monkeypatch.setattr(type_filter, "type_counts", counts)
+    await _held(table, "customer")
+    await _held(table, "account")
+    await _held(table, "lead", status="pending")
+    out = await _listed(kind="entity_type", status="pending", counts=True)
+    assert out.type_counts == {"account": 0, "customer": 7}
+    assert asked == [("acme", "eng", ["account", "customer"])]
+    assert (await _listed()).type_counts is None and len(asked) == 1
 
 
 async def test_the_list_says_which_entries_agents_are_told(

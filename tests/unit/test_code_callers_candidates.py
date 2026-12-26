@@ -441,6 +441,25 @@ async def test_a_function_only_an_event_reaches_says_where_it_is_registered(inte
     assert off.registrations == out.registrations and off.candidate_sites is None
 
 
+async def test_unknown_event_receivers_keep_the_site_and_no_edge(intel) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    repo = _event_repo()
+    for row in repo.registrations:
+        row["receiver"] = ""
+    up = await _callers(intel, repo, name="app.jobs::on_paid")
+    assert up.registrations and up.candidate_sites.total == 0 and not up.edges
+    assert "unresolved event receiver at `app/jobs.py:44`" in up.note
+    off = await _callers(intel, repo, name="app.jobs::on_paid", include_ambiguous=False)
+    assert off.registrations == up.registrations and "event receiver" not in off.note
+    with patch.object(intel, "CodeRepo", return_value=repo):
+        down = await intel.handle_code_callees(
+            CodeCallersInput(org="o", namespace="n", name="app.pay::pay")
+        )
+    assert down.candidate_sites.total == 0 and not down.edges
+    assert "unresolved event receiver at `app/pay.py:12`" in down.note
+
+
 async def test_the_registrations_are_read_beside_the_walk(
     intel, monkeypatch: pytest.MonkeyPatch
 ) -> None:

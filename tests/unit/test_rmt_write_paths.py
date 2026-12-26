@@ -62,6 +62,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_source_stats": ("builder", "test_catalog_stats.py"),
     "knowledge_catalog_index": ("builder", "test_catalog_index.py"),
     "knowledge_source_kept_items": ("builder", "test_source_controls.py"),
+    "knowledge_source_unread": ("builder", "test_source_unread_record.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
     "delegation_consents": ("builder", "test_consent.py"),
@@ -228,6 +229,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
     "speaker_outside_rows": ("builder", "test_outside_rows.py"),
+    "label_item_sets": (
+        "insert_once",
+        "every column but its version first_at is in the sort key, and a set's id is the "
+        "hash of its items: a re-insert of a key is the same row",
+    ),
     "idempotency": ("gap", "platform"),
     "label_sets": ("builder", "test_record_write.py"),
     "label_removals": ("builder", "test_record_write.py"),

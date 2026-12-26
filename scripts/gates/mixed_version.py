@@ -62,6 +62,25 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
+- while N-1 serves without a document source's tier columns, N answers a
+  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
+  its inspect answers it (skipped where N-1 carries the migration);
+- while N-1 serves without a live source's tier columns, N answers a `live.source.add`
+  that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
+  before its checklist runs, and N-1 takes the add as it takes one without the tier;
+  once N-1 has stopped, N's add reaches the checklist (skipped where N-1 carries the
+  migration);
+- N-1 without the unfurl columns stores a card write of a source that also sets its
+  `unfurl` option and names `unfurl` in `ignored_args`; while it serves, N answers a
+  `knowledge.source.update` that sets the option with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has stopped, N
+  stores the option and its inspect answers the hosts (skipped where N-1 carries the
+  migration);
+- a document N stores with a quoted page keeps its `unfurl_json` through N-1's metadata
+  edit, and N still answers its `unfurled`; after N-1 writes other text over it, the
+  value it carried is bound to no row's hash and N answers no `unfurled` (skipped where
+  N-1 carries the migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -142,6 +161,10 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- while N-1 serves, N refuses a `namespace.register_ontology` that sets an entity kind's
+  `live` binding with a 503, a 30-second retry and reason `rollout_incomplete`, and
+  registers the same kind without the binding (skipped where N-1 carries the entity
+  catalogue gate migration, or has no entity records);
 - an N-1 that does not switch a tracker's store refuses `store` on
   `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
   it reads the binding, and N reads the field (another N-1's answer is printed);
@@ -372,6 +395,20 @@ Then it writes from each build and reads from the other, and checks:
   its id (skipped where N-1 reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
+  answered as a dry run, and both builds then list the grant active;
+- a bot's row N writes into a place from a collection everyone in the org reads carries
+  a removal of the collection, which each build serves to a reader of the place alone;
+  once N revokes `everyone`, each build withholds the row from that reader within a
+  grant poll and still serves it to a reader of the collection;
+- a grant of a collection to `public` is refused by a base build without its write path
+  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+  while a base build without the audience gate serves, N refuses the dry run with a 503
+  `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
+  N grants the collection after its dry run, and the base build serves it, and never its
+  child, to a read for the audience `public`, and answers the dry run's record in
+  `audit.list` with no place and no count the caller's reach, read scope or removal
+  entries decide, and not the hash N answered (rule 867);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -669,6 +706,11 @@ def stored_event_columns(table: boundary.Table) -> str:
     return ", ".join(f"toString({derived.get(c.name, c.name)})" for c in table.columns)
 
 
+# How long a grant change may take to bind a build that did not make it: its next poll
+# of the grant watermark, or a grant cache TTL, and a read.
+GRANT_WAIT_S = 60.0
+
+
 _PORTS: list[int] = []
 
 
@@ -712,21 +754,24 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
     return cmd
 
 
+def wait_clickhouse(port: int) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.HTTPError):
+            if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
+                return
+        time.sleep(1)
+    raise RuntimeError("ClickHouse did not start")
+
+
 @contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
+def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
     cmd = clickhouse_run_args(name, port)
-    subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
+    subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            with contextlib.suppress(httpx.HTTPError):
-                if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
-                    break
-            time.sleep(1)
-        else:
-            raise RuntimeError("ClickHouse did not start")
+        wait_clickhouse(port)
         yield port
     finally:
         if not keep:
@@ -1063,7 +1108,7 @@ class StoreRows:
 def mint(
     org: str,
     ns: str,
-    role: str = "admin",
+    role: str | list[str] = "admin",
     subject: str = "sa:mixed-version",
     person: bool = False,
     bot_flags: dict[str, Any] | None = None,
@@ -1072,12 +1117,12 @@ def mint(
     first_party: bool = False,
     also: tuple[str, ...] = (),
 ) -> str:
-    """A token every build verifies; `person`: a person's, which the admin routes that
-    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
-    `session_id`: the sign-in session it comes from, which a person's own ops require;
-    `parents`: the ids whose revocation ends it; `first_party`: a sign-in at Loom's own
-    page, which a person's approval of a bot requires; `also`: namespaces it reaches
-    beside `ns`."""
+    """A token every build verifies, with one role or a list; `person`: a person's, which
+    the admin routes that make lasting credentials require; `bot_flags`: the flags a bot's
+    row gives its token; `session_id`: the sign-in session it comes from, which a person's
+    own ops require; `parents`: the ids whose revocation ends it; `first_party`: a sign-in
+    at Loom's own page, which a person's approval of a bot requires; `also`: namespaces it
+    reaches beside `ns`."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -1087,7 +1132,7 @@ def mint(
         subject=subject,
         org=org,
         namespaces=[ns, *also],
-        roles=[role],
+        roles=[role] if isinstance(role, str) else role,
         ttl_seconds=3600,
         secret=JWT_SECRET,
         is_service_account=not person,
@@ -1203,6 +1248,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
         self.evidence_pack_waits_for_the_fleet()
+        self.assigned_retention_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -1214,6 +1260,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.live_bindings_wait_for_the_fleet()
         self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
@@ -1269,14 +1316,19 @@ class Scenario:
         self.withheld_copy_across()
         self.private_channels_across()
         self.assignment_preview_unknown_to_base()
+        self.revoke_dry_run_across()
+        self.removal_lapse_across()
+        self.public_grant_across()
         self.qualification_across()
         self.declared_contract_across()
+        self.table_contract_across()
         self.access_probe_across()
         self.put_dates_across()
         self.link_pattern_across()
         self.revision_turn_across()
         self.key_outputs_across()
         self.put_batch_across()
+        self.api_version_hold_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -1287,6 +1339,10 @@ class Scenario:
         self.recheck_across()
         self.write_labels_across()
         self.facets_across()
+        self.source_tier_across()
+        self.live_tier_across()
+        self.unfurl_option_across()
+        self.unfurl_sections_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1552,7 +1608,9 @@ class Scenario:
         text = f"the gate keeps {uuid.uuid4().hex[:8]} spare gaskets in the east locker"
         uri, key = "doc://mixed-version-gaskets", "facts/gaskets"
         self.call("N", "knowledge.add", {**scope, "content": text, "source_uri": uri})
-        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        # Waits for the vector the reads below find the memory by.
+        fact = {**self.ident, "memory_key": key, "value": text, "wait_for_verdict": True}
+        self.call("N", "memory.set", fact)
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         recorded = any(migrations.glob("*_read_receipts.sql"))
         beside = self.receipts_beside_base()
@@ -3074,6 +3132,41 @@ class Scenario:
                 f"serves {refused}",
             )
 
+    def live_bindings_wait_for_the_fleet(self) -> None:
+        """An entity kind's live binding on a mixed fleet, in a namespace of its own. While
+        N-1 serves, N refuses a `namespace.register_ontology` that sets `entity.live` with
+        a 503, a 30-second retry and reason `rollout_incomplete`, before it checks the
+        binding or stores anything: N-1 would rewrite the kind without it. The same kind
+        without the binding is registered, so the refusal is the binding's. A spec's
+        `catalogues` wait on the same migration; the gate's servers reach no live source,
+        so the unit suite checks that refusal. Skipped where N-1 carries the entity
+        catalogue gate, or has no entity records, whose own gate would refuse first."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_catalog_gate.sql")):
+            print("  skip  live bindings: N-1 carries the entity catalogue gate")
+            return
+        if not any(migrations.glob("*_entity_records.sql")):
+            print("  skip  live bindings: N-1 has no entity records")
+            return
+        ns = f"binding-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns)
+        spec = {"key_pattern": "[a-z][a-z0-9-]{1,62}"}
+        body = {"org": self.org, "namespace": ns, "kind": "entity_type", "name": "instance"}
+        live = {"registration": "inventory", "operation": "instance", "key_param": "id"}
+        status, detail = self.answer(
+            "N", "namespace.register_ontology", {**body, "entity": {**spec, "live": live}}, token
+        )
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses an entity kind's live binding with a 503 and a 30-second retry while "
+            f"N-1 serves ({status} {detail.get('reason')})",
+        )
+        plain, _ = self.answer("N", "namespace.register_ontology", {**body, "entity": spec}, token)
+        self.check(
+            plain == 200, f"N registers the kind without a binding while N-1 serves ({plain})"
+        )
+
     def tracker_store_switch_across(self) -> None:
         """An N-1 that does not switch a tracker's store refuses `store` on
         `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry,
@@ -4424,6 +4517,66 @@ class Scenario:
             (e.get("identifiers") or {}).get("upstream_ids") for e in listed.get("entries") or []
         ]
         self.check(ids == [1], f"N-1 lists the entry N wrote with its upstream id ({ids})")
+
+    def assigned_retention_waits_for_the_fleet(self) -> None:
+        """N refuses retention and a first-run window on a source assigned to a worker
+        subject, 503 `rollout_incomplete` with a 30-second retry, while N-1 serves, and
+        answers a dry run: N-1 applies neither to such a source's uploads. N-1 refuses the
+        retention (`not_governable`), and both builds list the source with no retention and
+        no window, since nothing was written. The source is removed after the check. An N
+        that assigns no source while N-1 serves is printed and not judged, and a base build
+        that carries the window migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_controls_backfill.sql")):
+            print("  skip  assigned retention: N-1 reads a first-run window")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        at = {**scope, "name": "gate-window"}
+        assignment = {
+            **at,
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-2",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        status, detail = self.answer("N", "knowledge.source.worker_assign", assignment)
+        if status != 200:
+            print(f"  note  N assigns no source while N-1 serves ({status} {detail.get('reason')})")
+            return
+        op = "knowledge.source.set_retention"
+        try:
+            for sent in ({"retention_days": 30}, {"backfill_days": 30}):
+                status, detail = self.answer("N", op, {**at, **sent})
+                refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+                self.check(
+                    refused == (503, 30, "rollout_incomplete"),
+                    f"N refuses {sorted(sent)} on an assigned source while N-1 serves {refused}",
+                )
+            preview = self.answer("N", op, {**at, "retention_days": 30, "dry_run": True})
+            self.check(
+                preview[0] == 200, f"N previews an assigned source's retention ({preview[0]})"
+            )
+            status, detail = self.answer("N-1", op, {**at, "retention_days": 30})
+            self.check(
+                (status, detail.get("reason")) == (422, "not_governable"),
+                f"N-1 refuses retention on an assigned source ({status} {detail.get('reason')})",
+            )
+            for build in self.builds:
+                listed = self.call(build, "knowledge.source.list", scope).get("sources") or []
+                entry = next((s for s in listed if s.get("name") == "gate-window"), {})
+                # A base build that lists no assigned source is not judged on it.
+                shown = bool(entry) or build == "N-1"
+                self.check(
+                    shown
+                    and not entry.get("retention_days")
+                    and entry.get("backfill_days") is None,
+                    f"{build} lists the assigned source with no retention or window",
+                )
+        finally:
+            self.call("N", "knowledge.source.remove", {**at, "confirm": "gate-window"})
 
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""
@@ -6460,8 +6613,10 @@ class Scenario:
         override, in a phase of an `ivf` build; a base build that predates the blocks
         its flat `brute_force` method. A `brute_force` set through N writes the class's
         scan over `ivf`, which a base build that compares the request with `hnsw` alone
-        would answer as no change, and the base build then searches by the scan. A base
-        build with no vector search method is checked for nothing here."""
+        would answer as no change, and the base build then searches by the scan. A search
+        that sends `brute_force` names `brute_force` in `vector_methods` on either build,
+        whatever scan ranked it. A base build with no vector search method is checked for
+        nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -6528,7 +6683,8 @@ class Scenario:
             self.check(
                 bool(hits(served))
                 and hits(served) == hits(exact)
-                and (served or {}).get("vector_methods") == ["brute_force"],
+                and (served or {}).get("vector_methods") == ["brute_force"]
+                and (exact or {}).get("vector_methods") == ["brute_force"],
                 f"{label} searches a namespace whose stored method is ivf by the scan",
             )
             scans[label] = hits(exact)
@@ -6804,9 +6960,14 @@ class Scenario:
             print(f"  {e}")
             self.check(False, "each build answers list and inspect of a source of private channels")
         finally:
-            # The later checks run with no source of private channels in the store.
+            # The later checks run with no source of private channels and no live mirror in
+            # the store: a build that boots while a mirror is live sets the session latch,
+            # which refuses this gate's undeclared session-content calls.
             retired = dataclasses.replace(src, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
+            asyncio.run(
+                mirrors_store.forget_mirrors(self.org, {mirror: scope["namespace"]}, ch=rows)
+            )
 
     def assignment_preview_unknown_to_base(self) -> None:
         """A preview of an assignment sent to N-1. A base build that does not serve the
@@ -6854,6 +7015,261 @@ class Scenario:
         self.check(
             all("gate-preview" not in names for names in listed.values()),
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
+        )
+
+    def revoke_dry_run_across(self) -> None:
+        """A revoke dry run sent to each build. N answers `dry_run: true`; N-1, whose
+        revoke may have no `dry_run`, refuses it with 422 UNKNOWN_ARGUMENT or answers it the
+        same. On either answer the grant stays active, as both builds list it."""
+        scope = {"org": self.org, "namespace": "mixed-revoke"}
+        token = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        grant = {**scope, "subject": "gate-reader@example.com", "role": "viewer"}
+        try:
+            self.call("N", "grants.create", grant, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N grants the subject a revoke dry run then names")
+            return
+        body = {**scope, "subject": grant["subject"], "dry_run": True}
+        for label, srv in self.builds.items():
+            r = httpx.post(
+                f"{srv.url}/v1/grants.revoke",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: dict[str, Any] = {}
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            detail = answer.get("detail")
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if r.status_code == 422 and label == "N-1":
+                self.check(
+                    code == "UNKNOWN_ARGUMENT",
+                    f"{label} refuses a revoke dry run it cannot honour ({code})",
+                )
+            else:
+                self.check(
+                    r.status_code == 200
+                    and (answer.get("dry_run"), answer.get("revoked")) == (True, False),
+                    f"{label} answers a revoke dry run as one ({r.status_code} {r.text[:200]})",
+                )
+        for label in self.builds:
+            try:
+                rows = self.call(label, "grants.list", scope, token).get("rows") or []
+            except AssertionError as e:
+                print(f"  {e}")
+                rows = []
+            self.check(
+                any(
+                    row.get("subject") == grant["subject"] and row.get("status") == "active"
+                    for row in rows
+                ),
+                f"{label} lists the grant active after the dry runs",
+            )
+
+    def removal_lapse_across(self) -> None:
+        """A bot's row N writes into the place `t` from the collection `n`, which everyone
+        in the org reads, carries a removal of `n`. Both builds serve it to a reader of `t`
+        alone; once N revokes `everyone` on `n`, each withholds it from that reader within
+        `GRANT_WAIT_S` and still serves it to a reader of `n`."""
+        tag = uuid.uuid4().hex[:6]
+        n, t, key = f"col-mixed-lapse-{tag}", f"mixed-lapse-{tag}", "lapse_plan"
+        owner_subject = f"gate-owner-{tag}"
+        owner = mint(self.org, "*", role=["admin", "org_admin"], subject=owner_subject)
+        writer = mint(self.org, t, role="writer", subject=f"gate-bot-{tag}", also=(n,))
+        lacking = mint(self.org, t, role="viewer", subject=f"gate-reader-{tag}")
+        holding = mint(self.org, t, role="viewer", subject=owner_subject, also=(n,))
+        at = {"org": self.org, "namespace": t, "agent": "bot"}
+        text = "The lighthouse keeper logs the tide twice a day."
+        everyone = {"org": self.org, "namespace": n, "subject": "everyone"}
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": n}, owner)
+            self.call("N", "grants.create", {**everyone, "role": "viewer"}, owner)
+            source = {**at, "namespace": n, "memory_key": "src", "value": text, "labels": []}
+            self.call("N", "memory.set", source, owner)
+            derived = {**at, "memory_key": key, "value": text, "derived_from": [f"memory:{n}/src"]}
+            self.call("N", "memory.set", derived, writer)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N writes a row from a collection everyone in the org reads")
+            return
+        stored = sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(reach_removed, ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": t, "key": key},
+        )
+        self.check(
+            stored.startswith(f"{n}#") and stored.endswith(":everyone") and "," not in stored,
+            f"N stores the row with a removal of the collection ({stored!r})",
+        )
+
+        def served(label: str, token: str) -> bool | None:
+            """Whether the build lists the row to `token`; None when it does not answer."""
+            try:
+                entries = self.call(label, "memory.list", at, token).get("entries") or []
+            except AssertionError as e:
+                print(f"  {e}")
+                return None
+            return any(entry.get("memory_key") == key for entry in entries)
+
+        for label in self.builds:
+            self.check(
+                served(label, lacking) is True,
+                f"{label} serves the row to a reader of the place alone before the revoke",
+            )
+        try:
+            self.call("N", "grants.revoke", everyone, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N revokes everyone on the collection")
+            return
+        for label in self.builds:
+            deadline = time.monotonic() + GRANT_WAIT_S
+            while (lacked := served(label, lacking)) is not False and time.monotonic() < deadline:
+                time.sleep(1)
+            self.check(
+                lacked is False,
+                f"{label} withholds the row from a reader who cannot read the collection",
+            )
+            self.check(
+                served(label, holding) is True,
+                f"{label} still serves the row to a reader of the collection",
+            )
+
+    def public_grant_across(self) -> None:
+        """A grant of the collection `p` to `public`. A base build without its write path
+        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
+        run with a 422, and writes no grant; one that answers the dry run itself is
+        printed, not judged. While a base build without the audience gate serves, N refuses
+        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
+        a child of a collection granted to `public` under it. Beside a base build that
+        carries the gate, N grants `p` after its dry run, and a read for the audience
+        `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
+        `c`. The base build answers every reader of `p` the dry run's record as stored, so
+        its `audit.list` of it holds no place and no count the caller's reach, read scope
+        or removal entries decide, and not the hash N answered, which covers the removal
+        entries of the caller's places (rule 867 of `docs/architecture/rolling-upgrades.md`)."""
+        tag = uuid.uuid4().hex[:6]
+        p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
+        owner = mint(
+            self.org, "*", role=["admin", "org_admin"], subject=f"gate-owner-{tag}", person=True
+        )
+        uris = {p: f"gate://public-{tag}/p", c: f"gate://public-{tag}/c"}
+        grant = {"org": self.org, "namespace": p, "subject": "public", "role": "viewer"}
+
+        def post(build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            """The status `build` answers `op` with for the owner, and its JSON body."""
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {owner}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: Any = None
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            return r.status_code, answer if isinstance(answer, dict) else {}
+
+        def refusal(answer: dict[str, Any]) -> dict[str, Any]:
+            detail = answer.get("detail")
+            return detail if isinstance(detail, dict) else {}
+
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
+            child = {"org": self.org, "namespace": c, "parent": p}
+            self.call("N", "collection.create", child, owner)
+            for namespace, uri in uris.items():
+                text = "The harbour master posts the tide table at dawn."
+                document = {"org": self.org, "namespace": namespace, "source_uri": uri}
+                self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N makes a collection and its child, each with a document")
+            return
+        status, answer = post("N-1", "grants.create", grant)
+        if status == 200 and answer.get("granted") is False:
+            print("  skip  public grant: N-1 answers a grant to public with its dry run")
+            return
+        reason = refusal(answer).get("reason")
+        self.check(
+            (status, reason) == (422, "public_reserved"),
+            f"N-1 refuses a grant to public as the reserved subject ({status} {reason})",
+        )
+        status, answer = post("N-1", "grants.create", {**grant, "dry_run": True})
+        self.check(
+            status == 422,
+            f"N-1 refuses a dry run of a grant to public ({status} {refusal(answer).get('code')})",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_audience_gate.sql")):
+            status, answer = post("N", "grants.create", {**grant, "dry_run": True})
+            detail = refusal(answer)
+            got = (status, detail.get("reason"), detail.get("retry_after_s"))
+            self.check(
+                got == (503, "rollout_incomplete", 30),
+                f"N refuses a grant to public while N-1 serves {got}",
+            )
+            return
+        try:
+            preview = self.call("N", "grants.create", {**grant, "dry_run": True}, owner)
+            confirm = {**grant, "preview_sha256": preview["preview"]["preview_sha256"]}
+            self.call("N", "grants.create", confirm, owner)
+        except (AssertionError, KeyError, TypeError) as e:
+            print(f"  {e}")
+            self.check(False, "N grants the collection to public after its dry run")
+            return
+
+        def served(namespace: str) -> bool | None:
+            """Whether N-1 serves the namespace's document to a read for the audience
+            `public`; None for an answer that is neither a result list nor a refusal."""
+            body = {
+                "org": self.org,
+                "namespace": namespace,
+                "query": "harbour tide table",
+                "search_mode": "lexical",
+                "namespace_scope": "this",
+                "audience": "public",
+            }
+            status, answer = post("N-1", "knowledge.search", body)
+            if status in (403, 404):
+                return False
+            if status != 200:
+                return None
+            return uris[namespace] in {hit.get("source_uri") for hit in answer.get("results") or []}
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while (opened := served(p)) is not True and time.monotonic() < deadline:
+            time.sleep(1)
+        self.check(opened is True, "N-1 serves a collection N granted to public to its audience")
+        self.check(
+            served(c) is False,
+            "N-1 does not serve the child of a collection N granted to public to its audience",
+        )
+
+        def recorded() -> list[str]:
+            """The subjects of the dry run records on `p` N-1's `audit.list` answers."""
+            body = {"org": self.org, "namespace": p, "event_type": "grants.public_preview"}
+            rows = post("N-1", "audit.list", body)[1].get("rows")
+            return [str(r.get("subject")) for r in rows] if isinstance(rows, list) else []
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while not (subjects := recorded()) and time.monotonic() < deadline:
+            time.sleep(1)
+        reach = (
+            "items_readable",
+            "rows_readable",
+            "lapsed_withheld",
+            "shadow_rows_withheld",
+            confirm["preview_sha256"],
+        )
+        told = [s for s in subjects if any(field in s for field in reach)]
+        self.check(
+            bool(subjects) and not told,
+            "N-1 answers N's dry run record with no place and no count the caller's reach,"
+            f" read scope or removal entries decide {told}",
         )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
@@ -7033,6 +7449,144 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
+                )
+
+    def table_contract_across(self) -> None:
+        """A worker turn N claimed puts a document's declared links and facets and reports
+        a table contract on its done commit. A base build that knows none of the three
+        stores the copy without them and answers the done commit `ok`, naming each in
+        `ignored_args`, so N shows the source no contract. The next turn, served by N,
+        stores the links and facets with the document's next revision, and its done
+        commit's contract, which list and inspect then answer. A base build that stores
+        the links and facets is not checked, nor is one that serves no worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-table"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-tabler"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version table contract").hexdigest()
+        source = {**scope, "name": "gate-table"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        contract = {
+            "contract": 1,
+            "kind": "table",
+            "access": "namespace",
+            "deletion_mode": "snapshot",
+            "kit": {"passed": True},
+        }
+        declared = {
+            "links": [{"relation": "references", "target": "https://wiki.example.com/a"}],
+            "facets": {"priority": ["high"]},
+        }
+
+        def put(build: str, claimed: str, revision: str, text: str) -> dict[str, Any]:
+            body = {
+                **source,
+                "claim": claimed,
+                "document_id": "page-1",
+                "revision": revision,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "title": "Pump schedule",
+                "mime_type": "text/markdown",
+                "payload": text,
+                **declared,
+            }
+            return self.call(build, "knowledge.source.worker.put", body, worker)
+
+        def entries(uri: str) -> list[int]:
+            """Whether the live copy keeps declared links, and declared facets."""
+            row = sql(
+                self.ch_port,
+                "SELECT JSONHas(metadata, 'entry_links'), JSONHas(metadata, 'entry_facets') "
+                "FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri = {uri:String} "
+                "AND superseded_at IS NULL FORMAT JSONCompactEachRow",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            return list(json.loads(row)) if row else []
+
+        def shown() -> list[Any]:
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            return [
+                *(s.get("table_contract") for s in listed if s.get("name") == source["name"]),
+                inspected.get("table_contract"),
+            ]
+
+        try:
+            if self.base_worker_features(poll, worker) is None:
+                print("  skip  table contract: N-1 serves no worker turn")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            claimed = str(turn["claim"])
+            first = put("N-1", claimed, "r1", "The pump runs at dawn.")
+            ignored = set(first.get("ignored_args") or [])
+            if not {"links", "facets"} <= ignored:
+                print("  skip  table contract: N-1 stores declared links and facets")
+                return
+            uri = str(first.get("source_uri"))
+            self.check(
+                first.get("status") == "stored" and entries(uri) == [0, 0],
+                "N-1 stores a put declaring links and facets without them and names both "
+                "in ignored_args",
+            )
+            done = {**source, "seq": 1, "done": True, "table_contract": contract}
+            ended = self.call("N-1", commit, {**done, "claim": claimed}, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and "table_contract" in (ended.get("ignored_args") or []),
+                "N-1 answers a done commit carrying a table contract ok and names it in "
+                "ignored_args",
+            )
+            before = shown()
+            self.check(
+                before == [None, None],
+                f"N shows no contract for a source whose report N-1 dropped ({before})",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = str(self.call("N", claim, poll, worker)["claim"])
+            second = put("N", again, "r2", "The pump runs at dawn and at dusk.")
+            self.check(
+                second.get("status") == "stored"
+                and (second.get("links_invalid"), second.get("facets_invalid")) == (0, 0)
+                and entries(uri) == [1, 1],
+                "N stores the declared links and facets with the document's next revision",
+            )
+            stored = self.call("N", commit, {**done, "claim": again}, worker)
+            self.check(
+                stored.get("status") == "ok"
+                and "table_contract" not in (stored.get("ignored_args") or []),
+                "N stores the table contract the next done commit reports",
+            )
+            after = shown()
+            self.check(
+                len(after) == 2
+                and all(
+                    isinstance(c, dict)
+                    and (c.get("contract"), c.get("kind"), c.get("kit_passed"))
+                    == (1, "table", True)
+                    for c in after
+                ),
+                f"N's list and inspect answer the stored contract ({after})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a put declaring links and a table contract")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-table"}, admin
                 )
 
     def access_probe_across(self) -> None:
@@ -7618,6 +8172,72 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-batches"}, admin
+                )
+
+    def api_version_hold_across(self) -> None:
+        """A worker ends a turn whose upstream reports another API version
+        `api_version_changed` only for a build whose claim answer lists
+        `api_version_hold`. A base build that does not list it, and claimed the turn, is
+        sent `mapping_changed` with no `observed_api_version`: it answers that last commit
+        ok, and N then shows the source blocked as `mapping_changed` with no hold. A base
+        build whose claim answer lists the word is not checked, nor is one that serves no
+        worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-api-version"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-versioned"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version api version").hexdigest()
+        source = {**scope, "name": "gate-api-version"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  api version hold: N-1 serves no worker turn")
+                return
+            if "api_version_hold" in features:
+                print("  skip  api version hold: N-1 lists api_version_hold")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N-1", claim, poll, worker)
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            ended = self.call(
+                "N-1",
+                "knowledge.source.worker.commit",
+                {**last, "error": "mapping_changed"},
+                worker,
+            )
+            self.check(
+                ended.get("status") == "ok",
+                "N-1 answers the last commit a worker sends it for another API version, "
+                "mapping_changed",
+            )
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            sync = next(
+                (s.get("sync") or {} for s in listed if s.get("name") == source["name"]), {}
+            )
+            shown = (sync.get("status"), sync.get("reason"), sync.get("api_version_held"))
+            self.check(
+                shown == ("blocked", "mapping_changed", None),
+                f"N shows the source blocked as mapping_changed, with no hold ({shown})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a turn that ends on another API version")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-api-version"}, admin
                 )
 
     def links_by_fact_maintained(self) -> None:
@@ -8629,6 +9249,269 @@ class Scenario:
                 ),
                 "the Python SDK raises NotAppliedError for the facet counts N-1 did not apply",
             )
+
+    def source_tier_across(self) -> None:
+        """A document source's environment tier on a mixed fleet (rule 855 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
+        a source row drops the tier, so N stores none while N-1 serves. N answers an
+        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry, the source still with no tier, and once N-1 has stopped stores it and
+        answers it from inspect. The source is retired after the check. A base build that
+        carries the migration is no such replica."""
+        from server.knowledge.domain.sources import KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_knowledge_source_tier.sql")):
+            print("  skip  a source tier: N-1 stores one")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-tiered",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        tiered = {**named, "tier": "production"}
+        try:
+            status, detail = self.answer("N", "knowledge.source.update", tiered)
+            refused = (status, detail.get("code"), detail.get("retry_after_s"))
+            self.check(
+                (*refused, detail.get("reason")) == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"N stores no source tier while N-1 serves {refused}",
+            )
+            shown = self.call("N", "knowledge.source.inspect", named)
+            self.check("tier" not in shown, "N holds no tier for the source while N-1 serves")
+            base = self.builds["N-1"]
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                while (
+                    self.answer("N", "knowledge.source.update", tiered)[0] == 503
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(2)
+                shown = self.call("N", "knowledge.source.inspect", named)
+                self.check(
+                    shown.get("tier") == "production",
+                    "N stores a source's tier once N-1 has stopped",
+                )
+            finally:
+                base.start()
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def live_tier_across(self) -> None:
+        """A live source's environment tier on a mixed fleet (rule 864 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no live source, and its rewrite
+        of a live source row drops the tier, so N stores none while N-1 serves. N answers
+        an add that names one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry before its checklist runs, while the same add without the tier reaches the
+        checklist, which refuses a host that does not resolve: the wait is the tier's.
+        N-1 serves `tier` and `tier_override_reason` as fields it does not know: its add
+        that sends them reaches the checklist as the add without them does (it names
+        them in `ignored_args` on a stored add, which needs a target the gate does not
+        run). Once N-1 has stopped, N's tiered add reaches the checklist too. Nothing is
+        stored. A base build that carries the migration, or has no live sources, is no
+        such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_live_source_tier.sql")):
+            print("  skip  a live source tier: N-1 stores one")
+            return
+        if not any(migrations.glob("*_live_sources.sql")):
+            print("  skip  a live source tier: N-1 has no live sources")
+            return
+        source = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-tiered",
+            "host": "gate.invalid",
+            "login": "gate_reader",
+            "credential": "gate-not-a-secret",
+            "objects": ["logs.events"],
+        }
+        tiered = {**source, "tier": "production"}
+        sent = {**tiered, "tier_override_reason": "a mixed-version gate check"}
+        old = [self.answer("N-1", "live.source.add", body) for body in (sent, source)]
+        shapes = [(status, detail.get("code"), detail.get("reason")) for status, detail in old]
+        self.check(
+            shapes[0] == shapes[1] and shapes[0][0] not in (200, 503),
+            f"N-1 checks a live source that sends a tier as one that sends none {shapes}",
+        )
+        status, detail = self.answer("N", "live.source.add", tiered)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N stores no live source tier while N-1 serves {refused}",
+        )
+        status, _ = self.answer("N", "live.source.add", source)
+        self.check(
+            status != 503, f"N checks a live source with no tier while N-1 serves ({status})"
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (status := self.answer("N", "live.source.add", tiered)[0]) == 503:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(2)
+            self.check(
+                status != 503, f"N checks a tiered live source once N-1 has stopped ({status})"
+            )
+            listed = self.call(
+                "N", "live.source.list", {"org": self.org, "namespace": source["namespace"]}
+            )
+            names = [row.get("name") for row in listed.get("sources") or []]
+            self.check(source["name"] not in names, "N stores no live source its checklist refused")
+        finally:
+            base.start()
+
+    def unfurl_option_across(self) -> None:
+        """A document source's unfurl option on a mixed fleet: N-1 does not know it, and
+        names it in `ignored_args` on a card write it stores; its controls write drops the
+        column, so N stores no option while N-1 serves. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, its inspect
+        answering no option, and once N-1 has stopped stores it and answers its hosts. The
+        source is retired after the check. A base build that carries the migration is no
+        such replica."""
+        from server.knowledge.domain.sources import KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_unfurl.sql")):
+            print("  skip  a source's unfurl option: N-1 stores one")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-unfurled",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        option = {**named, "unfurl": {"hosts": ["docs.example.com"]}}
+        try:
+            card = {**option, "description": "The team's ferry notes."}
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                "unfurl" in (wrote.get("ignored_args") or []),
+                "N-1 names a source's unfurl option it does not know in ignored_args",
+            )
+            status, detail = self.answer("N", "knowledge.source.update", option)
+            refused = (status, detail.get("code"), detail.get("retry_after_s"))
+            self.check(
+                (*refused, detail.get("reason")) == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"N stores no unfurl option while N-1 serves {refused}",
+            )
+            shown = self.call("N", "knowledge.source.inspect", named)
+            self.check("unfurl" not in shown, "N holds no unfurl option while N-1 serves")
+            base = self.builds["N-1"]
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                while (
+                    self.answer("N", "knowledge.source.update", option)[0] == 503
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(2)
+                shown = self.call("N", "knowledge.source.inspect", named)
+                self.check(
+                    (shown.get("unfurl") or {}).get("hosts") == ["docs.example.com"],
+                    "N stores a source's unfurl option once N-1 has stopped",
+                )
+            finally:
+                base.start()
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def unfurl_sections_across(self) -> None:
+        """A document N stored with a quoted page, on a mixed fleet: N-1, which does not
+        know `unfurl_json`, keeps it through a metadata edit (`rmt_carry`), and its text
+        write carries the value over other text, which N's read ignores and whose item
+        hash is no longer the row's. The gate's server reaches no page host, so the
+        sections are written over the row N stored, bound to it as N's write binds them. A
+        base build that carries the migration is no such replica."""
+        from server.core.hashing import sha256_text
+        from server.knowledge.domain import unfurl
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_unfurl.sql")):
+            print("  skip  a document's quoted pages: N-1 stores them")
+            return
+        page = "https://docs.example.com/ferry"
+        item = f"The ferry notes link {page}."
+        content, sections = unfurl.append(
+            item,
+            [(page, datetime.now(UTC).replace(microsecond=0), "The ferry leaves at noon.")],
+            item_sha256=sha256_text(item),
+            skipped={},
+        )
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        doc = {**scope, "source_uri": "gate://unfurled"}
+        where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        params = {"org": self.org, "ns": scope["namespace"], "uri": doc["source_uri"]}
+
+        def row() -> dict[str, Any]:
+            """The document's newest row: its version, `unfurl_json` and `content_sha256`."""
+            got = json.loads(
+                sql(
+                    self.ch_port,
+                    "SELECT version, unfurl_json, content_sha256 FROM loom.documents FINAL "
+                    f"WHERE {where} ORDER BY version DESC LIMIT 1 FORMAT JSONEachRow",
+                    params,
+                )
+            )
+            return {**got, "version": int(got["version"])}  # a 64-bit integer comes quoted
+
+        def quoted() -> list[str]:
+            """The pages N's read of the document names in `unfurled`."""
+            got = self.call("N", "knowledge.get", doc).get("unfurled") or {}
+            return [s.get("url") for s in got.get("sections") or []]
+
+        try:
+            self.call("N", "knowledge.add", {**doc, "content": content})
+            raw = sections.json(row_sha256=row()["content_sha256"])
+            sql(
+                self.ch_port,
+                "INSERT INTO loom.documents SELECT * REPLACE "
+                "({raw:String} AS unfurl_json, version + 1 AS version) "
+                f"FROM loom.documents FINAL WHERE {where}",
+                {**params, "raw": raw},
+            )
+            self.check(quoted() == [page], "N reads the quoted page a document stores")
+            before = row()["version"]
+            self.call("N-1", "knowledge.update_metadata", {**doc, "tags": ["ferry"]})
+            edited = row()
+            self.check(
+                edited["version"] > before and edited["unfurl_json"] == raw,
+                "N-1's metadata edit of a document keeps its quoted pages",
+            )
+            self.check(quoted() == [page], "N reads the quoted page after N-1's metadata edit")
+            self.call("N-1", "knowledge.add", {**doc, "content": "The ferry notes moved."})
+            written = row()
+            self.check(
+                written["unfurl_json"] == raw
+                and unfurl.Sections.item_for(raw, written["content_sha256"]) is None,
+                "N-1's text write carries the quoted pages over text they are not bound to",
+            )
+            self.check(quoted() == [], "N reads no quoted page over N-1's other text")
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N and N-1 answer the writes of a document with a quoted page")
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

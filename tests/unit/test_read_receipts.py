@@ -827,7 +827,8 @@ def test_a_continued_call_with_no_budget_records_only_the_items_its_page_serves(
     """A call that sends `reply_offset` and no `reply_chars` is served whole from its
     position: its answer is held as one under a budget is, so the items earlier pages
     served get no second receipt."""
-    from server.transport.reply_budget import DEFAULT_SHAPE, HTTP_MEASURE, ResumeAt, fit_reply
+    from server.operations.reply_shape import DEFAULT_SHAPE
+    from server.transport.reply_budget import HTTP_MEASURE, ResumeAt, fit_reply
 
     keys = [f"k{i}" for i in range(6)]
 
@@ -3033,7 +3034,18 @@ def _record_answers(
             _no_note,
             [_receipt(MEMORY, "n", "k", 7)],
         ),
-        "memory.set": (write, MemorySetOutput(version=1, peers=[peer]), _no_note, unrecorded),
+        # An earlier memory listed beside the write, at the version its read noted; the check
+        # that found a peer read no version.
+        "memory.set": (
+            write,
+            MemorySetOutput(
+                version=1,
+                peers=[peer | {"memory_key": "e"}],
+                older=[{"memory_key": "k", "excerpt": "x", "stated": "2026-01-01"}],
+            ),
+            note_row,
+            [_receipt(MEMORY, "n", "e", 0), *row],
+        ),
         # A document resting on the decision the call changed, named by title, at the
         # revision of the row its title was read from.
         "decision.record": (

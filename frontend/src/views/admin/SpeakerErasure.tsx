@@ -407,6 +407,13 @@ export function mirrorLine(
   return said.join(" ");
 }
 
+/** What a platform admin reads of the derived rows behind a mirror that the preview does
+ *  not list; nothing when the line carries no figure. */
+export function mirrorDerived(derived?: number | null): string {
+  if (derived == null) return "";
+  return ` ${plural(derived, "derived row", "derived rows")} built from this person's items behind this mirror ${derived === 1 ? "is" : "are"} not listed.`;
+}
+
 /** One matched account, once for every block that answers it, with the namespaces it was
  *  answered in. */
 export interface MatchedAccount extends SpeakerMatchedId {
@@ -1241,7 +1248,7 @@ function PreviewStep({
           <Alert
             key={`${b.namespace}/${m.code}`}
             state="info"
-            text={`${where(b.namespace)}${mirrorLine(m, m.count)}`}
+            text={`${where(b.namespace)}${mirrorLine(m, m.count)}${mirrorDerived(m.derived)}`}
           />
         )),
       )}

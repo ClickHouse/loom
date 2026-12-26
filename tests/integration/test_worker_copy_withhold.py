@@ -457,7 +457,9 @@ async def test_auth_off_a_reserved_namespace_and_an_answer_token_that_does_not_m
             session_id=str(uuid.uuid4()),
             consumer="loom-assistant",
             jti="assistant-answer-" + str(uuid.uuid4()),
-            session_protection=False,
+            # Its caller declared, as the suite's clients do: a deployment with a mirror
+            # refuses session content to an answer whose caller did not.
+            session_protection=True,
             answer_mirrors=False,
         )
         reads = {
@@ -925,7 +927,7 @@ async def _asked(base: str, mint_test_token: Any, org: str) -> list[str]:
 
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     fact = {"agent": "reader", "memory_key": "kiln/shelves", "value": "The kiln cools overnight."}
-    code, stored = _op(base, writer, "memory.set", org, **fact)
+    code, stored = _op(base, writer, "memory.set", org, **fact, wait_for_verdict=True)
     assert code == 200, stored
     handed: list[str] = []
     complete = FakeLLMClient.complete

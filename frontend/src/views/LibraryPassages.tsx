@@ -154,13 +154,15 @@ const METHOD_LABELS = [
   ["brute_force", "Brute force"],
 ] as const;
 
-// Why a search ranked an indexed namespace by brute force, for each word the server sends.
-// A word a later server sends has none and is not shown.
+// Why a search ranked a namespace by brute force rather than by its method, for each word
+// the server sends. A word a later server sends has none and is not shown.
 const SKIP_WORDS = new Map([
   ["building", "index building"],
   ["merging", "index merging"],
   ["filtered", "filtered search"],
+  ["permission", "label removals"],
   ["page_size", "large page"],
+  ["version_resolved", "past record time"],
   ["requested", "brute force requested"],
   ["unverified", "index not verified"],
   ["failed", "index failed"],
@@ -173,10 +175,10 @@ const LEXICAL_LABELS = [
   ["text", "Text"],
 ] as const;
 
-/** What ranked the vector leg of the search on screen, and why any indexed namespace was
- *  scanned (in a search of several places, with the place), then what ranked its lexical
- *  leg; "" for a search with neither leg and for a server that does not say. Engine detail:
- *  the count holds it behind a tip, for whoever asks. */
+/** What ranked the vector leg of the search on screen, and why any namespace was scanned
+ *  rather than ranked by its method (in a search of several places, with the place), then
+ *  what ranked its lexical leg; "" for a search with neither leg and for a server that does
+ *  not say. Engine detail: the count holds it behind a tip, for whoever asks. */
 function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
   const ranked = found.vector_methods ?? [];
   const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);

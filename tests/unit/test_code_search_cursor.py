@@ -303,6 +303,28 @@ def test_page_two_is_a_point_read_with_zero_embedding_calls(
     assert nxt["o"] == 5 and nxt["r"] == _fixture_pool_id(inp, "run1")
 
 
+def test_delivery_page_expires_with_its_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    hint = dict(path="src/f2.cpp", start_line=1, end_line=3, commit="a" * 40, blob_sha="b" * 40)
+    inp = _inp(delivered_ranges=[hint])
+    cursor = _fixture_search_cursor(inp, offset=2, commit=hint["commit"])
+    payload = dict(_payload(6), delivery_head=hint["commit"])
+    repo, _ = _drive(monkeypatch, inp, {"payload": payload, "indexed_commit": hint["commit"]})
+    current = "c" * 40
+
+    async def head(org: str, ns: str, key: str) -> str:
+        assert (org, ns, key) == ("o", "n", "git_head")
+        return current
+
+    monkeypatch.setattr(repo, "get_state", head, raising=False)
+    request = inp.model_copy(update={"cursor": cursor})
+    with pytest.raises(ValidationError, match="visible code changed"):
+        asyncio.run(h.handle_code_search(request))
+    assert repo.key_reads == []
+    current = "a" * 40
+    page = asyncio.run(h.handle_code_search(request))
+    assert [u.unit_id for u in page.results] == ["c2", "c3"]
+
+
 def test_a_pool_row_without_notes_serves_its_page_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pool row a previous build parked has no `degraded` key: its page is served and
     names no note."""
@@ -937,6 +959,39 @@ def test_grep_excludes_paths_and_issues_a_cursor_for_the_extracted_tail(
     assert page.chunks_matched == len(chunks)
     assert page.partial is unmapped
     assert page.partial_reason == out.partial_reason
+
+
+def test_grep_active_files_keep_the_same_priority_across_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = ["lib/other.cpp", "src/peer.cpp", "src/work.cpp"]
+    repo = _GrepRepo([_chunk(path, 2) for path in paths])
+    monkeypatch.setattr(grep, "CodeRepo", lambda: repo)
+
+    async def as_of(*_):
+        return {}
+
+    monkeypatch.setattr(grep, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
+    pools: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: pools.append(payload)
+    )
+    inp = CodeGrepInput(pattern="needle", limit=3, focus_paths=[paths[-1]])
+    first = asyncio.run(grep.handle_code_grep(inp))
+    assert first.next_cursor
+
+    async def get_pool(*_):
+        return {"payload": pools[0], "indexed_commit": "", "created_at": None}
+
+    monkeypatch.setattr(paging, "get_pool", get_pool)
+    next_request = inp.model_copy(update={"cursor": first.next_cursor})
+    second = asyncio.run(grep.handle_code_grep(next_request))
+    assert [(m["path"], m["line"]) for m in first.matches + second.matches] == [
+        (path, i) for path in reversed(paths) for i in (1, 2)
+    ]
+    with pytest.raises(ValidationError, match="invalid cursor"):
+        asyncio.run(grep.handle_code_grep(next_request.model_copy(update={"focus_paths": []})))
 
 
 def test_grep_cursor_for_another_pattern_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:

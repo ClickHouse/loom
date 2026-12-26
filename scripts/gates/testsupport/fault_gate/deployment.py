@@ -10,6 +10,12 @@ clickhouse  ClickHouse-only on the same two replicas: the three servers, each wi
 lite        Loom Lite: one process on embedded chDB that runs the workers
             (tests/integration/_lite_server.py). The gate reads its engine through the
             harness's ClickHouse HTTP endpoint, as the integration suite does on Lite.
+content     The postgres deployment with its content shards: two pooled shards and a
+            dedicated one, each a single-replica ClickHouse container of its own, the first
+            apart from the cell's replicated ClickHouse as a self-managed cell keeps it. A
+            shard keeps its data on a local object store behind a filesystem cache
+            (dev/clickhouse-shard/), the layout ClickHouse Cloud uses, so the oracle reads
+            each search's reads from the object store (cold_reads.py, I4).
 
 Each has the stub embedder, the reference extractor and the test end-user issuer. Every
 container, network and process carries the run id and is removed by exact name when the run
@@ -42,7 +48,7 @@ from typing import Any, TypeVar
 
 import httpx
 
-from scripts.gates.testsupport.fault_gate import schedule
+from scripts.gates.testsupport.fault_gate import cold_reads, schedule
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from server.cli.cell import new_credential
 from server.core.election_fence import ELECTION
@@ -462,6 +468,16 @@ class Deployment:
         Postgres authority's alone)."""
         return None
 
+    def search_reads(self) -> tuple[list[cold_reads.Statement], list[cold_reads.SourceRead]]:
+        """The content shards' search statements since the last call, with their reads from
+        the object store (I4); none without shards."""
+        return [], []
+
+    def plant_cold_read(self) -> str:
+        """The self-check's I4 plant on a content shard: the query id of a search statement
+        that read a scanned table from the object store; '' without shards."""
+        return ""
+
     # -- memory -----------------------------------------------------------------------------
 
     def _sample_memory(self) -> None:
@@ -682,6 +698,7 @@ class PostgresDeployment(ReplicatedDeployment):
         # The current primary and synchronous standby containers.
         self.primary = self.pg_name
         self.standby = f"{self.pg_name}-standby"
+        # Every container teardown removes: each Postgres node, and a profile's own.
         self.containers: list[str] = [self.primary, self.standby]
         self._standbys = 0
         self.pg_ip = ""
@@ -1037,10 +1054,111 @@ class LiteDeployment(Deployment):
         shutil.rmtree(self.data, ignore_errors=True)
 
 
+SHARD_CONFIG = ROOT / "dev" / "clickhouse-shard"
+SHARDS = ("pooled-1", "pooled-2", "dedicated")
+
+
+class ContentDeployment(PostgresDeployment):
+    """The Postgres deployment beside its content shards, each a ClickHouse container
+    reached straight at a port of its own."""
+
+    profile = "content"
+
+    def __init__(self, run_id: str, out: Path) -> None:
+        super().__init__(run_id, out)
+        self.shard_ports: dict[str, int] = {}
+        # The search statements I4 has judged, and when the shards were last read.
+        self._judged: set[str] = set()
+        self._read_at = 0
+
+    def shard_container(self, shard: str) -> str:
+        return f"loom-fault-{self.run_id}-shard-{shard}"
+
+    def setup(self) -> dict[str, float]:
+        start = time.monotonic()
+        self.start_shards()
+        took = time.monotonic() - start
+        times = super().setup()
+        return {**times, "shards": took, "setup": times["setup"] + took}
+
+    def start_shards(self) -> None:
+        image = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:latest")
+        config = "/etc/clickhouse-server"
+        for shard in SHARDS:
+            name = self.shard_container(shard)
+            argv = ["docker", "run", "-d", "--name", name, "--memory", "1536m"]
+            argv += ["-e", f"CLICKHOUSE_USER={CH_USER}", "-e", f"CLICKHOUSE_PASSWORD={CH_PASSWORD}"]
+            argv += ["-v", f"{SHARD_CONFIG / 'storage.xml'}:{config}/config.d/shard-storage.xml:ro"]
+            argv += ["-v", f"{SHARD_CONFIG / 'profile.xml'}:{config}/users.d/shard-profile.xml:ro"]
+            self.containers.append(name)
+            self.run([*argv, "-p", "127.0.0.1::8123", image])
+            address = self.run(["docker", "port", name, "8123/tcp"]).stdout.split()[0]
+            self.shard_ports[shard] = int(address.rsplit(":", 1)[1])
+        for shard, port in self.shard_ports.items():
+            wait_for(functools.partial(answers, port), 120, f"shard {shard}")
+        self._read_at = int(time.time())
+
+    def shard_query(
+        self, shard: str, sql: str, settings: dict[str, Any] | None = None, **params: Any
+    ) -> list[tuple[Any, ...]]:
+        import clickhouse_connect
+
+        client = clickhouse_connect.get_client(
+            host="127.0.0.1",
+            port=self.shard_ports[shard],
+            username=CH_USER,
+            password=CH_PASSWORD,
+        )
+        try:
+            result = client.query(sql, parameters=params, settings=settings)
+            return [tuple(r) for r in result.result_rows]
+        finally:
+            client.close()
+
+    def search_reads(self) -> tuple[list[cold_reads.Statement], list[cold_reads.SourceRead]]:
+        since, self._read_at = self._read_at, int(time.time())
+        statements: list[cold_reads.Statement] = []
+        reads: list[cold_reads.SourceRead] = []
+        for shard in SHARDS:
+            # The two logs the reads below scan: a flush of every log can outlast its bound.
+            self.shard_query(shard, "SYSTEM FLUSH LOGS query_log, filesystem_cache_log")
+            ops = list(cold_reads.SEARCH_OPS)
+            rows = self.shard_query(shard, cold_reads.STATEMENTS, since=since, ops=ops)
+            found = [cold_reads.Statement(shard, *r) for r in rows if r[0] not in self._judged]
+            self._judged.update(s.query_id for s in found)
+            statements += found
+            if found:
+                # A statement's reads come after its start, which may precede `since`.
+                first = int(min(s.start for s in found))
+                ids = [s.query_id for s in found]
+                rows = self.shard_query(shard, cold_reads.SOURCE_READS, since=first, query_ids=ids)
+                reads += [cold_reads.SourceRead(shard, *r) for r in rows]
+        return statements, reads
+
+    def plant_cold_read(self) -> str:
+        shard = SHARDS[0]
+        for sql in (
+            "CREATE DATABASE IF NOT EXISTS fg_plant",
+            "CREATE TABLE IF NOT EXISTS fg_plant.vector_codes (list UInt16, chunk UInt64,"
+            " b Array(UInt64)) ENGINE = MergeTree ORDER BY (list, chunk)",
+            "INSERT INTO fg_plant.vector_codes SELECT number % 64, number, [number]"
+            " FROM numbers(10000)",
+            "SYSTEM DROP FILESYSTEM CACHE",
+            "SYSTEM DROP MARK CACHE",
+        ):
+            self.shard_query(shard, sql)
+        query_id = f"fg-plant-{self.run_id}"
+        settings = {"log_comment": f"knowledge.search {query_id}", "query_id": query_id}
+        sql = "SELECT count() FROM fg_plant.vector_codes WHERE NOT ignore(b)"
+        self.shard_query(shard, sql, settings)
+        return query_id
+
+
 PROFILES: dict[str, type[Deployment]] = {
     "postgres": PostgresDeployment,
     "clickhouse": ClickHouseDeployment,
     "lite": LiteDeployment,
+    "content": ContentDeployment,
 }
 
 

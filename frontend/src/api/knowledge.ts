@@ -1541,11 +1541,13 @@ export interface KnowledgeHit {
   discussion?: DiscussionHit | null;
 }
 
-/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+/** A searched namespace a search ranked otherwise than by its vector search method: one
+ *  whose method is `hnsw` or `ivf` by brute force, or any by the exact scan under
+ *  `brute_force`. */
 export interface VectorIndexSkip {
   namespace: string;
-  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
-   *  `requested`, `unverified` or `failed`. */
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `permission`,
+   *  `page_size`, `version_resolved`, `requested`, `unverified` or `failed`. */
   reason: string;
 }
 

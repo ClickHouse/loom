@@ -24,16 +24,17 @@ decision keys, never text, and the hash of each upstream id S10 found. A confirm
 reads the record, so its request carries only the admin's edits. Once every block has
 ended, each also lists the documents, memories and shadow rows built from its listed
 documents that quote or name the person (`speaker_derived`), and the record holds every
-one found. The audit row holds hashed identifiers. One deadline bounds the whole call: the
-upstream lookups take at most LOOKUP_S of it, no namespace block starts after it, and a
-namespace not searched is answered in `unchecked_namespaces`, never dropped. Blocks run
-PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds one page,
-the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many deleted)
-and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for the answer;
-the writer holds at most one insert. The call also holds one entry per derived row found,
-with the start of its text and its sources, from the page that finds it until
-`speaker_derived.finish_blocks` once every block has ended: whether a row is listed,
-past the cap, hidden or outside is known only then.
+one found, with the rows built from the person's copies behind its mirror lines
+(`_mirrored`). The audit row holds hashed identifiers. One deadline bounds the whole
+call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
+it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
+Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
+one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many
+deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for
+the answer; the writer holds at most one insert. The call also holds one entry per
+derived row found, with the start of its text and its sources, from the page that finds
+it until `speaker_derived.finish_blocks` once every block has ended: whether a row is
+listed, past the cap, hidden or outside is known only then.
 """
 
 from __future__ import annotations
@@ -41,11 +42,20 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any, cast
 
-from server.auth import authz
+from server.auth import authz, machines
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
@@ -84,6 +94,7 @@ from server.erasure.app import speaker_added, speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import added_rows, keep_out
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
     label_hashes,
@@ -740,7 +751,7 @@ async def speaker_preview(
         counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
     )
 
-    finders: dict[str, speaker_derived.PreviewFinder] = {}  # a full block's derived rows
+    finders: dict[str, speaker_derived.PreviewFinder] = {}  # each block's derived rows
 
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
         if clock() > deadline:
@@ -765,7 +776,8 @@ async def speaker_preview(
     )
     keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
     outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
-    return _output(preview_id, answered, unchecked_ns, {**outside, **added})
+    mirrors_cut = ctx.counts_mirrors and any(f.cut for f in finders.values())
+    return _output(preview_id, answered, unchecked_ns, {**outside, **added}, mirrors_cut)
 
 
 def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
@@ -781,10 +793,12 @@ def _output(
     answered: list[SpeakerPreviewNamespace],
     unchecked_ns: list[str],
     fields: Mapping[str, Any],
+    mirrors_cut: bool,
 ) -> ErasureSpeakerPreviewOutput:
     """The answer from the blocks answered, the namespaces left unsearched, and the fields
     of the rows outside the caller's reach (`_left_outside`) and of the record's added
-    rows (`_person_and_added`)."""
+    rows (`_person_and_added`); `mirrors_cut`: a search from a mirror line's copies was cut
+    where the caller is told so."""
     matched_any = any(b.documents or b.code_rows for b in answered)
     # A mirror whose count the caller may not see is a place the answer could not check.
     unchecked_any = bool(unchecked_ns) or any(
@@ -796,7 +810,8 @@ def _output(
         leads_with_unchecked=not matched_any and unchecked_any,
         as_of=naive_utc_now(),
         truncated=any(b.documents_more or b.code_rows_more or b.derived_more for b in answered)
-        or bool(unchecked_ns),
+        or bool(unchecked_ns)
+        or mirrors_cut,
         unchecked_namespaces=unchecked_ns,
         derived_line=DERIVED_LINE,
         **fields,
@@ -1052,7 +1067,7 @@ async def _recorded_block(
     person_ns = ids.person(ctx.person, ns)
     rows: list[Item] = []
     if ns not in ctx.triage.full:
-        block = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
+        block, finders[ns] = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
     else:
         try:
             held = await legal_holds.held_set(org, ns)
@@ -1113,19 +1128,26 @@ async def _derived(
 ) -> None:
     """Each answered block's derived rows and their record rows, once every block has
     ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
-    of every block, and the erasure's reach is the widest the request may carry, as the
-    confirmation reaches a derived row (`scopes.in_reach`): the org for an org
-    admin, else the namespaces answered here and the mirrors their lines offer. A row in
-    a mirror the request leaves is counted outside the reach at the confirmation."""
+    of every block, their copies those `_copies_found` adds, and the erasure's reach is
+    the widest the request may carry, as the confirmation reaches a derived row
+    (`scopes.in_reach`): the org for an org admin, else the namespaces answered here and
+    the mirrors their lines offer. A row in a mirror the request leaves is counted
+    outside the reach at the confirmation. The per-item rows the caller may not see are
+    counted on the mirror lines of the answered blocks, every one in reach, and each line
+    carries its figure (`derived`) for a platform admin only."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
+    picked = [f for ns, f in finders.items() if ns in blocks]
+    own = {(b.namespace, d.source_uri) for b in answered for d in b.documents}
     rows = await speaker_derived.finish_blocks(
         ctx.input.org,
-        [f for ns, f in finders.items() if ns in blocks],
-        {(b.namespace, d.source_uri) for b in answered for d in b.documents},
+        picked,
+        own | await _copies_found(ctx, answered, picked),
         in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
+        lines={m.code for b in answered for m in b.mirrors},
     )
+    behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):
         b = blocks[ns]
         b.derived_rows, b.derived_more, b.derived_outside_scope = (
@@ -1133,7 +1155,37 @@ async def _derived(
             found.more,
             found.outside,
         )
+        for code, n in found.lines.items():
+            behind[code] = behind.get(code, 0) + n
         await ctx.record.add(found.record)
+    if ctx.counts_mirrors:
+        for b in answered:
+            for m in b.mirrors:
+                m.derived = behind.get(m.code, 0)
+
+
+async def _copies_found(
+    ctx: _Ctx,
+    answered: Sequence[SpeakerPreviewNamespace],
+    finders: Sequence[speaker_derived.PreviewFinder],
+) -> set[tuple[str, str]]:
+    """The documents the blocks found as derived rows, stored in a mirror behind a line of
+    `answered`, whose turn map names the person as that line's block keys them: copies of
+    theirs the bounded search from the line (`_mirrored`) did not match, past its bound or
+    while it waits for the fleet, which go with their line as the copies it matched do,
+    whatever the bound. Read a page of a mirror at a time."""
+    block_of: dict[str, str] = {}  # mirror code -> the first answered block with its line
+    for b in answered:
+        for m in b.mirrors:
+            block_of.setdefault(m.code, b.namespace)
+    matched = set().union(*(f.mirrored for f in finders))
+    found = sorted(set().union(*(f.documents_in(block_of) for f in finders)) - matched)
+    copies: set[tuple[str, str]] = set()
+    for code, of_mirror in groupby(found, key=lambda doc: doc[0]):
+        person = ctx.ids.person(ctx.person, block_of[code])
+        async for page in _copies_naming(ctx, person, code, [uri for _c, uri in of_mirror]):
+            copies.update((code, uri) for uri, _d, _m in page)
+    return copies
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:
@@ -1262,7 +1314,7 @@ async def _namespace_block(
     naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
     quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
     titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in block.quoting.values()})
-    beside = await _beside(ctx, ns, person, matched, block.labels_by_id)
+    beside = await _beside(ctx, ns, person, matched, block.labels_by_id, block.finder)
     block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
         namespace=ns,
@@ -1755,9 +1807,11 @@ async def _beside(
     person: sm.ClearPerson,
     matched: Sequence[sm.MatchedId],
     labels: Mapping[str, set[str]],
+    finder: speaker_derived.PreviewFinder,
 ) -> _Beside:
     """The block's matched ids, its change-history rows by the code-host logins or the line
-    saying its history was not searched, and its mirror lines."""
+    saying its history was not searched, and its mirror lines, the person's items behind
+    which go to the block's `finder` (`_mirrored`)."""
     org = ctx.input.org
     rows: list[SpeakerCodeRow] = []
     more = 0
@@ -1776,13 +1830,9 @@ async def _beside(
             )
             for r in found
         ]
-    return _Beside(
-        _matched_ids(ctx, ns, matched, labels),
-        rows,
-        more,
-        await _mirror_lines(ctx, ns, person),
-        unchecked,
-    )
+    lines = await _mirror_lines(ctx, ns, person)
+    await _mirrored(ctx, person, lines, finder)
+    return _Beside(_matched_ids(ctx, ns, matched, labels), rows, more, lines, unchecked)
 
 
 def _elsewhere_line(repository: str, host: str) -> SpeakerUnchecked:
@@ -1849,6 +1899,74 @@ async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Spea
             SpeakerMirrorLine(code=code, sources=list(names), retiring=retiring, count=count)
         )
     return out
+
+
+async def _mirrored(
+    ctx: _Ctx,
+    person: sm.ClearPerson,
+    lines: Sequence[SpeakerMirrorLine],
+    finder: speaker_derived.PreviewFinder,
+) -> None:
+    """The rows built from the person's copies behind a block's mirror `lines`: the live
+    copies there whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror),
+    searched only once every live process checks such a row by its copies
+    (`PERSON_PER_ITEM_MIGRATION`), since an export on a build before it would serve the
+    row to any admin of its namespace. A page at a time, each matching copy goes to the
+    block's `finder` with the run hashes of their words there, which judges the documents
+    built from it; then the shadow rows whose label carries a matching copy are found once
+    (`mirrored_items`), and the copies they carry are read again, a page at a time, to judge
+    them. Nothing of a copy is answered, and no record row is filed under a mirror's name:
+    a copy's address is recorded only among a derived row's sources, which no answer or
+    export serves. A line reads the same whatever its mirror holds, and only a requester
+    who sees its count is told the copies were cut. A copy this search does not match goes
+    with its line all the same (`_copies_found`), and a document linked to a mirror whose
+    copies it cut is hidden (`speaker_derived.finish_blocks`)."""
+    if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
+        return
+    keys = person.speaker_keys()
+    matched: list[tuple[str, str]] = []
+    for line in lines:
+        uris = await docs.candidate_uris(
+            ctx.input.org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1
+        )
+        if len(uris) > MAX_PREVIEW_DOCUMENTS:
+            finder.cut.add(line.code)
+        async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
+            await finder.mirrored_documents(line.code, hashes)
+            matched += [(line.code, uri) for uri in hashes]
+    carried = await finder.mirrored_items(matched)
+    for code, of_mirror in groupby(carried, key=lambda item: item[0]):
+        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
+            await finder.mirrored_shadows(code, hashes)
+
+
+async def _copies_naming(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[list[tuple[str, docs.LoadedDoc, sm.DocMatch]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
+    the person, with its head and the person's match there."""
+    for start in range(0, len(uris), PAGE):
+        loaded = await docs.load_current(ctx.input.org, mirror, uris[start : start + PAGE])
+        yield [
+            (uri, d, m)
+            for uri, d in loaded.items()
+            if (m := sm.match_turn_map(person, d.turn_map, d.text, selected=None)).basis
+        ]
+
+
+async def _copy_runs(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[dict[str, frozenset[str]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
+    the person (`_copies_naming`), with the keyed run hashes of their words there."""
+    org = ctx.input.org
+    async for page in _copies_naming(ctx, person, mirror, uris):
+        hashes: dict[str, frozenset[str]] = {}
+        for uri, d, m in page:
+            mine = set(m.turn_ids)
+            said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
+            hashes[uri] = sm.text_run_hashes(org, said)
+        yield hashes
 
 
 # ============================================================
@@ -1975,14 +2093,16 @@ async def _light_block(
     missed: Sequence[docs.SlackMiss],
     resolved: list[SpeakerResolved],
     matched: Sequence[sm.MatchedId],
-) -> SpeakerPreviewNamespace:
+) -> tuple[SpeakerPreviewNamespace, speaker_derived.PreviewFinder]:
     """A namespace no turn map of which names the person: what could not be checked,
     suggestions when something could not, the titles that may name them, and what the
-    block answers beside documents."""
+    block answers beside documents, with the block's finder, which holds the rows found
+    from the person's items behind its mirror lines."""
     unchecked = _unchecked(ctx, ns, ctx.person, missed, matched)
     suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked) if unchecked else []
-    beside = await _beside(ctx, ns, person, matched, {})
-    return SpeakerPreviewNamespace(
+    finder = speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles)
+    beside = await _beside(ctx, ns, person, matched, {}, finder)
+    answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=[],
         unchecked=[*unchecked, *beside.unchecked],
@@ -1999,6 +2119,7 @@ async def _light_block(
         code_rows_more=beside.code_rows_more,
         mirrors=beside.mirrors,
     )
+    return answer, finder
 
 
 # ============================================================

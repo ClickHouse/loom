@@ -86,7 +86,14 @@ def by_mcp() -> Iterator[None]:
 def _input(**fields: Any) -> MemorySetInput:
     identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u"}
     return MemorySetInput(
-        **{**identity, "memory_key": KEY, "value": VALUE, "classify": False, **fields}
+        **{
+            **identity,
+            "memory_key": KEY,
+            "value": VALUE,
+            "classify": False,
+            "wait_for_verdict": True,  # these tests read the verdict in the answer
+            **fields,
+        }
     )
 
 

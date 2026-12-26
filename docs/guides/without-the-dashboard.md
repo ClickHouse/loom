@@ -185,7 +185,7 @@ are on `agent.account` and `agent.deployment`.
 | Guardrails: model calls of an org       | `loom call org.model_calls`, `loom call org.set_model_calls enabled=false reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                      | `agent.client.org.model_calls()`, `.set_model_calls(...)`                                                                                                          |
 | Join a namespace                        | `loom namespace join <ns>` (viewer unless `--role` names another); `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                                                                                                                                                                                                                                                                      | `agent.client.namespace.join(...)`                                                                                                                                 |
 | Approve join requests                   | `loom namespace requests`, then `loom namespace approve <ns> <subject>` (`--role` gives another role) or `loom namespace deny <ns> <subject>`; `grants.pending_for_me`, `grants.approve`                                                                                                                                                                                                                                                                        | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                                         |
-| Members and grants                      | `grants.list`, `grants.resolve` (the live grant each spelling of a person folds onto), `grants.invite` (a person), `grants.create` (anyone else), `grants.revoke`                                                                                                                                                                                                                                                                                               | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                                |
+| Members and grants                      | `grants.list`, `grants.resolve` (the live grant each spelling of a person folds onto), `grants.invite` (a person), `grants.create` (anyone else; a grant of a collection to `public` takes `dry_run:=true`, then `preview_sha256=<hash>`, each a person's act that asks at a terminal before it sends ([public grants](../features/namespaces-and-sharing.md#public-grants))), `grants.revoke`                                                                  | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                                |
 | Invitations                             | `grants.list_invites`, `grants.cancel_invite`; the person opens the link and `grants.accept_invite` runs signed in                                                                                                                                                                                                                                                                                                                                              | `agent.client.grants.list_invites(...)`, `.cancel_invite(...)`                                                                                                     |
 | SQL read access of a namespace          | `loom call insights.sql_access org=<org> namespace=<ns>` ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)); an operator grants and revokes with `loom sql-access`                                                                                                                                                                                                                                                                        | `agent.client.insights.sql_access()`                                                                                                                               |
 | Holds and erasures: legal holds         | `loom holds list --namespace <ns>`, `loom holds show H-7 --namespace <ns>`, `loom holds release H-7 --namespace <ns>` from the SDK package, signed in with `loom login` ([legal holds](../features/memory/retention-and-erasure.md#legal-holds))                                                                                                                                                                                                                | `agent.client.knowledge.legal_hold_list(...)`, `.legal_hold_get(...)`, `.legal_hold_release(...)`                                                                  |
@@ -699,6 +699,58 @@ before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
 your role, review policy and required tests. No pass accepts a proposal on its own.
 
+For a large team, use `loom curator run --namespace support --prefix billing/`
+to review proposals and expiry candidates whose keys start with `billing/`.
+The plan and receipt keep the prefix. Use them with `--plan` or `--recover`
+as usual. The primer, review dates and gaps still describe the whole namespace.
+A filtered review leaves pins and the guide alone. Two members of a merge
+group can have different prefixes. Use `--merges-only AGENT` to review one
+writer's groups without scanning other queues. Like `--weekly AGENT`, preparing
+the groups can call the model. The saved plan uses those same groups. Review
+all members before applying a merge. `--recover` cannot undo one.
+
+If a group could not be prepared, the command exits with status 1. The summary
+and webhook count each failed preview under **check**. Other groups can still
+have a summary to review or an applied change in the receipt. Check those
+results and the original entries before retrying.
+
+A saved merge preview names the first original it cannot verify. Check for an
+edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
+or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
+an experiment or a record with reserved tags also needs separate review.
+Examples include a decision with a named owner and a fact someone set aside. The server
+checks the whole group on apply. If a source changed, repeat `--merges-only AGENT`
+or `--weekly AGENT` and review the new group. If time ran out before a group,
+select just that group in the saved plan and retry with `--plan`.
+
+A merge can save a summary under an original key before it retires all the other
+originals. If the preview finds that summary, compare it with the active originals.
+A receipt lists the keys retired in that call. To finish an interrupted merge,
+[submit the same reviewed cluster](#merge-chosen-near-duplicates) with
+`memory.consolidate_apply`. The server checks the saved summary and the remaining
+originals again.
+
+A recovery preview checks the saved version of each rejected or expiring memory.
+A changed version or an expiry set for a different reason shows as `check`.
+Review that memory directly. A receipt records the version that each rejection or
+timer wrote. Recovery needs `version_source` set to `write` by the command. Review
+a receipt without it manually. A version read back later can belong to another
+reviewer. The server checks the version again when reopening a proposal or
+clearing an expiry. The command needs two visible revisions of the same memory.
+The latest must match the receipt. The preceding revision must be the one you
+reviewed or an earlier one, since history can omit updates to extracted entities.
+A visible change between review and the saved version stops recovery even if
+the text stayed the same.
+
+Upgrade the server before using the updated command. It sends `approved_rows` to
+decide a proposal and `clear_expiry_at_version` to cancel a timer. An older server
+leaves these rows alone. Check the receipt and review any other rows that succeeded
+before retrying.
+
+The expiry count is the number of timers, not a count of deletions. At expiry,
+the worker lowers confidence and clears the timer. The next preview skips the
+result of that completed review. A new edit can need review again.
+
 | Finding                 | What to check                                                                                                                                                                                                                                                                      |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Accept, reject or trial | Check that a fact that passed its graded runs belongs in the guide's scope. A preference, sensitive entry, repeated text or failed proposal may warrant rejection. A trial stays open. Use **Proposals** for a different decision.                                                 |
@@ -729,8 +781,12 @@ For nightly reporting, schedule the first command in a local job at the desired
 hour. Use a weekly job for the model step. Give the job a session scoped to that
 team. Keep `--apply` out of both jobs. To send counts on either run, set
 `LOOM_CURATOR_WEBHOOK_URL` in the job's secret store and add `--post`. This sends
-one HTTPS request with a `text` field even on a preview. No question text, memory
-keys or values leave through that report. A failed delivery returns a nonzero
+one HTTPS request with a `text` field even on a preview. Expiry counts separate
+episodic memories, preferences and direct writes without a proposal. An apply
+receipt counts proposals on trial at preview, pin replacements and additions
+to Gotchas. Items marked `check` do not count as successful actions. A confirmed
+guide edit counts even if the following unpin needs attention. No question text,
+memory keys or values leave through that report. A failed delivery returns a nonzero
 exit code and leaves the receipt available.
 
 ## What a namespace needs from a person

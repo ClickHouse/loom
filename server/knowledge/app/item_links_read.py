@@ -120,6 +120,7 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import entity_read
 from server.memory.domain import prompt_fence
+from server.memory.domain.provenance import fenced_class
 from server.observability import metrics
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
@@ -413,7 +414,7 @@ async def seed_refs(
                 (),
                 str(head.get("title") or ""),
                 _source_tags(tags, str(head.get("actor") or "")),
-                str(head.get("source_class") or ""),
+                fenced_class(str(head.get("source_class") or "")),
             ),
         )
     seeds: dict[int | str, SeedRef] = {}
@@ -435,7 +436,7 @@ async def _row_seed(org: str, row: DocumentRow, namespace: str) -> SeedRef:
         (),
         row.title,
         _source_tags(row.tags, row.actor),
-        row.source_class,
+        fenced_class(row.source_class),
     )
     (keyed,) = await with_keys(org, [ref])
     return keyed
@@ -776,7 +777,7 @@ def _found(
         str(pick.get("title") or ""),
         _source_tags(tags, str(pick.get("actor") or "")),
         revision=int(pick.get("revision") or 0),
-        source_class=str(pick.get("source_class") or ""),
+        source_class=fenced_class(str(pick.get("source_class") or "")),
         moved_from=end.address if moved else None,
         copies=tuple(c for c in copies if c is not None),
     )

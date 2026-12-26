@@ -73,10 +73,34 @@ loom knowledge source assign --namespace fleet-scout --name handbook \
 The job calls `run_once` on its schedule. One call runs the turns that are due, eight at
 most (`HostLimits.turns`), and returns.
 
+- A turn moves its source on once it finishes a page, or once Loom stores one of its
+  uploads or answers `unchanged` for a copy it held. An upload Loom keeps out is
+  answered `unchanged` too, and moves nothing on.
+- When a mapping's `pacing` ends a turn, the call claims no source of that mapping, on
+  any connection, until the pace lets its next request start, in two cases: the turn
+  moved nothing on, or the wait would leave a turn claimed then less than a call's
+  timeout. The call returns when every mapping waits so.
+- After any other turn the pace ended, the mapping's next turn waits for the pace.
+- A turn that moved nothing on ends `timeout` when the `pacing` alone would have cut it:
+  one interval for each call since its listing's first already reaches the turn's end
+  at the call it cut. The mapping's `pacing` then leaves a turn too few calls to read
+  on. A wait for a qualification or the share, or a slow answer, does not count.
+
+The job keeps one `HostState` for as long as it runs and gives it to every call, one
+call at a time.
+
+- The state holds each mapping's pace on each connection, so the pace holds from one
+  call to the next however often the job runs. A call drops the pace of a connection
+  it no longer allows and of a mapping its directory no longer holds.
+- A job that starts a new process for each call starts with a new state. Such a job
+  must call no more often than its slowest mapping's `pacing` allows one request.
+
 ```python
 from pathlib import Path
 
-from loom_source_worker.host import HostLimits, run_once
+from loom_source_worker.host import HostLimits, HostState, run_once
+
+state = HostState()  # once, when the job starts
 
 summary = await run_once(
     call_tool=call_tool,  # (ref, tool, arguments) -> ToolResult
@@ -86,6 +110,7 @@ summary = await run_once(
     org="acme",
     home_namespace="fleet-scout",
     limits=HostLimits(request_bytes=1_000_000),
+    state=state,
 )
 ```
 
@@ -94,10 +119,14 @@ summary = await run_once(
 - `HostLimits.request_bytes` is the channel's request cap. A document whose upload is
   longer than the cap less 4,096 bytes is counted `too_large` and not sent. Leave it
   unset for a channel with no cap.
+- `HostLimits.call_timeout_s` is how long one tool call lasts at most, 30 seconds by
+  default; the turn's first call lists the connection's tools within it too. A call cut
+  by it ends the turn `timeout`.
 - `summary.turns` holds one report a turn: its `outcome`, `listing`, `error`, `counts`
   and `retired`. `summary.attention` names the sources that wait for a person, each with
-  its `status` and `reason`. `summary.served` is false when the server does not serve
-  the turn ops; the worker then sends nothing else and logs one line a day in a process.
+  its `status` and `reason`, except those of a mapping whose pace the call waits for.
+  `summary.served` is false when the server does not serve the turn ops; the worker
+  then sends nothing else and logs one line a day in a process.
 
 What a turn asks of the host's channel, inside the caps the agent's own calls share for
 the agent and for the tenant:
@@ -160,15 +189,15 @@ namespace, and the dashboard's source row shows the same. The
 [status table](../features/knowledge.md#a-source-assigned-to-a-worker-subject) lists
 every status; this is what each means beside a host and who acts:
 
-| `status`          | `reason`                                                                  | Beside a host                                                                                                                                        | Remedy                                                                                                 |
-| ----------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the job's next run.                                                                            | None.                                                                                                  |
-| `needs_reconnect` |                                                                           | The channel asked for a sign-in, or refused or lacked the credential.                                                                                | Reconnect the account at the host, then run `sync_now`.                                                |
-| `blocked`         | `server_off`                                                              | The server is not enabled for the agent.                                                                                                             | Enable it at the host, then run `sync_now`.                                                            |
-| `blocked`         | `tool_not_allowed`                                                        | The connection is not in the job's `allowed_refs`, its id is not of the form in step 2, or the host's policy refused a tool.                         | Turn indexing on for the connection at the host, then run `sync_now`.                                  |
-| `blocked`         | `mapping_changed`                                                         | The assignment's `selection` or `changed_since` is not the mapping's, or a mapped tool is missing, not read-only or no longer as its digest pins it. | Correct the assignment, or approve the changed mapping (step 1) and assign the source with its digest. |
-| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | The channel or the upstream failed, or the host's adapter did not know the error.                                                                    | None: the turn is retried by itself, each wait twice the last up to six hours.                         |
-| `revoked`         |                                                                           | The channel answered that the account's access was withdrawn; Loom retired the source's copies.                                                      | Assign the source again.                                                                               |
+| `status`          | `reason`                                                                  | Beside a host                                                                                                                                        | Remedy                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the job's next run.                                                                            | None.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `needs_reconnect` |                                                                           | The channel asked for a sign-in, or refused or lacked the credential.                                                                                | Reconnect the account at the host, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                                          |
+| `blocked`         | `server_off`                                                              | The server is not enabled for the agent.                                                                                                             | Enable it at the host, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `blocked`         | `tool_not_allowed`                                                        | The connection is not in the job's `allowed_refs`, its id is not of the form in step 2, or the host's policy refused a tool.                         | Turn indexing on for the connection at the host, then run `sync_now`.                                                                                                                                                                                                                                                                                                                                            |
+| `blocked`         | `mapping_changed`                                                         | The assignment's `selection` or `changed_since` is not the mapping's, or a mapped tool is missing, not read-only or no longer as its digest pins it. | Correct the assignment, or approve the changed mapping (step 1) and assign the source with its digest.                                                                                                                                                                                                                                                                                                           |
+| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | The channel or the upstream failed, or the host's adapter did not know the error.                                                                    | None for a failure that passes: the turn is retried by itself, each wait twice the last up to six hours. For an `internal` that repeats, the worker's log names the code each such turn ended on (`source turn failed`): `MODEL_ENDPOINT_INSECURE` is an embedding call Loom does not send for its endpoint, see `model_endpoint_insecure` in `/v1/health` ([monitoring](../operations/monitoring.md#v1health)). |
+| `revoked`         |                                                                           | The channel answered that the account's access was withdrawn; Loom retired the source's copies.                                                      | Assign the source again.                                                                                                                                                                                                                                                                                                                                                                                         |
 
 A `blocked` or `needs_reconnect` source keeps its copies. They are served until the
 subject that assigned the source removes it (`knowledge.source.remove`) or the age bound

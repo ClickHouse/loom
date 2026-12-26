@@ -334,16 +334,20 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A scope's rows the pre-copy replaces in its transaction (the document heads and
     # catalog rows inserted a page at a time), and an erasure's or an org deletion's removal
-    # from the copy, each over a fixed list of the copy's tables.
+    # from the copy, each over a fixed list of the copy's tables; and `--abort`'s emptying
+    # of the copy, over `ABORT_TABLES`.
     "server/cli/authority_mover.py": {
         ("_scope_insert", "INSERT INTO", "loom.{table}"): 1,
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
+        ("abort", "TRUNCATE", "loom.{names}"): 1,
     },
     "server/core/authority_copy.py": {
         ("_forget", "DELETE FROM", "loom.{table}"): 1,
         ("forget_summaries", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "UPDATE", "loom.{table}"): 1,
+        # The marker `--abort` deletes, a fixed ClickHouse table.
+        ("unmark", "DELETE FROM", "{MARKER}"): 1,
     },
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
@@ -390,6 +394,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_purge_slice", "DELETE FROM", "{table}"): 2,
         # `loom.link_audit_labels`, the extractor audit samples below each floor.
         ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
+        # `loom.label_item_sets`, a whole purge's addresses in each item set it retired.
+        ("_retire_item_sets", "DELETE FROM", "{LABEL_ITEMS_TABLE}"): 1,
         # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
         ("_purge_retracted", "DELETE FROM", "{table}"): 1,
         # A kept page's named revisions, over the tables of `_NAMED` and the audit samples.
@@ -452,6 +458,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace erasure's unread samples, on `TABLE`, loom.knowledge_source_unread.
+    "server/knowledge/store/source_unread.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
     # The reconcile pass's backstop for a retired code namespace's vocabulary refs, on
     # `TABLE`, loom.ontology_code_refs.
     "server/identity/store/ontology_refs.py": {
@@ -482,6 +490,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/steps_ledgers.py": {("", "INSERT INTO", "{_PAIRS}"): 1},
     # Aged entity pair suggestions, each row's versions up to its own cut.
     "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # Entity records an origin retired before the history window, each key's versions up to
+    # its own cut (`TABLE`, loom.entity_records).
+    "server/memory/store/entity_records.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {

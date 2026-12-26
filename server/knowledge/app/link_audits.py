@@ -34,7 +34,7 @@ from itertools import batched, islice
 from typing import Any, Final
 
 from server.auth.context import current_auth, org_quota_key
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.single_flight import SingleFlight
@@ -849,11 +849,18 @@ async def _draw(
 
 async def _draw_starts(src: KnowledgeSource, owner_namespace: str, tag: str) -> tuple[str, ...]:
     """The addresses a source's draws start from: a stable sample of its items in hash
-    order, read once an hour."""
+    order, read once an hour. They are the source's, read under the plain filter of the
+    namespace and kept for every caller, so every draw of a version walks one ring of
+    starts whatever its caller's label scope. A start serves no row: a draw checks each
+    owner it reads as a links read does (`_readable`)."""
     cache_key = (src.org, owner_namespace, item_links_write.record_key(src))
     if (hit := _starts.get(cache_key)) is not None:
         return hit
-    starts = tuple(await sources_store.sample_source_uris(src.org, owner_namespace, tag, STARTS))
+    starts = tuple(
+        await sources_store.sample_source_uris(
+            src.org, owner_namespace, tag, STARTS, labels=label_scope.every_row(owner_namespace)
+        )
+    )
     _starts.put(cache_key, starts)
     return starts
 

@@ -219,9 +219,8 @@ stores it.
 - A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
   it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
   type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
-  take no place in an entity's 256 votes: the read takes the accepted types from `loom.namespace_ontology` in the same
-  statement, and the table's sort key skips the granules that hold only the other types' rows, so those count toward no
-  row cap.
+  take no place in an entity's 256 votes: the read binds the types the namespace's cached vocabulary accepts, and the
+  table's sort key skips the granules that hold only the other types' rows, so those count toward no row cap.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
 - `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
@@ -387,6 +386,17 @@ times the entities asked for, reads the identity of those names and keeps the st
 them adds nothing to its cluster's count. A taxonomy community leaves hidden names out of its top entities, and one
 whose label is hidden takes its first remaining top entity as its label, or is left out when none remains.
 
+A memory written with a label or removals adds no entity, edge or relation to the graph: a point or bulk write of one
+stores the row but states none of its `relations` and projects no entity or edge, and the entity extractor never
+sends a labelled row, a row of a derived shadow, or a row that carries removals to its model. The communities pass
+takes only registered namespaces, those opted in to consolidation or whose graph was read lately, which no derived
+shadow is. A build that does not run migration 420 projects entities and edges from a row that carries removals, and
+the graph keeps them, and no graph read tests a removal. So a reader for whom a removal of the namespace lapsed, or
+whose removals could not be read, is served none of the namespace's graph: no relation, neighbour, walk or path, no
+hub, ranked entity or community, no memory by a shared entity, and no graph-mode expansion, relation match or entity
+boost of a search. Its identity answers each name as written, and `entity.decide` answers 503 `identity_unavailable`
+([labels](../architecture/labels.md#derived-rows)).
+
 The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
 every join of the alias map and every decision in force, the decisions read with sequential consistency in the
 read-your-writes window after a decision. The communities pass reads each pair between the display names of its two
@@ -456,6 +466,50 @@ owned_by bob` from `acme` is a `subject`.
   ontology serves the verbs as stored too and lists `<op>: ontology_unread` in `degraded`.
 - **Recall.** The graph leg of `memory.search` matches a query's verb against its aliases' facts too, never its
   inverse's: a query triple binds each end to its side.
+
+### Entity-type filters
+
+`facts.list` takes `subject_type` and `object_type`, `facts.related` takes `neighbor_type`, and `facts.traverse` takes
+`node_types` (at most 8). Each names an accepted entity type by its name or an alias, and keeps the entities whose type
+is that type or a subtype at any depth: with `microservice` under `service` under `component`, `component` keeps all
+three. The type tested is the one the read serves (`subject_type`, `object_type`, `entity_type`), so a served row's
+type always lies in the filter. An entity with no type passes no filter.
+
+- **The served end.** `subject_type` tests the subject a row is served with: a fact stored under an inverse and read
+  the other way round ([relation names](#relation-names)) is tested on its served subject, the stored object.
+- **An anchor's own side.** With `subject` alone and `subject_type`, or `object` alone and `object_type`, the anchor is
+  on that side in every row, so the types of the stored names it matches are read before the facts, each name by its
+  own cluster: the read keeps the names in the filter (`repo` and `repos` stored as two entities can be of two types),
+  and when none is, the list is empty and no fact is read.
+- **No anchor.** A `facts.list` with no `subject`, `object` or `entity` reads the entities the type rows give the type
+  first and binds them on the served end. A type of more than 10,000 entities in the namespace is refused with
+  `entity_type_too_broad`: add `subject`, `object` or `entity`, or name a subtype, which the refusal suggests. A
+  namespace whose type rows that read cannot scan within its 4,000,000-row cap is refused with the same reason, and the
+  refusal says so: a subtype reads the same rows, so only an anchor helps.
+- **`facts.related`.** Each neighbour kept carries `entity_type`. Like hidden names, neighbours of another type take
+  places in the read, which is read again at up to four times `top_k`; `truncated: true` says the list may be short.
+- **`facts.traverse`.** Each hop reads four times `top_k_per_hop` a parent, keeps the nodes of the types asked and then
+  the first `top_k_per_hop` of them a parent in the order the walk's `rank_by` ranks them. A node of another type is
+  neither listed nor walked through; the seed always is. Each node carries `entity_type`. A closure drops a node of
+  another type the way it drops a hidden name.
+- **The label budget.** A request reads the types of at most 4,000 stored names, a cluster's names counted, in at most
+  4 reads of 1,000; a read binds a name once, however many of its entities share the cluster. Once the budget or a
+  read's 2,000,000-row cap runs out, the read serves the rows it could check, never one it could not, sets
+  `truncated: true` and lists `<op>: entity_types_capped` in `degraded`; a walk stops after the hop, and a closure's
+  hop reads no more rows. `loom facts` prints "Type labels ran out, so some facts were left out: add subject, object
+  or entity" for a list. Only the names a filter tests count: the type of a row's other end, or of `facts.related`'s
+  entity, is read apart, as a read with no filter reads it.
+- **Refusals.** A spelling that names no accepted type, or names a retired, hidden or ambiguous one, is refused with
+  `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types. A
+  filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
+  `entity_types_unread`, `retry_after_s: 10`): a filtered read never answers unfiltered.
+- **Counts.** `namespace.list_ontology` with `counts: true` adds `type_counts`, the entities of each accepted type,
+  whatever the list's filters, each entity under the type most of its rows give it; the count is approximate, as it does not check that
+  each row still holds the value that typed it. A failed count answers `type_counts: null` and lists
+  `namespace.list_ontology: type_counts_unread` in `degraded`. `loom ontology list --counts` prints them.
+
+Each filtered read is counted in `loom.ontology.type_filter_reads` by `kind`: `anchored`, or `set` for a list with no
+anchor ([telemetry](observability/telemetry.md#retrieval-quality)).
 
 ### `facts.list`
 

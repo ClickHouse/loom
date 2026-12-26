@@ -86,6 +86,7 @@ import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { ErrorNote } from "./TaskDialogFrame";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
+import { TierField } from "./TierField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
@@ -862,6 +863,7 @@ export function SourceRegistrationFields({
   slackPrivate,
   restricted = false,
   teamMembers = false,
+  deploymentTier = "",
 }: {
   form: SourceForm;
   set: SetField;
@@ -881,6 +883,9 @@ export function SourceRegistrationFields({
   restricted?: boolean;
   /** A tracker source of teams may keep its private teams for each team's members. */
   teamMembers?: boolean;
+  /** The deployment's tier as the last check or a refusal named it; "" before either, or
+   *  when it sets none. A tier that differs from it shows the override reason field. */
+  deploymentTier?: string;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -1110,6 +1115,19 @@ export function SourceRegistrationFields({
         )}
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
           <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
+        )}
+        {/* An assignment to a worker subject takes no tier: the source's settings set it. */}
+        {!worker && (
+          <TierField
+            id="ksrc-tier"
+            value={form.tier}
+            onValue={(v) => set("tier", v)}
+            reason={form.tierReason}
+            onReason={(v) => set("tierReason", v)}
+            admin={allowShared}
+            namespace={destination?.title ?? label}
+            deploymentTier={deploymentTier}
+          />
         )}
       </fieldset>
     </>

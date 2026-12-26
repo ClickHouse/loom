@@ -402,6 +402,15 @@ async function main() {
   const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
   const view = offView(payload);
   const { off } = view;
+  // The launcher records the other client's files before detaching this hook.
+  if (
+    (process.env.LOOM_PROMPT_FOCUS === "on" ||
+      process.env.LOOM_PROMPT_OVERLAP === "on" ||
+      process.env.LOOM_PROMPT_REUSE === "on") &&
+    hookClient() === "codex"
+  ) {
+    (await import("../lib/prompt-focus.mjs")).noteFocus(resolvedEvent, payload, view);
+  }
   // The checkout is looked up once, for the run's report and the
   // observation: a Codex hook runs alone, with no process that shares git's
   // answers between scripts.

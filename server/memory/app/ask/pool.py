@@ -591,10 +591,11 @@ async def _complete_options(run: _AskRun) -> None:
                 run.ranked = _opt_hits + run.ranked
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
+                # The counts, not the rows' keys.
                 logger.info(
-                    "memory.ask: option completion added %d memories %s",
+                    "memory.ask: option completion added %d memories for %d option(s)",
                     len(_opt_hits),
-                    [getattr(h, "memory_key", "") for h in _opt_hits],
+                    len(_opt_texts),
                 )
     run.intent = intent
 
@@ -643,17 +644,18 @@ async def _complete_bridges(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.window = max(run.window, min(len(run.ranked), run.window + bridge_added))
                 run.synth_pool = run.ranked[: run.window]
+                # The prefixes' count, not their names, which the top hits' keys give.
                 logger.info(
-                    "memory.ask: bridge completion added %d memories for %s",
+                    "memory.ask: bridge completion added %d memories for %d prefix(es)",
                     bridge_added,
-                    _prefixes,
+                    len(_prefixes),
                 )
             # Row hops: the proper nouns the top hits and their bridged siblings name as
-            # objects ("The director of The Beatles is Joe Hockey") are the next hop when
+            # objects ("The director of The Marlow Quartet is Jane Roe") are the next hop when
             # the triple plane has no path — a sweep-recovered fact with no triple, a seed
-            # the graph spells with an accent (`joe_hockey_citizen_of` and
+            # the graph spells with an accent (`jane_roe_citizen_of` and
             # `italy_capital_duluth` active in the store, the reader told "no memory records
-            # Joe Hockey's country"). Two hops at most, eight prefixes each, the same row
+            # Jane Roe's country"). Two hops at most, eight prefixes each, the same row
             # cap; the chain bridge below repeats none of these.
             _hop_rows: list[Any] = chain_first(
                 list(run.ranked[:_top_n]) + _bridge_extra, run.query_text

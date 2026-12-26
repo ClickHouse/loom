@@ -167,11 +167,21 @@ async def test_an_unchanged_file_applied_again_at_its_commit_writes_no_row_again
 @pytest.mark.asyncio
 async def test_an_unchanged_file_of_edges_alone_writes_its_first_edge_again() -> None:
     """A file with no symbol whose edges are all unchanged writes its first edge again at
-    `b`, and none once an edge row of it holds `b`."""
-    edge = sd.ScipEdge(from_qualified_name="project::run", to_qualified_name="project::g", line=5)
+    `b`, with every call range the delta's entries for it hold, and none once an edge row of
+    it holds `b`."""
+    ranges = [(3, 9), (12, 18)]
+    edges = [
+        sd.ScipEdge(
+            from_qualified_name="project::run",
+            to_qualified_name="project::g",
+            line=5,
+            site_ranges=[span],
+        )
+        for span in ranges
+    ]
     fid, tid = sd.symbol_id("project::run", ""), sd.symbol_id("project::g", "")
-    live = sd._edge_row("org", "code", "a" * 40, "run.cpp", edge, fid, tid)
-    sink = await _apply_rows([], [], [edge], [live])
+    live = sd._edge_row("org", "code", "a" * 40, "run.cpp", edges[0], fid, tid, ranges)
+    sink = await _apply_rows([], [], edges, [live])
     (row,) = sink.edges
     assert row == live | {
         "indexed_commit": "b" * 40,
@@ -179,4 +189,4 @@ async def test_an_unchanged_file_of_edges_alone_writes_its_first_edge_again() ->
         "created_at": row["created_at"],
     }
     assert sink.symbols == []
-    assert (await _apply_rows([], [], [edge], [row])).edges == []
+    assert (await _apply_rows([], [], edges, [row])).edges == []

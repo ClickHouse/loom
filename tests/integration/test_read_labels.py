@@ -7,11 +7,10 @@ MCP, against a live server that requires a bearer
 The audience org is `_audience_world`'s: everyone reads P (`internal`), and K and S are
 read by the members their grants name (`members`). The labelled org (`labelled_namespaces`)
 is seeded before any read of it: a restricted namespace, a collection granted to the
-public, and a namespace holding a document stored before its class was kept. An end user's
-own collection reads `personal`, and a thread a monitoring app started reads
-`machine_authored` where the reply serves the app's turn. The fail-closed case runs the
-real router in this process (`tests/integration/_archived.py`), its classification read
-made to fail.
+public, and a namespace holding a document that stores no class. An end user's own
+collection reads `personal`, and a thread a monitoring app started reads `machine_authored`
+where the reply serves the app's turn. The fail-closed case runs the real router in this
+process (`tests/integration/_archived.py`), its classification read made to fail.
 """
 
 from __future__ import annotations
@@ -149,11 +148,13 @@ def test_mcp_results_carry_each_items_label_outside_the_models_text(
     assert all('"_meta"' not in block.get("text", "") for block in searched["content"])
     for ns, label in ((world.p, "internal"), (world.s, "members")):
         at = {"org": world.org, "namespace": ns}
+        # A search reads the person's other collections too unless it names this one alone.
+        alone = {**at, "query": world.words[ns], "namespace_scope": "this"}
         found = _mcp(
             control_plane_url,
             world.token,
             "loom_op",
-            {"op": "knowledge.search", "arguments": {**at, "query": world.words[ns]}},
+            {"op": "knowledge.search", "arguments": alone},
         )
         ifc = found["_meta"]["ifc"]
         assert ifc["audience_labels"] == [label] and ifc["unlabelled"] == 0
@@ -175,7 +176,7 @@ def test_mcp_results_carry_each_items_label_outside_the_models_text(
 @dataclass
 class Labelled:
     """The labelled org: `vault` restricted, `handbook` a collection granted to the public,
-    and `team` holding `old_uri`, stored before its class was kept, beside `doc_uri`."""
+    and `team` holding `old_uri`, which stores no class, beside `doc_uri`."""
 
     base: str
     org: str
@@ -236,7 +237,7 @@ async def _open_to_the_public(org: str, collection: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def labelled_namespaces(control_plane_url: str, mint_test_token: Any) -> Labelled:
+def labelled_namespaces(control_plane_url: str) -> Labelled:
     with httpx.Client(base_url=control_plane_url, timeout=10) as c:
         health = c.get("/v1/health").json()
     from server.core import pg
@@ -247,12 +248,15 @@ def labelled_namespaces(control_plane_url: str, mint_test_token: Any) -> Labelle
     vault, handbook, team = f"vault-{tag}", f"col-handbook-{tag}", f"team-{tag}"
     _in_process.run(lambda: _seed_restricted(org, vault, owner))
     # A session of the person, whose claim names each namespace: a restricted one admits
-    # only a claim that names it beside a grant.
-    token = mint_test_token(
-        org=org,
-        namespaces=[vault, handbook, team],
-        roles=["writer"],
-        subject=owner,
+    # only a claim that names it beside a grant. Minted directly, as `mint_test_token`
+    # does: a module-scoped fixture cannot ask for that function-scoped one.
+    from server.auth.jwt import mint_token
+
+    token = mint_token(
+        owner,
+        org,
+        [vault, handbook, team],
+        ["writer"],
         is_service_account=False,
         session_id=uuid.uuid4().hex,
         ttl_seconds=1800,
@@ -291,15 +295,15 @@ def test_a_restricted_namespace_and_a_public_collection_name_their_labels(
         _labelled(got, label)
 
 
-def test_a_document_stored_before_its_class_was_kept_reads_unknown(
+def test_a_document_that_stores_no_class_reads_imported(
     labelled_namespaces: Labelled,
 ) -> None:
-    """The row's own `source_class` is served as stored (''); its label says `unknown`,
-    never `asserted`."""
+    """The answer names the class the document's text is read by, `imported`, and so
+    does its label, never `asserted`."""
     w = labelled_namespaces
     got = w.ok("knowledge.get", {"namespace": w.team, "source_uri": w.old_uri})
-    assert got["found"] is True and got["source_class"] == ""
-    assert got["_meta"]["ifc"]["source_class"] == "unknown"
+    assert got["found"] is True and got["source_class"] == "imported"
+    assert got["_meta"]["ifc"]["source_class"] == "imported"
     _labelled(got, "members")
 
 

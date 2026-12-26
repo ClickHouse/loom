@@ -36,7 +36,7 @@ from typing import Any
 
 from server.auth import aliases, authz, revocation, sharing
 from server.auth.single_user import acting_subject, single_user_person
-from server.core import label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
@@ -77,6 +77,7 @@ from server.memory.domain import stewardship as rules
 from server.memory.domain import trust
 from server.memory.store import stewardship as store
 from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
+from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -129,7 +130,11 @@ async def stewardship_heads(
 
 
 async def _memory_heads(
-    org: str, namespace: str, targets: Sequence[HeadKey]
+    org: str,
+    namespace: str,
+    targets: Sequence[HeadKey],
+    *,
+    held: dict[IdentityKey, dict[str, Any]] | None = None,
 ) -> tuple[dict[HeadKey, rules.Head], set[HeadKey]]:
     """The live head of each memory target the caller's label scope admits, and apart
     from them the targets whose head it hides, live or deleted (`_unserved`). Only a row
@@ -138,14 +143,22 @@ async def _memory_heads(
     with a wrong state. A target is unsettled when its row was revised between the two
     reads of `live_revisions`, or when ClickHouse trails the authority's live head of
     its key (`_unserved`). It is read once more; still unsettled, the call asks for a
-    retry."""
+    retry. With `held`, for a call that notes its targets' label rows, the rows are read
+    into it before the head (under Postgres after the wait for ClickHouse, inside
+    `published_reads`), and serve the judgement of a target `live_revisions` serves no row
+    for; an unsettled target's are read again before its head is, so a write between the
+    two reads is judged as the head read finds it."""
     if not targets:
         return {}, set()
     async with pg_validation.published_reads(org, [namespace]):
-        heads, hidden = await _heads_once(org, namespace, targets)
+        if held is not None:
+            await _read_labels(org, namespace, targets, held)
+        heads, hidden = await _heads_once(org, namespace, targets, held)
         unsettled = [t for t, head in heads.items() if head is None]
         if unsettled:
-            again, gone = await _heads_once(org, namespace, unsettled)
+            if held is not None:
+                await _read_labels(org, namespace, unsettled, held)
+            again, gone = await _heads_once(org, namespace, unsettled, held)
             heads.update(again)
             for t in gone:
                 del heads[t]
@@ -156,36 +169,112 @@ async def _memory_heads(
     return settled, hidden
 
 
-async def _heads(org: str, namespace: str, targets: Sequence[_Target]) -> dict[_Target, rules.Head]:
+async def _heads(
+    org: str, namespace: str, targets: Sequence[_Target], *, noted: bool = False
+) -> dict[_Target, rules.Head]:
     """The live head of each item, read by its kind: a memory's through
     `_memory_heads`, a document's from the hash its row stores. A target whose head the
     caller's label scope hides, live or deleted, is left out: every op answers it as a
     target with no item, never as a `missing` one, which would confirm its key to a
-    caller who may not read it."""
+    caller who may not read it.
+
+    `noted`, for an assign or a review, whose audit row names its target's key or
+    address: the rows each target is judged by that the scope admits are noted for the
+    request's audit rows (`audit_label.note`), so that audit row is listed only to the
+    readers of their labels (`_note_memories`, `document_reads.document_heads_split`). A
+    memory target's label rows are read with its head and serve the head read's judgement
+    too (`_memory_heads`). A row the scope hides is not noted: the call answers its target
+    as one with no item, and a note would drop the caller's own audit row from its audit
+    list."""
     memories = [t for t in targets if t[0] == "memory"]
     documents = [t for t in targets if t[0] == "document"]
-    by_key, _ = await _memory_heads(org, namespace, [_head_key(t) for t in memories])
-    by_uri = await _document_heads(org, namespace, [t[1] for t in documents])
+    keys = [_head_key(t) for t in memories]
+    held: dict[IdentityKey, dict[str, Any]] | None = {} if noted else None
+    by_key, _ = await _memory_heads(org, namespace, keys, held=held)
+    if held is not None and keys:
+        await _note_memories(org, namespace, keys, held)
+    by_uri = await _document_heads(org, namespace, [t[1] for t in documents], noted=noted)
     return {t: by_key[_head_key(t)] for t in memories if _head_key(t) in by_key} | {
         t: by_uri[t[1]] for t in documents if t[1] in by_uri
     }
 
 
-async def _document_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, rules.Head]:
+async def _document_heads(
+    org: str, namespace: str, uris: Sequence[str], *, noted: bool = False
+) -> dict[str, rules.Head]:
     """The live head of each document target the caller's label scope admits: the
     version, the stored hash and the revision of the row `knowledge.get` serves, read
     without its title or text. Only a document the namespace owns is a target, so one
     user's reads as absent. The read is made where the document's last write is, and
     under the Postgres authority the source's committed head answers while ClickHouse
-    does not hold it yet, so no head is unsettled."""
+    does not hold it yet, so no head is unsettled. `noted` as in `_heads`."""
     if not uris:
         return {}
-    live, hidden = await document_reads.document_heads_split(org, namespace, list(uris))
+    live, hidden = await document_reads.document_heads_split(
+        org, namespace, list(uris), noted=noted
+    )
     return {uri: rules.document_head_of(live.get(uri)) for uri in uris if uri not in hidden}
 
 
-async def _heads_once(
+async def _note_targets(org: str, namespace: str, targets: Sequence[_Target]) -> None:
+    """The note of `_heads` with `noted`, with no head read: each target's label rows,
+    for a call whose audit row names the targets and that reads none of their heads."""
+    keys = [_head_key(t) for t in targets if t[0] == "memory"]
+    uris = [t[1] for t in targets if t[0] == "document"]
+    if keys:
+        await _note_memories(org, namespace, keys, await _label_rows(org, namespace, keys))
+    if uris:
+        await document_reads.note_documents(org, namespace, uris)
+
+
+async def _label_rows(
     org: str, namespace: str, targets: Sequence[HeadKey]
+) -> dict[IdentityKey, dict[str, Any]]:
+    """Each memory target's newest row under the namespace and under its derived shadow, a
+    deleted one included, with its version and label columns alone and no value
+    (`label_heads_by_identity_keys`, the authority's heads under Postgres): one statement
+    for the targets."""
+    names = naming.key_names(namespace)
+    return await label_heads_by_identity_keys(
+        [_identity(org, name, t) for t in targets for name in names], include_tombstoned=True
+    )
+
+
+async def _read_labels(
+    org: str,
+    namespace: str,
+    targets: Sequence[HeadKey],
+    into: dict[IdentityKey, dict[str, Any]],
+) -> None:
+    """Read each target's label rows (`_label_rows`) into `into`, in place of any read of
+    them before."""
+    for t in targets:
+        for name in naming.key_names(namespace):
+            into.pop(_identity(org, name, t), None)
+    into.update(await _label_rows(org, namespace, targets))
+
+
+async def _note_memories(
+    org: str,
+    namespace: str,
+    targets: Sequence[HeadKey],
+    held: Mapping[IdentityKey, dict[str, Any]],
+) -> None:
+    """Note each memory target's rows that the caller's label scope admits, of those its
+    head is judged by (`_judged`), for the request's audit rows that name its key
+    (`audit_label.note_admitted`), from its label rows (`held`, `_label_rows`):
+    `live_revisions` reads no label column, and a target it serves no row for, which reads
+    `missing`, is judged by a tombstone or, under Postgres, a shadow head that carries a
+    label too. A target the scope hides has no such row."""
+    judged = [row for t in targets for row in _judged(held, org, namespace, t)]
+    await audit_label.note_admitted(org, namespace, *judged)
+
+
+async def _heads_once(
+    org: str,
+    namespace: str,
+    targets: Sequence[HeadKey],
+    held: Mapping[IdentityKey, dict[str, Any]] | None,
 ) -> tuple[dict[HeadKey, rules.Head | None], set[HeadKey]]:
     rows = await live_revisions(
         org,
@@ -196,7 +285,8 @@ async def _heads_once(
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
-    trailing, hidden = await _unserved(org, namespace, [t for t in targets if t not in by_target])
+    unread = [t for t in targets if t not in by_target]
+    trailing, hidden = await _unserved(org, namespace, unread, held)
     heads = {t: rules.head_of(by_target.get(t)) for t in targets if t not in hidden}
     for t in trailing:
         heads[t] = None
@@ -204,7 +294,10 @@ async def _heads_once(
 
 
 async def _unserved(
-    org: str, namespace: str, unread: Sequence[HeadKey]
+    org: str,
+    namespace: str,
+    unread: Sequence[HeadKey],
+    held: Mapping[IdentityKey, dict[str, Any]] | None = None,
 ) -> tuple[list[HeadKey], set[HeadKey]]:
     """Of `unread`, the targets `live_revisions` served no row for, those whose head is
     unsettled and those the caller's label scope hides; any other is absent. Both are
@@ -221,30 +314,46 @@ async def _unserved(
     version of the key or none, and `live_revisions` drops a row that is not the
     authority's head. An admitted head of the shadow is not: `live_revisions` judges
     each row against the authority's head under the namespace's own name, so it serves
-    no shadow row there, and the head would never settle."""
+    no shadow row there, and the head would never settle. `held` is the label rows the
+    call already read (`_label_rows`); else they are read here, for `unread` alone."""
     if not unread:
         return [], set()
-    names = (namespace, naming.shadow_of(namespace))
-    held = await label_heads_by_identity_keys(
-        [(org, name, agent, "-", "-", key) for agent, key in unread for name in names],
-        include_tombstoned=True,
-    )
+    if held is None:
+        held = await _label_rows(org, namespace, unread)
     if not held:
         return [], set()
     scope = await label_scope.scope(org, [namespace])
     trailing: list[HeadKey] = []
     hidden: set[HeadKey] = set()
-    for agent, key in unread:
-        rows = [held[k] for name in names if (k := (org, name, agent, "-", "-", key)) in held]
-        live = [r for r in rows if r["tombstoned_at"] is None]
-        judged = live or sorted(rows, key=lambda r: int(r["version"]))[-1:]
+    for target in unread:
+        judged = _judged(held, org, namespace, target)
         if judged and not any(label_scope.admits(r, scope) for r in judged):
-            hidden.add((agent, key))
+            hidden.add(target)
         elif pg.enabled() and any(
-            r["namespace"] == namespace and label_scope.admits(r, scope) for r in live
+            r["tombstoned_at"] is None
+            and r["namespace"] == namespace
+            and label_scope.admits(r, scope)
+            for r in judged
         ):
-            trailing.append((agent, key))
+            trailing.append(target)
     return trailing, hidden
+
+
+def _identity(org: str, name: str, target: HeadKey) -> IdentityKey:
+    """A memory target's identity under `name`: a shared row's, with no user or session."""
+    agent, key = target
+    return (org, name, agent, "-", "-", key)
+
+
+def _judged(
+    held: Mapping[IdentityKey, dict[str, Any]], org: str, namespace: str, target: HeadKey
+) -> list[dict[str, Any]]:
+    """The rows a label scope judges one memory target by, of those
+    `label_heads_by_identity_keys` read of it under the namespace and its derived shadow:
+    its live rows, else its newest deleted one (`label_scope.judged_rows`)."""
+    names = naming.key_names(namespace)
+    rows = [held[k] for name in names if (k := _identity(org, name, target)) in held]
+    return label_scope.judged_rows(rows, deleted_column="tombstoned_at")
 
 
 @dataclass(frozen=True)
@@ -655,7 +764,10 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     target, so an item whose memory is gone can be ended. The item answered is built
     before the insert, from what the call read and the row it writes. A dry run passes
     the same checks and appends nothing, so it answers the refusal the write would get,
-    or that item."""
+    or that item. An item's head is read once for the call when an assignment is stored
+    or the call changes it, and its rows are noted for the call's audit row (`_heads`);
+    an answer that finds nothing stored and changes nothing reads no head and notes the
+    target's label rows alone (`_note_targets`)."""
     target = _target(input)
     _refuse_malformed(input)
     await require_fleet()
@@ -670,26 +782,30 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
         ),
         None,
     )
-    # The target's head, read once for the call when an assignment is stored: a target
-    # whose head the caller's label scope hides answers as one nobody assigned, so the
-    # call ignores the stored assignment and writes nothing.
-    heads = None
-    if stored is not None and target[0] != "namespace":
-        heads = await _heads(org, ns, [target])
-        if target not in heads:
-            stored = None
+    # A stored item's head, read once for the call and noted for its audit row, which
+    # names the target: a target whose head the caller's label scope hides answers as one
+    # nobody assigned, so the call ignores the stored assignment and writes nothing.
+    item = target[0] != "namespace"
+    heads = await _heads(org, ns, [target], noted=True) if item and stored is not None else None
+    if heads is not None and target not in heads:
+        stored = None
     was = stored or rules.Assignment(steward="", review_every_days=0, actor="", at=datetime.min)
     steward = was.steward if input.steward is None else await _checked_steward(input, was.steward)
     days = was.review_every_days if input.review_every_days is None else input.review_every_days
     if (steward, days) == (was.steward, was.review_every_days):
+        if item and heads is None:
+            await _note_targets(org, ns, [target])
         return _assigned(input, await _read_target(org, ns, target, heads=heads), changed=False)
-    if target[0] != "namespace" and days > 0 and was.review_every_days == 0:
-        heads = await _admit_item(org, ns, target, heads)
-    elif target[0] != "namespace" and days == 0 and was.review_every_days == 0:
-        raise ValidationError(
-            "review_every_days: an item not under stewardship needs an interval of "
-            f"{rules.MIN_INTERVAL_DAYS} days or more"
-        )
+    if item:
+        if days == 0 and was.review_every_days == 0:
+            raise ValidationError(
+                "review_every_days: an item not under stewardship needs an interval of "
+                f"{rules.MIN_INTERVAL_DAYS} days or more"
+            )
+        if heads is None:
+            heads = await _heads(org, ns, [target], noted=True)
+        if days > 0 and was.review_every_days == 0:
+            await _admit_item(org, ns, target, heads)
     assignment = rules.Assignment(
         steward=steward,
         review_every_days=days,
@@ -786,22 +902,19 @@ async def _checked_group(input: StewardshipAssignInput, named: str, stored: str)
 
 
 async def _admit_item(
-    org: str, namespace: str, target: _Target, heads: dict[_Target, rules.Head] | None
-) -> dict[_Target, rules.Head]:
-    """An item put under stewardship fits under the ceiling and has a reviewable head;
-    answers the head it judged, read unless the call already read it (`heads`). The
-    ceiling is read and then written with no claim, so concurrent calls can pass it by a
-    few: it bounds what one list derives, and the list reads past it. It counts every
-    item, those whose target the caller's label scope hides too: a bound that skipped
-    them would no longer bound the list."""
+    org: str, namespace: str, target: _Target, heads: Mapping[_Target, rules.Head]
+) -> None:
+    """An item put under stewardship fits under the ceiling and has a reviewable head,
+    as the call read it (`heads`). The ceiling is read and then written with no claim,
+    so concurrent calls can pass it by a few: it bounds what one list derives, and the
+    list reads past it. It counts every item, those whose target the caller's label scope
+    hides too: a bound that skipped them would no longer bound the list."""
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if sum(r["target_kind"] in _ITEM_KINDS for r in rows) >= rules.MAX_ITEMS:
         raise ValidationError(
             f"{namespace} has {rules.MAX_ITEMS} items under stewardship; end one first"
         )
-    if heads is None:
-        heads = await _heads(org, namespace, [target])
     # A head the caller's label scope hides answers as none.
     head = heads.get(target, rules.ABSENT)
     if head.unavailable == "absent":
@@ -817,7 +930,6 @@ async def _admit_item(
             f"a memory over {rules.REVIEWED_VALUE_MAX_BYTES} bytes takes no steward; "
             "store it as a document"
         )
-    return heads
 
 
 _UNAVAILABLE = "{key} is unavailable for review"
@@ -853,7 +965,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     )
     if assigned is None or assigned.review_every_days == 0:
         raise ValidationError(unassigned)
-    live = (await _heads(org, ns, [target])).get(target)
+    live = (await _heads(org, ns, [target], noted=True)).get(target)
     if live is None:
         # A head the caller's label scope hides answers as a target nobody assigned.
         raise ValidationError(unassigned)

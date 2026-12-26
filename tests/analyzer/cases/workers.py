@@ -167,6 +167,12 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_store.failing_sources(
         ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
+    # The entity catalogue partitions the removal guard holds, under the same scope.
+    from server.knowledge.store import entity_catalog_state
+
+    await entity_catalog_state.held_catalogues(
+        ORG, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
     # The sources whose oldest followed channel waits for its notice past the cutoff.
     await source_store.notice_waiting_sources(
         ORG,
@@ -482,11 +488,40 @@ async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The instance export's probe of a namespace's derived shadow: one live memory, one
-    live document and one deletion refusal."""
+    """The instance export's probe of a namespace's derived shadow for a deletion
+    refusal."""
     from server.cli import instance_export
 
-    await instance_export.refuse_labelled_shadows(ch, {ORG: [NS]})
+    await instance_export.refuse_shadow_refusals(ch, {ORG: [NS]})
+
+
+async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
+    class it was stored with, and of the classes of the facts linked to the turns stored
+    with none."""
+    from server.memory.app.reextract import load_sessions
+
+    await load_sessions(ch, org=ORG, namespace=NS)
+
+
+# A turn stored with no class, so the read of its facts' classes follows.
+_REEXTRACT_ROWS = rows_by_substring(
+    {
+        "memory_belief_sources": [],
+        "loom.memory_evidence": [
+            {
+                "eid": "00000000-0000-0000-0000-000000000001",
+                "session_id": "s",
+                "agent": "a",
+                "user_id": "-",
+                "content": "x",
+                "created_at": "2026-01-01 00:00:00",
+                "idx": 0,
+                "source_class": "",
+            }
+        ],
+    }
+)
 
 
 async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -545,6 +580,25 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
 
 
+async def _catalogue_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A catalogue's removals of entity records: a key-ordered page of the origin's live
+    records a snapshot's write retires from, the whole rows of the keys it retires, the
+    keys retired before the history window, their deletes up to each key's retired
+    version, whether any retired record of the origin is left, and the deployment's count
+    of held partitions the storage gauges read."""
+    from server.memory.domain.entity_kinds import PUT_ROWS_MAX
+    from server.memory.store import entity_records as store
+    from server.observability import otel_probes
+
+    origin = "catalog:directory/accounts"
+    await store.live_of_origin(ORG, NS, "account", origin, after="a0", limit=PUT_ROWS_MAX, ch=ch)
+    await store.retire(ORG, NS, "account", origin, ["a1", "a2"], datetime(2026, 1, 1), ch=ch)
+    await store.expired(ORG, NS, "account", origin, history_days=180, limit=2_000, ch=ch)
+    await store.delete_up_to(ORG, NS, "account", {"a1": 7, "a2": 9}, ch=ch)
+    await store.retired_left(ORG, NS, "account", origin, ch=ch)
+    await ch.query_all(otel_probes._HELD_CATALOGUES_SQL)
+
+
 async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The anchor reconcile's reads of the parse records: each record's currency, which
     reads whether its frontmatter names decisions; the list rows' counts, `decisions`
@@ -559,9 +613,24 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
-# version and one dataset, and the original stays needed, so every delete renders.
+# version and one dataset, and the original stays needed; a whole purge finds one item
+# set holding the address, and one below a revision finds one retracted key in each
+# owner-keyed table (step 8c), which the residue counts no longer hold. So every delete
+# renders but the originals' (`blobs.delete`).
 _PURGE_ROWS = rows_by_substring(
     {
+        # First: the residue count's SQL wraps the retracted-key reads below, so it must match
+        # before them.
+        "SELECT owner AS source_uri, count() AS n FROM (": [],
+        "AS top FROM loom.item_links": [
+            {"owner": "doc://a", "k": [NS, "doc://a", "stated:text", "mentions", 11, 12], "top": 6}
+        ],
+        "AS top FROM loom.address_alias_owners": [
+            {"owner": "doc://a", "k": [21, NS, "doc://b", "doc://a"], "top": 6}
+        ],
+        "AS top FROM loom.document_facet_items": [
+            {"owner": "doc://a", "k": [NS, "team", "core", "doc://a"], "top": 6}
+        ],
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
         # drive carries on to the residue counts after the purge.
         "FROM loom.authority_copy": [{"m": []}],
@@ -578,6 +647,7 @@ _PURGE_ROWS = rows_by_substring(
         "SELECT DISTINCT source_uri, doc_version": [{"source_uri": "doc://a", "doc_version": 4}],
         "SELECT DISTINCT source_uri, dataset_id": [{"source_uri": "doc://a", "dataset_id": "ds-1"}],
         "SELECT sha FROM (": [{"sha": "sha-a"}],
+        "SELECT DISTINCT item_set_id": [{"item_set_id": 7}],
     }
 )
 
@@ -633,7 +703,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
-    await R.purged_at([("o", "n", "a" * 64)], ch=ch)
+    await R.purges([("o", "n", "a" * 64)], ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
         removal_id="r1",
@@ -1050,7 +1120,7 @@ async def _transcribe_queue_age(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store.ingestions import Lane
 
     # The queue-age gauge's read: the transcribe lane's oldest job of each format and org,
-    # quota and spend waits in force left out.
+    # quota, spend and source_busy waits in force left out.
     await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
 
 
@@ -1194,6 +1264,12 @@ def cases() -> list[Case]:
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
         Case(
+            "workers.catalogue_removals",
+            "server.memory.store.entity_records",
+            _catalogue_removals,
+            {},
+        ),
+        Case(
             "workers.parse_currency",
             "server.knowledge.store.document_parses",
             _parse_currency,
@@ -1228,6 +1304,13 @@ def cases() -> list[Case]:
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case(
+            "cli.reextract_sessions",
+            "server.memory.app.reextract",
+            _reextract_sessions,
+            {},
+            rows=_REEXTRACT_ROWS,
+        ),
         Case(
             "workers.conflict_resolver",
             "server.memory.store.conflict_resolver",

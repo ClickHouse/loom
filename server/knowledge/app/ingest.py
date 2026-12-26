@@ -230,9 +230,34 @@ async def _queue_media(
     return _queued(row)
 
 
+async def find_upload(
+    org: str, namespace: str, upload_id: str, *, actor: str, include_expired: bool = False
+) -> dict[str, Any] | None:
+    """The upload row `upload_id` names in the namespace, as its uploader `actor` reads it:
+    None for a malformed id, a row that is missing, another writer's (an upload is its
+    uploader's to use) or, unless `include_expired`, one past its expiry."""
+    from server.core.ch import own_write_reads
+
+    upload_id = _uuid(upload_id) or ""
+    if not upload_id:
+        return None
+    if pg.enabled():
+        upload = await pg_uploads.get(org, namespace, upload_id)
+    else:
+        # The upload's replica wrote the row; this call may land on another one.
+        with own_write_reads():
+            upload = await ingestions.get_upload(org, namespace, upload_id)
+    if upload is None or upload["actor"] != actor:
+        return None
+    return upload if include_expired or not _expired(upload) else None
+
+
+def _expired(upload: dict[str, Any]) -> bool:
+    return bool(upload["expires_at"] <= datetime.now(UTC).replace(tzinfo=None))
+
+
 async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
     # not served: a write's prior row; the write serves no text
-    from server.core.ch import own_write_reads
     from server.knowledge.app.writes import authorship, folded_metadata, writer_author_kind
     from server.knowledge.store import documents as documents_repo
 
@@ -279,18 +304,12 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
         # queued; a new version of a live one is not.
         new = documents_repo.new_source(prior)
         org_quota.refuse_past_room(input.org, org_quota.DOCUMENTS, new, room)
-    upload_id = _uuid(input.upload_id)
-    upload = None
-    if upload_id and pg.enabled():
-        upload = await pg_uploads.get(input.org, input.namespace, upload_id)
-    elif upload_id:
-        # The upload's replica wrote the row; this call may land on another one.
-        with own_write_reads():
-            upload = await ingestions.get_upload(input.org, input.namespace, upload_id)
-    # Another writer's upload is not found either: an upload is its uploader's to ingest.
-    if upload is None or upload["actor"] != author["actor"]:
+    upload = await find_upload(
+        input.org, input.namespace, input.upload_id, actor=author["actor"], include_expired=True
+    )
+    if upload is None:
         raise NotFoundError("no upload of this id in the namespace")
-    if upload["expires_at"] <= datetime.now(UTC).replace(tzinfo=None):
+    if _expired(upload):
         raise PreconditionFailedError("the upload expired; upload the file again")
     # '' for a name refused by name when the job runs (`unsupported_format`).
     fmt = read_format(upload["filename"], upload["content_type"], input.options.format)

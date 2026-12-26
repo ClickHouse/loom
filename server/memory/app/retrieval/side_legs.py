@@ -16,6 +16,7 @@ from server.core.hashing import hash_text
 from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import _build_where, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
@@ -256,23 +257,7 @@ async def _search_memory_records(
         "r.tombstoned_at IS NULL",
     ]
     where += _record_identity_where(q, params)
-
-    recency_expr = "0.0"
-    if q.recency_intent:
-        recency_expr = (
-            "0.15 / (1.0 + toFloat32(dateDiff('day', "
-            "coalesce(valid_at, updated_at), now())) / 365.0)"
-        )
-
-    temporal_expr = "0.0"
-    if q.query_anchor_iso:
-        params["record_anchor"] = q.query_anchor_iso
-        temporal_expr = (
-            "if(valid_at IS NOT NULL AND abs(dateDiff('day', valid_at, "
-            "parseDateTimeBestEffortOrNull({record_anchor:String}))) <= 14, "
-            "0.20, 0.0)"
-        )
-
+    recency_expr, temporal_expr = _record_rank_terms(q, params)
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT
@@ -288,6 +273,7 @@ async def _search_memory_records(
             session_id,
             schema_name,
             record_json,
+            source_class,
             field_text,
             lexical_score,
             least(
@@ -317,6 +303,7 @@ async def _search_memory_records(
                 session_id,
                 schema_name,
                 record_json,
+                source_class,
                 field_text,
                 valid_at,
                 updated_at,
@@ -343,6 +330,8 @@ async def _search_memory_records(
                     r.session_id AS session_id,
                     toString(r.schema_name) AS schema_name,
                     r.record_json AS record_json,
+                    -- the class the record stores, which its hit is read by
+                    r.source_class AS source_class,
                     r.valid_at AS valid_at,
                     r.updated_at AS updated_at,
                     arrayStringConcat(
@@ -387,6 +376,7 @@ async def _search_memory_records(
                     r.session_id,
                     r.schema_name,
                     r.record_json,
+                    r.source_class,
                     r.valid_at,
                     r.updated_at
             )
@@ -408,6 +398,27 @@ async def _search_memory_records(
     return _record_hits(rows)
 
 
+def _record_rank_terms(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str]:
+    """The terms a record's rank adds to its lexical score: one for a recent record when
+    the query asks for recency, one for a record dated within 14 days of the query's
+    anchor, which it binds in `params`; "0.0" for a term the query does not ask for."""
+    recency_expr = "0.0"
+    if q.recency_intent:
+        recency_expr = (
+            "0.15 / (1.0 + toFloat32(dateDiff('day', "
+            "coalesce(valid_at, updated_at), now())) / 365.0)"
+        )
+    temporal_expr = "0.0"
+    if q.query_anchor_iso:
+        params["record_anchor"] = q.query_anchor_iso
+        temporal_expr = (
+            "if(valid_at IS NOT NULL AND abs(dateDiff('day', valid_at, "
+            "parseDateTimeBestEffortOrNull({record_anchor:String}))) <= 14, "
+            "0.20, 0.0)"
+        )
+    return recency_expr, temporal_expr
+
+
 def _note_records(rows: list[dict[str, Any]]) -> None:
     """Note each record row for the run's record. A record is no memory row, so no receipt
     notes it: the run record takes its namespace and label columns here, a labelled
@@ -421,7 +432,9 @@ def _note_records(rows: list[dict[str, Any]]) -> None:
 
 
 def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
-    """The record leg's rows as hits, keyed by their parent memory when they have one."""
+    """The record leg's rows as hits, keyed by their parent memory when they have one,
+    each naming the class its record is read by (`fenced_class`): `imported` for a record
+    that stores none or one Loom does not know."""
     out: list[SearchHit] = []
     for row in rows:
         record_id = str(row.get("record_id") or "")
@@ -447,6 +460,7 @@ def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
                 temporal_anchor=_iso_date(str(row.get("temporal_anchor", ""))),
                 valid_at=_iso_date(str(row.get("valid_at_iso", ""))),
                 source="record",
+                source_class=fenced_class(str(row.get("source_class") or "")),
                 source_resource_id=record_id,
                 # no identity: a record names no loom.memory row; its session is provenance
                 session_id=str(row.get("session_id") or ""),
