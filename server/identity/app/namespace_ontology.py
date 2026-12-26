@@ -1954,15 +1954,20 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
     return defs, unread
 
 
-def _warn_unread(unread: Sequence[str]) -> None:
-    """One warning for relation entries this build cannot parse, when there are any."""
-    if unread:
-        log.warning(
-            "%d relation entries cannot be read and are left out, links under them are "
-            "refused (first: %s)",
-            len(unread),
-            unread[0],
-        )
+def _warn_unread(unread: Sequence[str], *, reads: int | None = None) -> None:
+    """One warning for relation entries this build cannot parse, when there are any; from
+    a caller that warns at most once an interval, with how many of its reads met such
+    entries since its last line (`reads`, this one included)."""
+    if not unread:
+        return
+    since = "" if reads is None else f"; {reads} read(s) met such entries since the last line"
+    log.warning(
+        "%d relation entries cannot be read and are left out, links under them are "
+        "refused (first: %s%s)",
+        len(unread),
+        unread[0],
+        since,
+    )
 
 
 # `load_relations_of` reads uncached on a request, so the entries a later release wrote
@@ -2535,8 +2540,8 @@ async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, Re
         defs, unreadable = _relation_defs(verbs)
         out[ns] = relations.index(defs, unreadable=unreadable)
         unread += unreadable
-    if unread and _UNREAD_OF.count() is not None:
-        _warn_unread(unread)
+    if unread and (since := _UNREAD_OF.count()) is not None:
+        _warn_unread(unread, reads=since[""])
     return out
 
 
