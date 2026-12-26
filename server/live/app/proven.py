@@ -22,7 +22,8 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, machines
+from server.auth import authz
+from server.core import instances
 from server.core.ch import query_step_tag, set_query_tag
 from server.core.errors import LoomServerError, wire_code
 from server.live.api.models import ProvenQueryOut
@@ -71,7 +72,7 @@ async def keep(
     request's context, as its asker, after the answer: it never raises."""
     set_query_tag("live.proven.keep")
     try:
-        if not await machines.fleet_at_cached(PROVEN_QUERY_MIGRATION):
+        if not await instances.fleet_at_cached(PROVEN_QUERY_MIGRATION):
             log.info(
                 "proven queries not kept: not every server runs migration %d (%d statements)",
                 PROVEN_QUERY_MIGRATION,
@@ -136,7 +137,9 @@ async def _namespace_wide(org: str, reads: Iterable[str]) -> bool:
 async def _record(org: str, run_id: str, s: CitedStatement) -> MemorySetInput | None:
     """The write of `s`'s record, or None when it is skipped (`keep`)."""
     # Every reader of the namespace recalls the record: an asker who may only read it (a
-    # viewer, a read-only token) keeps none, as its own `memory.set` there is refused.
+    # viewer, a read-only token) keeps none, as its own `memory.set` there is refused. A
+    # check that cannot be read keeps none either and marks no request: the answer was
+    # served whole before this runs.
     if await authz.row_reach(org, s.namespace, Role.WRITER) is not True:
         return None
     row = await registrations.row(org, s.namespace, s.source_name)
@@ -209,12 +212,12 @@ async def _stored(write: MemorySetInput) -> bool:
 
 async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
     """Up to `EXAMPLES_MAX` proven queries of the live source `row` over `tables` (lower-case
-    `db.table`), one per shape, the most tables in common first, then the newest, each
-    with the record the request is served it from: a record whose value is not a proven
-    query's, or that a registration of the same name removed since wrote, is left out, of
-    the `EXAMPLE_KEYS_READ` the store reads. Only those a refusal lists are served
-    (`note_served`). Best effort: a store that fails answers none. Its statements carry
-    the request's tag and this step's."""
+    `db.table`) that the request may read (`label_scope`), one per shape, the most tables in
+    common first, then the newest, each with the record the request is served it from: a
+    record whose value is not a proven query's, or that a registration of the same name
+    removed since wrote, is left out, of the `EXAMPLE_KEYS_READ` the store reads. Only
+    those a refusal lists are served (`note_served`). Best effort: a store that fails
+    answers none. Its statements carry the request's tag and this step's."""
     tags = table_tags(tables)
     if not tags:
         return []

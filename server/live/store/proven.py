@@ -1,17 +1,20 @@
 """The keys of a live source's proven-query records (`server.live.domain.proven`): a
 primary-key range read over the source's key prefix in its namespace, at the shared
 identity, since `loom.memory` sorts by (org, namespace, agent, user_id, session_id,
-memory_key). Only a record the live plane wrote answers: its type, its reserved trace and
-its key together, which no caller's write carries, and of the registration its value
-names, so a live source of the same name that was removed leaves its records out. A
-record classed `high` is read by key alone, never offered. The caller reads the rows
-themselves as the request is served them."""
+memory_key). The namespace condition is the request's (`label_scope`): a record whose
+label the reader does not hold is left out before one is kept per shape, and one in the
+namespace's derived shadow that the reader may read is let in. Only a record the live
+plane wrote answers: its type, its reserved trace and its key together, which no caller's
+write carries, and of the registration its value names, so a live source of the same name
+that was removed leaves its records out. A record classed `high` is read by key alone,
+never offered. The caller reads the rows themselves as the request is served them."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.live.domain.proven import EXAMPLE_KEYS_READ, key_prefix
 from server.memory.domain.delete_marks import PROVEN_TRACE
@@ -23,7 +26,7 @@ from server.memory.domain.memory_types import PROVEN_QUERY
 _EXAMPLE_KEYS: Final = """
 SELECT memory_key
 FROM loom.memory FINAL
-WHERE org = {org:String} AND namespace = {ns:String}
+WHERE org = {org:String} AND /*label*/
   AND agent = '-' AND user_id = '-' AND session_id = '-'
   AND startsWith(memory_key, {prefix:String})
   AND memory_type = {type:String}
@@ -54,17 +57,15 @@ async def example_keys(
     if not table_tags:
         return []
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        _EXAMPLE_KEYS,
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": key_prefix(source_name),
-            "type": PROVEN_QUERY,
-            "trace": PROVEN_TRACE,
-            "source_id": source_id,
-            "table_tags": list(table_tags),
-            "limit": limit,
-        },
-    )
+    params: dict[str, Any] = {
+        "org": org,
+        "prefix": key_prefix(source_name),
+        "type": PROVEN_QUERY,
+        "trace": PROVEN_TRACE,
+        "source_id": source_id,
+        "table_tags": list(table_tags),
+        "limit": limit,
+    }
+    sql = await label_scope.filled(_EXAMPLE_KEYS, params, org=org, targets=[namespace])
+    rows = await ch.query_all(sql, params=params)
     return [str(r["memory_key"]) for r in rows]

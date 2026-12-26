@@ -7,8 +7,8 @@ source that is gone or not ClickHouse, or from an answer that read a mirror, mor
 one namespace, for a narrowed audience, another namespace's text, stored content, or a
 live result read as one person or for an operation's own audience; and a refusal offers
 at most three records of the same registration over the tables it names, the store order
-kept, a record of another value or registration, or classed `high`, left out, and notes
-as served only those its bounded rewrite lists."""
+kept, a record of another value or registration, classed `high`, or under a label the
+reader does not hold left out, and notes as served only those its bounded rewrite lists."""
 
 from __future__ import annotations
 
@@ -27,7 +27,9 @@ from server.assistant.app import runtime
 from server.auth.bot_flags import BotFlags
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import label_scope
 from server.core.ch import current_query_tag, query_tag
+from server.core.label_scope import LabelScope
 from server.live.app import proven
 from server.live.domain import digests
 from server.live.domain.model import Operation, Registration, SourceRow, Spec
@@ -114,7 +116,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     def note_shared_served(op: str, org: str, namespace: str, rows: list[Any]) -> None:
         w.noted.append((op, org, namespace, [r.memory_key for r in rows]))
 
-    monkeypatch.setattr(proven.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(proven.instances, "fleet_at_cached", fleet_at_cached)
     # `registrations.head` reads the registration through `row`.
     monkeypatch.setattr(proven.registrations, "row", row)
     monkeypatch.setattr(proven.registrations, "active_spec", active_spec)
@@ -510,6 +512,29 @@ def test_the_candidates_read_takes_the_registration_s_records_with_room_for_look
     assert read.sql.index("source_id") < read.sql.index("LIMIT 1 BY")
     assert read.params["source_id"] == "src-1"
     assert read.params["limit"] == EXAMPLE_KEYS_READ > EXAMPLES_MAX
+
+
+def test_the_candidates_read_leaves_out_a_record_the_reader_s_label_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the candidates' read takes a namespace term of its own instead of the
+    request's label condition: a record whose label the reader does not hold would take
+    its shape's place, and its key would be read for an offer."""
+    entry = "finance#0:default_label"
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (entry,) for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = RecordingCH().on("FROM loom.memory", [])
+    asyncio.run(
+        proven_store.example_keys("acme", NS, NAME, "src-1", ["live-table:shop.orders"], ch=ch)  # type: ignore[arg-type]
+    )
+    (read,) = ch.calls
+    assert "namespace = {ns:String}" not in read.sql
+    assert "hasAny(reach_removed" in read.sql
+    assert read.sql.index("reach_removed") < read.sql.index("LIMIT 1 BY")
+    assert NS in read.params.values() and [entry] in read.params.values()
 
 
 def test_a_record_classed_high_is_never_offered(monkeypatch: pytest.MonkeyPatch) -> None:

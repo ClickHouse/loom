@@ -77,7 +77,7 @@ async def test_nothing_is_kept_while_a_replica_runs_an_older_build(
     async def behind(migration: int) -> bool:
         return False
 
-    monkeypatch.setattr(proven.machines, "fleet_at_cached", behind)
+    monkeypatch.setattr(proven.instances, "fleet_at_cached", behind)
     org = unique_org("proven-fleet")
     held_sources[(org, NS, NAME)] = source(org, NS)
     await keep(org, ANA, NS, [PAID])

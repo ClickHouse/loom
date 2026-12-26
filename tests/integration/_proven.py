@@ -46,7 +46,7 @@ def held_sources(monkeypatch: pytest.MonkeyPatch) -> Sources:
         return True  # this process is no replica of a fleet
 
     monkeypatch.setattr(proven.registrations, "row", row)
-    monkeypatch.setattr(proven.machines, "fleet_at_cached", upgraded)
+    monkeypatch.setattr(proven.instances, "fleet_at_cached", upgraded)
     return held
 
 

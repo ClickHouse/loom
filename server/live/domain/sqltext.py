@@ -1025,7 +1025,9 @@ def words(text: str) -> frozenset[str]:
 
 # not a setting: the literals a statement may hold to be parameterized
 PARAMS_MAX: Final = 256
+# not a setting: the largest value of ClickHouse's Int64, the type an integer parameter takes
 _INT64_MAX: Final = 2**63 - 1
+# not a setting: the largest value of UInt64, which carries a larger one
 _UINT64_MAX: Final = 2**64 - 1
 # A decimal integer with no leading zero. One with a leading zero stays as written, so a
 # parameter never holds another value than the one the target reads.
