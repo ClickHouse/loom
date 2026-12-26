@@ -235,13 +235,13 @@ def proposed_graph(item: Mapping[str, Any]) -> ProcedureGraph:
         raise _bad_graph(item["item"], "nodes and edges are lists of objects") from e
 
 
-def _rejected_at(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
+def _rejected_entry(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
     """The rejected revision of the procedure whose topology is `digest`, as
-    `procedure.revise` reads it (`procedure._rejected_revisions`: the fields Loom writes
+    `procedure.revise` reads it (`procedure.rejected_revisions`: the fields Loom writes
     there, so a `revision` only where the row holds an integer). None when its evaluation
     rejected none such or when `digest` is the accepted graph of the revision under test,
     which proposing again withdraws."""
-    from server.memory.app.procedure import _rejected_revisions
+    from server.memory.app.procedure import rejected_revisions
     from server.memory.app.procedure_evolve import pending_revision
 
     under_test = pending_revision(dict(value))
@@ -249,7 +249,7 @@ def _rejected_at(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None
         accepted = ProcedureGraph.model_validate(under_test.get("graph") or {})
         if graph_digest(accepted) == digest:
             return None
-    return next((r for r in _rejected_revisions(dict(value)) if r.get("digest") == digest), None)
+    return next((r for r in rejected_revisions(dict(value)) if r.get("digest") == digest), None)
 
 
 async def _procedure_target(
@@ -277,7 +277,7 @@ async def _procedure_target(
             reason="no_change",
             item=name,
         )
-    rejected = _rejected_at(found.value, digest)  # type: ignore[arg-type]
+    rejected = _rejected_entry(found.value, digest)  # type: ignore[arg-type]
     if rejected is not None:
         # The refusal names the revision by the integer Loom wrote there alone.
         named = {"revision": rejected["revision"]} if "revision" in rejected else {}

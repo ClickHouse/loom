@@ -170,7 +170,7 @@ def _rejected_revision(held: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _rejected_revisions(value: dict[str, Any]) -> list[dict[str, Any]]:
+def rejected_revisions(value: dict[str, Any]) -> list[dict[str, Any]]:
     """Each revision the gate rejected that a procedure's `value` holds
     (`_rejected_revision`)."""
     held = value.get("rejected")
@@ -530,7 +530,7 @@ async def _matched(
                 actor=str(getattr(row, "actor", "") or ""),
                 source_class=source_class,
                 run_stats_by_agent=_match_agent_counts(by_agent, source_class, input.agent),
-                rejected_revisions=_rejected_revisions(value),
+                rejected_revisions=rejected_revisions(value),
             )
         )
         guidance_rows.append(

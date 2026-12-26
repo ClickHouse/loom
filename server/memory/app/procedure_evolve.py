@@ -23,9 +23,9 @@ from server.memory.app.procedure import (
     _agent_of,
     _load_procedure_value,
     _procedure_memory_key,
-    _rejected_revisions,
     _run_counts,
     _write_back_class,
+    rejected_revisions,
 )
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -647,7 +647,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
             and graph_digest(ProcedureGraph.model_validate(pend.get("graph") or {})) == digest
             else None
         )
-        for r in _rejected_revisions(value):
+        for r in rejected_revisions(value):
             if r.get("digest") == digest and not input.force and withdrawing is None:
                 # The refusal names the entry by the fields Loom wrote there alone.
                 at = f" at revision {r['revision']}" if "revision" in r else ""
