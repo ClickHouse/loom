@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, Self, get_args
 
 import yaml
 from pydantic import (
@@ -30,6 +30,7 @@ from pydantic import (
 )
 
 from server.core.datetimes import iso_seconds
+from server.operations.base import Maturity
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -60,7 +61,8 @@ _GROUND_FIELDS: Final[Mapping[str, Disposition]] = {
     "reason": "migration_time",
     "window_end": "migration_time",
 }
-_DISPOSITIONS: Final = "stable, remapped, migration_time or optional_until_adopted"
+# Every disposition, as the no_disposition finding lists them: "a, b or c".
+_DISPOSITIONS: Final = " or ".join(", ".join(get_args(Disposition)).rsplit(", ", 1))
 
 
 class CensusOp(BaseModel):
@@ -73,7 +75,7 @@ class CensusOp(BaseModel):
     # None: the op is stable, or the principal's run-time call of it is a finding.
     disposition: Disposition | None = None
     # The maturity the census was written against; a finding when this build differs.
-    maturity: Literal["stable", "experimental"] | None = None
+    maturity: Maturity | None = None
     # remapped: the op the principal calls instead, and the test that shows it answers the
     # same question.
     remapped_to: str | None = Field(None, pattern=_OP)
@@ -166,7 +168,7 @@ class ReportRow:
     principal: str
     op: str
     # None for a name this build has no op of.
-    maturity: str | None
+    maturity: Maturity | None
     disposition: Disposition | None
     calls: int
     # None: not called.

@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +28,6 @@ sys.path.insert(0, str(ROOT))
 
 from loom.machine import MachineLogin  # noqa: E402
 
-from server.auth.jwt import mint_token  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._ports import free_port  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -52,13 +51,16 @@ def base() -> Iterator[str]:
         yield url
 
 
-def _registered(base: str, ch_client: Any, org: str, tmp_path: Path) -> tuple[Bot, Path]:
-    """A bot with a writer role on a namespace of its own in `org`, and its key file."""
-    bot = Bot(f"c{uuid.uuid4().hex[:8]}", org, f"ns-{uuid.uuid4().hex[:6]}")
+def _registered(
+    base: str, ch_client: Any, mint_test_token: Callable[..., str], tmp_path: Path
+) -> tuple[Bot, Path]:
+    """A bot in an org of its own, with a writer role on a namespace of its own, and its
+    key file."""
+    bot = Bot(f"c{uuid.uuid4().hex[:8]}", unique_org("contracts"), f"ns-{uuid.uuid4().hex[:6]}")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     ch_client.insert(
         "loom.namespaces",
-        [[org, bot.namespace, "ops@example.com", "contracts e2e", True, now, now]],
+        [[bot.org, bot.namespace, "ops@example.com", "contracts e2e", True, now, now]],
         column_names=[
             "org",
             "namespace",
@@ -69,16 +71,16 @@ def _registered(base: str, ch_client: Any, org: str, tmp_path: Path) -> tuple[Bo
             "updated_at",
         ],
     )
-    admin = mint_token(
-        subject="ops@example.com",
+    admin = mint_test_token(
         org="ops",
         namespaces=["*"],
         roles=["platform_admin"],
+        subject="ops@example.com",
         is_service_account=False,
     )
     body = {
         "name": bot.name,
-        "org": org,
+        "org": bot.org,
         "namespace_roles": [f"{bot.namespace}=writer"],
         "generate_key": True,
     }
@@ -146,10 +148,10 @@ def _rows(ran: subprocess.CompletedProcess[str]) -> dict[str, set[tuple[str, int
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
 def test_each_bot_is_reported_from_its_own_org_and_a_migrated_experimental_call_fails(
-    base: str, ch_client: Any, tmp_path: Path
+    base: str, ch_client: Any, mint_test_token: Callable[..., str], tmp_path: Path
 ) -> None:
-    first, first_key = _registered(base, ch_client, unique_org("contracts"), tmp_path)
-    second, second_key = _registered(base, ch_client, unique_org("contracts"), tmp_path)
+    first, first_key = _registered(base, ch_client, mint_test_token, tmp_path)
+    second, second_key = _registered(base, ch_client, mint_test_token, tmp_path)
     for bot, key in ((first, first_key), (second, second_key)):
         _call_both(base, bot, key)
         _ledgered(ch_client, bot)

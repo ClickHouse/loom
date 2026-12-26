@@ -285,8 +285,9 @@ The findings are printed to stderr. Those of a `migrated` bot fail the report wi
 code 1; before its cutover a bot's findings are printed as warnings. When the bot registry
 or the ledger cannot be read the report exits 2 with `the bot registry could not be read:
 <reason>` or `the call ledger could not be read: <reason>`, and prints no rows. A
-ClickHouse it cannot reach, or another failure before either read, also exits 2 with its
-reason and no rows.
+ClickHouse it cannot reach, or another failure before or after the reads, also exits 2 with
+its reason and no rows, except a shutdown that does not complete: as for every connected
+command, that exits 1 with a line naming the command that retires the process left behind.
 
 ## How the table is generated
 

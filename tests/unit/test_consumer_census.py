@@ -3,8 +3,9 @@ run-time call of an experimental op with no disposition, naming the bot and the 
 `judge_calls` fails a migrated bot's ledger calls that its census does not cover. The
 report refuses a bot the registry does not hold in its census org, reads each org's ledger
 once, finding a bot by its column or by its subject, and prints no report from a registry
-or ledger it could not read whole, or when it cannot connect. Both commands exit 2 on a
-census they cannot read or refuse."""
+or ledger it could not read whole, when it cannot connect, or when its shutdown fails after
+the reads, naming no store then. Both commands exit 2 on a census they cannot read or
+refuse."""
 
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from server.auth import machines
 from server.cli import app, contracts
 from server.cli._ch import ClickHouseUnreachable
 from server.core.pg import AuthorityMismatch
+from server.core.retirement import UNFINISHED
+from server.insights.app.provider_command import unfinished_line
 from server.insights.store import principal_calls
 from server.operations.consumer_census import (
     MAX_FILE_BYTES,
@@ -442,6 +445,33 @@ def test_the_report_names_the_registry_when_the_registry_cannot_be_read(
     assert (code, out) == (2, "")
     assert err == "the bot registry could not be read: ConnectionError: connection refused\n"
     assert len(ch.calls) == 1  # no ledger read
+
+
+@pytest.mark.parametrize("unfinished", [True, False], ids=["unfinished", "other"])
+def test_a_shutdown_that_fails_after_the_reads_names_neither_store(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unfinished: bool
+) -> None:
+    error = RuntimeError("Native command buffers did not flush")
+    if unfinished:
+        error.add_note(UNFINISHED)
+    ch = _registry(RecordingCH(), **{BOT: "acme", DIGEST: "globex"}).on("GROUP BY caller", [])
+
+    def shutdown_failed(run: Any, **_: Any) -> Any:
+        asyncio.run(run(ch))
+        raise error
+
+    monkeypatch.setattr(contracts, "run_connected", shutdown_failed)
+
+    code = app.main(["contracts", "report", "--census", str(FIXTURE)])
+
+    # A shutdown left unfinished prints the line that names the command retiring it.
+    printed = (
+        (1, f"  ✗ {unfinished_line(error)}")
+        if unfinished
+        else (2, f"the report's stores could not be read: RuntimeError: {error}")
+    )
+    assert (code, *capsys.readouterr()) == (printed[0], "", f"{printed[1]}\n")
+    assert len(ch.calls) == 3  # the registry, then each org's ledger
 
 
 def _ledger_of(n: int) -> list[dict[str, Any]]:

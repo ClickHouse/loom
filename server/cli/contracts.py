@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import ClickHouseUnreachable, reads, run_connected
+from server.cli.dispatch import one_line_exit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -103,7 +104,7 @@ class _Unregistered(Exception):
     its args."""
 
 
-def _registered(principals: Sequence[CensusPrincipal], held: Mapping[str, str]) -> None:
+def _refuse_unregistered(principals: Sequence[CensusPrincipal], held: Mapping[str, str]) -> None:
     """Raises _Unregistered naming each bot of `principals` that `held`, the registry's org
     of each bot, does not hold in the org its census names: its report would read no call
     and pass."""
@@ -119,7 +120,6 @@ def _registered(principals: Sequence[CensusPrincipal], held: Mapping[str, str]) 
 
 def _cmd_report(args: argparse.Namespace) -> int:
     from server.auth import machines
-    from server.core.pg import AuthorityMismatch
     from server.insights.store.principal_calls import op_calls_by_bot
     from server.operations.consumer_census import judge_calls
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -134,20 +134,22 @@ def _cmd_report(args: argparse.Namespace) -> int:
     for p in principals:
         bots_of.setdefault(p.org, []).append(p.principal)
 
-    # The store a failure names, set as each read starts; until then, the connect's checks.
+    # What a failure names: the store being read, or the report's stores before the reads
+    # (the connect's checks) and after them (the command's shutdown).
     reading = "the report's stores"
 
     async def _read(ch: CHClient) -> dict[str, list[OpCallsRow]]:
         nonlocal reading
         reading = "the bot registry"
         held = await machines.orgs_of([p.principal for p in principals], ch=ch)
-        _registered(principals, held)
+        _refuse_unregistered(principals, held)
         reading = "the call ledger"
         # One read of each org's ledger for all of its bots; a bot with no call is absent,
         # and each bot is in one org.
         called: dict[str, list[OpCallsRow]] = {}
         for org, bots in bots_of.items():
             called |= await op_calls_by_bot(ch, org=org, bots=bots, days=args.days)
+        reading = "the report's stores"
         return called
 
     # Every bot is read before anything is printed: a failed read prints no report.
@@ -160,9 +162,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
     except ClickHouseUnreachable as e:
         print(e, file=sys.stderr)  # its own line, as every connected command prints it
         return EXIT_UNREAD
-    except AuthorityMismatch:
-        raise  # another deployment's stores: `loom` prints it as one line and exits 2
-    except Exception as e:  # noqa: BLE001 — a store not read exits 2, never an empty report
+    except Exception as e:  # a store not read exits 2, never an empty report
+        if one_line_exit(e) is not None:
+            raise  # an error that names its own fix: `loom` prints it as one line
         print(f"{reading} could not be read: {type(e).__name__}: {e}", file=sys.stderr)
         return EXIT_UNREAD
     failed = False
