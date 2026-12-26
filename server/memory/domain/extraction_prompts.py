@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
+ExtractProfile = Literal["balanced", "quality", "compact"]
+EXTRACT_PROFILES: tuple[ExtractProfile, ...] = ("balanced", "quality", "compact")
+
 # Prepended to every example-heavy system prompt. Tells the model the
 # examples are canonical templates, not illustrations. Applied
 # unconditionally rather than gated on a model-name list (which rots as
@@ -2393,3 +2398,56 @@ DURABILITY_VERIFIER_SYSTEM_PROMPT = _durability_verifier_prompt()
 DURABILITY_VERIFIER_SESSION_PROMPT = _durability_verifier_prompt(
     _VERIFIER_CODEBASE_RULES, ", and a codebase fact of the kind kept above"
 )
+
+_QUALITY_PROFILE_PROMPT_BLOCK = """\
+==============================================================
+EXTRACTION DENSITY PROFILE: QUALITY
+==============================================================
+Maximize detail retention for every durable fact:
+  • Preserve causal links, intermediate debugging steps, and rejected alternatives with their reason.
+  • Keep multi-hop relationships, exact code identifiers (paths, symbols, flags, error text), and version or scope qualifiers intact.
+  • Record full temporal sequences and state transitions with their dates and conditions rather than collapsing them."""
+
+
+def compact_profile_prompt_block(input_chars: int = 0) -> str:
+    """Conciseness guidance scaled relative to the input segment length.
+
+    A proportional target keeps short turns tight without truncating long
+    transcripts to a flat cap, while protecting high-signal details from
+    lossy compression.
+    """
+    approx_words = max(1, input_chars // 6) if input_chars > 0 else 0
+    if approx_words > 0:
+        # Express the target relative to input size (~10-15% for routine prose,
+        # never forcing a short floor below one concise sentence per fact).
+        target_clause = (
+            f"For this ~{approx_words}-word segment, aim for tight factual statements "
+            "roughly proportional to the input length (about 10–15% of input words for "
+            "routine facts, more only when required to keep exact qualifiers below)."
+        )
+    else:
+        target_clause = (
+            "Write tight factual statements roughly proportional to the input length "
+            "(about 10–15% of input words for routine facts, more only when required to "
+            "keep exact qualifiers below)."
+        )
+    return (
+        "==============================================================\n"
+        "EXTRACTION DENSITY PROFILE: COMPACT\n"
+        "==============================================================\n"
+        f"{target_clause}\n"
+        "  • Compress routine observations and preferences into direct, single-clause statements without narrative filler.\n"
+        "  • Preserve VERBATIM (do not drop or paraphrase away): constraints, negations, exact code identifiers (file paths, symbols, flags, commands, error strings), relational triples (subject, predicate, object), numeric values/units, and temporal qualifiers (dates, valid_at/valid_to, before/after ordering)."
+    )
+
+
+def extraction_profile_block(profile: ExtractProfile, input_chars: int = 0) -> str:
+    """Return the system-prompt addendum for an extraction density profile.
+
+    `balanced` returns an empty string so default extraction prompts stay unchanged.
+    """
+    if profile == "quality":
+        return _QUALITY_PROFILE_PROMPT_BLOCK
+    if profile == "compact":
+        return compact_profile_prompt_block(input_chars)
+    return ""

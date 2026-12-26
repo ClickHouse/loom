@@ -439,6 +439,7 @@ async def _step_llm_extract(
             agent_learnings=_agent_learnings_on(state),
             coding_session=_is_session_capture(state),
             fix_record=activity is not None,
+            extract_profile=state.extract_profile,
         )
 
     async def _facts() -> list[tuple[int, Any]]:

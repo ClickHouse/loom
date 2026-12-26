@@ -48,6 +48,8 @@ from server.memory.app.extract.parse import (
 from server.memory.app.extract.prompts import (
     _build_extraction_user_prompt,
     _extraction_base_prompt,
+    _input_content_chars,
+    _resolve_extract_profile,
     _retry_addendum,
     _use_compact_prompt,
 )
@@ -60,6 +62,7 @@ from server.memory.app.extract.sweep import _coverage_sweep
 from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.extraction_prompts import (
     _NO_RECITATION_ADDENDUM,
+    ExtractProfile,
     with_strict_examples_preamble,
 )
 from server.memory.domain.grounding import grade_facts
@@ -171,6 +174,8 @@ def _extraction_system_prompt(
     coding_session: bool = False,
     fix_record: bool = False,
     types_block: str = "",
+    extract_profile: ExtractProfile = "balanced",
+    input_chars: int = 0,
 ) -> str:
     """The extractor's system prompt: the base prompt (under the strict-examples
     preamble when it is the conversation prompt), the fence note, the namespace's
@@ -182,6 +187,8 @@ def _extraction_system_prompt(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
+        extract_profile=extract_profile,
+        input_chars=input_chars,
     )
     # The preamble binds the reply to numbered examples and rules out judging
     # whether a case is worth a fact; a coding session's prompt has no such
@@ -522,6 +529,7 @@ async def extract_from_messages(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    extract_profile: ExtractProfile | None = None,
 ) -> ExtractionResult:
     """Run one LLM completion to extract memorable facts from messages.
 
@@ -568,6 +576,8 @@ async def extract_from_messages(
         messages, observation_date, existing_memories, last_messages, types_input
     )
     compact = _use_compact_prompt(messages) if compact_prompt is None else compact_prompt
+    profile = _resolve_extract_profile(extract_profile)
+    input_chars = _input_content_chars(messages)
     # The prompt without the operator's policy; each call appends the policy
     # last, after any retry addendum, so nothing follows it.
     base_prompt = _extraction_system_prompt(
@@ -579,6 +589,8 @@ async def extract_from_messages(
         coding_session=coding_session,
         fix_record=fix_record,
         types_block=types_block,
+        extract_profile=profile,
+        input_chars=input_chars,
     )
     system_prompt = with_policy(base_prompt, operator_policy)
     # JSON mode keeps the reply valid JSON; one failed parse is retried on top of it.

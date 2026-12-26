@@ -2991,6 +2991,7 @@ class MemoryClient:
         *,
         extra_tags: builtins.list[str] | None = None,
         max_tokens: int = 4096,
+        extract_profile: Literal["balanced", "quality", "compact"] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -3052,6 +3053,8 @@ class MemoryClient:
         )
         payload["messages"] = list(messages)
         payload["max_tokens"] = max_tokens
+        if extract_profile is not None:
+            payload["extract_profile"] = extract_profile
         if defer is not None:
             payload["defer"] = defer
         if judge_extraction:

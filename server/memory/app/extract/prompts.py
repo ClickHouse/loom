@@ -18,9 +18,21 @@ from server.memory.domain.extraction_prompts import (
     _EXTRACTION_SYSTEM_PROMPT,
     _RETRY_PROMPT_ADDENDUM,
     _STRUCTURED_ANSWER_PROMPT_BLOCK,
+    ExtractProfile,
     compact_extraction_prompt,
+    extraction_profile_block,
 )
 from server.settings import settings
+
+
+def _resolve_extract_profile(profile: ExtractProfile | None) -> ExtractProfile:
+    """Use the caller's profile when set, else the deployment default."""
+    return settings.memory_extract_profile if profile is None else profile
+
+
+def _input_content_chars(messages: list[dict[str, object]]) -> int:
+    """Character count of the current messages' content."""
+    return sum(len(str(m.get("content", "") or "")) for m in messages)
 
 
 def _use_compact_prompt(messages: list[dict[str, object]]) -> bool:
@@ -30,7 +42,7 @@ def _use_compact_prompt(messages: list[dict[str, object]]) -> bool:
     limit = int(settings.memory_extract_compact_prompt_max_chars)
     if limit <= 0:
         return False
-    return sum(len(str(m.get("content", "") or "")) for m in messages) <= limit
+    return _input_content_chars(messages) <= limit
 
 
 def _extraction_base_prompt(
@@ -39,27 +51,33 @@ def _extraction_base_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    extract_profile: ExtractProfile = "balanced",
+    input_chars: int = 0,
 ) -> str:
     """The extraction system prompt before the preamble: a coding session's own
     prompt at every input size, which takes no flag-gated block (`agent_learnings`
     is not read for it) and asks for a `fix_record` only when the session made a
     change its tests passed on, else the full or the compact examples plus the
-    flag-gated blocks."""
+    flag-gated blocks. A non-default `extract_profile` appends its density block."""
     if coding_session:
-        return _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
-    base_prompt = (
-        compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
-        if compact
-        else (_EXTRACTION_SYSTEM_PROMPT)
-    )
-    # Flag-gated: append the structured-answer block + Examples 8f/8g so a
-    # long/enumerated/positional assistant answer is captured whole. A compact
-    # input holds no long answer to capture.
-    if settings.memory_capture_structured_answers and not compact:
-        base_prompt = base_prompt + "\n\n" + _STRUCTURED_ANSWER_PROMPT_BLOCK
-    # A standing rule is one short sentence, so a compact input gets the block too.
-    if agent_learnings:
-        base_prompt = base_prompt + "\n\n" + _AGENT_LEARNINGS_PROMPT_BLOCK
+        base_prompt = _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
+    else:
+        base_prompt = (
+            compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
+            if compact
+            else (_EXTRACTION_SYSTEM_PROMPT)
+        )
+        # Flag-gated: append the structured-answer block + Examples 8f/8g so a
+        # long/enumerated/positional assistant answer is captured whole. A compact
+        # input holds no long answer to capture.
+        if settings.memory_capture_structured_answers and not compact:
+            base_prompt = base_prompt + "\n\n" + _STRUCTURED_ANSWER_PROMPT_BLOCK
+        # A standing rule is one short sentence, so a compact input gets the block too.
+        if agent_learnings:
+            base_prompt = base_prompt + "\n\n" + _AGENT_LEARNINGS_PROMPT_BLOCK
+    profile_block = extraction_profile_block(extract_profile, input_chars=input_chars)
+    if profile_block:
+        base_prompt = base_prompt + "\n\n" + profile_block
     return base_prompt
 
 
