@@ -1,0 +1,366 @@
+"""The fill of the migration from which a document chunk's vector is stored once, in its
+copy (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors of a model
+the copies are for, and has no `ready` copy of that model, has the copy rows its chunks
+lack copied inside ClickHouse, an access mirror's too and no derived shadow's; a dry run
+copies nothing and reports. On clickhouse-local against the real tables, the copy holds
+one row per live chunk row that carries a vector, in the fresh tier, with the chunk's
+columns, and a second run copies nothing more. Under the Postgres authority it reads the
+`ready` rows there, on a connection and a loop of its own, since boot runs it on its
+event loop's thread."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import threading
+from collections.abc import AsyncIterator
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from server.core import pg
+from server.core.paths import MIGRATIONS_DIR
+from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.schema import prechecks
+from server.core.vectors.index import pg_state
+from server.core.vectors.index.domain import COPY_NAMESPACES
+from server.knowledge.domain.vector_copy import COPY_COLUMNS, VECTORS_IN_COPY_MIGRATION
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, KeptClient, ddl
+
+MIRROR = "acl-0123456789abcdef01234567"
+WIDTH = 3072  # the width the copy's codec declares
+
+local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+class _CH:
+    """The statements the fill sends: the tables present, the `ready` copy rows, the
+    models of the chunk vectors, for each model the namespaces whose live chunks hold one
+    (`COPY_NAMESPACES`, which leaves out a derived shadow), and the fill's walk, whose
+    namespaces hold one address each."""
+
+    def __init__(
+        self,
+        held: dict[str, list[tuple[str, str]]],
+        ready: list[tuple[str, str, str]],
+        *,
+        tables: tuple[str, ...] = ("chunks", "chunk_vector_state", "chunk_ivf"),
+    ) -> None:
+        self.held = held
+        self.ready = ready
+        self.tables = tables
+        self.models_asked: list[str] = []
+        self.sent: list[str] = []
+        self.filled: list[tuple[str, str, str]] = []
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None, **_: Any) -> Any:
+        params = parameters or {}
+        self.sent.append(sql)
+        if "FROM system.tables" in sql:
+            rows: list[tuple[Any, ...]] = [(t,) for t in self.tables if t in params["names"]]
+        elif "JSONExtractString(detail, 'model')" in sql:
+            rows = list(self.ready)
+        elif sql == prechecks._CHUNK_MODELS:
+            rows = [(model,) for model in sorted(self.held)]
+        elif sql == prechecks.FILL_UPTO:
+            rows = [("" if params["after"] else f"{params['ns']}/doc",)]
+        else:
+            assert sql == COPY_NAMESPACES, sql
+            self.models_asked.append(params["model"])
+            rows = [(o, ns, 2) for o, ns in self.held.get(params["model"], [])]
+        return SimpleNamespace(result_rows=rows)
+
+    def command(self, sql: str, parameters: dict[str, Any], **_: Any) -> None:
+        assert sql == prechecks.FILL_COPY, sql
+        assert parameters["upto"] == f"{parameters['ns']}/doc" and parameters["after"] == ""
+        self.filled.append((parameters["org"], parameters["ns"], parameters["model"]))
+
+
+def _fill(ch: Any, *, dry: bool = False) -> None:
+    prechecks.copy_backfill_complete(ch, dry)
+
+
+def test_the_fill_is_the_migration_that_drops_the_vectors() -> None:
+    [path] = MIGRATIONS_DIR.glob(f"{VECTORS_IN_COPY_MIGRATION:03d}_*.sql")
+    name = path.name.split("_", 1)[1]
+    assert prechecks.FILLS[name] is prechecks.copy_backfill_complete
+    assert name not in prechecks.PRECHECKS
+
+
+def test_the_fill_writes_every_column_a_copy_row_takes() -> None:
+    """A copy row of the fill carries every column a chunk write sets
+    (`vector_copy.COPY_COLUMNS`) and the retention stamps, in the order it selects them."""
+    target = prechecks.FILL_COPY.split("(", 1)[1].split(")", 1)[0]
+    assert tuple(c.strip() for c in target.split(",")) == (*COPY_COLUMNS, *STAMP_COLUMNS)
+
+
+def test_a_namespace_with_no_ready_copy_is_filled_a_mirror_too() -> None:
+    """An access mirror keeps its chunks' vectors, and every read of them is its copy's
+    from this migration on: one with no `ready` copy is filled, and one with a `ready`
+    copy is left as it is."""
+    ch = _CH({"m-2": [("acme", "docs"), ("acme", MIRROR)]}, [("acme", "docs", "m-2")])
+    _fill(ch)
+    assert ch.filled == [("acme", MIRROR, "m-2")]
+
+
+def test_every_ready_copy_sends_no_fill() -> None:
+    held = {"m-2": [("acme", "docs"), ("acme", MIRROR)]}
+    ready = [("acme", "docs", "m-2"), ("acme", MIRROR, "m-2")]
+    ch = _CH(held, ready)
+    _fill(ch)
+    assert ch.models_asked == ["m-2"] and ch.filled == []
+
+
+def test_the_models_are_those_the_ready_rows_name() -> None:
+    """A model no `ready` row names is not filled: its chunks are the leftover of an
+    earlier model."""
+    held = {"m-1": [("acme", "old")], "m-2": [("acme", "docs")], "m-3": [("acme", "new")]}
+    ch = _CH(held, [("acme", "docs", "m-2"), ("acme", "gone", "m-3")])
+    _fill(ch)
+    assert ch.models_asked == ["m-2", "m-3"]
+    assert ch.filled == [("acme", "new", "m-3")]
+
+
+def test_with_no_ready_copy_every_model_of_the_chunks_is_filled() -> None:
+    """An upgrade from 1.4, whose builds keep no copy: every namespace of every model."""
+    ch = _CH({"m-1": [("acme", "docs")], "m-2": [("beta", "notes")]}, [])
+    _fill(ch)
+    assert ch.models_asked == ["m-1", "m-2"]
+    assert ch.filled == [("acme", "docs", "m-1"), ("beta", "notes", "m-2")]
+
+
+def test_a_dry_run_copies_nothing_and_says_what_the_run_copies(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ch = _CH({"m-1": [("acme", "docs"), ("acme", "notes")]}, [])
+    _fill(ch, dry=True)
+    assert ch.filled == []
+    assert "copies the copy rows 2 namespaces lack, of their 4 chunk vectors" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_run_before_the_copy_exists_copies_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    """A dry run against a store whose copy table this run creates says the run copies the
+    vectors; one against a new server says nothing. Neither reads the chunks."""
+    for tables, said in ((("chunks",), True), ((), False)):
+        ch = _CH({"m-2": [("acme", "docs")]}, [], tables=tables)
+        _fill(ch, dry=True)
+        _fill(ch)
+        assert ch.models_asked == [] and ch.filled == []
+        assert ("copies the document chunks' vectors" in capsys.readouterr().out) is said
+
+
+class _Conn:
+    """A dedicated Postgres connection: the rows its read returns, or the error it
+    raises, and the thread and loop each read ran on."""
+
+    def __init__(self, rows: list[dict[str, str]], error: Exception | None = None) -> None:
+        self.rows = rows
+        self.error = error
+        self.reads: list[tuple[str, tuple[Any, ...], int, asyncio.AbstractEventLoop]] = []
+        self.closed = 0
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+        self.reads.append((sql, args, threading.get_ident(), asyncio.get_running_loop()))
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+
+@pytest.fixture
+def conn(monkeypatch: pytest.MonkeyPatch) -> _Conn:
+    held = _Conn([])
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
+        try:
+            yield held
+        finally:
+            held.closed += 1
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    return held
+
+
+async def test_under_the_postgres_authority_the_ready_copies_are_postgres_rows(
+    conn: _Conn,
+) -> None:
+    """Called while this thread's event loop runs, as boot calls the runner: the read runs
+    on a loop and a thread of its own, on a connection it closes, and ClickHouse's state
+    table is not read. A namespace Postgres holds no `ready` copy of is filled."""
+    conn.rows = [{"org": "acme", "namespace": "docs", "model": "m-2"}]
+    ch = _CH({"m-2": [("acme", "docs"), ("acme", MIRROR)]}, [])
+    _fill(ch)
+    [(sql, args, thread, loop)] = conn.reads
+    assert sql == pg_state.MODELS_HOLDING and args == ("copy/documents", "ready")
+    assert thread != threading.get_ident() and loop is not asyncio.get_running_loop()
+    assert conn.closed == 1
+    assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
+    assert ch.models_asked == ["m-2"] and ch.filled == [("acme", MIRROR, "m-2")]
+
+
+async def test_a_failed_postgres_read_refuses_the_run_and_closes_its_connection(
+    conn: _Conn,
+) -> None:
+    conn.error = OSError("connection refused")
+    ch = _CH({"m-2": [("acme", "docs")]}, [])
+    with pytest.raises(OSError, match="connection refused"):
+        _fill(ch)
+    assert conn.closed == 1 and ch.models_asked == [] and ch.filled == []
+
+
+# ---- on clickhouse-local, against the real tables ------------------------------------------
+
+
+def _chunk(ns: str, uri: str, idx: int, **over: Any) -> dict[str, Any]:
+    vector = [0.25 + idx / 100] * WIDTH
+    return {
+        "org": "acme",
+        "namespace": ns,
+        "embedding_model": "m-1",
+        "source_uri": uri,
+        "chunk_idx": idx,
+        "doc_version": 3,
+        "embedding_dim": WIDTH,
+        "embedding": vector,
+        "content": f"{uri} {idx}",
+        "hidden": 0,
+        "agent": "ingest",
+        "user_id": "u-1",
+        "session_id": "s-1",
+        "label_set_id": 7,
+        "reach_removed": ["r"],
+        "embed_input_sha256": f"sha-{uri}-{idx}",
+        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+        "retention_days": 30,
+        "org_retention_days": 90,
+        "warm_days": 5,
+        **over,
+    }
+
+
+_STORED = [
+    _chunk("docs", "doc://a", 0),
+    _chunk("docs", "doc://a", 1, hidden=1),
+    _chunk("docs", "doc://a", 1, hidden=1),  # the same key twice: one copy row
+    _chunk("docs", "doc://b", 0),
+    _chunk("docs", "doc://c", 0, embedding_dim=0, embedding=[]),  # a stub: no vector
+    _chunk("docs", "doc://d", 0, doc_superseded_at=datetime(2026, 1, 3)),  # superseded
+    _chunk("docs", "doc://e", 0, embedding_model="m-0"),  # another model, no ready copy
+    _chunk(MIRROR, "doc://m", 0),
+    _chunk("docs~derived", "doc://s", 0),  # a derived shadow: the copy holds none
+    _chunk("held", "doc://h", 0),  # a namespace whose copy is `ready`
+]
+_COPIED = (
+    "SELECT namespace, embedding_model, source_uri, chunk_idx, doc_version, set_id, cid, "
+    "band, hidden, agent, user_id, session_id, label_set_id, reach_removed, "
+    "embed_input_sha256, length(embedding) AS width, created_at, retention_days, "
+    "org_retention_days, warm_days FROM loom.chunk_ivf "
+    "ORDER BY namespace, embedding_model, source_uri, chunk_idx"
+)
+
+
+async def _store(path: Path, *, ready: bool) -> KeptCH:
+    ch = KeptCH(path, EMBEDDINGS[0], ddl("chunks"), ddl("chunk_ivf"), ddl("chunk_vector_state"))
+    await ch.insert("loom.chunks", _STORED)
+    # The copy row a chunk write took already, which the fill does not copy again.
+    await ch.insert(
+        "loom.chunk_ivf",
+        [{k: v for k, v in _STORED[0].items() if k in (*COPY_COLUMNS, *STAMP_COLUMNS)}],
+    )
+    if ready:
+        await ch.insert(
+            "loom.chunk_vector_state",
+            [
+                {
+                    "org": "acme",
+                    "namespace": "held",
+                    "slot": "copy/documents",
+                    "value": "ready",
+                    "detail": '{"model": "m-1"}',
+                }
+            ],
+        )
+    return ch
+
+
+def _row(ns: str, uri: str, idx: int, *, model: str = "m-1", hidden: int = 0) -> dict[str, Any]:
+    return {
+        "namespace": ns,
+        "embedding_model": model,
+        "source_uri": uri,
+        "chunk_idx": idx,
+        "doc_version": 3,
+        "set_id": 0,
+        "cid": 0,
+        "band": 0,
+        "hidden": hidden,
+        "agent": "ingest",
+        "user_id": "u-1",
+        "session_id": "s-1",
+        "label_set_id": 7,
+        "reach_removed": ["r"],
+        "embed_input_sha256": f"sha-{uri}-{idx}",
+        "width": WIDTH,
+        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+        "retention_days": 30,
+        "org_retention_days": 90,
+        "warm_days": 5,
+    }
+
+
+@local
+@pytest.mark.parametrize("addresses", [prechecks.FILL_ADDRESSES, 1])
+async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, addresses: int
+) -> None:
+    """Every live chunk row that carries a vector and has no copy row gets one, in the
+    fresh tier with the chunk's key, identity, labels, hidden flag and stamps: a stub, a
+    superseded chunk, a shadow's and a namespace whose copy is `ready` get none, and a key
+    held twice gets one. A second run copies nothing more, and a walk of one address a
+    statement copies the same rows."""
+    monkeypatch.setattr(prechecks, "FILL_ADDRESSES", addresses)
+    ch = await _store(tmp_path, ready=True)
+    runner = cast(Any, KeptClient(tmp_path))
+    _fill(runner)
+    expected = [
+        _row("docs", "doc://a", 0),
+        _row("docs", "doc://a", 1, hidden=1),
+        _row("docs", "doc://b", 0),
+        _row(MIRROR, "doc://m", 0),
+    ]
+    assert await ch.query_all(_COPIED) == sorted(
+        expected, key=lambda r: (r["namespace"], r["embedding_model"], r["source_uri"])
+    )
+    _fill(runner)
+    assert len(await ch.query_all(_COPIED)) == len(expected)
+
+
+@local
+async def test_with_no_ready_copy_the_fill_copies_every_model(tmp_path: Path) -> None:
+    """An upgrade from 1.4: no copy is `ready`, so every namespace of every model the
+    chunks hold is copied, the one held aside above included."""
+    ch = await _store(tmp_path, ready=False)
+    _fill(cast(Any, KeptClient(tmp_path)))
+    copied = {
+        (r["namespace"], r["embedding_model"], r["source_uri"]) for r in await ch.query_all(_COPIED)
+    }
+    assert copied == {
+        ("docs", "m-1", "doc://a"),
+        ("docs", "m-1", "doc://b"),
+        ("docs", "m-0", "doc://e"),
+        (MIRROR, "m-1", "doc://m"),
+        ("held", "m-1", "doc://h"),
+    }
+
+
+@local
+async def test_a_dry_run_on_the_real_tables_copies_nothing(tmp_path: Path) -> None:
+    ch = await _store(tmp_path, ready=False)
+    _fill(cast(Any, KeptClient(tmp_path)), dry=True)
+    assert len(await ch.query_all(_COPIED)) == 1

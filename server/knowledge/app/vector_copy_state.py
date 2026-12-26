@@ -3,7 +3,7 @@ and the pass that keeps its count.
 
 The copy of every namespace but a derived shadow holds a row for each chunk row that
 carries a vector: the runner of the migration `vector_copy.VECTORS_IN_COPY_MIGRATION`
-refused while a namespace that held chunk vectors had no complete copy, and every chunk
+copied the rows each namespace's copy lacked before it applied it, and every chunk
 write takes its copy row first (`chunk_writes`). So a search reads every such
 namespace's vectors from its copy, whatever its row says, and the row keeps what a
 read and the builds decide by: `ready` with `{model, copied, total, ready_at}`, where
@@ -21,10 +21,11 @@ search bounds the copies it reads whole (`vector_index_read`).
   is bound to. An embedding rebuild's publication counts the new model's rows at once
   (`recount`), for at most `provider_rebuild_backend.RECOUNT_SECONDS` while writers are
   drained; the daily count writes any row it left.
-- **Upgrade.** Before that migration, the previous build's back-fill fills the copies:
-  `loom doctor` counts the namespaces whose row says `ready` (`census`), as the
-  migration's precheck does (`server/core/schema/prechecks.py`), until the ledger records
-  the migration (`copies_whole`).
+- **Upgrade.** Before that migration, `loom doctor` counts the namespaces whose row
+  says `ready` (`census`), the copies a previous build's back-fill completed, until the
+  ledger records the migration (`copies_whole`). The migration's runner copies what the
+  others lack and leaves the `ready` copies as they are
+  (`server/core/schema/prechecks.py`); the first count after it writes their rows.
 - **Erasure.** A user erasure deletes the centroids an earlier build's back-fill trained
   and no read serves, for the namespaces it reaches (`trained_namespaces`): they may be
   means of a sample that holds the user's vectors. First each one's copy row forgets the

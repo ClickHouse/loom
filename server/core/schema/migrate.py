@@ -86,7 +86,7 @@ from server.core.schema.migrate_lease import (
     bootstrap_keeper_lock,
 )
 from server.core.schema.migrate_mutations import FileMutations
-from server.core.schema.prechecks import PRECHECKS
+from server.core.schema.prechecks import FILLS, PRECHECKS
 from server.core.schema.replicated_mergetree import (
     LedgerEngineError,
     ledger_uses_replicated_mergetree,
@@ -977,6 +977,8 @@ def _apply_pending(
     def apply(f: Path) -> None:
         if precheck := PRECHECKS.get(_unnumbered(f.name)):
             precheck(ch)
+        if fill := FILLS.get(_unnumbered(f.name)):
+            fill(ch, dry)
         if dry:
             _apply_file(
                 ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec

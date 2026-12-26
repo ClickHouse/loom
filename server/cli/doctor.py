@@ -1166,8 +1166,8 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
     """The `vector_copy` doctor line: once the ledger records the migration from which a
     document chunk's vector is stored in its coded copy alone, every copy is complete
     (PASS). Before it, how many document namespaces' copies the previous build has
-    completed: the migration refuses until every one is. A WARN while any is not ready,
-    never a FAIL: the previous build's vector index worker fills them. The copies
+    completed, a PASS either way: the migration's runner copies what the others lack
+    before it applies the migration. The copies
     counted are those of the embedder that serves (`_doctor_models_served`): the
     environment's, or the saved configuration's where that serves. A WARN marked not
     checked where the doctor cannot read which serves, or where the saved configuration
@@ -1227,12 +1227,7 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
     line = f"{ready:,} of {total:,} namespaces ready"
     if ready == total:
         return ("vector_copy", PASS, line)
-    return (
-        "vector_copy",
-        WARN,
-        f"{line}. The upgrade's migration refuses until every copy is ready; the previous "
-        "build's vector index worker fills each copy, the most searched first.",
-    )
+    return ("vector_copy", PASS, f"{line}: the upgrade's migration copies the others first")
 
 
 def _doctor_run_reads_durability_check(settings: Any) -> tuple[str, str, str]:

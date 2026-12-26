@@ -1,6 +1,5 @@
 """Document chunk vectors once the coded copy holds them, on a real ClickHouse: the clear
-pass on a plain `chunks.embedding`, and the migration's precheck under the Postgres
-authority.
+pass on a plain `chunks.embedding`, and the migration's fill under the Postgres authority.
 
 The clear runs on a copy of `loom.chunks` in a database of the test's own, since its
 mutation names no org and would empty the vectors of every test's chunks: each partition
@@ -12,17 +11,17 @@ together is the `stored-bytes` leg of `bench/documents_scale.py`, at a corpus's 
 where a part's fixed overhead does not weigh on the coded copy's bytes as it does at a
 few hundred rows.
 
-The precheck reads the `ready` copies from a Postgres database of the test's own (skips
+The fill reads the `ready` copies from a Postgres database of the test's own (skips
 without LOOM_PG_DSN), called while this thread's event loop runs, as boot calls the
-runner: it refuses while the test's namespace that holds chunk vectors has none, passes
-once it has, and a namespace of stub rows alone never stands in its way. Its listing is
-cut to the test's org, since the integration ClickHouse holds every test's chunks.
+runner: it copies the chunk vectors of the test's namespace that has none, once, and
+leaves a namespace with a `ready` copy and one of stub rows alone. Its listing is cut to
+the test's org, since the integration ClickHouse holds every test's chunks.
 
 A defect these fail on: a clear of a mirror's or a shadow's vector, of a width, of a
 partition twice or of two at once, a mutation sent with nothing left, a cleared column
-that still stores the vectors' bytes, a precheck that reads ClickHouse's state under the
+that still stores the vectors' bytes, a fill that reads ClickHouse's state under the
 Postgres authority, that cannot run beside a running loop, that leaves a pool of its
-short-lived loop behind, or that counts a namespace holding no vector. In-process; skips
+short-lived loop behind, that copies a row twice, or that copies a `ready` namespace. In-process; skips
 without LOOM_CH_HOST.
 """
 
@@ -42,7 +41,6 @@ import pytest
 from server.auth import machines
 from server.core import ch_names, pg
 from server.core.ch import get_client
-from server.core.listed_names import quoted_scope
 from server.core.naming import shadow_of
 from server.core.schema import prechecks
 from server.core.vectors.index import pg_state
@@ -225,9 +223,12 @@ async def ch() -> AsyncIterator[Any]:
         await client.disconnect()
 
 
-async def test_under_the_postgres_authority_the_precheck_reads_the_ready_copies_there(
+async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_there(
     postgres: str, ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The fill before migration 441 copies the chunk vectors of a namespace Postgres holds
+    no `ready` copy of, once, and leaves one it holds `ready` and a stub alone; a dry run
+    copies nothing."""
     org = unique_org("cvw")
     model = f"it-model-{uuid.uuid4().hex[:6]}"
     width = int(settings.embedding_dim)
@@ -241,25 +242,38 @@ async def test_under_the_postgres_authority_the_precheck_reads_the_ready_copies_
             "chunk_idx": i,
             "doc_version": 1,
             "embedding_dim": dim,
-            "embedding": [],
+            "embedding": [0.25] * dim,
         }
 
     await ch.insert(
-        "loom.chunks", [chunk("docs", 0, width), chunk("docs", 1, width), chunk("stubs", 0, 0)]
+        "loom.chunks",
+        [chunk("docs", 0, width), chunk("docs", 1, width), chunk("held", 0, width)]
+        + [chunk("stubs", 0, 0)],
+    )
+    await pg_state.write_slot(
+        org, "held", "copy/documents", READY, detail=json.dumps({"model": model}), actor="test"
     )
     monkeypatch.setattr(
         prechecks, "COPY_NAMESPACES", f"SELECT * FROM ({COPY_NAMESPACES}) WHERE org = '{org}'"
     )
-    monkeypatch.setattr(settings, "embedding_model", model)
     runner = ch_names.NamedClient(ch_client)  # as the migration runner's names its database
-    with pytest.raises(RuntimeError, match="the copies of 1 of 1 namespaces") as refused:
-        prechecks.copy_backfill_complete(runner)
-    assert quoted_scope(org, "docs") in str(refused.value) and "stubs" not in str(refused.value)
 
-    await pg_state.write_slot(
-        org, "docs", "copy/documents", READY, detail=json.dumps({"model": model}), actor="test"
-    )
-    prechecks.copy_backfill_complete(runner)
+    def copied() -> list[tuple[Any, ...]]:
+        return [
+            tuple(r)
+            for r in runner.query(
+                "SELECT namespace, source_uri, chunk_idx, length(embedding) FROM loom.chunk_ivf "
+                "WHERE org = {org:String} ORDER BY namespace, chunk_idx",
+                parameters={"org": org},
+            ).result_rows
+        ]
+
+    prechecks.copy_backfill_complete(runner, True)
+    assert copied() == []
+    prechecks.copy_backfill_complete(runner, False)
+    assert copied() == [("docs", "docs/doc", 0, width), ("docs", "docs/doc", 1, width)]
+    prechecks.copy_backfill_complete(runner, False)
+    assert len(copied()) == 2
     # The read's own loop leaves no pool behind, and this loop's closes as it always does.
     assert set(pg._pools) <= {asyncio.get_running_loop()}
     await pg.close_pool()

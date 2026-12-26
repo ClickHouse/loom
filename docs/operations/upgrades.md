@@ -1261,12 +1261,23 @@ shadow's chunks alone. Every other document chunk's vector is in its coded copy,
 `loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
 and the index and cluster builds read it.
 
-- **Before the upgrade.** Migration 441 (`441_chunk_vectors_in_copy.sql`) refuses while
-  a namespace that holds chunk vectors has no complete copy, and names the first ones.
-  The previous release's `knowledge_vector_index` worker fills them in the background,
-  the most searched first. Run `loom doctor` on the previous release until its
-  `vector_copy` line passes (`N of N namespaces ready`), then upgrade. A refused
-  migration leaves the previous release serving.
+- **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
+  the runner copies into `loom.chunk_ivf`, inside ClickHouse, a thousand documents a
+  statement, the vectors of every namespace whose copy is not complete. From 1.4, whose
+  releases keep no copy, that is every live chunk vector, and the first boot lasts
+  about as long as ClickHouse takes to read `chunks.embedding` once and write it again.
+  The size it copies, with the database `LOOM_CH_DATABASE` sets in place of
+  `<LOOM_CH_DATABASE>`:
+
+  ```sql
+  SELECT formatReadableSize(sum(data_compressed_bytes)) FROM system.parts_columns
+  WHERE active AND database = '<LOOM_CH_DATABASE>' AND table = 'chunks'
+    AND column = 'embedding'
+  ```
+
+  `loom migrate --dry-run` says how many namespaces the run copies and how many chunk
+  vectors they hold. A run stopped part way copies only what is still missing when it
+  runs again.
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.
@@ -2567,8 +2578,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check
    does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns. Put the database `LOOM_CH_DATABASE` sets in place of
-   `<LOOM_CH_DATABASE>`:
+   per 100 million turns, and the first boot copies every document chunk's vector into
+   its coded copy ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy)). Put the database
+   `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
    ```sql
    SELECT sum(rows) FROM system.parts

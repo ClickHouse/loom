@@ -1,7 +1,9 @@
 """Checks the migration runner makes before a file, dry runs included: each refuses the
 run, naming what stands in its way, where the file alone could not say why it must not
-run. A check names an org and a namespace through `quoted_scope`. Keyed by the file's
-name without its number, so a renumbered file keeps its check."""
+run. A check names an org and a namespace through `quoted_scope`. Then the fills
+(`FILLS`): each writes what its file needs in place before the file runs, and in a dry
+run reports what it would write. Both are keyed by the file's name without its number, so
+a renumbered file keeps them."""
 
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+from server.core.ch import decision_settings
 from server.core.ch_names import SCHEMA, physical
 from server.core.listed_names import quoted_scope
 from server.core.naming import (
@@ -199,14 +202,38 @@ _COPY_SLOT = "copy/documents"
 # The models the chunk vectors are of, a retired ingestion's too: `COPY_NAMESPACES` lists
 # the namespaces whose live chunks hold one.
 _CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embedding_dim > 0"
-COPY_NOT_READY = (
-    "document vectors: the copies of {missing} of {total} namespaces into loom.chunk_ivf "
-    "are not complete; the first are {listed}. The previous build keeps serving. Wait "
-    "until the `vector_copy` line of `loom doctor` reads `{total} of {total} namespaces "
-    "ready`, or `loom knowledge vector-search status` reads `Vector copy: ready` for each "
-    "(the previous build's vector index worker copies them in the background; a namespace "
-    "of a suspended or deleting org is copied once the org takes work again, or leaves "
-    "with the org), then migrate again"
+# The addresses one statement of the copy fill takes at most.
+# not a setting: it bounds the chunk rows one statement copies and the copy keys it holds
+FILL_ADDRESSES = 1_000
+_FILL_NS = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
+_FILL_RANGE = "source_uri > {after:String} AND source_uri <= {upto:String}"
+# The last of the next `{n:UInt32}` addresses after `{after:String}` whose live chunk rows
+# carry a width: '' past the last one. It reads along the chunks' key.
+FILL_UPTO = (
+    "SELECT max(source_uri) FROM (SELECT DISTINCT source_uri FROM loom.chunks "
+    f"WHERE {_FILL_NS} AND source_uri > {{after:String}} AND embedding_dim > 0 "
+    "AND doc_superseded_at IS NULL ORDER BY source_uri LIMIT {n:UInt32})"
+)
+# The copy rows the chunk rows of one range of addresses lack, copied inside ClickHouse as
+# a chunk write takes them (`vector_copy.copy_rows`): one a key, of each live chunk row
+# that carries a vector and has no copy row at its key, with the chunk's own retention
+# stamps, in the fresh tier (`set_id`, `cid` and `band` 0), which every read probes and
+# the `ivf` turns place. A statement run twice copies nothing more. The target's columns
+# are spelled out: tests/unit/test_copy_fill_before_migration.py ties them to
+# `vector_copy.COPY_COLUMNS` and the stamps.
+FILL_COPY = (
+    "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band, "
+    "source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, "
+    "reach_removed, embed_input_sha256, embedding, created_at, retention_days, "
+    "org_retention_days, warm_days) "
+    "SELECT org, namespace, embedding_model, 0, 0, 0, source_uri, chunk_idx, doc_version, "
+    "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
+    "embedding, created_at, retention_days, org_retention_days, warm_days "
+    f"FROM loom.chunks WHERE {_FILL_NS} AND {_FILL_RANGE} AND embedding_dim > 0 "
+    "AND length(embedding) = embedding_dim AND doc_superseded_at IS NULL "
+    "AND (source_uri, chunk_idx, doc_version) NOT IN (SELECT source_uri, chunk_idx, "
+    f"doc_version FROM loom.chunk_ivf WHERE {_FILL_NS} AND {_FILL_RANGE}) "
+    "LIMIT 1 BY source_uri, chunk_idx, doc_version"
 )
 
 
@@ -246,42 +273,68 @@ def _ready_copies(ch: Client) -> set[tuple[str, str, str]]:
     return {(str(o), str(n), str(m or "")) for o, n, m in rows}
 
 
-def copy_backfill_complete(ch: Client) -> None:
-    """Once a document chunk stores no vector of its own in loom.chunks, its coded copy is
-    the one place a search reads it: refuse while a namespace that holds live chunk vectors
-    of a model the copies are for (`COPY_NAMESPACES`) has no `ready` copy of that model.
-    The copies are for the models their `ready` rows name: the previous build's back-fill
-    writes them for the model that serves, and an embedding rebuild's publication clears
-    every one, so they name the model the chunks were last embedded with. With no `ready`
-    copy at all, every model the chunks hold is checked. An access mirror keeps its chunks'
-    vectors but is listed all the same: from this migration on, every read and copy of a
-    namespace's vectors but a derived shadow's reads its copy, which nothing fills again.
-    A shadow has no copy and is not listed."""
-    if len(_present(ch, ["chunks", "chunk_vector_state"])) < 2:
-        return  # a dry run against a new server
+def copy_backfill_complete(ch: Client, dry: bool) -> None:
+    """Complete the coded copies before the migration from which a document chunk stores no
+    vector of its own in loom.chunks, its copy row being the one place a search reads it.
+    A namespace that holds live chunk vectors of a model the copies are for
+    (`COPY_NAMESPACES`) and has no `ready` copy of that model has the copy rows its chunks
+    lack copied here, inside ClickHouse, `FILL_ADDRESSES` addresses a statement
+    (`FILL_COPY`); a dry run reports how many chunk vectors those namespaces hold.
+
+    The copies are for the models their `ready` rows name: the back-fill of a build that
+    had one writes them for the model that serves, and an embedding rebuild's publication
+    clears every one, so they name the model the chunks were last embedded with. With no
+    `ready` copy at all, as on an upgrade from 1.4, whose builds keep no copy, every model
+    the chunks hold is copied. An access mirror keeps its chunks' vectors but is copied
+    all the same: from this migration on, every read and copy of a namespace's vectors but
+    a derived shadow's reads its copy. A shadow has no copy and is not listed.
+
+    No chunk is written without its copy row while the fill runs: the first release after
+    1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a
+    chunk's copy row with the chunk. The daily count writes each namespace's `ready` row
+    on the first pass of the index worker (`vector_copy_state`)."""
+    present = _present(ch, ["chunks", "chunk_vector_state", "chunk_ivf"])
+    if len(present) < 3:
+        if dry and "chunks" in present:
+            print("    · the run copies the document chunks' vectors into loom.chunk_ivf here")
+        return  # a dry run against a new server, or before the run makes the copy
     ready = _ready_copies(ch)
     if ready:
         models = {m for _, _, m in ready}
     else:
         models = {str(m) for (m,) in ch.query(_CHUNK_MODELS).result_rows}
-    listed: set[tuple[str, str]] = set()
-    missing: set[tuple[str, str]] = set()
+    todo: list[tuple[str, str, str, int]] = []
     for model in sorted(models):
-        rows = ch.query(
-            f"SELECT org, namespace FROM ({COPY_NAMESPACES})", parameters={"model": model}
-        ).result_rows
-        for org, namespace in rows:
-            listed.add((org, namespace))
-            if (org, namespace, model) not in ready:
-                missing.add((org, namespace))
-    if missing:
-        raise RuntimeError(
-            COPY_NOT_READY.format(
-                missing=f"{len(missing):,}",
-                total=f"{len(listed):,}",
-                listed=_listed({quoted_scope(o, n): ["chunks"] for o, n in missing}),
-            )
+        rows = ch.query(COPY_NAMESPACES, parameters={"model": model}).result_rows
+        todo += [(o, ns, model, int(n)) for o, ns, n in rows if (o, ns, model) not in ready]
+    if not todo:
+        return
+    vectors = sum(n for *_, n in todo)
+    if dry:
+        print(
+            f"    · the run copies the copy rows {len(todo):,} namespaces lack, of their "
+            f"{vectors:,} chunk vectors, into loom.chunk_ivf"
         )
+        return
+    print(
+        f"    · copying the copy rows {len(todo):,} namespaces lack, of their {vectors:,} "
+        "chunk vectors, into loom.chunk_ivf"
+    )
+    for org, namespace, model, _ in todo:
+        _fill_copy(ch, {"org": org, "ns": namespace, "model": model})
+
+
+def _fill_copy(ch: Client, scope: dict[str, str]) -> None:
+    """Copy the copy rows one namespace's chunks of one model lack, along its addresses."""
+    settings = decision_settings()
+    after = ""
+    while True:
+        params = {**scope, "after": after, "n": FILL_ADDRESSES}
+        [(upto,)] = ch.query(FILL_UPTO, parameters=params, settings=settings).result_rows
+        if not upto:
+            return
+        ch.command(FILL_COPY, parameters={**params, "upto": upto}, settings=settings)
+        after = str(upto)
 
 
 PRECHECKS: dict[str, Callable[[Client], None]] = {
@@ -290,5 +343,9 @@ PRECHECKS: dict[str, Callable[[Client], None]] = {
     "store_names_reserved.sql": no_store_names,
     "session_term_backfill.sql": session_backfill_fits,
     "label_state.sql": no_shadow_names,
+}
+
+# The fills, each called with whether the run is a dry run.
+FILLS: dict[str, Callable[[Client, bool], None]] = {
     "chunk_vectors_in_copy.sql": copy_backfill_complete,
 }
