@@ -25,7 +25,6 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Final, Literal, get_args
 
-from server.core import quotes
 from server.core.hashing import sha256_text
 
 # A word character of the edge rule: what `\w` matches, less the letters and digits of
@@ -244,10 +243,3 @@ def state_of(verdict: str, reason: str) -> CitationState:
     if verdict == "not_in_cited_revision":
         return "quote_not_found"
     return "stale" if reason == "superseded" else "unresolved"
-
-
-def quote_held(quote: str, folded: str) -> bool:
-    """Whether `quote`, as written or as the text it encodes (`quotes.quote_forms`), stands
-    in `folded`, a text `quotes.fold` gave. A quote of neither form within the folded
-    length bounds stands nowhere."""
-    return any(form in folded for form in quotes.quote_forms(quote))

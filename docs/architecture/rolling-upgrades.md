@@ -22409,6 +22409,28 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
 
+920. **`knowledge.citations.check` checks a draft and answers each citation with a state**
+     (no migration, nothing stored; wire change). N takes `text`, `user_id` and
+     `session_id`, and `citations` is optional: a request sends `citations` or `text`,
+     and both or neither is a 422 with the reason `citations_or_text`. N-1 still requires
+     `citations`, at least one, so it refuses a request that sends only `text` with a
+     422; beside `citations` it names `text`, `user_id` and `session_id` in
+     `ignored_args` and checks the citations, where N refuses `text` beside them. N-1's
+     answers carry no `state`, `state_counts`, `text_citations` or
+     `text_citations_over_limit`. The SDKs read a missing `state` as absent, never as a
+     state, and the dashboard's quote check branches on `verdict` and `reason`, so it
+     reads both builds alike. Until every replica runs N, a caller reads a structured
+     check's outcome from `verdict` and `reason`, and a draft may reach N-1 and be
+     refused. `knowledge_citation_link_rows_read` is a live setting N-1 does not read, and
+     N-1's `ops.capabilities` lists no `draft` budget shape for the op. The ledger fact
+     `out_state_counts` is a key of the row's existing map, with no DDL, and a row an N-1
+     replica writes lacks it. A draft's memory citations leave the read receipts, audit
+     rows and exposure rows a `memory.get` leaves, which erasure already covers, so a
+     rollback needs no step ([checking a
+     draft](../features/knowledge.md#checking-a-draft)).
+     `tests/unit/test_citation_check.py` and `tests/unit/test_citation_check_text.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

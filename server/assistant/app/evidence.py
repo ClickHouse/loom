@@ -321,7 +321,7 @@ def match(
     for receipt, node in chain([first], held):
         if id(node) not in texts:
             texts[id(node)] = quotes.fold(text_of(node))
-        if any(form in texts[id(node)] for form in wanted):
+        if quotes.quote_held(wanted, texts[id(node)]):
             return Match(None, receipt, node)
     return Match("quote_not_found")
 

@@ -15,8 +15,13 @@ from server.assistant.domain.citations import Citation, parse_spans
 TextKind = Literal["doc", "memory", "live", "link", "help", "code", "sql"]
 
 # A bare link runs to the first space, quote, bracket or parenthesis, so a Markdown link's
-# target and an autolink's `<...>` end where the link does.
-_LINK = re.compile(r"https?://[^\s<>\"'\[\]()]{1,2048}")
+# target and an autolink's `<...>` end where the link does, and takes at most
+# `_LINK_CHARS` characters after its scheme.
+_LINK_CHARS = 2048
+_LINK = re.compile(rf"https?://[^\s<>\"'\[\]()]{{1,{_LINK_CHARS}}}")
+# The longest `ref` a draft yields: a link's; a marker's address or path runs to 2,048
+# characters at most (`server.assistant.domain.citations`).
+MAX_REF_CHARS = len("https://") + _LINK_CHARS
 # Punctuation that ends the sentence a link stands in, not the link.
 _TRAILING = ".,;:!?"
 

@@ -46,7 +46,6 @@ from server.knowledge.domain.citations import (
     holds,
     locate_each,
     passage,
-    quote_held,
     state_of,
     text_sha256,
     token_length,
@@ -157,7 +156,7 @@ async def check_citations(
     `found` answer of a meeting or chat carries, off the wire, the quote's place in the
     document's text, which places its `discussion` (`discussion_hits`). With `folded`, a
     quote is found when it stands in the text after case and markup are folded too
-    (`quote_held`), anywhere, with no token, passage or place."""
+    (`quotes.quote_held`), anywhere, with no token, passage or place."""
     for n, citation in enumerate(citations):
         # Refused here and not by the wire model, which is validated before the
         # namespace gate and would describe the op to a caller that gate refuses.
@@ -488,8 +487,8 @@ def _verdicts(
     With `passages`, each `found` answer carries the text around its quote. With `place`
     (the text is a meeting's or chat's), each `found` answer carries where its quote
     stands in `content` (`_quote_doc_span`), from one index of the text. With `folded`,
-    a quote is found where it stands in the folded text (`quote_held`), and its answer
-    carries no token."""
+    a quote is found where it stands in the folded text (`quotes.quote_held`), and its
+    answer carries no token."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
@@ -506,7 +505,7 @@ def _verdicts(
         for p in quoted:
             answers[p.index] = (
                 CitationAnswer(verdict="found", text_sha256=sha)
-                if quote_held(p.needle, held)
+                if quotes.quote_held(quotes.quote_forms(p.needle), held)
                 else CitationAnswer(verdict="not_in_cited_revision")
             )
         quoted = []

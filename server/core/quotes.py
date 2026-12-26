@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections.abc import Iterable
 from typing import Final
 
 # A citation's quote verifies only at this folded length: long enough to say something,
@@ -60,11 +61,19 @@ def quote_forms(quote: str) -> set[str]:
     return {f for f in forms if QUOTE_MIN_CHARS <= len(f) <= QUOTE_MAX_CHARS}
 
 
+def quote_held(forms: Iterable[str], folded: str) -> bool:
+    """Whether one of a quote's `forms` (`quote_forms`) stands in `folded`, a text `fold`
+    gave. The caller computes the forms once for every text it looks in; a quote with no
+    form stands nowhere."""
+    return any(form in folded for form in forms)
+
+
 __all__ = [
     "QUOTE_MAX_CHARS",
     "QUOTE_MIN_CHARS",
     "fold",
     "quote_forms",
+    "quote_held",
     "quote_in",
     "unescaped",
 ]

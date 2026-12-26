@@ -239,7 +239,7 @@ the operations reference.
 | `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).                                                                                                                                                     |
 | `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                                                                                                                                                                        |
 | `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                                                                                                                                                                     |
-| `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                                                                                                                                                                               |
+| `knowledge.citations.check`      | viewer | Whether each quote is in the revision it cites ([below](#checking-a-quote)), or the state of every citation of a draft ([below](#checking-a-draft)).                                                                                                                                                |
 | `knowledge.update_metadata`      | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context; `confirm` [clears a stale mark](./living-documents.md#confirming-a-section-still-holds); `check: false` keeps the document out of the [content checks](./living-documents.md#near-duplicates-and-size-budgets). |
 | `knowledge.delete`               | writer | Supersede a document and its chunks.                                                                                                                                                                                                                                                                |
 | `knowledge.bulk_delete`          | writer | The same for up to 500 `source_uris`.                                                                                                                                                                                                                                                               |
@@ -9813,7 +9813,8 @@ found. Its reason is empty when the characters are not there at all.
 Each answer also carries a `state`, the word a [draft's](#checking-a-draft) citations
 answer in: `resolved` for `found`, `quote_not_found` for `not_in_cited_revision`, `stale`
 for `unchecked` with the reason `superseded`, and `unresolved` for every other
-`unchecked` answer.
+`unchecked` answer. A server a release behind sends no `state` and no `state_counts`, so
+during a rolling upgrade read the outcome from `verdict` and `reason`.
 
 `verdict_counts` holds the three verdicts as keys, a verdict that no citation got at 0,
 and sums to the number of citations. `reason_counts` counts each reason that occurred.
@@ -9964,7 +9965,10 @@ link, live digest, or help or code path; empty for `sql`), `quoted`, `state` and
 JavaScript string counts UTF-16 units, so a character such as an emoji counts two
 there. The first 50 citations are checked, and `text_citations_over_limit` counts the
 rest. `citations` is empty, `verdict_counts` holds zeros, and `reason_counts` and
-`state_counts` count the draft's citations.
+`state_counts` count the draft's citations. A server a release behind refuses a request
+that sends only `text` with a 422, as it needs `citations`, and names `text`, `user_id`
+and `session_id` in `ignored_args` beside them ([rolling
+upgrades](../architecture/rolling-upgrades.md)).
 
 | `state`           | Meaning                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -10023,7 +10027,9 @@ out, whether it is cited or carries the cited link. The lookup by source link re
 every document row of the namespace, because a source link is not part of the table's
 key: `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it
 reads, and past it each link that is no document's address reads `over_budget`. No
-link, no lookup.
+link, no lookup. A draft check is priced as its own budget shape, `draft`, which
+`ops.capabilities` lists, so its memory reads and link lookup do not count against the
+structured check's budget.
 
 ```python
 draft = open("answer.md").read()

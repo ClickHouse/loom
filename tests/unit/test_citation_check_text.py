@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core import instances, label_scope
 from server.core.ch import sequential_reads_active
@@ -23,18 +24,21 @@ from server.knowledge.api.models_citations import (
     MAX_DRAFT_CHARS,
     CitationRef,
     KnowledgeCitationsCheckInput,
+    TextCitation,
 )
 from server.knowledge.app import citations as app
 from server.knowledge.app import draft_citations as checker
 from server.knowledge.domain.citations import CITATION_STATES, compared_text
-from server.knowledge.domain.draft_citations import extract
+from server.knowledge.domain.draft_citations import MAX_REF_CHARS, extract
 from server.knowledge.store import pg_documents
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
 from server.memory.app import exposure_ledger, past_time
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import read_receipts as receipts_store
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.test_citation_check import (
     HEADS_SQL,
@@ -117,6 +121,20 @@ def test_other_kinds_and_a_link_in_a_sql_block() -> None:
         ("code", "server/main.py"),
         ("sql", ""),
     ]
+
+
+def test_the_longest_ref_of_each_kind_fits_the_wire_bound() -> None:
+    """A link takes at most 2,048 characters after its scheme, and a marker's address or
+    path at most 2,048, so no ref passes the bound `TextCitation.ref` carries."""
+    text = (
+        f"https://example.com/{'a' * 3000} [doc:{'d' * 2048}] [code:{'c' * 2048}:3] "
+        f"[memory:{'m' * 1024}@v1] [help:{'h' * 512}]"
+    )
+    refs = [c.ref for c in extract(text)]
+    assert [len(ref) for ref in refs] == [MAX_REF_CHARS, 2048, 2048, 1024, 512]
+    assert TextCitation(kind="link", start=0, end=1, ref=refs[0], state="resolved")
+    with pytest.raises(PydanticValidationError):
+        TextCitation(kind="link", start=0, end=1, ref=refs[0] + "a", state="resolved")
 
 
 def test_a_marker_inside_an_unclosed_one_is_read_on_its_own() -> None:
@@ -338,6 +356,29 @@ async def test_a_quote_copied_from_a_json_read_is_compared_as_the_text_it_encode
         ("k", "resolved", ""),
         ("k", "quote_not_found", ""),
     ]
+
+
+async def test_a_draft_is_priced_as_its_own_shape(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft check is the `draft` shape whatever its reads noted: a memory read notes a
+    shape of its own and a comparison past one document's bound of text the `bulk` one,
+    and the draft's budget prices both."""
+    docs.put("half", text_bytes=app.MAX_DOCUMENT_BYTES // 2)
+    docs.put("other-half", text_bytes=app.MAX_DOCUMENT_BYTES // 2 + 1)
+    docs.install(monkeypatch)
+    held = MemoryGetOutput(found=True, verdict="value", since="current", value=QUOTE)
+
+    async def audited_get(input: MemoryGetInput) -> MemoryGetOutput:
+        note_budget_shape("audited")
+        return held
+
+    monkeypatch.setattr(checker, "_memory_get", audited_get)
+    note_budget_shape("")
+    await _check(f'[doc:half | "{QUOTE}"] [doc:other-half | "{QUOTE}"] [memory:k@v1]')
+    assert current_budget_shape() == checker.DRAFT_SHAPE
+    priced = OP_SHAPE_BUDGETS_P99_MS["knowledge.citations.check"]
+    assert priced[checker.DRAFT_SHAPE] > priced[app.BULK_SHAPE]
 
 
 def test_the_structured_form_keeps_its_exact_match() -> None:

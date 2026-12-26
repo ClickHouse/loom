@@ -30,7 +30,7 @@ from server.knowledge.api.models_citations import (
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.citations import VERDICTS, check_citations, keys_that_fit
 from server.knowledge.domain import draft_citations
-from server.knowledge.domain.citations import CITATION_STATES, CitationState, quote_held
+from server.knowledge.domain.citations import CITATION_STATES, CitationState
 from server.knowledge.domain.draft_citations import DraftCitation
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import RevisionHead
@@ -38,6 +38,7 @@ from server.memory.api.models_common import version_number
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
 from server.memory.app.handlers import handle_memory_get
 from server.memory.app.read_receipts import records_receipts
+from server.observability.budget_shape import note_budget_shape
 
 TEXT_NOTE = (
     "Citations are found by shape. A quote is compared after whitespace, case and markup "
@@ -46,6 +47,10 @@ TEXT_NOTE = (
     "section is not checked, and a live citation reads `unresolved`: Loom keeps no live "
     "result to check it against."
 )
+
+# The shape of a draft check (`OP_SHAPE_BUDGETS_P99_MS`): its memory reads, link lookup
+# and comparison priced together, apart from the structured form's.
+DRAFT_SHAPE = "draft"
 
 # memory.get as its op serves it, receipt included.
 _memory_get = records_receipts()(handle_memory_get)
@@ -93,6 +98,9 @@ async def check_text(
     ]
     state_counts: dict[str, int] = dict.fromkeys(CITATION_STATES, 0)
     state_counts.update(Counter(c.state for c in cited))
+    # Noted last: a memory read and the comparison note shapes of their own, which this
+    # one prices.
+    note_budget_shape(DRAFT_SHAPE)
     return KnowledgeCitationsCheckOutput(
         citations=[],
         verdict_counts=dict.fromkeys(VERDICTS, 0),
@@ -238,7 +246,9 @@ def _memory_answer(got: MemoryGetOutput, quote: str) -> _Answer:
         return _MISSING
     if got.verdict != "value":
         return ("unresolved", got.verdict)
-    if quote and not quote_held(quote, quotes.fold(read_text({"value": got.value}))):
+    if quote and not quotes.quote_held(
+        quotes.quote_forms(quote), quotes.fold(read_text({"value": got.value}))
+    ):
         return ("quote_not_found", "")
     if got.since in ("changed", "deleted"):
         return ("stale", got.since)

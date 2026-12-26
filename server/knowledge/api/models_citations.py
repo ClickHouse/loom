@@ -13,7 +13,7 @@ from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.domain.citations import CitationState
 from server.knowledge.domain.discussion import CitedSpan
-from server.knowledge.domain.draft_citations import TextKind
+from server.knowledge.domain.draft_citations import MAX_REF_CHARS, TextKind
 from server.memory.api.models_common import IdentityName
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
@@ -261,10 +261,11 @@ class TextCitation(BaseModel):
     )
     end: int = Field(ge=0, description="Where it ends in `text`, exclusive.")
     ref: str = Field(
+        max_length=MAX_REF_CHARS,
         description=(
             "What it names: the document's address, the memory key, the link, the live "
             "digest, or the help or code path; empty for sql."
-        )
+        ),
     )
     quoted: bool = Field(default=False, description="Whether it carries a quote.")
     state: CitationState = Field(
@@ -299,6 +300,7 @@ class KnowledgeCitationsCheckOutput(AudienceEcho):
     )
     text_citations: list[TextCitation] = Field(
         default_factory=list,
+        max_length=MAX_CITATIONS,
         description=(
             f"Each citation of `text` in the draft's order, up to {MAX_CITATIONS}; empty "
             "for `citations`."
