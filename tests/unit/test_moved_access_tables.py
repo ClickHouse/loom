@@ -182,6 +182,10 @@ SITES = {
     "server/cli/cell_scan.py::pg_classified": "pg: the Postgres tables a cell scan classifies",
     "server/cli/cell_scim.py::_page_sql": "ch_only: the head's keyset page under Postgres (_pg_page)",
     "server/cli/cell_scim.py::check": "mention: the census kinds it reads through _page",
+    "server/cli/consolidate_pg.py::source_orgs": "pg: an absorb's read of the source's head, its orgs",
+    "server/cli/consolidate_pg.py::own_retention": (
+        "pg: an absorb's read of the source's head, its namespaces with retention of their own"
+    ),
     "server/cli/hygiene.py::_gc_candidates": "orgs: the command fails; beside memory",
     "server/cli/hygiene.py::_gc_memoryless_explicit": "ch_only: the head's writer or reader under Postgres",
     "server/cli/instance_export.py::_export": "ch_only: the head's writer or reader under Postgres",
@@ -293,6 +297,7 @@ SITES = {
     "server/knowledge/store/conversations.py::namespace_logging_enabled": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::session_reach_rows": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::titler_candidates": "skip: waits for a later pass; beside conversations and conversation_threads",
+    "server/knowledge/store/entity_catalog_state.py::held_catalogues": "orgs: ops.incidents names sources_unread; beside code_index_state",
     "server/knowledge/store/item_derive.py::directory_orgs": "ch_only: pg_registry.orgs reads the head under Postgres",
     "server/knowledge/store/legal_holds.py::namespace_retention_days": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources' and notice_waiting_sources' join of the head",

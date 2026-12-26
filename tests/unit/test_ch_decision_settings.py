@@ -65,7 +65,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import doctor_rollback, instance_export, journal_widening
+from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -73,6 +73,7 @@ from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
 from server.core import (
+    absorbs_here,
     backup_points,
     ch,
     control_state,
@@ -2439,6 +2440,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "turn key marker read": lambda c: idempotency.read_marker(
         idempotency.Scope(key="key-1", org="acme", subject="alice")
     ),
+    # What a retry replays once the switch hands the authority to Postgres.
+    "authority switch idempotency copy": lambda c: authority_switch._copy_idempotency(c, None),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
@@ -2450,6 +2453,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
+    # Whether an absorb not landed brings an org, which refuses an import into it and an
+    # org created under its name.
+    "unlanded absorbs": lambda c: absorbs_here.unlanded(c, ["acme"]),
     # Whether a derived shadow holds deletion refusals an export would leave behind.
     "export shadow probe": lambda c: instance_export.refuse_shadow_refusals(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]

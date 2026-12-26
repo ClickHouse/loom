@@ -1390,6 +1390,25 @@ class DelegationOps:
         )
 
 
+class DeploymentOps:
+    """The `deployment.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def status(
+        self, body: _ops.DeploymentStatusBody | None = None, /, **options: Any
+    ) -> _ops.DeploymentStatusOutput:
+        """`deployment.status`."""
+        return cast(
+            "_ops.DeploymentStatusOutput",
+            await self._agent.call("deployment.status", body, **options),
+        )
+
+
 class EntityOps:
     """The `entity.*` operations."""
 
@@ -1861,6 +1880,12 @@ class InstanceOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def absorb(
+        self, body: _ops.InstanceAbsorbBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.absorb`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.absorb", body, **options))
 
     async def bundle_get_part(
         self, body: _ops.InstanceBundleGetPartBody | None = None, /, **options: Any
@@ -5724,6 +5749,7 @@ _GROUPS: dict[str, Any] = {
     "curator": CuratorOps,
     "decision": DecisionOps,
     "delegation": DelegationOps,
+    "deployment": DeploymentOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
     "experiment": ExperimentOps,
@@ -5789,6 +5815,7 @@ class OpsClient:
     curator: CuratorOps
     decision: DecisionOps
     delegation: DelegationOps
+    deployment: DeploymentOps
     entity: EntityOps
     erasure: ErasureOps
     experiment: ExperimentOps

@@ -28,7 +28,7 @@ from server.core.keyed_hash import CONTACT_RE
 
 # The migration whose build reads mail sources: no mail field is taken until every live
 # process runs it, so an older build never holds a mail source it would sync unguarded.
-MAIL_SOURCES_MIGRATION: Final = 436
+MAIL_SOURCES_MIGRATION: Final = 437
 SHAPE: Final = "email_thread"
 # The rules in the order `decide` tries them.
 RULES: Final = (

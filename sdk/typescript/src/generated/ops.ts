@@ -6922,6 +6922,93 @@ export interface DelegationRevokeOutput {
   opted_out?: boolean;
 }
 
+export interface DeploymentStatusInput {
+  /** The latest moves and absorbs listed, at most; 1 to 200. */
+  moves_limit?: number;
+}
+
+export interface DeploymentStore {
+  /** chdb for Loom Lite's embedded engine. */
+  kind: "chdb" | "clickhouse" | "postgres";
+  /** host:port/database with no user or password; Loom Lite's data directory; empty for a Postgres DSN that is not a URL. */
+  address: string;
+  /** The server's version. */
+  version: string;
+  /** Whether the connection requires TLS: for Postgres, a DSN whose sslmode is require, verify-ca or verify-full; false for chdb. */
+  secure: boolean;
+}
+
+export interface DeploymentMove {
+  /** The move's id; an absorb's starts with `absorb:`. */
+  move_id: string;
+  /** Whether these stores were the move's or the absorb's source or its target. */
+  role: "source" | "target";
+  /** The stores moved or absorbed from, with no password. */
+  source: string;
+  /** The stores moved or absorbed into, with no password. */
+  target: string;
+  from_shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  /** copying: unfinished, rerun to resume; copied: an absorb's source serving its other orgs; moved: done, a source refuses to serve; released: serving again. */
+  state: "copying" | "copied" | "moved" | "released";
+  started_at: string; // date-time
+  updated_at: string; // date-time
+  /** Who wrote its state: `process:cli:<user>` for a move or release, `process:cli:instance` for a CLI absorb, the platform admin's subject for `instance.absorb`. */
+  actor: string;
+}
+
+export interface DeploymentAbsorb {
+  /** The absorb's id, which `instance.absorb` `abandon` and `loom instance absorb --abandon` take. */
+  absorb_id: string;
+  /** The id of the deployment it brings orgs from. */
+  deployment_id: string;
+  /** That deployment's ClickHouse as a pass recorded it, with no password; empty before a pass got that far. */
+  source: string;
+  /** The orgs it claims here: no import, create, sign-up or other absorb takes their names until it lands or is abandoned. */
+  orgs: string[];
+}
+
+export interface DeploymentNextMove {
+  to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  /** Where the move takes the deployment. */
+  what: string;
+  /** The command, a dry run until --apply is added; run it with every process of the deployment stopped. */
+  command: string;
+}
+
+export interface DeploymentBringIn {
+  /** What comes in, and what stays behind. */
+  what: string;
+  /** The command, run here with this deployment's settings: a dry run until --apply is added. */
+  command: string;
+}
+
+export interface DeploymentStatusOutput {
+  /** lite (Loom Lite), clickhouse, or clickhouse+postgres (the Postgres memory authority beside ClickHouse). */
+  shape: "lite" | "clickhouse" | "clickhouse+postgres";
+  /** The id the stores record at the first boot; empty until then. */
+  deployment_id: string;
+  /** Where live memory is kept: the memory authority. */
+  authority: "clickhouse" | "postgres";
+  /** Raised by each switch and move of the authority; 0 before one is recorded. */
+  authority_epoch: number;
+  clickhouse: DeploymentStore;
+  /** Null without the Postgres authority. */
+  postgres: DeploymentStore | null;
+  /** This server's release. */
+  version: string;
+  /** This server's build commit. */
+  build_commit: string;
+  /** The moves and absorbs these stores took part in, the latest first. */
+  moves: DeploymentMove[];
+  /** The absorbs of another deployment's orgs begun here that have not landed, each to finish with its last pass or to abandon. */
+  absorbs: DeploymentAbsorb[];
+  /** The moves open to this deployment: up the ladder or sideways, never down. */
+  next_moves: DeploymentNextMove[];
+  /** The ways to bring another installation's orgs into this deployment. */
+  bring_in: DeploymentBringIn[];
+}
+
 export interface EntityDecideInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -8735,6 +8822,81 @@ export interface InsightsSqlAccessOutput {
   statement: string;
 }
 
+export interface InstanceAbsorbInput {
+  /** The source's ClickHouse, https://user@host:8443[/database] (http:// for no TLS); on the same release as this deployment. Required but with `abandon`. */
+  from_clickhouse?: string;
+  /** Its password; kept sealed until the pass ends, never returned. */
+  clickhouse_password?: string;
+  /** The source's Postgres, postgres://user@host:5432/database, with sslmode and sslrootcert as query parameters where its TLS asks for them, when both deployments r */
+  from_postgres?: string;
+  /** Its password; kept sealed until the pass ends, never returned. */
+  postgres_password?: string;
+  /** The source's orgs to bring, new here; empty brings every org it holds. */
+  orgs?: string[];
+  /** The source's sealing root (its LOOM_SEALING_SECRET, or the root its key manager unwraps): the credentials it sealed are sealed again here; without it they stay  */
+  source_secret?: string;
+  /** Copy while the source serves, holding back its accounts, bots, grants and sign-in links; run it as often as wanted, then once with false and the source stopped. */
+  live?: boolean;
+  /** Copy; false (the default) only plans, reporting what the orgs hold and what the source still owes. */
+  apply?: boolean;
+  /** The id of an absorb begun here and not landed (`deployment.status` `absorbs`) to abandon, every other field empty but `apply`: the transfer deletes what its pas */
+  abandon?: string;
+}
+
+export interface AbsorbSource {
+  /** The source deployment's ClickHouse, with no password. */
+  clickhouse: string;
+  /** The source's Postgres under the Postgres authority, with no password; empty under the ClickHouse authority. */
+  postgres: string;
+  /** A pass while the source serves, holding back its accounts, bots, grants and sign-in links; false: the last pass, with the source stopped. */
+  live: boolean;
+  /** The id of the absorb this transfer abandons, its other fields empty; empty for a pass. */
+  abandon?: string;
+}
+
+export interface Transfer {
+  /** The transfer's id. */
+  id: string;
+  /** `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, her */
+  kind: "export" | "upload" | "import" | "absorb";
+  /** `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an im */
+  status: "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
+  /** The platform admin who asked; an import writes as them. */
+  requested_by: string;
+  /** The orgs the bundle carries; an import's are its bundle's. */
+  orgs: string[];
+  /** The namespaces an export selected; empty selects every one of `orgs`. */
+  namespaces: string[];
+  /** An import's bundle: the export or upload that stored it. */
+  bundle_id: string;
+  /** An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. */
+  map_yaml: string;
+  /** An import that writes once its plan is `expect_plan`. */
+  apply: boolean;
+  /** The plan digest an applying import was reviewed as. */
+  expect_plan: string;
+  /** The stored bundle's part count, once stored or received. */
+  parts: number;
+  /** The stored bundle's tar size in bytes, once `ready`. */
+  size: number;
+  /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
+  sha256: string;
+  /** An export's or upload's manifest summary, an import's plan lines, digest and, once written, receipt, or an absorb's report lines (`lines`), the rows it copied ( */
+  result: Record<string, unknown>;
+  /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
+  error: string;
+  /** How many runs it took; the third that stops fails it. */
+  attempts: number;
+  /** When it was asked for (UTC). */
+  created_at: string; // date-time
+  /** When it last changed (UTC). */
+  updated_at: string; // date-time
+  /** When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. */
+  expires_at: string; // date-time
+  /** An absorb's source deployment; null for other kinds. */
+  source?: AbsorbSource | null;
+}
+
 export interface InstanceBundleGetPartInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -8768,47 +8930,6 @@ export interface InstanceBundlePutPartInput {
   last?: boolean;
   /** With `last`, optional: the SHA-256 (hex) of the whole tar, checked. */
   sha256?: string;
-}
-
-export interface Transfer {
-  /** The transfer's id. */
-  id: string;
-  /** `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, her */
-  kind: "export" | "upload" | "import";
-  /** `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an im */
-  status: "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
-  /** The platform admin who asked; an import writes as them. */
-  requested_by: string;
-  /** The orgs the bundle carries; an import's are its bundle's. */
-  orgs: string[];
-  /** The namespaces an export selected; empty selects every one of `orgs`. */
-  namespaces: string[];
-  /** An import's bundle: the export or upload that stored it. */
-  bundle_id: string;
-  /** An import's map file (YAML): how source orgs, namespaces and subjects land; empty in a list. */
-  map_yaml: string;
-  /** An import that writes once its plan is `expect_plan`. */
-  apply: boolean;
-  /** The plan digest an applying import was reviewed as. */
-  expect_plan: string;
-  /** The stored bundle's part count, once stored or received. */
-  parts: number;
-  /** The stored bundle's tar size in bytes, once `ready`. */
-  size: number;
-  /** The SHA-256 (hex) of the stored bundle's tar, once `ready`. */
-  sha256: string;
-  /** An export's or upload's manifest summary, or an import's plan lines, digest and, once written, receipt; empty in a list. */
-  result: Record<string, unknown>;
-  /** Why it failed, or the error its last run stopped with; empty while a run is under way and after a run that was cut off. */
-  error: string;
-  /** How many runs it took; the third that stops fails it. */
-  attempts: number;
-  /** When it was asked for (UTC). */
-  created_at: string; // date-time
-  /** When it last changed (UTC). */
-  updated_at: string; // date-time
-  /** When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. */
-  expires_at: string; // date-time
 }
 
 export interface InstanceExportInput {
@@ -29987,6 +30108,7 @@ export type OpName =
   | "delegation.grant"
   | "delegation.list"
   | "delegation.revoke"
+  | "deployment.status"
   | "entity.decide"
   | "entity.history"
   | "entity.suggestions"
@@ -30030,6 +30152,7 @@ export type OpName =
   | "insights.catalog"
   | "insights.query"
   | "insights.sql_access"
+  | "instance.absorb"
   | "instance.bundle.get_part"
   | "instance.bundle.put_part"
   | "instance.export"
@@ -30601,6 +30724,7 @@ export interface OpMap {
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
   "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
+  "deployment.status": { input: DeploymentStatusInput; output: DeploymentStatusOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "entity.suggestions": { input: EntitySuggestionsInput; output: EntitySuggestionsOutput };
@@ -30644,6 +30768,7 @@ export interface OpMap {
   "insights.catalog": { input: InsightsCatalogInput; output: InsightsCatalogOutput };
   "insights.query": { input: InsightsQueryInput; output: InsightsQueryOutput };
   "insights.sql_access": { input: InsightsSqlAccessInput; output: InsightsSqlAccessOutput };
+  "instance.absorb": { input: InstanceAbsorbInput; output: Transfer };
   "instance.bundle.get_part": { input: InstanceBundleGetPartInput; output: InstanceBundleGetPartOutput };
   "instance.bundle.put_part": { input: InstanceBundlePutPartInput; output: Transfer };
   "instance.export": { input: InstanceExportInput; output: Transfer };
@@ -31215,6 +31340,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
+  { name: "deployment.status", group: "deployment", method: "status", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "entity.suggestions", group: "entity", method: "suggestions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
@@ -31258,6 +31384,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"doc_sets": "doc_sets", "audience": "audience"} },
   { name: "insights.sql_access", group: "insights", method: "sqlAccess", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "instance.absorb", group: "instance", method: "absorb", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, replays: false },
   { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
   { name: "instance.export", group: "instance", method: "export", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, replays: false },

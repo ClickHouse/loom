@@ -4779,6 +4779,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "fence on Loom's ClickHouse user (its name, host lists and lock time); no tenant "
         "data."
     ),
+    "loom.absorb_copies": (
+        "the orgs an absorb's Postgres copy brought, the bot names other orgs held here, "
+        "and per table the count and hash sum of the source's rows of them; no content."
+    ),
     "loom.cell_first": "whether this cell is the deployment's first, and its name; no tenant data.",
     "loom.tenancy_mode": "the cell's tenancy mode (recording or enforced); no tenant data.",
     "loom.cell_probe": "a nonce `loom cell prepare` writes and deletes; no tenant data.",

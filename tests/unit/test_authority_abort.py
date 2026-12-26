@@ -1204,9 +1204,16 @@ async def test_an_abort_after_a_freeze_with_no_fence_thaws_and_lifts_nothing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("frozen", [None, 4], ids=["none", "another epoch"])
+@pytest.mark.parametrize(
+    ("frozen", "settled"),
+    [
+        (None, "undo an offline switch's freeze with `loom authority switch --abort`, or "),
+        (4, ""),
+    ],
+    ids=["none", "another epoch"],
+)
 async def test_an_abort_refuses_a_freeze_its_copy_did_not_write_before_it_changes_anything(
-    monkeypatch: pytest.MonkeyPatch, frozen: int | None
+    monkeypatch: pytest.MonkeyPatch, frozen: int | None, settled: str
 ) -> None:
     """Fails when an abort thaws a `migrating` record its copy's `--apply` did not write
     (another Postgres's `--apply` froze the deployment for its own copy, which would then
@@ -1221,7 +1228,8 @@ async def test_an_abort_refuses_a_freeze_its_copy_did_not_write_before_it_change
     with pytest.raises(
         mover.Refused,
         match="^ClickHouse records `migrating` at epoch 5, which this Postgres's copy did not "
-        "write: point LOOM_PG_DSN at the Postgres whose `--apply` froze the deployment$",
+        f"write: {re.escape(settled)}point LOOM_PG_DSN at the Postgres whose `--apply` froze "
+        "the deployment$",
     ):
         await mover.abort(ch, _FROZEN)
     assert "BEGIN" not in _steps(events) and store.copy == "c1" and ch.record == _FROZEN
