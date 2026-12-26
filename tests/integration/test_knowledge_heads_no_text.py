@@ -541,8 +541,8 @@ async def test_after_a_postgres_restore_an_owed_head_follows_clickhouses_newer_r
     ch = _ClickHouse(newer)
     after = datetime(2025, 1, 1, tzinfo=UTC)
 
-    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == 1
-    assert await restore_reconcile.documents_ahead(after, ch, apply=True) == 1
+    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == (1, 0)
+    assert await restore_reconcile.documents_ahead(after, ch, apply=True) == (1, 0)
     [head] = (await pg_documents.heads("o", "n", ["kb://a"])).values()
     assert (head.row["version"], head.row["user_id"], head.owed) == (V2, "u2", False)
     assert await _copy_versions(conn, "kb://a") == [V2]
@@ -552,4 +552,4 @@ async def test_after_a_postgres_restore_an_owed_head_follows_clickhouses_newer_r
     assert claimed.version == V1
     await pg_documents.complete("o", "n", "kb://a", V1, token=claimed.token)
     assert await _copy_versions(conn, "kb://a") == [V2]
-    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == 0
+    assert await restore_reconcile.documents_ahead(after, ch, apply=False) == (0, 0)
