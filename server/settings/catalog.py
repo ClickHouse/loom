@@ -2764,7 +2764,8 @@ class CodeSettings(BaseModel):
     # code usually scores lower, but about one in five sent to another repository's
     # index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent
     # plugins send their prompt pointers from it and, for a bug report, below it the
-    # first pick of an answer the pick model words `high` or `medium`.
+    # first pick of an answer the pick model words `high` or `medium`; under their
+    # `LOOM_PROMPT_PLAN=compact` no search asks for a pick.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
