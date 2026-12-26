@@ -22382,7 +22382,7 @@ in ClickHouse as before.
      `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
      check N; the mixed-version gate does not check this rule.
 
-918. **A failed entry of a put batch answers the class of its error** (no migration; two
+919. **A failed entry of a put batch answers the class of its error** (no migration; two
      answer fields added). N answers `category` and `retryable` on a `failed` entry of
      `knowledge.source.worker.put_batch`: the class an error with that code carries over
      HTTP, and `dependency`, to be sent again, for a dependency's failure. N-1 answers
