@@ -273,12 +273,23 @@ describe("the Stewardship tab", () => {
     const group = await screen.findByRole("option", { name: /group:ops/ });
     await userEvent.keyboard("{ArrowDown}");
     expect(picker).toHaveAttribute("aria-activedescendant", group.id);
-    await act(async () =>
-      land({
-        rows: [{ subject: "alice@example.com", role: "writer", status: "active", granted_at: "", granted_by: "" }],
-      }),
-    );
-    expect(await screen.findByRole("option", { name: /alice@example.com/ })).toBeVisible();
+    const scroll = vi.spyOn(group, "scrollIntoView");
+    try {
+      await act(async () =>
+        land({
+          rows: [{ subject: "alice@example.com", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+        }),
+      );
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      scroll.mockRestore();
+    }
+    const alice = await screen.findByRole("option", { name: /alice@example.com/ });
+    expect(alice).toBeVisible();
+    // Reflow can put a new option under a stationary pointer after the list scrolls.
+    await act(async () => {
+      alice.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
     expect(group).toHaveAttribute("aria-selected", "true");
     expect(picker).toHaveAttribute("aria-activedescendant", group.id);
     await userEvent.keyboard("{Enter}");
@@ -332,6 +343,40 @@ describe("the Stewardship tab", () => {
     expect(screen.getByRole("combobox", { name: "Review owner" })).toHaveValue("group:ops");
   });
 
+  it.each([true, false])("keeps focus when the last row leaves the owner filter (moved %s)", async (moved) => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: ITEMS[1] });
+    render(<StewardshipPanel />);
+    const owners = await screen.findByRole("button", { name: "Filter by review owner" });
+    await userEvent.click(owners);
+    await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
+    const row = screen.getByRole("button", { name: "on-call-rota" });
+    row.focus();
+    await userEvent.keyboard("{Enter}");
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await waitFor(() => expect(picker).toHaveValue("group:ops"));
+    await userEvent.clear(picker);
+    await userEvent.type(picker, "ana@example.com");
+    await userEvent.tab();
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(row).toHaveFocus());
+    const mine = screen.getByRole("button", { name: "Mine" });
+    if (moved) mine.focus();
+    await act(async () => land({ ...LIST, truncated: true, items: [item("on-call-rota", { agent: "support" })] }));
+    expect(row).not.toBeInTheDocument();
+    await waitFor(() => expect(moved ? mine : owners).toHaveFocus());
+    expect(owners).toHaveAccessibleDescription(/0 items assigned to group ops/);
+    expect(owners).toHaveAccessibleDescription(/first 500/);
+    expect(screen.getByText(/The owner filter checks only these items/)).toBeVisible();
+  });
+
   it("filters assigned owners separately from the person responsible under Mine", async () => {
     seed("writer");
     render(<StewardshipPanel />);
@@ -340,6 +385,7 @@ describe("the Stewardship tab", () => {
     await userEvent.click(owners);
     await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
     expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(owners).toHaveAccessibleDescription(/1 item assigned to group ops/);
     expect(within(table).getByText("on-call-rota")).toBeVisible();
     expect(listStewardship).toHaveBeenCalledTimes(1);
     await userEvent.click(owners);

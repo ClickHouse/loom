@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -211,6 +211,9 @@ export function StewardshipPanel() {
   const reviewReason = (item: StewardshipItem) =>
     reviewRole ?? (noPerson ? NEEDS_PERSON : isDocument(item) ? null : memoryReviewIssue(item.target_key, item.agent));
   const [owner, setOwner] = useState<string | null>(null);
+  const ownerStatus = useId();
+  const ownerFilter = useRef<HTMLDivElement>(null);
+  const beforeRefresh = useRef<Element | null>(null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The states listed; none lists every state.
@@ -236,7 +239,12 @@ export function StewardshipPanel() {
         return;
       }
       listStewardship(scope, { mine, problemsOnly, states, limit: STEWARDSHIP_LIMIT, signal: queueReadSignal(signal) })
-        .then((r) => live() && setList(r))
+        .then((r) => {
+          if (!live()) return;
+          const active = document.activeElement;
+          beforeRefresh.current = box.current?.contains(active) ? active : null;
+          setList(r);
+        })
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
     },
@@ -272,6 +280,14 @@ export function StewardshipPanel() {
     moreLabel,
     showMore,
   } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
+  // The dialog returns focus to its row. A new owner can take that row out of the list.
+  useLayoutEffect(() => {
+    const previous = beforeRefresh.current;
+    beforeRefresh.current = null;
+    if (previous && !previous.isConnected && document.activeElement === document.body) {
+      ownerFilter.current?.querySelector("button")?.focus();
+    }
+  }, [list]);
   // Keep the existing cells until we know which control has focus. Zooming
   // can replace all of them, and the same key can occur under several writers.
   const small = useMedia(PHONE_QUERY);
@@ -412,7 +428,7 @@ export function StewardshipPanel() {
       </div>
       {!empty && (
         <div className="flex flex-wrap items-center gap-2">
-          <div className="min-w-0 max-w-full sm:max-w-xs">
+          <div ref={ownerFilter} className="min-w-0 max-w-full sm:max-w-xs">
             <Select
               label="Review owner"
               value={owner === null ? "all" : `owner:${owner}`}
@@ -420,7 +436,10 @@ export function StewardshipPanel() {
                 setOwner(value === "all" ? null : value.slice("owner:".length));
                 setMine(false);
               }}
-              triggerProps={{ "aria-label": "Filter by review owner" }}
+              triggerProps={{
+                "aria-label": "Filter by review owner",
+                "aria-describedby": list.truncated ? `${ownerStatus} ${ownerStatus}-limit` : ownerStatus,
+              }}
             >
               <Select.Item value="all">All owners</Select.Item>
               {[...owners].sort().map((id) => (
@@ -452,8 +471,18 @@ export function StewardshipPanel() {
           </span>
         </div>
       )}
-      {owner !== null && items.length > 0 && (
-        <p className="m-0 wrap-anywhere text-sm text-text-muted" role="status">
+      {list.truncated && (
+        <p id={`${ownerStatus}-limit`} className="m-0 text-xs text-text-muted">
+          <span>The first {fmtInt(STEWARDSHIP_LIMIT)} are listed.</span> The owner filter checks only these items.
+          Choose a review state to narrow the list.
+        </p>
+      )}
+      {owner === null ? (
+        <span id={ownerStatus} className="sr-only">
+          All owners
+        </span>
+      ) : (
+        <p id={ownerStatus} className="m-0 wrap-anywhere text-sm text-text-muted" role="status">
           Showing {fmtInt(items.length)} {items.length === 1 ? "item" : "items"}{" "}
           {owner ? `assigned to ${stewardName(owner)}` : "without an owner"}.
         </p>
@@ -687,9 +716,6 @@ export function StewardshipPanel() {
             <Button type="secondary" htmlType="button" onClick={showMore}>
               {moreLabel}
             </Button>
-          )}
-          {list.truncated && (
-            <p className="m-0 text-xs text-text-muted">The first {fmtInt(STEWARDSHIP_LIMIT)} are listed.</p>
           )}
         </>
       )}

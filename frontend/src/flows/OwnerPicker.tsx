@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useState, type KeyboardEvent } from "react";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { listStewardship } from "../api/stewardship";
@@ -110,6 +110,10 @@ export function OwnerPicker({
   const group = value.trim().toLowerCase().startsWith("group:");
   const expanded = query !== null && !disabled;
   const open = expanded && matches.length > 0;
+  // A second page of people can move a highlighted group down the list.
+  useLayoutEffect(() => {
+    if (open && active >= 0) document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: "nearest" });
+  }, [active, id, open]);
   const close = () => {
     setQuery(null);
     setHighlight(null);
@@ -143,7 +147,6 @@ export function OwnerPicker({
     const next =
       event.key === "ArrowDown" ? (active + 1) % matches.length : active <= 0 ? matches.length - 1 : active - 1;
     setHighlight(matches[next].subject);
-    document.getElementById(`${id}-${next}`)?.scrollIntoView({ block: "nearest" });
   };
   return (
     <div>
@@ -203,8 +206,7 @@ export function OwnerPicker({
                 e.preventDefault();
                 pick(item);
               }}
-              onMouseEnter={() => setHighlight(item.subject)}
-              className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 ${item.viewer ? "cursor-not-allowed text-text-muted" : "cursor-pointer"} ${index === active ? "bg-surface-2" : ""}`}
+              className={`flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2 ${item.viewer ? "cursor-not-allowed text-text-muted" : "cursor-pointer hover:underline"} ${index === active ? "bg-surface-2" : ""}`}
             >
               <span className="wrap-anywhere">
                 {item.subject}
