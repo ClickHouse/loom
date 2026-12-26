@@ -437,6 +437,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         3,
     )
     await repo.symbols_by_name(ORG, NS, "f")
+    await repo.symbols_by_name(ORG, NS, "Type::f", path="src/a.py")
+    await repo.symbols_by_name(ORG, NS, "f", path_prefix="src/")
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], with_extent_only=tests_flag)
     # code.impact pairs a diff's new side on the parser tier's rows alone
     await repo.functions_for_paths(ORG, NS, ["src/a.py"], source_only=True)
