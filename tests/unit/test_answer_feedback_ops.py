@@ -148,7 +148,7 @@ def test_the_op_is_a_viewers_idempotent_row_scoped_write() -> None:
         True,
         False,
     )
-    assert op.maturity == "experimental"
+    assert (op.maturity, op.contract) == ("stable", 1)
 
 
 def test_mcp_does_not_serve_the_op_and_sends_a_person_elsewhere() -> None:

@@ -10519,16 +10519,20 @@ type GovernanceDeclassifyOutput struct {
 
 // GovernanceLabelledListInput is the request to governance.labelled_list.
 type GovernanceLabelledListInput struct {
-	Audience       Optional[string] `json:"audience,omitempty"`
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	View           string           `json:"view"`
-	Writer         Optional[string] `json:"writer,omitempty"`
-	Day            Optional[string] `json:"day,omitempty"`
-	Since          Optional[string] `json:"since,omitempty"`
-	Limit          *int64           `json:"limit,omitempty"`
-	Cursor         Optional[string] `json:"cursor,omitempty"`
-	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience        Optional[string] `json:"audience,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	View            string           `json:"view"`
+	Writer          Optional[string] `json:"writer,omitempty"`
+	Day             Optional[string] `json:"day,omitempty"`
+	Since           Optional[string] `json:"since,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // GovernanceLabelledListOutput is the response from governance.labelled_list.

@@ -1,0 +1,49 @@
+{
+  "about": "The words a chart shows in both clients, the chat app and the dashboard, which each gives exactly. `dropped` is the line under an answer for each reason Loom left a chart out: every reason with words, then reasons neither client knows. `labels` is a chart's accessible name, the chat image's alt text, for its mark, axis titles, colour title and point count. `markers` is the shape series 4 to 8 draw, in order; series 1 to 3 draw circles.",
+  "dropped": {
+    "unknown_receipt": "A chart was left out: it named a query this answer did not run.",
+    "missing_column": "A chart was left out: it named a column the query did not return.",
+    "non_numeric": "A chart was left out: its values were not numbers.",
+    "too_many_points": "A chart was left out: it had more points than one chart may plot.",
+    "too_many_series": "A chart was left out: it had more series than one chart may draw.",
+    "too_many_charts": "A chart was left out: the answer already had its most charts.",
+    "rows_cut": "A chart was left out: the query's rows were cut, so it would have missed some.",
+    "constructor": "A chart was left out: it could not be drawn.",
+    "something_new": "A chart was left out: it could not be drawn."
+  },
+  "labels": [
+    {
+      "mark": "bar",
+      "x": "month",
+      "y": "count",
+      "color": null,
+      "points": 12,
+      "label": "Bar chart of count by month, 12 points."
+    },
+    {
+      "mark": "line",
+      "x": "month",
+      "y": "count",
+      "color": "team",
+      "points": 6,
+      "label": "Line chart of count by month, by team, 6 points."
+    },
+    {
+      "mark": "point",
+      "x": "month",
+      "y": "count",
+      "color": "team",
+      "points": 1,
+      "label": "Point chart of count by month, by team, 1 point."
+    },
+    {
+      "mark": "arc",
+      "x": "region",
+      "y": "escalations",
+      "color": null,
+      "points": 3,
+      "label": "Pie chart of escalations by region, 3 points."
+    }
+  ],
+  "markers": ["square", "triangle", "diamond", "cross", "ring"]
+}

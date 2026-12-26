@@ -2,10 +2,10 @@
 server's extras, and an extra with wheels on some platforms only, under its marker.
 The hook imports hatchling, which the test environment does not install, so a stub
 stands in for its base class. The server's Pillow, which the lock builds from source
-for the local-embedder extra, is here too: its pin, and the headers a workflow job
-installs before it installs that extra. So is the locked clickhouse-connect: its chDB
-client defines and calls the summaries Lite replaces, and reaches them through
-`ChdbClient._backend`."""
+for the local-embedder extra, is here too: its pin, the chat app's build of the same
+archive, and the headers a workflow job installs before it installs that extra. So is
+the locked clickhouse-connect: its chDB client defines and calls the summaries Lite
+replaces, and reaches them through `ChdbClient._backend`."""
 
 from __future__ import annotations
 
@@ -82,6 +82,21 @@ def test_pillow_source_is_scoped_to_the_local_embedder() -> None:
         f"Pillow @ {source['url']} --hash={pillow['sdist']['hash']}"
         in renderer.read_text().splitlines()
     )
+
+
+def test_the_chat_app_builds_the_server_s_pillow_archive() -> None:
+    """The chat app draws its charts with Pillow: its lock builds the archive the server's
+    lock verifies, at the same hash."""
+
+    def locked(root: Path) -> tuple[str, str]:
+        lock = tomllib.loads((root / "uv.lock").read_text())
+        (pillow,) = [pkg for pkg in lock["package"] if pkg["name"] == "pillow"]
+        return pillow["source"]["url"], pillow["sdist"]["hash"]
+
+    app = tomllib.loads((paths.REPO_ROOT / "chat_app/pyproject.toml").read_text())
+    url, digest = locked(paths.REPO_ROOT)
+    assert app["tool"]["uv"]["sources"]["pillow"] == {"url": url}
+    assert locked(paths.REPO_ROOT / "chat_app") == (url, digest)
 
 
 def _runs(job: dict[str, Any]) -> list[str]:

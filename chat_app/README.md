@@ -74,6 +74,8 @@ a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 
 | `ui.commands.status`               | `status`                     | the word that says whether answers run normally, by the same rule                                                      |
 | `ui.home_markdown_file`            | none                         | the welcome text of the Home, a new conversation and `help`: Markdown, UTF-8, at most 3,000 characters and one message |
 | `ui.suggested_prompts`             | `[]`, at most 4              | prompts a new conversation in the agent view offers, each a `title` of at most 40 and a `message` of at most 300       |
+| `charts.enabled`                   | `true`                       | an answer's charts post after it as images; off, each posts as a table of its rows                                     |
+| `feedback.enabled`                 | `true`                       | an answer offers thumbs up and down that record the voter's label in Loom; Delete shows either way                     |
 | `threads.history_messages`         | 50 (1–50)                    | the newest messages of its thread a follow-up sends; above 50 is refused with `history_messages_over_cap`              |
 | `threads.dm_message_cap`           | 50 (1–500)                   | human messages in a thread of a direct conversation after which a question gets the cap note                           |
 | `store.dsn_file`                   | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |
@@ -194,7 +196,10 @@ Kubernetes with its probes, NetworkPolicy and alert rules.
 
 The suite runs every store case on the embedded store, and on Postgres when
 `LOOM_CHAT_APP_TEST_DSN` names one. Each Postgres case uses a schema of its own and drops
-it.
+it. `uv sync` builds Pillow from the source archive the lock verifies, so it needs a C
+compiler and the JPEG, zlib and FreeType headers
+(`sudo apt-get install -y build-essential libjpeg-dev zlib1g-dev libfreetype-dev` on
+Debian/Ubuntu, `brew install jpeg-turbo freetype` on macOS).
 
 ```bash
 docker run -d --name chat-app-pg -e POSTGRES_PASSWORD=chatapp -p 127.0.0.1:55432:5432 postgres:18
