@@ -84,6 +84,7 @@
 036cec1eaa08	ALTER TABLE loom.subject_last_seen DELETE WHERE (org = {org:String} AND subject = {p:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 036cf0231634	SELECT version_id, chunk_idx, namespace, source_uri, doc_version FROM loom.chunk_terms WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND term = ? AND (version_id, chunk_idx) IN {ids:Ar
 03714640c298	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+0377acaa3631	SELECT item AS source_uri, count() AS n FROM loom.run_reads WHERE org = {org:String} AND namespace = {ns:String} AND item IN {full:Array(String)} GROUP BY source_uri
 037d62f9653d	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 038192232a29	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 0394991ca43c	SELECT toString(evidence_id) AS eid, session_id, said, actor, toString(observed_at) AS observed, content, matched, source_class FROM ( WITH splitByNonAlpha(content_lc) AS words, length(arrayFilter(t -
@@ -1901,6 +1902,7 @@
 47ff785d65d6	SELECT c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS distance FROM loom.memory_chunks AS c WHER
 4805acbe36bf	DELETE FROM loom.read_receipts WHERE (org = {org:String} AND ((lowerUTF8(user_id) IN {spellings:Array(String)} OR lowerUTF8(actor) IN {spellings:Array(String)} OR lowerUTF8(person) IN {spellings:Array
 480a9921a9df	SELECT lower(session_id) AS sid, countIf(status = ?) AS active, max(coalesce(completed_at, started_at)) AS last_at, argMax(substringUTF8(goal, ?, ?), started_at) AS goal, argMax(user_id, started_at) A
+480db92ecf33	DELETE FROM loom.run_reads WHERE org = {org:String} AND namespace = {ns:String} AND item IN {full:Array(String)} SETTINGS lightweight_deletes_sync = ?
 481ade8f9550	SELECT memory_id, memory_key, memory_type, confidence, version, created_at, expires_at, on_expire, tombstoned_at, valid_at, pinned, pinned_by, status, evidence_count, recall_count, last_recalled_at, t
 48266507af37	SELECT source_uri, max(kind = ?) AS privacy FROM loom.document_removals FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = ? AND ((namespace, source_uri) IN ( SELECT namespace, sou
 482b74841c28	SELECT c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS distance FROM loom.memory_chunks AS c WHER
