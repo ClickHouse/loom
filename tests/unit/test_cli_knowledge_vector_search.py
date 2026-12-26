@@ -9,7 +9,10 @@ set sent to the server, a `--json` that prints two documents or words the answer
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
 a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors, and a dry run that drops a figure or a warning's setting.
+namespace with no vectors, a dry run that drops a figure or a warning's setting, a
+fallback-only set that sends a method (which would queue a failed build again), a set
+that names neither sent at all, a server that ignored the fallback sent the change or
+its apply read as a success, and a documents scope line without its fallback.
 """
 
 from __future__ import annotations
@@ -625,3 +628,90 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert _run(*argv, "--json") == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | NOTED and printed.err == ""
+
+
+# --- The fallback ---
+
+COST = {
+    "share": 0.12,
+    "searches_per_second": 0.5,
+    "cpu_seconds_per_search": 0.25,
+    "cpu_seconds_per_second": 0.015,
+    "source": "measured",
+}
+COST_LINE = (
+    "When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25 CPU "
+    "seconds each, 0.015 CPU seconds a second (measured)."
+)
+
+
+def test_a_fallback_alone_sends_no_method(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A fallback-only call changes what a cold graph falls to and nothing else: a body
+    that named the method would queue its build again."""
+    dry = _set_answer(True, dry_run=_dry(fallback_cost=COST, warnings=[]))
+    server.answers = [(200, dry), (200, _set_answer(False))]
+    assert _run("set", "--fallback", "exact", "--apply") == 0
+    assert server == [
+        (SET, _body(fallback="exact", dry_run=True)),
+        (SET, _body(fallback="exact", dry_run=False)),
+    ]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Dry run: nothing changed. documents whole namespace: fallback exact."
+    assert COST_LINE in lines
+
+
+def test_a_method_and_a_fallback_go_in_one_call(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True, dry_run=_dry(fallback_cost=COST)))]
+    assert _run("set", "hnsw", "--fallback", "exact") == 0
+    assert server == [(SET, _body(method="hnsw", fallback="exact", dry_run=True))]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Dry run: nothing changed. documents whole namespace: hnsw, fallback exact."
+    # The cost line comes before the warnings and the hint.
+    assert lines.index(COST_LINE) < lines.index("Warning: No benchmark row.")
+    # A call that names no fallback prints no cost line, whatever the answer holds.
+    server.clear()
+    assert _run("set", "hnsw") == 0
+    assert COST_LINE not in capsys.readouterr().out
+
+
+def test_a_set_with_neither_a_method_nor_a_fallback_sends_nothing(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run("set") == 2
+    assert server == []
+    assert capsys.readouterr().err == "Name a method, --fallback or both.\n"
+    with pytest.raises(SystemExit):
+        _parse("set", "--fallback", "graph")
+
+
+def test_a_server_that_ignores_the_fallback_gets_no_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True, ignored_args=["fallback"]))]
+    assert _run("set", "--fallback", "copy", "--apply") == 2
+    assert server == [(SET, _body(fallback="copy", dry_run=True))]
+    assert (
+        capsys.readouterr().err == "The server does not take fallback yet; nothing was changed.\n"
+    )
+
+
+def test_an_apply_that_ignored_the_fallback_is_no_success(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The method stands; the line says the fallback did not, without a retry hint."""
+    applied = _set_answer(False, ignored_args=["fallback"])
+    server.answers = [(200, _set_answer(True)), (200, applied)]
+    assert _run("set", "hnsw", "--fallback", "exact", "--apply") == 1
+    assert capsys.readouterr().err == (
+        "not applied by this server: fallback; the server stored the call without it\n"
+    )
+
+
+def test_a_documents_scope_line_names_its_fallback() -> None:
+    line = cli.scope_line(_scope(configured="hnsw", serving="hnsw", fallback="copy"))
+    assert line == "whole namespace: configured hnsw; serving hnsw; ready; fallback copy"
+    assert "fallback" not in cli.scope_line(_scope(fallback=None))

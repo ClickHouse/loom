@@ -1126,3 +1126,40 @@ async def test_small_namespaces_share_the_64_buckets_and_a_band_keeps_its_8_part
         "WHERE database = 'loom' AND table = 'chunk_ivf' AND active"
     )
     assert parts["n"] == len(shared[1]) + ivf.BAND_PARTITIONS
+
+
+@pytest.mark.parametrize(
+    ("clusters", "owned"),
+    [
+        ("", True),
+        (vi.READY, True),
+        (vi.FAILED, True),
+        (vi.CLUSTERING, False),
+        (vi.VERIFYING, False),
+    ],
+)
+def test_a_graph_namespace_s_clusters_are_the_upkeep_s_only_between_their_builds(
+    clusters: str, owned: bool
+) -> None:
+    """A namespace whose method is `hnsw` keeps the clusters build in its `clusters` row:
+    while that build trains, fills or checks, it owns the clusters, as an `ivf` build
+    does through its `build` row, which a graph namespace's graph build holds."""
+    rows = {
+        methods.GENERATION_SLOT: {"value": "3:t"},
+        methods.CLUSTERS_SLOT: {"value": clusters} if clusters else {},
+    }
+    graph = IndexState(
+        org=ORG,
+        namespace=NS,
+        method=vi.HNSW,
+        method_age_ms=0,
+        reset=1,
+        reset_pending=False,
+        build=vi.BUILDING,
+        build_age_ms=0,
+        detail={},
+        ages_ms={},
+    )
+    assert upkeep.settled(graph, lambda slot: rows.get(slot, {})) is owned
+    # With no generation served there is nothing to keep.
+    assert not upkeep.settled(graph, lambda slot: {})

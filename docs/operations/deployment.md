@@ -827,7 +827,7 @@ the oldest release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`
-([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). A ClickHouse
 of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
 `loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
 server does not know, the check covers only the server each read reaches, and a cluster

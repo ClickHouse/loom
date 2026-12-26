@@ -731,6 +731,7 @@
  "vector_cold_read_ms",
  "vector_filter_fetch_multiplier",
  "vector_filter_postfilter_min_share",
+ "vector_graph_fallback",
  "vector_hnsw_ef_search",
  "vector_hnsw_rescore_multiplier",
  "vector_index_builds_in_flight",

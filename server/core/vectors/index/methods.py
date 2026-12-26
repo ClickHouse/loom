@@ -29,7 +29,12 @@ one, after its kind and class, which hold none.
   in (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
   partitions of one graph table that one build of the namespace fills, so both read
   the namespace-wide `build` row; so do a conversation's agent scopes
-  (`agent:<agent>`), whose partitions one build of the namespace fills too;
+  (`agent:<agent>`), whose partitions one build of the namespace fills too. A graph of a
+  class whose copy is clustered (documents) serves a scope whose copy holds the class's
+  scan threshold's rows only once that copy is clustered and verified
+  (`clustered_enough`): a search its graph cannot serve then reads the probed clusters,
+  never every row. Until then the scan serves, phase `clustering`, reason
+  `copy_not_clustered`;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
@@ -39,6 +44,11 @@ one, after its kind and class, which hold none.
   (`domain.kept_graph`, `state.SlotValues.serving_graphs`), the scan otherwise. A move
   of any other scope serves at once: no build checks it.
 
+What a graph scope of documents reads while its graph cannot serve a search is its
+`fallback` row's choice, else the deployment's `vector_graph_fallback` (`fallback_of`):
+`copy`, the coded copy, through its clusters once its `generation` row names a verified
+generation, or `exact`, a full-precision scan. Every other class reads its exact path.
+
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
@@ -46,7 +56,8 @@ METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves besid
 
 `switch` writes a scope's `method` row and the `queued` build row a change asks for
 (`knowledge.vector_search_set`), after `plan` read what the change writes, the figures
-of a graph a move away from it keeps serving among them; the only other writer of a
+of a graph a move away from it keeps serving among them, and `set_fallback` its
+`fallback` row; the only other writer of a
 `method` row is the upgrade, for a namespace that holds none. `classes_present` and
 `scopes_of` are what the status reads to list a namespace's classes and scopes.
 
@@ -71,7 +82,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import state
+from server.core.vectors.index import ivf, state, thresholds
 from server.core.vectors.index.classes import (
     CLASS_TABLES,
     VECTOR_CLASSES,
@@ -101,6 +112,7 @@ SlotKind = Literal[
     "generation",
     "copy",
     "fallback",
+    "clusters",
     "maintenance",
     "recentre",
     "upgrade",
@@ -145,7 +157,13 @@ Reason = Literal[
     "moving",
     "failed",
     "state_unread",
+    "copy_not_clustered",
 ]
+# What answers a graph scope's search while its graph cannot: its coded copy, through
+# its clusters once they are verified, or a full-precision scan.
+Fallback = Literal["copy", "exact"]
+FALLBACKS: Final[tuple[Fallback, ...]] = get_args(Fallback)
+COPY_NOT_CLUSTERED: Final = "copy_not_clustered"
 # The phase and the reason of a graph whose `build` row is not `ready`, by the row's
 # value as the cached state reads it (`domain.slot_value`, which reads a row the release
 # before this one failed for the index cache as `held`); any other value, or no row, is
@@ -207,6 +225,10 @@ TABLE_SLOT: Final = slot("table", "documents")
 # delete outside the clusters lease took (`vector_ivf_maintenance`, `vector_recentre`).
 MAINTENANCE_SLOT: Final = slot("maintenance", "documents")
 RECENTRE_SLOT: Final = slot("recentre", "documents")
+# The build of the clusters of a namespace set to `hnsw`, whose `build` row is its graph
+# build's (`vector_ivf_build`), and what the namespace reads while its graph cannot serve.
+CLUSTERS_SLOT: Final = slot("clusters", "documents")
+FALLBACK_SLOT: Final = slot("fallback", "documents")
 # The namespace an org-level row is under: none.
 ORG_WIDE: Final = ""
 # The org's marker, an org-level row written once, that the upgrade has kept the document
@@ -256,6 +278,31 @@ def class_default(cls: VectorClass) -> Method:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
+def fallback_of(cls: VectorClass, value: str) -> Fallback:
+    """What a graph scope of `cls` reads while its graph cannot serve, by its `fallback`
+    row's `value`: that choice, else the deployment's `vector_graph_fallback`. Only
+    documents keep a coded copy every graph scope may read; every other class reads its
+    exact path."""
+    if cls != "documents":
+        return "exact"
+    chosen = value if value in FALLBACKS else settings.vector_graph_fallback
+    return "exact" if chosen == "exact" else "copy"
+
+
+def clustered_enough(values: state.SlotValues, ns: str, cls: VectorClass, scope: str = "") -> bool:
+    """Whether a graph of (class, namespace, scope) may serve as far as its coded copy
+    goes: always where the class's copy is never clustered (`SERVED`), else while the
+    copy's live rows, as its `copy` row last counted them, are below the class's scan
+    threshold (`ivf.wants_clusters`), or once its `generation` row names a generation,
+    which the clusters' build writes only once their recall check passed."""
+    if "ivf" not in SERVED[cls]:
+        return True
+    rows = values.totals.get((ns, slot("copy", cls)), 0)
+    if not ivf.wants_clusters(vi.HNSW, rows, scan_rows=thresholds.scan_rows(cls)):
+        return True
+    return generation_of(values.get((ns, slot("generation", cls, scope)), "")) > 0
+
+
 def _build_scope(cls: VectorClass, scope: str) -> str:
     """The scope whose `build` row says whether a scope's graph is ready: the
     namespace-wide one for a memory scope and for a conversation's agent scope, since
@@ -288,15 +335,15 @@ class MethodState:
     reason: Reason | None
     # The graph table a scope serving `hnsw` reads; None otherwise.
     table: str | None = None
-    # The centroid generation an `ivf` scope reads; 0 otherwise, and for an `ivf` scope
-    # read as one cluster.
+    # The centroid generation an `ivf` scope reads, or a graph scope's `copy` fallback
+    # reads through; 0 otherwise, and for a copy read as one cluster.
     generation: int = 0
     # The band base of the scope's coded copy rows; 0 for the shared buckets. The
     # cached state holds no slot's detail, so a reader takes an `ivf` scope's band with
     # its centroids (the `generation` row's detail), and this stays 0.
     band: int = 0
-    # What serves a graph scope while its graph cannot.
-    fallback: Literal["copy", "exact"] = "exact"
+    # What serves a graph scope while its graph cannot (`fallback_of`).
+    fallback: Fallback = "exact"
 
     def graph_skip(self) -> str | None:
         """Why a search names the scan for a scope whose method is `hnsw` and whose graph
@@ -366,11 +413,15 @@ def method_from(
                 reason = None  # the graph the build replaces serves until its swap
             else:
                 serving = scan
+        if serving == "hnsw" and not clustered_enough(values, ns, cls, scope):
+            # A graph past the scan threshold waits for its copy's clusters: the class's
+            # scan serves meanwhile, as it does while the graph is built.
+            serving, phase, reason = scan, "clustering", COPY_NOT_CLUSTERED
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
     generation = (
         generation_of(values.get((ns, slot("generation", cls, scope)), ""))
-        if serving == "ivf"
+        if serving == "ivf" or (method == "hnsw" and "ivf" in SERVED[cls])
         else 0
     )
     return MethodState(
@@ -383,6 +434,7 @@ def method_from(
         reason=reason,
         table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
         generation=generation,
+        fallback=fallback_of(cls, values.get((ns, slot("fallback", cls, scope)), "")),
     )
 
 
@@ -630,3 +682,29 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
             await state.write_slot(
                 spec, org, ns, method_slot, change.value, detail="{}", actor=actor
             )
+
+
+async def set_fallback(
+    org: str,
+    ns: str,
+    cls: VectorClass,
+    scope: str,
+    fallback: Fallback,
+    *,
+    spec: vi.IndexSpec,
+    actor: str,
+) -> bool:
+    """Write the scope's `fallback` row, `fallback`, unless it holds that word already,
+    read now with sequential consistency (`state.fresh_slot_values`); whether it was
+    written. No `method` or `build` row is written, so a failed build is not queued
+    again. Its caller waits for `METHOD_SLOTS_MIGRATION` first: a server that predates
+    the slot reads none and ranks a cold graph by its scan."""
+    name = slot("fallback", cls, scope)
+    values = await state.fresh_slot_values(spec, org)
+    if values.get((ns, name), "") == fallback:
+        return False
+    try:
+        await state.write_slot(spec, org, ns, name, fallback, detail="{}", actor=actor)
+    finally:
+        state.forget(spec, org)
+    return True

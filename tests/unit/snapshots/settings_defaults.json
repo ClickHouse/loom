@@ -1795,6 +1795,7 @@
  "vector_cold_read_ms": 150,
  "vector_filter_fetch_multiplier": 10.0,
  "vector_filter_postfilter_min_share": 0.3,
+ "vector_graph_fallback": "copy",
  "vector_hnsw_ef_search": 256,
  "vector_hnsw_rescore_multiplier": 8.0,
  "vector_index_builds_in_flight": 2,

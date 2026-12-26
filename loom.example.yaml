@@ -4096,6 +4096,12 @@ settings:
   # [live]
   # vector_index_read_timeout_ms: 1000
 
+  # What ranks a document namespace set to `hnsw` while its graph cannot serve a search:
+  # `copy`, its coded copy (through its clusters once they are verified), or `exact`, a
+  # full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins.
+  # [live]
+  # vector_graph_fallback: "copy"
+
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
   # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every

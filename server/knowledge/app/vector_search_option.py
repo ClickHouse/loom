@@ -1,11 +1,15 @@
 """knowledge.vector_search_set and knowledge.vector_search_status: a namespace's vector
 search method per vector class and scope, and what a change of it costs.
 
-A set names a class, a scope of it and a method. `brute_force` is the class's scan
-method and `default` the class default, each named in `applied`; `default` writes the
-word `default`, which clears the scope's override so it follows a later change of the
-default too. Every refusal comes before any write, and a dry run meets the same ones:
+A set names a class, a scope of it and a method, what a documents scope reads while
+its graph cannot serve (`fallback`: `copy` or `exact`, `methods.fallback_of`), or both.
+`brute_force` is the class's scan method and `default` the class default, each named in
+`applied`; `default` writes the word `default`, which clears the scope's override so it
+follows a later change of the default too. Every refusal comes before any write, and a
+dry run meets the same ones:
 
+- 422 `nothing_to_set` for a set that names neither, `fallback_not_offered` for a
+  fallback on any class but documents, whose scopes take the exact path;
 - 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
   method this release does not serve for the class (`methods.SERVED`) and for `hnsw` on
   an agent's conversations scope, whose graph is the namespace's (`rules.agent_graph`);
@@ -28,20 +32,25 @@ serving, its graph included, until the index worker's check of the move passes
 (`methods.method_from`, reason `moving`); a failed check keeps it serving with the
 reason `recall_check_failed`.
 Setting the configured method again writes nothing, except on a failed build, which is
-queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
-storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
-budget shares, with a warning for each figure worth reading first; a memory graph's
-figures, and those of a graph of the classes code, conversations, entities, tracker and
-other, are those of the rows its build copies. A cleared override
-whose class default is a graph or clusters costs the class's scan, and says so: no
-build reads it yet.
+queued again. A fallback is written to the scope's `fallback` row (`methods.set_fallback`)
+only when it changes; a set of the fallback alone writes no other row, meets none of a
+method's refusals and answers the dry run of the configured method, with what the
+fallback costs (`DryRun.fallback_cost`: the share of the namespace's searches of the last
+day it answered, their rate and the CPU one takes, `reference.fallback_cost`). A dry
+run (`reference.dry_run`) states the change's parts, memory, storage, build, rebuild and
+cold-load times, dead-row rebuild cadence, search time and budget shares, with a
+warning for each figure worth reading first; a memory graph's figures, and those of a
+graph of the classes code, conversations, entities, tracker and other, are those of the
+rows its build copies. A cleared override whose class default is a graph or clusters
+costs the class's scan, and says so: no build reads it yet.
 
 The status answers one `ClassStatus` per class with its default, and one `ScopeStatus`
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
 `method` or `build` row of it: the namespace-wide scope, and each scope with a row of
 its own. A status that names a class answers that class alone, with its scopes whatever
 the namespace holds. A scope's method is `methods.method_for`'s. The documents class's
-whole-namespace scope also reads what its index holds (the graph's parts and loaded
+whole-namespace scope also carries its fallback, and reads what its index holds (the
+graph's parts and loaded
 bytes, or the clusters) and whether a search that sets only its query reads it now, by
 asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
 bytes are the figure the namespace's `build` row records as its own, else the block
@@ -106,6 +115,7 @@ from server.knowledge.api.models_vector_search import (
     ClassStatus,
     DryRun,
     DryRunWarning,
+    FallbackCost,
     OrgBudget,
     ReplicaWarmth,
     ScopeStatus,
@@ -355,6 +365,9 @@ async def _graph(
     follows_default = state.source == "default"
     if follows_default and not disabled:
         reason = rules.REASON_DEFAULT_NOT_BUILT
+    elif state.reason == methods.COPY_NOT_CLUSTERED and not disabled:
+        # A graph past the scan threshold serves once its copy's clusters are verified.
+        reason = rules.REASON_COPY_NOT_CLUSTERED
     else:
         reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
     serving = methods.class_scan("documents") if reason else vi.HNSW
@@ -521,6 +534,8 @@ async def _scope(
     state = await methods.method_for(org, namespace, cls, scope, spec=state_spec(cls))
     fields: dict[str, Any] = {"reason": state.reason or ""}
     facts: dict[str, Any] = {}
+    if cls == "documents":
+        fields["fallback"] = state.fallback
     if docs is not None:
         fields["rows"] = docs.rows
         # A move to the configured method whose check has not passed: the method it moves
@@ -904,48 +919,96 @@ def _applied(requested: str, served: Method) -> list[Applied]:
 def _wire(dry: reference.DryRun) -> DryRun:
     fields = dry._asdict()
     fields["warnings"] = [DryRunWarning(**w._asdict()) for w in dry.warnings]
+    if dry.fallback_cost is not None:
+        fields["fallback_cost"] = FallbackCost(**dry.fallback_cost._asdict())
     return DryRun(**fields)
 
 
-async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:
-    """Set, or with `dry_run` weigh, the method of one class and scope. The answer is
-    the status after the call: of the asked class alone on a dry run."""
-    org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
-    if not rules.valid_scope(cls, scope):
-        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
+async def _fallback_cost(
+    org: str, namespace: str, fallback: str, current: methods.MethodState, docs: _Documents
+) -> reference.FallbackCost | None:
+    """What `fallback` costs the documents scope's searches: by its live rows, or under
+    `copy` with a verified generation (`MethodState.generation`) the rows its probes
+    read, and the namespace's searches of the last day; None when they cannot be read."""
+    counted = await _read("searches of the last day", repo.fallback_searches(org, namespace))
+    if counted is None:
+        return None
+    searches, fell_back = counted
+    read_rows = docs.rows
+    if fallback == "copy" and current.generation:
+        read_rows = settings.vector_ivf_probes * settings.vector_ivf_target_cluster_rows
+    return reference.fallback_cost(
+        fallback,
+        rows=docs.rows,
+        dim=docs.dims,
+        read_rows=read_rows,
+        searches=searches,
+        fell_back=fell_back,
+    )
+
+
+async def _asked_method(input: VectorSearchSetInput, spec: vi.IndexSpec) -> tuple[Method, bool]:
+    """The method a set asks for, and whether it clears the scope's override: the one it
+    names, or for a set of the fallback alone the scope's configured method as it stands
+    now, whose dry run it answers."""
+    cls = input.vector_class
+    if input.method is None:
+        values = await index_state.fresh_slot_values(spec, input.org)
+        current = methods.method_from(values, input.namespace, cls, input.scope)
+        return current.configured, current.source == "default"
     method = rules.resolve(
         input.method, scan=methods.class_scan(cls), default=methods.class_default(cls)
     )
     if method not in methods.SERVED[cls]:
         raise ValidationError(rules.unavailable(cls, method), reason="method_unavailable")
-    if text := rules.agent_graph(scope, input.method):
+    if text := rules.agent_graph(input.scope, input.method):
         raise ValidationError(text, reason="method_unavailable")
+    return method, input.method == vi.DEFAULT
+
+
+async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:
+    """Set, or with `dry_run` weigh, the method of one class and scope, what a documents
+    scope reads while its graph cannot serve (`fallback`), or both. The answer is the
+    status after the call: of the asked class alone on a dry run. A set of the fallback
+    alone answers the dry run of the configured method, meets none of a method's
+    refusals and writes the `fallback` row alone, so a failed build is not queued
+    again."""
+    org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
+    if input.method is None and input.fallback is None:
+        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
+    if not rules.valid_scope(cls, scope):
+        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
+    if input.fallback is not None and cls != "documents":
+        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
     spec = state_spec(cls)
-    change = await methods.plan(
-        org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
-    )
+    method, clear = await _asked_method(input, spec)
+    change = await methods.plan(org, namespace, cls, scope, method, clear=clear, spec=spec)
+    sets_method = input.method is not None
     reads = await _admin_reads(org, namespace, cls)
     # A cleared override is never refused: no build reads the word `default`.
-    if change.value in _INDEXED:
+    if sets_method and change.value in _INDEXED:
         facts = await reads.facts()
         refusal = rules.refusal(facts, method)
         if refusal:
             raise PreconditionFailedError(refusal, reason="not_eligible")
     docs = await _documents(org, namespace) if cls == "documents" else None
     dry = await _dry_run(org, namespace, change, reads.weight, docs)
-    if refused := _budget_refusal(change, dry, reads.weight):
+    if input.fallback is not None and docs is not None:
+        cost = await _fallback_cost(org, namespace, input.fallback, change.current, docs)
+        dry = dry._replace(fallback_cost=cost)
+    if sets_method and (refused := _budget_refusal(change, dry, reads.weight)):
         raise refused
     changed = False
     if not input.dry_run:
         # A set that queues a build waits for the index's migration too, as the build
         # does: a memory graph holds key rows, which a process below it does not write.
         needed = methods.METHOD_SLOTS_MIGRATION
-        if _asks_index(change):
+        if sets_method and _asks_index(change):
             needed = max(needed, spec.migration)
         await machines.require_fleet(get_client(), needed)
         actor = writer_actor() or "-"
-        changed = await methods.switch(org, namespace, change, spec=spec, actor=actor)
-        if changed:
+        if sets_method and await methods.switch(org, namespace, change, spec=spec, actor=actor):
+            changed = True
             log.info(
                 "vector search method %s/%s %s %s: %s",
                 log_value(org),
@@ -953,6 +1016,18 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
                 cls,
                 log_value(scope),
                 change.value,
+            )
+        if input.fallback is not None and await methods.set_fallback(
+            org, namespace, cls, scope, input.fallback, spec=spec, actor=actor
+        ):
+            changed = True
+            log.info(
+                "vector search fallback %s/%s %s %s: %s",
+                log_value(org),
+                log_value(namespace),
+                cls,
+                log_value(scope),
+                input.fallback,
             )
     # The answer reads the rows the call wrote, which another replica may serve, or with
     # none written the documents class's reads the dry run made. No write changes the
@@ -967,6 +1042,5 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
             docs=None if changed else docs,
             reads=reads,
         )
-    return VectorSearchSetOutput(
-        **status, dry_run=_wire(dry), changed=changed, applied=_applied(input.method, method)
-    )
+    applied = _applied(input.method, method) if input.method is not None else []
+    return VectorSearchSetOutput(**status, dry_run=_wire(dry), changed=changed, applied=applied)

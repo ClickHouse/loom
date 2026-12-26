@@ -2643,7 +2643,12 @@ The run rows:
   (`loom.agent_events`); an answer refused for its token budget or context bound fails
   it;
 - `links`, `facets` and `core`: the worst verdict of the entries that read links, of
-  those that read facets, and of the other entries with a bar.
+  those that read facets, and of the other entries with a bar;
+- `restart`, only with `--restart-command`: the searches started in the 10 minutes after
+  a ClickHouse replica restarts under the load, their p95 held to 1,500 ms, with the
+  share whose answer names a namespace `cold` in `vector_index_skipped` (its graph not
+  yet loaded on every replica, so its fallback answered). A restart command that exits
+  other than 0, or that the run stopped before, withholds the row.
 
 Each op's statements are reported beside them (`system.query_log`): statements, MiB read
 and ClickHouse CPU a call, failed statements, and the largest statement's memory.

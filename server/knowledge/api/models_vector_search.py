@@ -15,13 +15,17 @@ or set its method.
 
 A search ranks a document namespace with no `method` row by the documents default, and
 `hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
-set to one. A filtered search reads a namespace's `hnsw` index while its filters keep at
-least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
-otherwise. A memory search and a write's conflict check candidate read rank a scope
-with no memory `method` row by the memory default, and `hnsw` there by the scan; an
-`exact` memory default also turns the codes-first read of a memory search's main fact
-leg off. A search of another class ranks a scope with no `method` row by its class's
-default, and `hnsw` there by the scan.
+set to one. A document namespace set to `hnsw` whose graph cannot serve a search reads
+its fallback: `copy`, its coded copy (through its clusters once they are verified), or
+`exact`, a full-precision scan; the scope's choice, else the deployment's
+`vector_graph_fallback`. Past the class's scan threshold its graph serves only once its
+coded copy is clustered and verified. A filtered search reads a namespace's `hnsw` index
+while its filters keep at least `vector_filter_postfilter_min_share` of the namespace's
+rows, and its scan otherwise. A memory search and a write's conflict check candidate
+read rank a scope with no memory `method` row by the memory default, and `hnsw` there by
+the scan; an `exact` memory default also turns the codes-first read of a memory search's
+main fact leg off. A search of another class ranks a scope with no `method` row by its
+class's default, and `hnsw` there by the scan.
 """
 
 from __future__ import annotations
@@ -35,7 +39,11 @@ from server.core.read_envelope import Applied
 from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodPhase
 from server.knowledge.domain.vector_copy import CopyState
-from server.knowledge.domain.vector_search_option import RequestedMethod, WarningCode
+from server.knowledge.domain.vector_search_option import (
+    RequestedFallback,
+    RequestedMethod,
+    WarningCode,
+)
 from server.operations.reply_shape import ReplyResume
 
 
@@ -50,9 +58,10 @@ class VectorSearchStatusInput(ReplyResume):
 
 
 class VectorSearchSetInput(BaseModel):
-    """Set the vector search method of one class and scope of a namespace. Setting the
-    method a scope holds changes nothing, except on a failed build, which is begun
-    again."""
+    """Set the vector search method of one class and scope of a namespace, what a
+    documents scope reads while its graph cannot serve, or both. Setting the method a
+    scope holds changes nothing, except on a failed build, which is begun again; a call
+    that sets only the fallback writes nothing else."""
 
     org: str
     namespace: str
@@ -61,8 +70,14 @@ class VectorSearchSetInput(BaseModel):
     # '' for the whole namespace; agent:<agent> for one agent's conversations.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
-    # to clear the scope's override, so it follows the class default.
-    method: RequestedMethod
+    # to clear the scope's override, so it follows the class default. Null leaves the
+    # method as it is.
+    method: RequestedMethod | None = None
+    # What a documents scope reads while its graph cannot serve a search: copy, its coded
+    # copy (through its clusters once they are verified), or exact, a full-precision
+    # scan. Null leaves it as it is. Refused for any other class, whose scopes take the
+    # exact path.
+    fallback: RequestedFallback | None = None
     # True states what the change costs and writes nothing.
     dry_run: bool = False
 
@@ -75,6 +90,23 @@ class DryRunWarning(BaseModel):
     setting: str | None = None
     # One sentence on it.
     text: str
+
+
+class FallbackCost(BaseModel):
+    """What the searches a graph cannot serve cost through the fallback a call names."""
+
+    # The share of the namespace's searches of the last 24 hours its fallback answered.
+    share: float = Field(ge=0, le=1)
+    # The namespace's searches per second over the last 24 hours.
+    searches_per_second: float = Field(ge=0)
+    # CPU seconds one search through the fallback takes, from the scope's live rows and
+    # vector width.
+    cpu_seconds_per_search: float = Field(ge=0)
+    # share x searches_per_second x cpu_seconds_per_search.
+    cpu_seconds_per_second: float = Field(ge=0)
+    # measured from the last 24 hours' searches; estimated while they number fewer than
+    # 100.
+    source: Literal["measured", "estimated"]
 
 
 class DryRun(BaseModel):
@@ -115,6 +147,8 @@ class DryRun(BaseModel):
     # ivf: the clusters the build trains; null below the class's scan threshold, where
     # the scope is read as one cluster, and for another method.
     clusters: int | None = None
+    # What the fallback the call names costs; null for a call that names none.
+    fallback_cost: FallbackCost | None = None
     warnings: list[DryRunWarning] = Field(default_factory=list)
 
 
@@ -211,6 +245,10 @@ class ScopeStatus(BaseModel):
     detail: str = ""
     # Whole percent while the index builds; null otherwise.
     progress: int | None = Field(default=None, ge=0, le=100)
+    # documents: what a search reads while the scope's graph cannot serve it: copy, its
+    # coded copy (through its clusters once they are verified), or exact, a
+    # full-precision scan; null for another class.
+    fallback: RequestedFallback | None = None
     # recall@10 of the index against the exact scan, from its last check; for ivf, the
     # check of the serving generation or of a build under way or failed, so null while a
     # ready build serves no generation.

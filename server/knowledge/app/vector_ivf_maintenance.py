@@ -933,20 +933,24 @@ class _Pass:
         return self.slots.get((org, namespace, slot)) or {}
 
 
-# The rows a turn reads: the namespace's serving generation and its upkeep's.
-_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT]
+# The rows a turn reads: the namespace's serving generation, its upkeep's, and the
+# clusters build of a namespace whose method is `hnsw`.
+_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT, methods.CLUSTERS_SLOT]
 
 
 def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> bool:
     """Whether a namespace's clusters are its upkeep's to change: its method is `ivf`
-    with a build that is ready or failed, or `hnsw`, or its move away from `ivf` keeps
-    them serving (`_kept_by_move`), and it has a serving generation. A build under way
-    owns them."""
+    with a build that is ready or failed, or `hnsw` with no clusters build under way on
+    its `clusters` row (`vector_ivf_build`), or its move away from `ivf` keeps them
+    serving (`_kept_by_move`), and it has a serving generation. A build under way owns
+    them."""
     if not methods.generation_of(str(slots(methods.GENERATION_SLOT).get("value") or "")):
         return False
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
-    return state.method == vi.HNSW or _kept_by_move(state)
+    if state.method == vi.HNSW:
+        return slots(methods.CLUSTERS_SLOT).get("value") not in (vi.CLUSTERING, vi.VERIFYING)
+    return _kept_by_move(state)
 
 
 def _kept_by_move(state: IndexState) -> bool:

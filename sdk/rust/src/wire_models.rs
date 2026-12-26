@@ -92858,6 +92858,15 @@ pub enum ScopeStatusSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ScopeStatusFallback {
+    #[serde(rename = "copy")]
+    Copy,
+    #[serde(rename = "exact")]
+    Exact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ScopeStatusMemoryCountedBy {
     #[serde(rename = "observed")]
     Observed,
@@ -92945,6 +92954,8 @@ pub struct ScopeStatus {
     pub detail: String,
     #[serde(default = "default_scope_status_progress")]
     pub progress: Option<Integer>,
+    #[serde(default = "default_scope_status_fallback")]
+    pub fallback: Option<ScopeStatusFallback>,
     #[serde(default = "default_scope_status_recall")]
     pub recall: Option<f64>,
     #[serde(default = "default_scope_status_clusters")]
@@ -93026,6 +93037,25 @@ pub enum DryRunMethod {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum FallbackCostSource {
+    #[serde(rename = "measured")]
+    Measured,
+    #[serde(rename = "estimated")]
+    Estimated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FallbackCost {
+    pub share: f64,
+    pub searches_per_second: f64,
+    pub cpu_seconds_per_search: f64,
+    pub cpu_seconds_per_second: f64,
+    pub source: FallbackCostSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DryRunWarningCode {
     #[serde(rename = "below_min_size")]
     BelowMinSize,
@@ -93087,6 +93117,8 @@ pub struct DryRun {
     pub deployment_share: Option<f64>,
     #[serde(default = "default_dry_run_clusters")]
     pub clusters: Option<Integer>,
+    #[serde(default = "default_dry_run_fallback_cost")]
+    pub fallback_cost: Option<FallbackCost>,
     #[serde(default = "default_dry_run_warnings")]
     pub warnings: Vec<DryRunWarning>,
 }
@@ -93143,6 +93175,15 @@ pub enum VectorSearchSetInputMethod {
     Default,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetInputFallback {
+    #[serde(rename = "copy")]
+    Copy,
+    #[serde(rename = "exact")]
+    Exact,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetInput {
@@ -93170,7 +93211,18 @@ pub struct VectorSearchSetInput {
         deserialize_with = "present_value"
     )]
     pub scope: Option<String>,
-    pub method: VectorSearchSetInputMethod,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub method: Option<Option<VectorSearchSetInputMethod>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fallback: Option<Option<VectorSearchSetInputFallback>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -93178,14 +93230,20 @@ pub struct VectorSearchSetInput {
     )]
     pub dry_run: Option<bool>,
 }
+impl Default for VectorSearchSetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl VectorSearchSetInput {
-    pub fn new(method: VectorSearchSetInputMethod) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
             vector_class: None,
             scope: None,
-            method,
+            method: None,
+            fallback: None,
             dry_run: None,
         }
     }
@@ -93203,6 +93261,22 @@ impl VectorSearchSetInput {
     }
     pub fn scope(mut self, scope: impl Into<String>) -> Self {
         self.scope = Some(scope.into());
+        self
+    }
+    pub fn method(mut self, method: VectorSearchSetInputMethod) -> Self {
+        self.method = Some(Some(method));
+        self
+    }
+    pub fn method_null(mut self) -> Self {
+        self.method = Some(None);
+        self
+    }
+    pub fn fallback(mut self, fallback: VectorSearchSetInputFallback) -> Self {
+        self.fallback = Some(Some(fallback));
+        self
+    }
+    pub fn fallback_null(mut self) -> Self {
+        self.fallback = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -178580,6 +178654,9 @@ fn default_scope_status_detail() -> String {
 fn default_scope_status_progress() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_scope_status_fallback() -> Option<ScopeStatusFallback> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_scope_status_recall() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -178698,6 +178775,9 @@ fn default_dry_run_deployment_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_dry_run_clusters() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_dry_run_fallback_cost() -> Option<FallbackCost> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_dry_run_warning_setting() -> Option<String> {

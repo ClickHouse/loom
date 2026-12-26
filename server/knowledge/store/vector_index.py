@@ -297,6 +297,18 @@ WRITTEN_7D = (
 )
 
 
+# The namespace's searches of the last day, and those whose vector leg a graph could not
+# serve and its fallback answered (`out_vector_fallback`, `request_work.note_vector_fallback`):
+# what a dry run of a fallback weighs.
+FALLBACK_SEARCHES = (
+    "SELECT count() AS searches, countIf(args['out_vector_fallback'] != '') AS fell_back "
+    "FROM loom.agent_events "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND ts > now64(3) - INTERVAL 1 DAY "
+    "AND operation IN ('knowledge.search', 'search.query')"
+)
+
+
 def _sample(table: str) -> str:
     return f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX}"
 
@@ -715,6 +727,16 @@ async def written_7d(org: str, namespace: str, *, model: str, ch: _CHClient | No
         WRITTEN_7D, {"org": org, "ns": namespace, "model": model}
     )
     return int((row or {}).get("n") or 0)
+
+
+async def fallback_searches(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The namespace's searches of the last day, and of them those its fallback answered."""
+    row = await (ch or _default_client()).query_one(
+        FALLBACK_SEARCHES, {"org": org, "ns": namespace}
+    )
+    return int((row or {}).get("searches") or 0), int((row or {}).get("fell_back") or 0)
 
 
 async def stored_key(
