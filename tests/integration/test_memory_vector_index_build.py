@@ -2,14 +2,17 @@
 few thousand search documents whose method is `hnsw` reaches `ready` with its recall
 check passed and every servable head in the index once, and an erasure, a purge
 request, revisions past the dead-row bound and the retention TTL each leave the index
-holding no copy its source no longer has.
+holding no copy its source no longer has. A `hnsw` row written in the index worker's own
+name, as a build of the index that chose its own namespaces left it, goes back to the
+scan and its partitions are dropped, while an admin's row beside it stays.
 
 A defect these fail on: a build that never reaches `ready` or passes a recall check
 below the floor, a servable head with no index row or one held twice, a user erasure
 whose rebuild copies a row of the user, a purge request that starts no rebuild or whose
 rebuild copies a deleted version, dead rows past the bound that start no build, an
 index a search may read while a process below the migration beats, a TTL that removes
-the documents and keeps their copies, and a statement ClickHouse refuses.
+the documents and keeps their copies, a worker's own `hnsw` row left serving or an
+admin's turned back, and a statement ClickHouse refuses.
 
 The method row is written with the selection's own writer and the documents straight
 into `loom.memory_embeddings`. Each test drives its own namespace's turns, so no other
@@ -33,6 +36,7 @@ from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
+from server.memory.app import vector_index_build
 from server.memory.app.vector_index_build import MEMORY
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import vector_index as repo
@@ -267,3 +271,29 @@ async def test_the_retention_ttl_removes_the_copies_with_their_documents() -> No
     finally:
         for table in tables:
             await get_client().execute(f"ALTER TABLE {table} REMOVE TTL")
+
+
+async def test_a_method_row_in_the_workers_name_goes_back_to_the_scan_and_its_index_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace built under a `hnsw` row the index worker wrote in its own name, and
+    another whose row an admin wrote: `clear_selection` writes the scan over the first
+    alone, and the turn of a namespace set to the scan drops its partitions."""
+    monkeypatch.setattr(vector_index_build, "_selection_cleared", False)
+    ns = _Namespace("mem-idx-chosen")
+    await ns.add(1, n=100)
+    actor = MEMORY_INDEX.actor
+    await index_state.request_reset(MEMORY_INDEX, ns.org, [ns.ns], vi.RESET_SET, actor=actor)
+    await index_state.write_method(MEMORY_INDEX, ns.org, ns.ns, vi.HNSW, actor=actor)
+    await ns.until_ready()
+    assert await ns.index_is_the_heads() == 100
+    await index_state.write_method(MEMORY_INDEX, ns.org, "chosen-by-admin", vi.HNSW, actor="test")
+    await ns.audit_due()  # no fill statement of the build can still commit
+
+    await vector_index_build.clear_selection()
+    index_state.forget(MEMORY_INDEX, ns.org)
+    assert (await ns.state()).method == vi.BRUTE_FORCE
+    admin = await index_state.build_state(MEMORY_INDEX, ns.org, "chosen-by-admin")
+    assert admin.method == vi.HNSW
+    assert await engine.turn_off(MEMORY, await ns.state()) == vi.OFF
+    assert await ns.rows(_INDEX_ROWS) == []

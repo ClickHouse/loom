@@ -791,6 +791,8 @@ server/memory/app/restore.py::_insert_restore::1                                
 server/memory/app/restore.py::_mirror_landed::1                                        write
 server/memory/app/restore.py::_restore_landed::1                                       write
 server/memory/app/restore.py::handle_memory_restore::1                                 write
+server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
+server/memory/app/retrieval/memory_vector_leg.py::_counted::1                          full_answer_fallback  # a failed count of the rows a request's terms keep, or one past its time limit: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/run_feedback.py::record_report::1                                    write  # a usage label of a run's report: its failure is logged and left out of the close's event counts
 server/memory/app/run_reads.py::durability_shape::1                                    telemetry  # Health's probe of the run record's storage shape: unread, it reports none and keeps that for the hour
@@ -863,6 +865,7 @@ server/memory/app/upstream.py::_read_notes::1                                   
 server/memory/app/upstream_worklist.py::evaluate::1                                    deadline  # cut at the slice of the op's budget: the worklist answers capped and memory.health a lower_bound
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
+server/memory/app/vector_index_build.py::run_once::1                                   logged_only_nonanswer  # the selection rows' rewrite before a build pass: noted on the pass, and the build of every namespace still runs
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

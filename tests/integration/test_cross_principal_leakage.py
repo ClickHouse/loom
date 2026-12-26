@@ -13389,6 +13389,73 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
         assert nonce not in crossed.text.replace(text, ""), body
 
 
+def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_token) -> None:
+    """Fails when a memory search through its scope's vector graph serves a row of
+    another user. The private scope's graph holds every user's memories of the
+    namespace, so the nearest key the graph proposes to u-a's query is u-b's; the fact
+    statement that ranks the proposed keys keeps the read's own terms, and u-a, under a
+    token pinned to it, gets its own row alone and no word of u-b's. Positive control:
+    u-b finds its row through the graph by the same query."""
+    from server.memory.app.vector_index_build import MEMORY
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from tests.integration import _vector_index
+
+    org, tag = unique_org("leak-mem-graph"), uuid.uuid4().hex[:6]
+    ns = f"mem-graph-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    nonce = _canary()
+    theirs = f"The {nonce} vault ledger closes on the third weekday of each month"
+    texts = {"u-a": "Minutes of the rowing club are kept in the boathouse", "u-b": theirs}
+    tokens = {
+        user: mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+        for user in texts
+    }
+    for user, value in texts.items():
+        row = {**ident, "user_id": user, "memory_key": f"ledger-{user}", "value": value}
+        written = _post(control_plane_url, tokens[user], "memory.set", row)
+        assert written.status_code == 200, written.text
+
+    def search(user: str, query: str = theirs) -> dict[str, Any]:
+        body = {**ident, "user_id": user, "query": query, "search_mode": "semantic"}
+        r = _post(control_plane_url, tokens[user], "memory.search", {**body, "coverage": "full"})
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    def methods(answer: dict[str, Any]) -> list[str]:
+        legs = answer["coverage"]["legs"]
+        return [v["method"] for leg in legs for v in leg.get("vector") or []]
+
+    def finds_its_own(user: str) -> dict[str, Any] | None:
+        answer = search(user, texts[user])
+        keys = [h["memory_key"] for h in answer["results"]]
+        return answer if keys[:1] == [f"ledger-{user}"] else None
+
+    # Both rows are in the rows a search ranks before the build copies them.
+    model = wait_until(lambda: finds_its_own("u-b"), max_wait=30, interval=0.5)["embedding_model"]
+    wait_until(lambda: finds_its_own("u-a"), max_wait=30, interval=0.5)
+    _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
+    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY))
+
+    def found_through_the_graph() -> bool:
+        answer = search("u-b")
+        keys = [h["memory_key"] for h in answer["results"]]
+        return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
+
+    # The server reads the method row once its cached state of the org expires.
+    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    mine = search("u-a")
+    assert methods(mine) == ["hnsw"], mine["coverage"]
+    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+    assert nonce not in json.dumps(mine).replace(theirs, "")
+
+
 def test_the_postings_leg_returns_no_row_of_another_scope(
     control_plane_url, mint_test_token
 ) -> None:

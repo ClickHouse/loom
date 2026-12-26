@@ -22,7 +22,9 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
 - `codes_first` on a table without a Quantized codec reads as `exact`;
 - `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
   unless the build keeps the graph it replaces serving until it moves its own parts
-  in (`state.SlotValues.serving_graphs`);
+  in (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
+  partitions of one graph table that one build of the namespace fills, so both read
+  the namespace-wide `build` row;
 - `ivf` always serves: at the generation its `generation` row names, or, with none, as
   one cluster, a scan of the whole coded copy. Its phase is its `build` row's.
 
@@ -36,11 +38,12 @@ change asks for (`knowledge.vector_search_set`), after `plan` read what the chan
 writes; `classes_present` and `scopes_of` are what the status reads to list a
 namespace's classes and scopes.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read. The
-document read plan (`vector_index_read.plan`) reads the org's slots once and ranks each
-namespace of a search by `method_from` over them. A build begins only for a namespace
-whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so the plan ranks
-a namespace whose `hnsw` or `ivf` is the class default by its scan.
+Memory's write-time conflict check reads `method_for` to pick its candidate read, and
+memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
+The document read plan (`vector_index_read.plan`) reads the org's slots once and ranks
+each namespace of a search by `method_from` over them. A build begins only for a
+namespace whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so both
+rank a scope whose `hnsw` or `ivf` is the class default by its scan.
 """
 
 from __future__ import annotations
@@ -102,9 +105,17 @@ METHOD_SLOTS_MIGRATION: Final = 271
 SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
     {
         "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
-        **{c: frozenset({"exact", "codes_first"}) for c in VECTOR_CLASSES if c != "documents"},
+        "memory": frozenset({"exact", "codes_first", "hnsw"}),
+        **{
+            c: frozenset({"exact", "codes_first"})
+            for c in VECTOR_CLASSES
+            if c not in ("documents", "memory")
+        },
     }
 )
+# The memory scopes whose rows one graph table holds, a partition each: one build of the
+# namespace fills both, under the namespace-wide `build` row.
+_MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
 # The classes whose namespace-wide scope keeps the bare slot names of its state table.
 _BARE: Final = frozenset({"documents", "memory"})
 # The kinds a class holds one of, with no scope.
@@ -211,6 +222,13 @@ def class_default(cls: VectorClass) -> Method:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
+def _build_scope(cls: VectorClass, scope: str) -> str:
+    """The scope whose `build` row says whether a scope's graph is ready: the
+    namespace-wide one for a memory scope, since one build fills both scopes'
+    partitions; the scope's own for any other."""
+    return "" if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES else scope
+
+
 def _known(word: str) -> TypeGuard[Method]:
     return word in METHODS
 
@@ -290,7 +308,7 @@ def method_from(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build_slot = (ns, slot("build", cls, scope))
+        build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
         build = values.get(build_slot, "")
         if build != vi.READY:
             phase, reason = _NOT_READY.get(build, _QUEUED)

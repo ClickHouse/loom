@@ -1147,9 +1147,11 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
-    walk, counts and checks, the fill of the staging table, its parts, the graphs'
-    mutation and its state, the swap, the reads of a stored vector's candidates and the
-    read that loads the graphs."""
+    walk on the value leg alone or on both legs (`key_leg`), counts and checks, the fill
+    of the staging table, its parts, the graphs' mutation and its state, the swap, the
+    reads of a stored vector's candidates of each leg, the read that loads the graphs, a
+    search's candidates and the read of the selection rows."""
+    from server.core import instances
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -1169,6 +1171,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    instances._fleet.put(V.KEY_LEG_MIGRATION, c["key_leg"])
     # The walk's reads, fills and counts in a namespace whose rows never expire and in one
     # whose rows expire.
     for staged in (False, True):
@@ -1177,6 +1180,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
             await V.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
         await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
         await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+    instances._fleet.clear()
     for days in (0, 7):
         expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
         await V.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
@@ -1190,14 +1194,28 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await index_staging.replace(MEMORY_INDEX, "0a1b", ch=ch)
     await index_staging.staged(MEMORY_INDEX, ch=ch)
     await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
-    own = ("agent", "a", "-", "-", "k", 1)
+    own = ("agent", "a", "-", "-", "k", 1, "value")
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.warm(ORG, NS, **read, ch=ch)
     await V.staging_load_probe(ORG, NS, **read, ch=ch)
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
-    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    for leg in ("value", "key"):
+        of = (*own[:6], leg)
+        await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.candidates(
+        ORG,
+        NS,
+        model="m",
+        scope="private",
+        vector=[0.0] * 8,
+        count=160,
+        candidate_list=256,
+        seconds=1,
+        ch=ch,
+    )
+    await V.selected(actor=MEMORY_INDEX.actor, ch=ch)
     await V.orphans(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 
@@ -5058,7 +5076,7 @@ def cases() -> list[Case]:
             "memory_vector_index",
             "server.memory.store.vector_index",
             _memory_vector_index,
-            {},
+            {"key_leg": (False, True)},
             _MEMORY_INDEX_ROWS,
         ),
         Case(

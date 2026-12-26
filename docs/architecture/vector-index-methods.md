@@ -44,7 +44,7 @@ are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned
 | ------------- | --------------------------------------------------------------------------------------- | -------------- |
 | `exact`       | every vector at full precision                                                          | every class    |
 | `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class    |
-| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents only |
+| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents and memory |
 | `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only |
 
 A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
@@ -61,10 +61,12 @@ other class, which reads a table whose column carries no codec (`code_chunks_pre
 only the methods its class serves. No build begins for a scope whose row does not name
 `hnsw` or `ivf`. A document search ranks a namespace with no `method` row by the documents
 default, and `hnsw` or `ivf` there by the class's scan
-([a search through the index](clickhouse.md#a-search-through-the-index)). An `exact`
-memory default turns the codes-first read of a memory search's main fact leg off, and a
-write's conflict check candidate read takes the memory default in a namespace with no
-`method` row. No search reads the other classes' defaults. Only a platform admin changes
+([a search through the index](clickhouse.md#a-search-through-the-index)). A memory
+search and a write's conflict check candidate read rank a scope with no memory `method`
+row by the memory default, and `hnsw` there by the class's scan ([vector methods of memory
+scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
+default also turns the codes-first read of a memory search's main fact leg off. No
+search reads the other classes' defaults. Only a platform admin changes
 a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
 names the setting as a platform setting, and so is one who asks to change the memory
 budget, the org share or any other deployment setting.
@@ -86,7 +88,8 @@ namespace's scopes, cuts one only after its kind and class, which hold none. The
 its own takes the namespace-wide row, a stored `default` is the class default with no
 such fallback, a stored `brute_force` is the class's scan, and a method this release does
 not serve for the class, or a word it does not know, is served as the scan. `hnsw` serves
-once its `build` row is `ready`, `ivf` serves as one cluster until its `generation` row
+once its `build` row is `ready` (for memory's `private` and `shared` scopes, the
+namespace-wide `build` row: one build fills both partitions), `ivf` serves as one cluster until its `generation` row
 names a generation, and an unreadable state serves the scan. A writer of a
 slot of another class or scope, or of a method other than `hnsw` and `brute_force`,
 waits until every live process runs the migration that adds `vector_class`

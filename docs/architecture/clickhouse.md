@@ -1986,7 +1986,7 @@ label removals narrow, by its scan, named `filtered`: it names neither `permissi
 | a filtered read's candidates           | 10 times        | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                          |
 | spare keys the keyed read takes        | 10              | `CANDIDATE_SPARE_KEYS`                                         |
 | the candidate statement's time limit   | 1 s, 0.1 to 5 s | `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, `SEARCH_READ_MAX_SECONDS` |
-| the filter count's time limit          | 0.25 s          | `FILTER_MATCH_SECONDS`                                         |
+| the filter count's time limit          | 0.25 s          | `FILTER_COUNT_SECONDS`                                         |
 | how long a failed index is left alone  | 30 s            | `INDEX_SKIP_SECONDS`                                           |
 
 The spare keys are provisional, as the rescoring bound is.
@@ -2066,18 +2066,39 @@ and serves only each row's newest version.
 ### The memory vector index
 
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
-`memory_vector_state` (`server/memory/domain/vector_index.py`). It is built and verified,
-and no search reads it yet. It shares the document index's build, its state slots and
-its checks (`server/core/vectors/index/`); what differs is below.
+`memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
+index's build, its state slots and its checks (`server/core/vectors/index/`); what
+differs is below. Memory search reads it for a scope whose method is `hnsw`
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's own rows or its shared rows, so each scope has its own graph. A row is
-the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
-and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
+namespace's own rows or its shared rows, so each scope has its own graph. One build
+of the namespace fills both, under the namespace's `build` row. A row is the 7-tuple
+`(scope, agent, user_id, session_id, memory_key, version, leg)`, its `created_at` and a
+copy of a vector: the version's value vector (`leg` `value`), or its key vector (`key`).
+Every version is its own row, so the table needs no `FINAL`.
+
+**Two legs.** A version whose key vector has the build's width gets a key row beside its
+value row. A search on the key axis ranks a memory by the nearer of its value and key
+distances; the graph folds a key's two rows into one candidate at that distance, and
+the keyed read orders its candidates by it, so a memory near the query by its key alone
+is among the rows the statement returns. A read asks for two candidates per row of
+the statement at least, since a key's two rows can both be among them. Off the key axis
+the key rows rank nothing, and the read asks the graph for twice the candidates. Both
+are clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`; a statement of more rows than the
+ceiling is scanned (`page_size`). The key rows are written once every live process
+runs migration 448 (`instances.fleet_at_cached`, [rolling upgrades](rolling-upgrades.md));
+until then the index holds value rows alone. A walk's fill of a range copies the legs
+its count of that range took, so a gate that opens between the two splits no batch.
+The recall check samples both legs, at least ten rows of each the staging table holds,
+scores each one against the exact scan of its own source column, and passes a graph
+only when each leg reaches the floor; the `build` row keeps each leg's recall under
+`checked_recall_legs`.
 
 **The row predicate.** A row goes in for a `memory_embeddings` version that has no
 tombstone, a status an unfiltered search serves, a type it reads, and the model and the
-width the namespace's `build` row names. A stub (no vector yet) gets none. The index
+width the namespace's `build` row names. A stub (no vector yet) gets none, and a version
+with no key vector of that width gets no key row. The index
 rows of a batch are inserted before the batch itself, in blocks of at most 100
 partitions, at the three statements that insert search documents, from the state of
 each org read before the write takes any lock
@@ -2087,7 +2108,7 @@ write before any search document goes in.
 **Dead rows and their bound.** An index row that is not the servable head of its key is
 dead: a revised version, the version under a tombstone, a key the store no longer
 holds. The audit counts them one batch of keys at a time. The index is built again from
-an empty partition when it holds more dead rows than live ones, or a key twice. There
+an empty partition when it holds more dead rows than live ones, or a row twice. There
 is no age bound: a dead row is the vector of a version `memory_embeddings` still holds,
 so it holds nothing its source does not. A namespace rebuilds after about as many
 indexed revisions as it holds heads.
@@ -2133,8 +2154,11 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
 no change in the index: the audit counts the copy dead.
 
-**Which namespaces get an index.** A namespace whose `method` row says `hnsw`; the
-worker `memory_vector_index` writes no such row. Its build takes a build slot and
+**Which namespaces get an index.** A namespace whose `method` row says `hnsw`, which
+`knowledge.vector_search_set` writes for the `memory` class; the worker
+`memory_vector_index` writes no such row, and writes `brute_force` over each one
+written in its name by a build of the memory index that chose its own namespaces
+([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
 counts against the same memory budget as the document index's, since both index tables
 share ClickHouse's index cache, and the partitions are bounded by what that budget
 holds. A budget of `0` turns both indexes off and drops every partition. An operator

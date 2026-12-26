@@ -211,6 +211,90 @@ def test_the_merge_keeps_the_legs_order_and_limit(mode: str) -> None:
     ]
 
 
+def _ranked(key: str, distance: float, value_distance: float) -> dict[str, Any]:
+    return {**_row(key, 1, distance, 0.5), "value_distance": value_distance}
+
+
+@pytest.mark.parametrize(
+    ("keyed", "page"), [(False, ["near", "new"]), (True, ["by_key", "near"])], ids=["scan", "keyed"]
+)
+def test_the_merge_keeps_a_keyed_fact_statements_order(keyed: bool, page: list[str]) -> None:
+    """The keys a graph proposed are ranked by `distance`, on the key axis the nearer of
+    a key's value and key distances: the merge cuts by it too, so a memory near the
+    query by its key alone stays, as the scan's order keeps the nearest values."""
+    fact = [_ranked("by_key", 0.1, 0.6), _ranked("near", 0.2, 0.2)]
+    merged = gap_leg.overlaid(
+        gap_leg.overlay((), {}),
+        fact,
+        [_ranked("new", 0.3, 0.3)],
+        mode="semantic",
+        limit=2,
+        keyed=keyed,
+    )
+    assert [r["memory_key"] for r in merged] == page
+
+
+@pytest.mark.parametrize(
+    ("keyed_rows", "gap_orders"), [(2, [True]), (1, [True, False])], ids=["keyed", "fell"]
+)
+async def test_the_gap_leg_reads_in_the_order_of_the_rows_it_joins(
+    keyed_rows: int, gap_orders: list[bool]
+) -> None:
+    """The gap leg is planned with the fact leg: in a keyed statement's order beside the
+    graph's keys, and again in the scan's when a short page of them falls to the scan."""
+    from server.core.vectors.index import domain as vi
+    from server.knowledge.app.vector_index_read import LegPlan
+    from server.memory.app.retrieval import memory_vector_leg
+
+    rows = {
+        "graph": [_ranked("by_key", 0.1, 0.6), _ranked("near", 0.2, 0.2)][:keyed_rows],
+        "scan": [_ranked("near", 0.2, 0.2), _ranked("far", 0.5, 0.5)],
+        "gap": [_ranked("new", 0.3, 0.3)],
+    }
+    asked: list[bool] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return [dict(r) for r in rows[sql]]
+
+    def gap(keyed: bool) -> Any:
+        asked.append(keyed)
+        return "gap", None
+
+    async def plan() -> memory_vector_leg.MemoryLegPlan:
+        leg = LegPlan("n", "hnsw", count=vi.CANDIDATE_FLOOR)
+        return memory_vector_leg.MemoryLegPlan(leg, "codes_first", (("a", "u", "-", "k"),), True)
+
+    async def keyed_sql() -> str:
+        return "graph"
+
+    q = _query(gap_leg.overlay((), {}), "semantic", True)
+    got = await search._fact_rows_task(
+        _CH(),
+        q,
+        {"internal_limit": 2},
+        "scan",
+        gap,
+        plan=plan,
+        keyed_sql=keyed_sql,  # type: ignore[arg-type]
+    )
+    assert asked == gap_orders
+    expected = ["by_key", "near"] if keyed_rows == 2 else ["near", "new"]
+    assert [r["memory_key"] for r in got] == expected
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_the_gap_statement_orders_as_the_fact_statement_it_joins(keyed: bool) -> None:
+    from server.memory.app.retrieval.fact_rank import _FactRankTerms
+
+    overlay = gap_leg.overlay([_document("k1", _vector(5), 10)], {})
+    t = _FactRankTerms(*["0.0"] * 12)
+    gap = gap_leg.gap_leg_sql(_query(overlay, "semantic", True), ["1"], t, True, keyed=keyed)
+    assert gap is not None
+    order = "ORDER BY distance ASC" if keyed else "ORDER BY value_distance ASC"
+    assert order in gap[0]
+
+
 @pytest.mark.parametrize("key_axis", [False, True])
 def test_a_documents_content_goes_in_the_tables_and_not_in_the_statement(key_axis: bool) -> None:
     """ClickHouse writes a statement's parameters into its text in system.query_log and
@@ -288,9 +372,9 @@ async def test_each_entry_of_the_legs_where_is_one_term(
     graph and temporal planes, so no mode falls back to semantic."""
     handed: list[tuple[str, list[str]]] = []
 
-    def gap_leg_sql(q: SearchQuery, where: list[str], *args: Any) -> Any:
+    def gap_leg_sql(q: SearchQuery, where: list[str], *args: Any, **kw: Any) -> Any:
         handed.append((q.search_mode, list(where)))
-        return gap_leg.gap_leg_sql(q, where, *args)
+        return gap_leg.gap_leg_sql(q, where, *args, **kw)
 
     monkeypatch.setattr(search, "gap_leg_sql", gap_leg_sql)
     q = replace(

@@ -44,6 +44,7 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -296,8 +297,11 @@ BUILD_TIMES: Final = (
 # The rows a candidate read may fetch at full precision before a search scans instead.
 # not a setting: the build and the search must agree on it.
 RESCORING_BOUND_ROWS: Final = 40_000
-# The recall@10 a build must reach on the namespace's own vectors, against the exact scan.
+# The recall@10 a build must reach on the namespace's own vectors, against the exact scan;
+# on each leg of an index of more than one, whose recall by leg a `build` row's `detail`
+# holds under `RECALL_LEGS`.
 RECALL_FLOOR: Final = 0.95
+RECALL_LEGS: Final = "checked_recall_legs"
 # The recall@10 an `ivf` build must reach before reads route through its clusters.
 RECALL_FLOOR_METHOD: Final = 0.95
 # How long the staging table's part count may stay where it is before the build builds
@@ -357,6 +361,17 @@ SEARCH_HOLD_SECONDS: Final = (
 # How long a process ranks a namespace by brute force after a read of its index failed.
 # not a setting: it bounds the searches a broken index slows.
 INDEX_SKIP_SECONDS: Final = 30.0
+# How long a filter count of a namespace plans the searches that send the same filters,
+# with the values they name, whatever their query.
+# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
+FILTER_SHARE_SECONDS: Final = 60.0
+# The time a filter count may take, in ClickHouse. Past it a document count stops where
+# it is (`timeout_overflow_mode = 'break'`) and gives the share of the rows it read. A
+# memory count fails instead and its shares are unknown: the filters it weighs are the
+# leading columns of its table's sort key, so the rows a stopped count read are those of
+# the agents and users that sort first.
+# not a setting: a planning budget, which a stopped count only makes rougher.
+FILTER_COUNT_SECONDS: Final = 0.25
 
 # Why a search ranked a namespace other than by its method: a namespace whose method is
 # `hnsw` or `ivf` by its scan, or any namespace by the exact scan. The build or the
@@ -368,6 +383,8 @@ SKIP_MERGING: Final = "merging"
 # or narrow a namespace read through its clusters; a source of the namespace is
 # withheld, the caller's label condition leaves rows of a clustered namespace out, the
 # request reads hidden chunks, or a filtered read of the graph came back short.
+# So is a memory read's short page: the terms every memory search carries (the clock's,
+# a head's state) filter what its graph proposes.
 SKIP_FILTERED: Final = "filtered"
 # The request asks for more candidates than a read through an index asks for.
 SKIP_PAGE_SIZE: Final = "page_size"
@@ -684,6 +701,19 @@ def kept_sample[K: Hashable](
         return [], 0, 0
 
 
+def kept_legs(held: object) -> dict[str, tuple[int, int]]:
+    """What a recall check that a pass cut kept beside its sample (`kept_sample`) for an
+    index of more than one leg: the hits and the exact neighbours of each leg; none
+    when the row holds none, or a value that is not one."""
+    legs = held.get("legs") if isinstance(held, dict) else None
+    if not isinstance(legs, dict):
+        return {}
+    try:
+        return {str(leg): (int(hits), int(wanted)) for leg, (hits, wanted) in legs.items()}
+    except (TypeError, ValueError):
+        return {}
+
+
 def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> tuple[int, int]:
     """How many of one vector's exact neighbours the index returned, and how many
     exact neighbours it has: `found` and `exact` map row keys to their distance from
@@ -706,6 +736,23 @@ def candidate_count(limit: int, per_row: float) -> int:
     """The candidates a search of `limit` rows asks the index for: `per_row` per row
     (`vector_hnsw_rescore_multiplier`), at least `CANDIDATE_FLOOR`."""
     return max(CANDIDATE_FLOOR, math.ceil(limit * per_row))
+
+
+def filter_digest(terms: Iterable[str], values: Mapping[str, Any]) -> str:
+    """The digest a filter count's shares are kept under: its terms, in order, and the
+    values they name, whatever order those come in."""
+    text = json.dumps([list(terms), sorted(values.items())], default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def postfilter_count(base: int) -> tuple[int, int]:
+    """The candidates of a graph read under filters, or under label removals that hide
+    rows, and those it wants: `vector_filter_fetch_multiplier` times `base`, at most
+    `vector_index_candidate_ceiling`."""
+    from server.settings import settings
+
+    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
+    return min(want, settings.vector_index_candidate_ceiling), want
 
 
 def rescored_by(estimate: int, candidates: int) -> float:

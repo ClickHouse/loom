@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, cast
 
 from clickhouse_connect.driver.external import ExternalData
 
@@ -17,6 +17,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.chunks import _search_memory_chunks
 from server.memory.app.retrieval.fact_rank import (
     _fact_boost_terms,
@@ -176,30 +177,58 @@ def _fact_rows_task(
     q: SearchQuery,
     params: dict[str, Any],
     fact_sql: str,
-    gap: tuple[str, ExternalData] | None = None,
+    gap: Callable[[bool], tuple[str, ExternalData] | None],
+    *,
+    plan: Callable[[], Awaitable[memory_vector_leg.MemoryLegPlan]],
+    keyed_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
-    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, with the gap leg
-    beside it (`gap`, its statement and tables) and the overlay merged into its rows
-    (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
-    fact_rows_task = _spanned(
-        "ch.query.memory_embeddings.ann",
-        _query_all_retrying_empty_block(ch, fact_sql, params),
-    )
+    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, which plans the
+    scope (`plan`), records the plan unless a supplemental leg runs it, and reads its
+    scan `fact_sql` or the keys its graph proposed (`keyed_sql`,
+    `memory_vector_leg.fact_rows`), with the gap leg beside it (`gap`, its statement and
+    tables in the order of a keyed fact statement or not) and the overlay merged into
+    its rows (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
+    limit = int(params["internal_limit"])
+
+    def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:
+        return _query_all_retrying_empty_block(ch, sql, {**params, **own} if own else params)
+
+    async def gap_rows(statement: tuple[str, ExternalData] | None) -> list[dict[str, Any]]:
+        if statement is None:
+            return []
+        sql, data = statement
+        rows: list[dict[str, Any]] = await _spanned(
+            "ch.query.memory_gap", ch.query_all(sql, params, external_data=data)
+        )
+        return rows
 
     async def _with_overlay() -> list[dict[str, Any]]:
+        planned = await _spanned("ch.query.memory_vectors", plan())
+        keyed = planned.fact_keys is not None
+        fact = _spanned(
+            "ch.query.memory_embeddings.ann",
+            memory_vector_leg.fact_rows(planned, read, fact_sql, keyed_sql, limit=limit),
+        )
+        statement = gap(keyed)
+        served: memory_vector_leg.FactRows
         found: list[dict[str, Any]] = []
-        if gap is None:
-            fact_rows: list[dict[str, Any]] = await fact_rows_task
+        if statement is None:
+            served = await fact
         else:
-            sql, data = gap
-            gap_task = _spanned(
-                "ch.query.memory_gap", ch.query_all(sql, params, external_data=data)
+            served, found = cast(
+                tuple[memory_vector_leg.FactRows, list[dict[str, Any]]],
+                await gather_or_cancel(fact, gap_rows(statement)),
             )
-            fact_rows, found = await gather_or_cancel(fact_rows_task, gap_task)
+            if served.keyed != keyed:
+                # The graph's short page fell to the scan: the overlay's rows in its order.
+                found = await gap_rows(gap(served.keyed))
+        if q.reports_vector_leg:
+            memory_vector_leg.record(served.plan)
         if q.overlay is None:
-            return fact_rows
-        limit = int(params["internal_limit"])
-        return overlaid(q.overlay, fact_rows, found, mode=q.search_mode, limit=limit)
+            return served.rows
+        return overlaid(
+            q.overlay, served.rows, found, mode=q.search_mode, limit=limit, keyed=served.keyed
+        )
 
     # The usage fold's reinforcement lives in a side table;
     # read it for the candidates by key (one primary-key statement, ~25 KB,
@@ -484,7 +513,19 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
 
     key_axis = await resolve_key_axis(q, ch=ch)
     fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis)
-    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap_leg_sql(q, where, t, key_axis))
+
+    # The scope's method picks the read, inside the fact leg's task: its scan, or the
+    # keys its graph proposes.
+    def plan() -> Awaitable[memory_vector_leg.MemoryLegPlan]:
+        return memory_vector_leg.plan_leg(q, where, params, key_axis=key_axis, ch=ch)
+
+    def keyed_sql() -> Awaitable[str]:
+        return _fact_leg_sql(q, ch, where, params, t, key_axis, keyed=True)
+
+    def gap(keyed: bool) -> tuple[str, ExternalData] | None:
+        return gap_leg_sql(q, where, t, key_axis, keyed=keyed)
+
+    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, keyed_sql=keyed_sql)
     rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(ch, q, params, rows_task)
 
     hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)
