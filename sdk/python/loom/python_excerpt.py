@@ -103,14 +103,15 @@ def _question(query: str) -> _Question:
     if type(query) is not str or len(query) > 4096 or not query.strip():
         raise ValueError("Expected a nonempty question of at most 4096 characters")
     query = query.replace("::", ".")
-    # A hyphenated label supplies topical words, but its components alone
-    # cannot name a Python class or method.
+    # A minus sign can precede a call or attribute. Resolve that syntax
+    # before removing label components from the standalone names.
+    qualified = set(re.findall(rf"(?=\b({_NAME})\.({_NAME})\b)", query))
+    invoked = set(re.findall(rf"\b({_NAME})\s*\(", query))
+    marked = {name for _, name in re.findall(rf"([\"'`])({_NAME})\1", query)}
     standalone = re.sub(r"\b\w+(?:-\w+)+\b", "-", query)
-    names = set(re.findall(rf"\b{_NAME}\b", standalone))
-    qualified = set(re.findall(rf"(?=\b({_NAME})\.({_NAME})\b)", standalone))
-    explicit = set(re.findall(rf"\b({_NAME})\s*\(", standalone))
-    marked = {name for _, name in re.findall(rf"([\"'`])({_NAME})\1", standalone)}
-    prose = not qualified and not explicit and all("_" not in name for name in names)
+    names = set(re.findall(rf"\b{_NAME}\b", standalone)) | invoked | marked
+    names.update(part for pair in qualified for part in pair)
+    prose = not qualified and not invoked and all("_" not in name for name in names)
     counts = Counter(re.findall(r"(?<!\S)[a-z]+(?=\s|[.,!?]|$)", query.lower()))
     labels = {
         label
@@ -126,7 +127,7 @@ def _question(query: str) -> _Question:
         words=_tokens(query),
         names=names,
         qualified=qualified,
-        explicit=explicit,
+        explicit=invoked | marked,
         specific=marked | {name for name in names if "_" in name or name.isupper()},
         phrases=_phrases(query) if prose else set(),
         labels=labels,
@@ -366,13 +367,25 @@ def _methods(
     return methods
 
 
+def _explicit_functions(ranked: list[_Method], query: _Question) -> list[_Method]:
+    # A qualified call names its owner. Only a separate call or quoted name
+    # can identify a module function alongside that method.
+    names = query.explicit.difference(leaf for _, leaf in query.qualified)
+    if not names:
+        return []
+    matches = [m for m in ranked if m.fn.name in names]
+    counts = Counter(m.fn.name for m in matches)
+    return [m for m in matches if not m.owner and counts[m.fn.name] == 1]
+
+
 def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
+    functions = _explicit_functions(ranked, query)
     qualified = [m for m in ranked if m.qualified]
     if qualified:
-        return qualified[:2]
+        return (qualified + functions)[:2]
     clues = [m for m in ranked if _mentioned(m, query)]
     if not clues:
-        return ranked[:2]
+        return list(dict.fromkeys(functions + ranked[:2]))[:2]
 
     local = [m for m in clues if m.type_query]
     scope = [m for m in ranked if m.type_query] if local else ranked
@@ -386,7 +399,7 @@ def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
         owners = [m for m in ranked[:2] if m.type_query]
         unambiguous = exact if len(exact) == 1 and exact[0] in ranked[:2] else []
         order = marked + owners + unambiguous + clues
-    return list(dict.fromkeys(order))[:2]
+    return list(dict.fromkeys(functions + order))[:2]
 
 
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:

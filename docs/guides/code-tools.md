@@ -263,16 +263,18 @@ for line in excerpt.lines:
         print(line.path, line.number, line.method, line.text)
 ```
 
-Name the class and method when you know them. For a description in
-plain language, the helper looks for clues such as a hyphenated label
-in a string literal or a phrase supported by both code and a docstring.
-Within a named class, an exact method name takes priority over those
-clues. For example, `parse` in `Handler` names a method and its class.
+Name the class and method when you know them. The helper selects up to
+two starting points. A qualified method can appear alongside a module
+function that a call or quoted name identifies uniquely. For example,
+`discount()-Savings.rate()` names a function and a method.
+
+In plain language, the helper looks for clues such as a hyphenated
+label in a string literal or a phrase supported by code and a docstring.
+An exact method name on a named class takes priority over those clues.
 The helper reads `Game-Region` as one label. Name `Game` separately to
-refer to that class.
-The helper also ranks methods by names, words and hit locations.
-If space permits, it can add one helper that the first selected method
-appears to call.
+refer to that class. The helper also ranks methods by names, words and hit
+locations. If space permits, it can add one helper that the first selected
+method appears to call.
 
 For a long method, the helper chooses a window that covers the most
 distinct query terms. The display labels each method and marks gaps in its body

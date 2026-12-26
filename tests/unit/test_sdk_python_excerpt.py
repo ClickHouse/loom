@@ -445,6 +445,94 @@ class Game:
         assert {line.method for line in result.lines} == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "method"),
+    [
+        ("1-discount()", "discount"),
+        ("base-discount()", "discount"),
+        ("value - discount()", "discount"),
+        ("1-Savings.rate()", "Savings.rate"),
+        ("price-Savings.rate()", "Savings.rate"),
+        ("1-Savings.rate", "Savings.rate"),
+    ],
+)
+def test_subtraction_preserves_an_explicit_reference(expression: str, method: str) -> None:
+    source = """def discount():
+    return 0.3
+def read():
+    return fields["unit-price"]
+def save():
+    return fields["unit-price"]
+class Savings:
+    def rate(self):
+        return self.value
+class Bill:
+    def rate(self):
+        return fields["unit-price"]
+"""
+    query = f"Why does {expression} give the wrong Unit-Price?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert method in {line.method for line in result.lines}
+    if method == "Savings.rate":
+        assert {line.method for line in result.lines} == {method}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["1-discount()", "discount()-Savings.rate()", "`discount` and Savings.rate()"],
+)
+def test_an_explicit_function_survives_competing_names_and_calls(expression: str) -> None:
+    source = """def discount():
+    return 0.3
+def calculate_wrong_unit_price():
+    return fields["unit-price"]
+def wrong_unit_price():
+    return fields["unit-price"]
+class Savings:
+    def rate(self):
+        return self.value
+"""
+    query = f"Why does {expression} calculate the wrong Unit-Price?"
+    result = python_edit_excerpt(query, [("a.py", 5)], {"a.py": source})
+    methods = {line.method for line in result.lines}
+    assert "discount" in methods
+    if "Savings" in expression:
+        assert methods == {"discount", "Savings.rate"}
+
+
+@pytest.mark.parametrize("name", ["`parse`", "'parse'", '"parse"'])
+def test_quoted_function_stays_with_the_label_on_its_result(name: str) -> None:
+    source = """def parse(data):
+    return Handler(data).metadata()
+class Handler:
+    def __init__(self, data):
+        self.data = data
+    def metadata(self):
+        return self.data["game-region"]
+"""
+    query = f"Why does {name} miss Game-Region on a Handler?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert {line.method for line in result.lines} == {
+        "parse",
+        "Handler.metadata",
+        "Handler.__init__",
+    }
+
+
+def test_a_quoted_homonym_on_the_named_type_keeps_priority() -> None:
+    source = """def parse(data):
+    return data
+class Handler:
+    def parse(self):
+        return self.data
+    def metadata(self):
+        return self.data["game-region"]
+"""
+    query = "Why does `parse` miss Game-Region on a Handler?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.parse", "Handler.metadata"}
+
+
 def test_a_literal_on_a_homonym_cannot_replace_a_qualified_method() -> None:
     source = """class Client:
     def GET(self):
