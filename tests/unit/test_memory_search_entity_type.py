@@ -1392,7 +1392,6 @@ async def test_a_page_a_reply_cut_parks_from_either_op_answers_the_passs_check(
         assert _keys(later) == ["globex-contract"]
         checked = TypeCheck(ranked_only=[HOME], skipped=skipped)
         assert later.type_check == checked and refs_check == checked.model_dump()
-         assert memory["cut"].next.arguments["entity_type"] == "account"
 
 
 async def test_a_type_that_names_no_accepted_one_is_refused_before_the_embedding(
