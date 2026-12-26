@@ -34,7 +34,7 @@ from bench.judge_configs import PINNED_PATH
 from server.knowledge.domain import suite_state
 from server.llm import traits
 from server.observability.cost_accumulator import turn_cost_usd
-from server.observability.judge_trust import fingerprint
+from server.observability.judge_trust import TIERS, fingerprint
 
 FIXTURES = cv.ROOT / "bench" / "fixtures" / "judge_trust"
 LISTING: list[dict[str, Any]] = json.loads(
@@ -339,6 +339,8 @@ def _spec(tmp_path: Path, **changes: Any) -> Path:
 
 
 HOLDOUT = {"seed": 0, "share": 0.5}
+# Answer ids on either side of HOLDOUT's held-out half.
+HELD, CHOOSING = "a1", "a2"
 
 
 def _scoring(tmp_path: Path, **changes: Any) -> Path:
@@ -347,6 +349,11 @@ def _scoring(tmp_path: Path, **changes: Any) -> Path:
     path = tmp_path / "scoring.json"
     path.write_text(json.dumps(scoring))
     return path
+
+
+def _confidence_run(tmp_path: Path) -> tuple[str, ...]:
+    """The flags of a confidence run, under a scoring file with HOLDOUT."""
+    return ("--record-confidence", "--scoring", str(_scoring(tmp_path, holdout=HOLDOUT)))
 
 
 def _answer(answer_id: str, item_id: str, arm: str, answer: str, **more: Any) -> dict[str, Any]:
@@ -1010,6 +1017,7 @@ def _refusal_case(name: str) -> tuple[dict[str, Any], str]:
             "items: item cv-01: gold evidence 0 is not an object",
         ),
         "held-out": ({"argv": ("--held-out",)}, "--held-out: "),
+        "record-confidence": ({"argv": ("--record-confidence",)}, "--record-confidence: "),
     }
     return cases[name]
 
@@ -1045,6 +1053,7 @@ def _second(**changes: str) -> dict[str, str]:
         "evidence-entry",
         "evidence-uri",
         "held-out",
+        "record-confidence",
     ],
 )
 async def test_each_preflight_refusal_comes_before_any_model_request(
@@ -1484,6 +1493,8 @@ def _rows(
                     "answer_usd": 0.01,
                     "arm_models": models,
                     "refused": {"tool": 0, "write": 0, "sql": 1 if arm == "arm-b" else 0},
+                    # One operative claim, decided by the verifier on each judged repeat.
+                    "tiers": {**dict.fromkeys(TIERS, 0), "verifier": 0 if reason else 3},
                 }
             )
     return rows
@@ -2037,8 +2048,9 @@ async def test_an_order_that_comes_again_reuses_its_decision(
         monkeypatch,
         models,
         _Loom({"loom_search": _hits(LIMIT)}),
+        answers=[_answer(CHOOSING, "cv-01", "arm-a", ANSWER)],
         spec=_spec(tmp_path, decision_repeats=3, second_family=_second()),
-        argv=("--record-confidence",),
+        argv=_confidence_run(tmp_path),
         hosts={OPENAI_HOST: chat.handle},
     )
     assert len(models.decide_prompts) == 1 and len(chat.bodies) == 1
@@ -2189,15 +2201,21 @@ async def test_a_confidence_run_records_every_tier_and_the_gate_refuses_its_rows
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     models = _Models({ANSWER: _extraction(CLAIM_50)}, {"50 requests": [SEARCH, REFUTE]})
     chat = _Chat({"50 requests": [_decision("unverifiable")]})
+    # The held-out answer is left to the held-out run, which measures trust.
+    answers = [
+        _answer(a, "cv-01", "arm-a", ANSWER, trial=n) for n, a in enumerate((HELD, CHOOSING))
+    ]
     _, [row] = await _run(
         tmp_path,
         monkeypatch,
         models,
         _Loom({"loom_search": _hits(LIMIT)}),
+        answers=answers,
         spec=_spec(tmp_path, second_family=_second()),
-        argv=("--record-confidence",),
+        argv=_confidence_run(tmp_path),
         hosts={OPENAI_HOST: chat.handle},
     )
+    assert row["answer_id"] == CHOOSING
     [claim] = row["claims"]
     assert claim["tier_outcomes"] == [
         {"tier": "verifier", "outcome": "refuted", "confidence": 1.0},
@@ -2205,10 +2223,11 @@ async def test_a_confidence_run_records_every_tier_and_the_gate_refuses_its_rows
     ]
     assert (row["label"], claim["tier"]) == ("WRONG", "verifier")
     # The thresholds mode reads each tier's label off these rows.
-    assert jc.tier_label(row["claims"], "verifier") == ("WRONG", 1.0)
-    assert jc.tier_label(row["claims"], "checker") is None
+    assert jc.tier_label(row["claims"], "verifier", cv.DECIDED) == ("WRONG", 1.0)
+    assert jc.tier_label(row["claims"], "checker", cv.DECIDED) is None
     assert json.loads((tmp_path / "out" / "run.json").read_text())["mode"] == "record_confidence"
     printed = capsys.readouterr().out
+    assert "outside the held-out half: 1 answers" in printed
     assert "confidence run" in printed and "coverage" not in printed
     rows = _rows(5)
     rows[0]["claims"] = row["claims"]
@@ -2220,14 +2239,12 @@ def test_the_gate_withholds_an_arm_past_the_undecided_cap_and_prints_its_coverag
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     rows = _rows(20)
-    for row in rows:
-        row["tiers"] = {"checker": 0, "verifier": 1, "second_family": 0, "undecided": 0}
     for row in rows[20:23]:
         row.update(label="UNDECIDED", repeat_labels=["UNDECIDED"] * 3)
-        row["tiers"].update(verifier=0, undecided=1)
+        row["tiers"].update(verifier=0, undecided=3)
     assert cv.gate(_gate_args(tmp_path, rows)) == 3
     printed = capsys.readouterr().out
-    assert "undecided=3 (0.1500)" in printed and "undecided cap 0.1" in printed
+    assert "undecided=3 (0.1500)" in printed and "undecided_limit=0.1" in printed
     assert (
         "arm-b: coverage 0.8500 (checker 0.0000, verifier 0.8500, second_family 0.0000, "
         "undecided 0.1500); no abstention" in printed

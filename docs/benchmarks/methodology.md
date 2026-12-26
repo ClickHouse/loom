@@ -397,16 +397,18 @@ Two kinds of run measure the judge itself:
 - `--full-cascade` also runs the verifier on each claim the checker supported, keeping the
   checker's decision. Each such claim records the verifier's (`verifier`), and the row
   counts the claims both decided and those both verified (`grounding`).
-- `--record-confidence` runs every tier on every claim and records each tier's decision
-  and confidence (`tier_outcomes`). Its rows carry no verdict: the gate refuses them, and
-  `--mode thresholds` reads them.
+- `--record-confidence` judges the answers outside the held-out half (below), runs every
+  tier on every claim and records each tier's decision and confidence (`tier_outcomes`).
+  Its rows carry no verdict: the gate refuses them, and `--mode thresholds` reads them.
 
 Thresholds are chosen on one part of the labelled answers and trust is measured on the
 rest. The scoring file's `holdout` names the split: an answer is held out when the first 8
-bytes of sha256(`<seed>:<answer_id>`), as a share of 2⁶⁴, fall below `share`.
-`--mode thresholds` chooses on the answers outside it, `run --held-out` judges only the
-held-out ones, and `--mode snapshot` reads only those: measuring trust on the answers that
-chose the thresholds would inflate agreement.
+bytes of sha256(`<seed>:<answer_id>`), as a share of 2⁶⁴, fall below `share`. It is set
+before the confidence run, which refuses a scoring file without it and judges only the
+answers outside it; `--mode thresholds` chooses on those, `run --held-out` judges only the
+held-out ones, and `--mode snapshot` reads only those. Each labelled answer is judged
+once, and measuring trust on the answers that chose the thresholds, which would inflate
+agreement, cannot happen.
 
 A snapshot of a judge with a grounding checker holds two agreement figures, read from a
 `--full-cascade` run: `grounding_agreement`, the checker against the verifier on the
@@ -798,7 +800,8 @@ may leave undecided, from 0 to 1, **0.10 (10%) per arm** by default. An undecide
 item leaves both denominators, as an unusable one does; a share above the cap
 withholds the comparison, since the paired items would be the ones the judge found
 easy. An arm with an undecided item prints `undecided=<n> (<share>)` on its health
-line and records `undecided` and `undecided_share`.
+line and records `undecided` and `undecided_share`, and the result then prints and
+records the cap it applied (`undecided_limit`).
 
 #### Failure-limit evidence
 
@@ -981,11 +984,12 @@ per answer with a label per repeat (`--judgments`), and people's labels, from a 
   last label of an answer counts once: `correct` votes CORRECT, `wrong` and
   `partly_correct` vote WRONG, and `unsure` withdraws the person's vote. The side most
   people voted for is the majority; an answer whose people tie has none and is left out.
-- The judge's label of an answer is the majority of its repeats that decided (CORRECT or
-  WRONG). An answer none of whose repeats decided is UNDECIDED when one repeat left it
-  undecided, and broken when every repeat errored. An answer with one repeat is refused
-  (self-agreement needs two), and so are rows of two fingerprints and an answer with two
-  rows. A broken share above `--failure-limit` (5% by default) is refused.
+- The judge's label of an answer is the [majority label](#repeats-and-the-majority-label)
+  of its repeats, the label the gate scores: an answer whose majority label is UNDECIDED
+  counts in `undecided_rate` and not in agreement, and one whose every repeat errored is
+  broken. An answer with one repeat is refused (self-agreement needs two), and so are
+  rows of two fingerprints and an answer with two rows. A broken share above
+  `--failure-limit` (5% by default) is refused.
 - A refusal exits 2 and writes nothing. A snapshot is written whether it passes or not,
   and the line after it says `PASSING`, or `FAILING` with each figure that misses.
   `--cohorts` names the main cohorts the check reads. No labeler key reaches the
@@ -1006,15 +1010,16 @@ their confidences, and whether the label equals the people majority. An answer a
 not decide in full gives that tier no point. An answer whose first repeat erred gives
 none: one cut at its budget holds only the claims decided before the cut, and its label
 would read them as the whole answer. A share of such answers above `--failure-limit` (5%
-by default) is refused. The answers in the held-out half (`--seed`, `--holdout-share`, 0.5
-by default) give no point either. Walking the grid down from 1.0 in steps of 0.05
-(`--grid`), a threshold is accepted when at least `--min-kept` points (30) sit at or above
-it and so few of them disagree that a disagreement rate above `alpha` would give that few
-with probability at most `delta`, by the exact binomial tail. The walk stops at the first
-threshold it does not accept, since testing on past a failure loses the guarantee, and the
-tier's threshold is the last accepted, or null when the first fails. The new scoring file
+by default) is refused. The answers in the scoring file's held-out half give no point
+either: the confidence run leaves them to measure trust on. Walking the grid down from 1.0
+in steps of 0.05 (`--grid`), a threshold is accepted when at least `--min-kept` points
+(30) sit at or above it and so few of them disagree that a disagreement rate above
+`alpha` would give that few with probability at most `delta`, by the exact binomial tail.
+The walk stops at the first threshold it does not accept, since testing on past a failure
+loses the guarantee, and the tier's threshold is the last accepted, or null when the
+first fails. The new scoring file
 (`--scoring-out`) holds `alpha` (`--alpha`, else the scoring file's), the thresholds and
-the held-out split. Its bytes are new, so its fingerprint is a new judge's: judge the
+the same held-out split. Its bytes are new, so its fingerprint is a new judge's: judge the
 held-out answers with it (`run --held-out`) before measuring the snapshot. The mode exits
 1, writing nothing, when no tier decides at that risk level and the judge has no grounding
 checker.

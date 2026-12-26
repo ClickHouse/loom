@@ -117,14 +117,14 @@ def test_an_arm_past_the_undecided_cap_is_withheld() -> None:
     a, b = _with_undecided(100, 12)
     result = paired_gate(a, b, judge=None)
     assert isinstance(result, WithheldResult)
-    assert result.reason == (
-        "an arm's undecided share after the cascade exceeds the undecided cap "
-        f"{DEFAULT_UNDECIDED_LIMIT:g}"
-    )
+    assert result.reason == "an arm's undecided share after the cascade exceeds the undecided cap"
     assert (result.health_b.undecided, result.health_b.broken) == (12, 0)
     assert result.health_b.reasons == {"undecided": 12}
-    assert result.as_dict()["health_b"]["undecided_share"] == 0.12
-    assert "undecided=12 (0.1200)" in result.lines()[2]
+    record = result.as_dict()
+    assert (record["undecided_limit"], record["health_b"]["undecided_share"]) == (0.1, 0.12)
+    lines = result.lines()
+    assert lines[0].endswith(f"undecided_limit={DEFAULT_UNDECIDED_LIMIT}")
+    assert "undecided=12 (0.1200)" in lines[2]
 
 
 def test_undecided_items_under_the_cap_are_neither_broken_nor_paired() -> None:
@@ -139,9 +139,15 @@ def test_undecided_items_under_the_cap_are_neither_broken_nor_paired() -> None:
     )
     assert not any(k in result.keys for k in b if b[k][0] == "UNDECIDED")
     assert "undecided=8 (0.0800)" in "\n".join(result.lines())
-    # An arm with no undecided item carries no undecided field or text.
+    assert result.as_dict()["undecided_limit"] == DEFAULT_UNDECIDED_LIMIT
+    assert result.lines()[0].endswith(f"undecided_limit={DEFAULT_UNDECIDED_LIMIT}")
+    # An arm with no undecided item carries no undecided field or text, and a pair with
+    # none carries no cap.
     assert "undecided" not in result.as_dict()["health_a"]
     assert "undecided" not in result.lines()[1]
+    plain = paired_gate(a, a, judge=None)
+    assert "undecided_limit" not in plain.as_dict()
+    assert "undecided" not in "\n".join(plain.lines())
 
 
 def test_the_undecided_cap_is_a_gate_flag() -> None:
@@ -151,7 +157,9 @@ def test_the_undecided_cap_is_a_gate_flag() -> None:
     assert gate_from_args(p.parse_args([]), a, b, judge=None).verdict == "withheld"
     loose = p.parse_args(["--gate-undecided-limit", "0.2"])
     assert loose.gate_undecided_limit == 0.2
-    assert isinstance(gate_from_args(loose, a, b, judge=None), GateResult)
+    published = gate_from_args(loose, a, b, judge=None)
+    # The record names the wider cap that let the arm through.
+    assert isinstance(published, GateResult) and published.as_dict()["undecided_limit"] == 0.2
     score = paired_score_gate({"q": [1.0]}, {"q": [1.0]}, judge=None, undecided_limit=0.0)
     assert isinstance(score, ScoreGateResult)
     with pytest.raises(ValueError, match="undecided_limit"):
@@ -237,7 +245,10 @@ def test_every_verdict_a_gate_gives_is_in_the_vocabulary() -> None:
     }
     assert given == {"pass", "fail", "unresolved"}
     health = RunHealth(expected=0, unfinished=0, broken=0, reasons={})
-    assert WithheldResult(0, health, health, 0.05, "no items").verdict in VERDICTS
+    assert (
+        WithheldResult(0, health, health, 0.05, DEFAULT_UNDECIDED_LIMIT, "no items").verdict
+        in VERDICTS
+    )
 
 
 def test_the_worst_of_several_verdicts_follows_the_verdict_order() -> None:
@@ -1100,7 +1111,9 @@ def test_verdict_for_gives_only_verdict_members() -> None:
 
 def test_withheld_result_keeps_its_record() -> None:
     health = RunHealth(expected=4, unfinished=1, broken=0, reasons={})
-    result = WithheldResult(1, health, health, 0.05, "an arm has unfinished items")
+    result = WithheldResult(
+        1, health, health, 0.05, DEFAULT_UNDECIDED_LIMIT, "an arm has unfinished items"
+    )
     assert result.verdict == "withheld"
     one = {"expected": 4, "unfinished": 1, "broken": 0, "reasons": {}, "broken_share": 0.0}
     assert result.as_dict() == {

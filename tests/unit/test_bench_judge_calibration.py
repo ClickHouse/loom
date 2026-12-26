@@ -320,15 +320,11 @@ def test_judgments_that_cannot_measure_the_judge_write_nothing(
     assert err.startswith("no trust snapshot: ") and message in err
 
 
-def test_an_answer_whose_repeats_never_decided_is_undecided_not_broken(
+def test_the_snapshot_labels_an_answer_by_the_majority_label_the_gate_scores(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Repeats that decided outvote the rest; with none, UNDECIDED outranks ERROR.
-    assert jc.answer_label(("UNDECIDED", "WRONG")) == "WRONG"
-    assert jc.answer_label(("CORRECT", "CORRECT", "UNDECIDED")) == "CORRECT"
-    assert jc.answer_label(("UNDECIDED", "UNDECIDED")) == "UNDECIDED"
-    assert jc.answer_label(("UNDECIDED", "ERROR")) == "UNDECIDED"
-    assert jc.answer_label(("ERROR", "ERROR")) == "ERROR"
+    # The gate's majority label: UNDECIDED wins a tie it is in and outvotes ERROR, so the
+    # mixed ans-019 is undecided, as the gate would leave it out, and not WRONG.
     rows = [_row(f"ans-{n:03d}", "CORRECT", "CORRECT") for n in range(1, 17)] + [
         _row("ans-017", "UNDECIDED", "UNDECIDED"),
         _row("ans-018", "UNDECIDED", "ERROR"),
@@ -351,19 +347,19 @@ def test_an_answer_whose_repeats_never_decided_is_undecided_not_broken(
     argv = ["--mode", "snapshot", "--judgments", str(judgments), "--labels", str(labels)]
     assert jc.main([*argv, "--trust-thresholds", str(thresholds), "--out", str(out)]) == 0
     written = json.loads(out.read_text())
-    # One broken answer of 20 is within the 5% limit; two of the 19 left are undecided,
-    # and the undecided one people call WRONG is a wrong answer the judge did not catch.
-    # Of the 19, the 16 CORRECT pairs and the UNDECIDED pair repeat one label.
+    # One broken answer of 20 is within the 5% limit; three of the 19 left are undecided,
+    # and the two undecided ones people call WRONG are wrong answers the judge did not
+    # catch. Of the 19, the 16 CORRECT pairs and the UNDECIDED pair repeat one label.
     assert {k: written[k] for k in ("broken", "labels", "n_pos", "n_neg")} == {
         "broken": 1,
         "labels": 19,
         "n_pos": 16,
-        "n_neg": 1,
+        "n_neg": 0,
     }
-    assert (written["undecided_rate"], written["wrong_recall"]) == (0.1053, 0.5)
+    assert (written["undecided_rate"], written["wrong_recall"]) == (0.1579, 0.0)
     assert (written["agreement"], written["self_agreement"]) == (1.0, 0.8947)
     assert capsys.readouterr().out.splitlines()[-1] == (
-        f"trust snapshot {FP}: FAILING — wrong-answer recall 0.5 < 0.8; undecided 10.5% > 10% "
+        f"trust snapshot {FP}: FAILING — wrong-answer recall 0 < 0.8; undecided 15.8% > 10% "
         f"-> {out}"
     )
 
@@ -521,23 +517,37 @@ def test_the_held_out_half_is_the_same_on_every_run_and_near_its_share() -> None
     assert held != [_in_holdout(i, 1) for i in ids]
 
 
-def _confidence_judge(tmp_path: Path) -> tuple[Path, Path]:
-    """A spec with a second family, as the fixture's confidence run had, and that run's
-    rows judged by it."""
+HOLDOUT = {"seed": 0, "share": 0.5}
+
+
+def _confidence_judge(
+    tmp_path: Path, holdout: dict[str, float] | None = HOLDOUT
+) -> tuple[Path, Path, Path]:
+    """A spec with a second family, as the fixture's confidence run had, a scoring file
+    with `holdout`, and that run's rows judged by them."""
     from bench import claim_verifier as cv
 
     spec = tmp_path / "spec.json"
     second = {"model": "gpt-4.1", "family": "family-b", "verifier_family": "family-a"}
     spec.write_text(json.dumps({**json.loads(SPEC.read_text()), "second_family": second}))
-    judge = fingerprint(cv.judge_config(cv.load_spec(spec), SCORING)[0])
+    scoring = tmp_path / "scoring.json"
+    scoring.write_text(json.dumps({**json.loads(SCORING.read_text()), "holdout": holdout}))
+    judge = fingerprint(cv.judge_config(cv.load_spec(spec), scoring)[0])
     rows = [json.loads(line) for line in (FIXTURES / "confidences.jsonl").read_text().splitlines()]
-    return spec, _write_judgments(
-        tmp_path / "confidences.jsonl", [{**r, "judge": judge} for r in rows]
+    return (
+        spec,
+        scoring,
+        _write_judgments(tmp_path / "confidences.jsonl", [{**r, "judge": judge} for r in rows]),
     )
 
 
-def _thresholds(tmp_path: Path, *argv: str, judgments: Path | None = None) -> tuple[int, Path]:
-    spec, confidences = _confidence_judge(tmp_path)
+def _thresholds(
+    tmp_path: Path,
+    *argv: str,
+    judgments: Path | None = None,
+    holdout: dict[str, float] | None = HOLDOUT,
+) -> tuple[int, Path]:
+    spec, scoring, confidences = _confidence_judge(tmp_path, holdout)
     out = tmp_path / "chosen" / "scoring.json"
     code = jc.main(
         [
@@ -550,7 +560,7 @@ def _thresholds(tmp_path: Path, *argv: str, judgments: Path | None = None) -> tu
             "--spec",
             str(spec),
             "--scoring",
-            str(SCORING),
+            str(scoring),
             "--scoring-out",
             str(out),
             *argv,
@@ -567,7 +577,7 @@ def test_thresholds_mode_writes_the_scoring_with_each_tiers_threshold(
     chosen = json.loads(out.read_text())
     assert chosen["alpha"] == 0.1 and chosen["delta"] == 0.1
     assert chosen["abstain_thresholds"] == {"verifier": 0.7, "second_family": None}
-    assert chosen["holdout"] == {"seed": 0, "share": 0.5}
+    assert chosen["holdout"] == HOLDOUT
     assert chosen["checker"] == json.loads(SCORING.read_text())["checker"]
     printed = capsys.readouterr().out.splitlines()
     assert printed[0].startswith("verifier: threshold 0.7, ")
@@ -599,6 +609,40 @@ def test_thresholds_mode_refuses_what_cannot_choose_and_writes_nothing(
     assert code == 2 and not out.exists()
     err = capsys.readouterr().err
     assert "the judgments were judged by jf1:5e5e" in err and "--spec and --scoring describe" in err
+    # A scoring file with no held-out half: no answers are left to measure trust on.
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", holdout=None)
+    assert code == 2 and not out.exists()
+    assert "has no held-out half; set its holdout" in capsys.readouterr().err
+
+
+_OPERATIVE = {"repeat": 0, "role": "operative"}
+_VERIFIED = {"tier": "verifier", "outcome": "verified", "confidence": 1.0}
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "a claim",
+        {"role": "operative", "tier_outcomes": [_VERIFIED]},
+        {**_OPERATIVE, "tier_outcomes": "verifier"},
+        {**_OPERATIVE, "tier_outcomes": [{"outcome": "verified", "confidence": 1.0}]},
+        {**_OPERATIVE, "tier_outcomes": [{"tier": "verifier", "outcome": "verified"}]},
+        {**_OPERATIVE, "tier_outcomes": [{**_VERIFIED, "confidence": "high"}]},
+    ],
+)
+def test_a_confidence_claim_it_cannot_read_refuses_before_choosing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], claim: object
+) -> None:
+    _, _, confidences = _confidence_judge(tmp_path)
+    rows = [json.loads(line) for line in confidences.read_text().splitlines()]
+    rows[3]["claims"] = [claim]
+    bad = _write_judgments(tmp_path / "bad.jsonl", rows)
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", judgments=bad)
+    assert code == 2 and not out.exists()
+    assert capsys.readouterr().err.startswith(
+        "no thresholds: bad.jsonl:4: a row has a string answer_id, its repeat_labels and its "
+        "claims, each with its repeat, role and tier outcomes"
+    )
 
 
 def test_an_answer_whose_first_repeat_erred_gives_no_point(
@@ -606,7 +650,7 @@ def test_an_answer_whose_first_repeat_erred_gives_no_point(
 ) -> None:
     """An answer cut at its budget holds only the claims decided before the cut: its one
     decided operative claim would read as the whole answer."""
-    _, confidences = _confidence_judge(tmp_path)
+    _, _, confidences = _confidence_judge(tmp_path)
     rows = [json.loads(line) for line in confidences.read_text().splitlines()]
     majority = jc.human_majority(jc.read_labels(LABELS))
     choosing = [r for r in rows if r["answer_id"] in majority and not _in_holdout(r["answer_id"])]

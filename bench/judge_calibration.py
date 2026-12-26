@@ -41,11 +41,11 @@ grounding checker, the checker's agreement with the verifier and with people.
 `--mode thresholds` chooses the claim verifier's abstention thresholds from a run of it
 with `--record-confidence` over people's labels, at the risk level `--alpha` (or the
 scoring file's) with the scoring file's `delta`, by fixed-sequence testing, on the
-labelled answers outside the held-out half. An answer whose first repeat erred gives no
-point, and a share of them above `--failure-limit` is refused. Its `--spec` and `--scoring`
-must describe the run's judge. It writes the scoring file with them, which changes the
-judge's fingerprint: judge the held-out answers with it
-(`claim_verifier.py run --held-out`), then measure the snapshot.
+labelled answers outside the scoring file's held-out half, the ones that run judged. An
+answer whose first repeat erred gives no point, and a share of them above
+`--failure-limit` is refused. Its `--spec` and `--scoring` must describe the run's judge.
+It writes the scoring file with them, which changes the judge's fingerprint: judge the
+held-out answers with it (`claim_verifier.py run --held-out`), then measure the snapshot.
 
     python bench/judge_calibration.py --dataset bench/datasets/locomo10.json \\
         --n 100 --judge-model gpt-4.1 --out bench/judge_calibration.json
@@ -73,7 +73,7 @@ import re
 import secrets
 import sys
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -84,7 +84,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
-    JUDGED,
     MixedFingerprintError,
     load_thresholds,
     majority_label,
@@ -122,7 +121,6 @@ JUDGE_LABELS = frozenset({"CORRECT", "WRONG", "UNDECIDED", "ERROR"})
 DEFAULT_GRID = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5)
 # Fewer answers kept than this at a threshold fail its test: a bound on a few is not one.
 DEFAULT_MIN_KEPT = 30
-DEFAULT_HOLDOUT_SHARE = 0.5
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -354,16 +352,6 @@ def human_majority(labels: Iterable[HumanLabel]) -> dict[str, str]:
     return out
 
 
-def answer_label(repeat_labels: Sequence[str]) -> str:
-    """An answer's judge label over its repeats: the majority of the repeats that decided
-    (CORRECT or WRONG); UNDECIDED when none decided and one left it undecided; ERROR when
-    every repeat errored."""
-    decided = [label for label in repeat_labels if label in JUDGED]
-    if decided:
-        return majority_label(decided)
-    return "UNDECIDED" if "UNDECIDED" in repeat_labels else "ERROR"
-
-
 def _rate(k: int, n: int) -> float:
     return round(k / n, 4) if n else 0.0
 
@@ -389,7 +377,8 @@ def build_snapshot(
                 f"answer {j.answer_id} has {len(j.repeat_labels)} judge run; self-agreement "
                 "needs --repeats 2 or more"
             )
-    said = {j.answer_id: answer_label(j.repeat_labels) for j, _ in rows}
+    # The label the gate scores: the majority label over the repeats.
+    said = {j.answer_id: majority_label(j.repeat_labels) for j, _ in rows}
     usable = [(j, people) for j, people in rows if said[j.answer_id] != "ERROR"]
     broken = len(rows) - len(usable)
     _within_failure_limit(broken, len(rows), failure_limit, before="measuring trust")
@@ -599,31 +588,58 @@ def choose_threshold(
     return chosen
 
 
-def tier_label(claims: Sequence[Mapping[str, Any]], tier: str) -> tuple[str, float] | None:
+def tier_label(
+    claims: Sequence[Mapping[str, Any]], tier: str, decided: Collection[str]
+) -> tuple[str, float] | None:
     """An answer's label by one tier's decisions alone on the operative claims of its
     first repeat, and its confidence, the lowest of theirs; None when the tier did not
-    decide each of them (it erred, or never ran)."""
-    from bench.claim_verifier import DECIDED
-
+    decide each of them, with an outcome in `decided` (it erred, or never ran)."""
     outcomes: list[tuple[str, float]] = []
     for claim in claims:
-        if claim.get("repeat") != 0 or claim.get("role") != "operative":
+        if claim["repeat"] != 0 or claim["role"] != "operative":
             continue
-        said = next((t for t in claim.get("tier_outcomes") or () if t["tier"] == tier), None)
-        confidence = (said or {}).get("confidence")
-        if not said or said["outcome"] not in DECIDED or confidence is None:
+        said = next((t for t in claim.get("tier_outcomes", ()) if t["tier"] == tier), None)
+        if said is None or said["outcome"] not in decided or said["confidence"] is None:
             return None
-        outcomes.append((said["outcome"], float(confidence)))
+        outcomes.append((said["outcome"], float(said["confidence"])))
     if not outcomes:
         return None
     label = "CORRECT" if all(o == "verified" for o, _ in outcomes) else "WRONG"
     return label, min(c for _, c in outcomes)
 
 
+def _tier_outcome(value: Any) -> bool:
+    """Whether a claim's tier outcome is a tier, an outcome and a confidence, a finite
+    number or null."""
+    if not isinstance(value, dict) or "confidence" not in value:
+        return False
+    confidence = value["confidence"]
+    number = type(confidence) in (int, float) and math.isfinite(confidence)
+    return (
+        isinstance(value.get("tier"), str)
+        and isinstance(value.get("outcome"), str)
+        and (confidence is None or number)
+    )
+
+
+def _confidence_claim(value: Any) -> bool:
+    """Whether a confidence row's claim holds what `tier_label` reads: its repeat, its role
+    and, when it has them, its tier outcomes."""
+    if not isinstance(value, dict):
+        return False
+    outcomes = value.get("tier_outcomes", [])
+    return (
+        type(value.get("repeat")) is int
+        and isinstance(value.get("role"), str)
+        and isinstance(outcomes, list)
+        and all(map(_tier_outcome, outcomes))
+    )
+
+
 def read_confidences(path: Path) -> tuple[str, list[dict[str, Any]]]:
     """The judge and the rows of a claim verifier run with `--record-confidence`. Raises
-    SnapshotError for rows of two judges, an answer twice, or rows that hold no tier's
-    confidence."""
+    SnapshotError for a row or claim it cannot read, rows of two judges, an answer twice,
+    or rows that hold no tier's confidence."""
     rows = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
@@ -635,13 +651,15 @@ def read_confidences(path: Path) -> tuple[str, list[dict[str, Any]]]:
             and isinstance(row.get("repeat_labels"), list)
             and row["repeat_labels"]
             and isinstance(row.get("claims"), list)
+            and all(map(_confidence_claim, row["claims"]))
         ):
             raise SnapshotError(
-                f"{path.name}:{n}: a row has a string answer_id, its repeat_labels and its claims"
+                f"{path.name}:{n}: a row has a string answer_id, its repeat_labels and its "
+                "claims, each with its repeat, role and tier outcomes"
             )
         rows.append(row)
     judged = _one_fingerprint(rows, source=path.name)
-    if not any("tier_outcomes" in c for r in rows for c in r.get("claims") or ()):
+    if not any("tier_outcomes" in c for r in rows for c in r["claims"]):
         raise SnapshotError(
             f"{path.name} holds no tier's confidence; judge the labelled answers with "
             "claim_verifier.py run --record-confidence"
@@ -685,19 +703,23 @@ def thresholds_command(args: argparse.Namespace) -> int:
         alpha = scoring.alpha if args.alpha is None else args.alpha
         if alpha is None:
             raise SnapshotError("no risk level: pass --alpha, or set alpha in the scoring file")
+        if (holdout := scoring.holdout) is None:
+            raise SnapshotError(
+                f"{args.scoring} has no held-out half; set its holdout (seed, share) before "
+                "the confidence run"
+            )
         majority = human_majority(_snapshot_labels(args))
-        holdout = cv.Holdout(seed=args.seed, share=args.holdout_share)
         calibration = calibration_answers(rows, majority, holdout, failure_limit=args.failure_limit)
     except (OSError, ValueError, httpx.HTTPError) as e:
         print(f"no thresholds: {e}", file=sys.stderr)
         return 2
-    ran = {t["tier"] for r in rows for c in r["claims"] for t in c.get("tier_outcomes") or ()}
+    ran = {t["tier"] for r in rows for c in r["claims"] for t in c.get("tier_outcomes", ())}
     thresholds: dict[str, float | None] = {}
     for tier in (t for t in get_args(cv.AbstainTier) if t in ran):
         points = [
             (said[1], said[0] == people)
             for claims, people in calibration
-            if (said := tier_label(claims, tier))
+            if (said := tier_label(claims, tier, cv.DECIDED))
         ]
         thresholds[tier] = chosen = choose_threshold(
             points, alpha=alpha, delta=scoring.delta, grid=args.grid, min_kept=args.min_kept
@@ -712,12 +734,7 @@ def thresholds_command(args: argparse.Namespace) -> int:
         return 1
     try:
         chosen_scoring = cv.Scoring.model_validate(
-            {
-                **scoring.model_dump(),
-                "alpha": alpha,
-                "abstain_thresholds": thresholds,
-                "holdout": holdout,
-            }
+            {**scoring.model_dump(), "alpha": alpha, "abstain_thresholds": thresholds}
         )
     except ValueError as e:
         print(f"no thresholds: {e}", file=sys.stderr)
@@ -755,13 +772,6 @@ def _grid(text: str) -> tuple[float, ...]:
     if not grid or not all(0.5 <= x <= 1 for x in grid):
         raise argparse.ArgumentTypeError("thresholds between 0.5 and 1")
     return grid
-
-
-def _share(text: str) -> float:
-    share = float(text)
-    if not 0 < share < 1:
-        raise argparse.ArgumentTypeError("a share between 0 and 1")
-    return share
 
 
 def _norm(s: str) -> str:
@@ -1126,7 +1136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--scoring",
         default="",
         help="snapshot: the claim verifier's scoring file, whose held-out half the snapshot "
-        "reads; thresholds: the scoring file to choose thresholds for",
+        "reads; thresholds: the scoring file to choose thresholds for, whose held-out half "
+        "the thresholds do not read",
     )
     p.add_argument("--scoring-out", default="", help="thresholds: where the new scoring goes")
     p.add_argument(
@@ -1149,13 +1160,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"thresholds: the fewest answers a threshold may keep (default {DEFAULT_MIN_KEPT})",
     )
     p.add_argument(
-        "--holdout-share",
-        type=_share,
-        default=DEFAULT_HOLDOUT_SHARE,
-        help="thresholds: the share of labelled answers held out to measure trust (default "
-        f"{DEFAULT_HOLDOUT_SHARE})",
-    )
-    p.add_argument(
         "--cohorts",
         default="",
         help="snapshot: the main cohorts the pass check reads, comma-separated (default: the "
@@ -1174,13 +1178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="snapshot: a JSON file of the figures the snapshot must reach; '' = the defaults",
     )
     p.add_argument("--n", type=int, default=100, help="known-correct probes (and as many wrong)")
-    p.add_argument(
-        "--seed",
-        type=int,
-        default=None,
-        help="probes: the sampling seed (default 7); thresholds: the held-out half's seed "
-        "(default 0)",
-    )
+    p.add_argument("--seed", type=int, default=7)
     p.add_argument("--judge-model", default="", help="default: the harness's own judge model")
     p.add_argument("--concurrency", type=int, default=8)
     p.add_argument(
@@ -1188,8 +1186,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("--probes-out", default="", help="write every probe + label as JSONL")
     args = p.parse_args(argv)
-    if args.seed is None:
-        args.seed = 0 if args.mode == "thresholds" else 7
     if args.mode == "thresholds":
         if not (args.judgments and args.spec and args.scoring and args.scoring_out):
             p.error("--mode thresholds needs --judgments, --spec, --scoring and --scoring-out")
@@ -1197,8 +1193,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.error("--mode thresholds needs one of --labels and --labels-from loom")
         if args.alpha is not None and not 0 < args.alpha < 0.5:
             p.error("--alpha is a risk level between 0 and 0.5")
-        if args.seed < 0:
-            p.error("--seed must be 0 or more")
         return thresholds_command(args)
     if args.mode == "snapshot":
         if not args.judgments or not args.out:

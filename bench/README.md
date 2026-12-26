@@ -110,12 +110,15 @@ built from it is right.
   known truth, or the LongMemEval judge's with `--harness longmemeval`, for
   `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
   against people's labels and writes the trust snapshot `--trust-snapshot`
-  reads.
-- **`claim_verifier.py`** — judges answers claim by claim: a blind verifier
-  decides each claim with `loom_search`, `loom_fetch` and `loom_query` alone,
-  and each decision stands only on an excerpt of a result it read. `run`
-  (paid) writes the judgments, `gate` compares two arms, `toolset` prints the
-  digest a judge spec pins
+  reads. `--mode thresholds` chooses the claim verifier's abstention
+  thresholds on labelled answers at a recorded risk level.
+- **`claim_verifier.py`** — judges answers claim by claim: a grounding checker,
+  when the spec names one, verifies the claims it supports first, and a blind
+  verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
+  alone, each decision standing only on an excerpt of a result it read. Below
+  its threshold the verifier passes a claim to a second model family, which
+  may leave it undecided. `run` (paid) writes the judgments, `gate` compares
+  two arms, `toolset` prints the digest a judge spec pins
   ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under

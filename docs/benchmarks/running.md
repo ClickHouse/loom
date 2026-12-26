@@ -597,33 +597,39 @@ scoring answer that names another checker is a checker failure, and its claims g
 the verifier. A support is a number from 0 to 1 for each id sent. The requests carry claim
 text and passages of the gold documents, so the checker runs where the corpus may be read.
 
-The thresholds are chosen on answers people labelled, in this order:
+The thresholds are chosen on answers people labelled, in this order. The scoring file's
+`holdout` splits them in two before anything is judged: `{"seed": 0, "share": 0.5}` holds
+out half of them, chosen by a hash of each answer id. The thresholds are chosen on one
+half and trust is measured on the other, so each labelled answer is judged once.
 
-1. Judge the labelled answers once each with every tier on every claim. The thresholds
-   mode reads the first repeat only, so a second would be paid for and never read:
+1. Copy `bench/rubrics/claim_verifier/scoring.json` to `calibration.json` with its
+   `holdout` set, then judge the labelled answers outside the held-out half once each
+   with every tier on every claim. `--record-confidence` refuses a scoring file with no
+   `holdout`. The thresholds mode reads the first repeat only, so a second would be paid
+   for and never read:
 
    ```bash
    LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
-     --spec spec.json --items items.jsonl --answers labelled.jsonl \
-     --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --repeats 1 --record-confidence \
-     --out bench/out/confidence
+     --spec spec.json --scoring calibration.json --items items.jsonl \
+     --answers labelled.jsonl --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --repeats 1 \
+     --record-confidence --out bench/out/confidence
    ```
 
-2. Choose each tier's threshold at a risk level, on the answers outside the held-out half.
-   `--spec` and `--scoring` are the judge of step 1. An answer whose judgment erred gives
-   no point, and a share of them above `--failure-limit` refuses:
+2. Choose each tier's threshold at a risk level on those answers. `--spec` and `--scoring`
+   are the judge of step 1. An answer whose judgment erred gives no point, and a share of
+   them above `--failure-limit` refuses:
 
    ```bash
    PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode thresholds \
      --judgments bench/out/confidence/judgments.jsonl \
      --labels bench/out/answer_labels.jsonl --alpha <risk level> --spec spec.json \
-     --scoring bench/rubrics/claim_verifier/scoring.json --scoring-out scoring.json
+     --scoring calibration.json --scoring-out scoring.json
    ```
 
 3. Judge the held-out answers with the new scoring, whose fingerprint is a new judge's:
    `run --scoring scoring.json --held-out --out bench/out/held_out`, with `--full-cascade`
-   when the spec names a checker. `--held-out` judges only the answers the snapshot reads,
-   so the half that chose the thresholds is not paid for again.
+   when the spec names a checker. `--held-out` judges only the answers step 1 left out,
+   the ones the snapshot reads.
 4. Measure the snapshot, which reads only the held-out half:
 
    ```bash

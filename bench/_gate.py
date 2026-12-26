@@ -723,9 +723,12 @@ def _run_health(
     return RunHealth(len(keys), unfinished, broken_runs, dict(reasons), undecided), excluded
 
 
-def _health_lines(excluded: int, a: RunHealth, b: RunHealth, failure_limit: float) -> list[str]:
+def _health_lines(
+    excluded: int, a: RunHealth, b: RunHealth, failure_limit: float, undecided_limit: float
+) -> list[str]:
+    cap = f" undecided_limit={undecided_limit}" if a.undecided or b.undecided else ""
     return [
-        f"run health: excluded={excluded} failure_limit={failure_limit}",
+        f"run health: excluded={excluded} failure_limit={failure_limit}{cap}",
         *[
             f"  {name}: expected={h.expected} unfinished={h.unfinished} "
             f"broken={h.broken} share={h.broken_share:.4f} reasons={h.reasons}"
@@ -735,12 +738,21 @@ def _health_lines(excluded: int, a: RunHealth, b: RunHealth, failure_limit: floa
     ]
 
 
+def _without_unused_cap(record: dict[str, Any], a: RunHealth, b: RunHealth) -> dict[str, Any]:
+    """`record` without `undecided_limit` when neither arm has an undecided item, so the
+    record of a judge that never abstains carries no undecided field."""
+    if not (a.undecided or b.undecided):
+        del record["undecided_limit"]
+    return record
+
+
 @dataclass(frozen=True)
 class WithheldResult:
     excluded: int
     health_a: RunHealth
     health_b: RunHealth
     failure_limit: float
+    undecided_limit: float
     reason: str
     verdict: Verdict = "withheld"
     # The judge's fingerprint ("" for a gate over fixed labels) and its trust state.
@@ -750,14 +762,20 @@ class WithheldResult:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            **asdict(self),
+            **_without_unused_cap(asdict(self), self.health_a, self.health_b),
             "health_a": self.health_a.as_dict(),
             "health_b": self.health_b.as_dict(),
         }
 
     def lines(self) -> list[str]:
         return [
-            *_health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit),
+            *_health_lines(
+                self.excluded,
+                self.health_a,
+                self.health_b,
+                self.failure_limit,
+                self.undecided_limit,
+            ),
             _judge_line(self.judge, self.trust),
             f"  VERDICT WITHHELD — {self.reason}",
         ]
@@ -794,6 +812,7 @@ class GateResult:
     health_a: RunHealth
     health_b: RunHealth
     failure_limit: float
+    undecided_limit: float
     # The items of the validated pair, in arm A's order: the `n` items neither
     # arm left unusable. A harness computes its own report over them, so the
     # report and the verdict read the same rows. Left out of `as_dict`.
@@ -843,14 +862,16 @@ class GateResult:
             # apply to writes the record every harness wrote before the rule.
             del record["small_sample"]
         return {
-            **record,
+            **_without_unused_cap(record, self.health_a, self.health_b),
             "discordance": self.discordance,
             "health_a": self.health_a.as_dict(),
             "health_b": self.health_b.as_dict(),
         }
 
     def health_lines(self) -> list[str]:
-        return _health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit)
+        return _health_lines(
+            self.excluded, self.health_a, self.health_b, self.failure_limit, self.undecided_limit
+        )
 
     def lines(self) -> list[str]:
         fr_a = "-" if self.flip_rate_a is None else f"{100 * self.flip_rate_a:.1f}%"
@@ -1127,6 +1148,7 @@ def paired_gate(
         health_a=health_a,
         health_b=health_b,
         failure_limit=failure_limit,
+        undecided_limit=undecided_limit,
         keys=tuple(keys),
         n=n,
         clusters=boot.clusters,
@@ -1218,6 +1240,7 @@ def paired_score_gate(
         health_a=health_a,
         health_b=health_b,
         failure_limit=failure_limit,
+        undecided_limit=undecided_limit,
         keys=tuple(keys),
         n=n,
         clusters=boot.clusters,
@@ -1298,12 +1321,11 @@ def _paired_health(
     elif any(h.broken_share > failure_limit for h in (health_a, health_b)):
         reason = "an arm's broken-run share exceeds the failure limit"
     elif any(h.undecided_share > undecided_limit for h in (health_a, health_b)):
-        reason = (
-            "an arm's undecided share after the cascade exceeds the undecided cap "
-            f"{undecided_limit:g}"
-        )
+        reason = "an arm's undecided share after the cascade exceeds the undecided cap"
     if reason:
-        return WithheldResult(len(excluded), health_a, health_b, failure_limit, reason)
+        return WithheldResult(
+            len(excluded), health_a, health_b, failure_limit, undecided_limit, reason
+        )
     return health_a, health_b, excluded
 
 

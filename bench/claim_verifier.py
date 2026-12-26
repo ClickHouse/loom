@@ -48,11 +48,12 @@ bench/judge_configs.py names for it, from building the prompts to reading the re
 
 `run` pays two models or more for every answer and repeat: it runs on request only.
 `--full-cascade` also runs the verifier on the claims the checker supported, to measure
-how often they agree; `--record-confidence` runs every tier on every claim and records each
-tier's decision and confidence, the input of `judge_calibration.py --mode thresholds`;
-`--held-out` judges only the answers of the scoring file's held-out half, which the trust
-snapshot reads. `suite-body` writes a release-tier `knowledge.suites.submit_results` body
-that names the judge, for `loom suites submit`.
+how often they agree; `--record-confidence` runs every tier on every claim of the answers
+outside the scoring file's held-out half and records each tier's decision and confidence,
+the input of `judge_calibration.py --mode thresholds`; `--held-out` judges only the answers
+of that half, which the trust snapshot reads. Each answer is judged in one of the two.
+`suite-body` writes a release-tier `knowledge.suites.submit_results` body that names the
+judge, for `loom suites submit`.
 """
 
 from __future__ import annotations
@@ -1672,14 +1673,18 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
     lines = input_lines(items, answers) + model_lines(spec)
     if spec.grounding_checker:
         lines += evidence_lines(items)
-    if args.held_out:
+    if args.held_out or args.record_confidence:
+        # The two halves: a confidence run chooses the thresholds on the answers outside the
+        # held-out half, and a held-out run measures trust on the rest.
         if scoring.holdout is None:
+            flag = "--held-out" if args.held_out else "--record-confidence"
             lines.append(
-                f"--held-out: {args.scoring} has no held-out half; choose the thresholds with "
-                "judge_calibration.py --mode thresholds"
+                f"{flag}: {args.scoring} has no held-out half; set its holdout (seed, share) "
+                "before the confidence run"
             )
         else:
-            answers = [a for a in answers if scoring.holdout.holds_out(a.answer_id)]
+            held = scoring.holdout.holds_out
+            answers = [a for a in answers if held(a.answer_id) == args.held_out]
     high = len(answers) * args.repeats * spec.budgets.item_usd
     if high > args.max_spend_usd:
         lines.append(
@@ -1724,6 +1729,8 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
             print(f"judge {judge}")
             if args.held_out:
                 print(f"the held-out half: {len(answers)} answers")
+            elif args.record_confidence:
+                print(f"outside the held-out half: {len(answers)} answers")
             print(f"spend cap: ${args.max_spend_usd:,.2f}")
             # Every tool offered from the first request: no tool search step.
             tools = [
@@ -1800,13 +1807,12 @@ def _write(
         f.writelines(json.dumps(row, sort_keys=True) + "\n" for row in rows)
     coverage, by_tier = tier_coverage(row["tiers"] for row in rows)
     second = [v.spec.second_family.model] if v.spec.second_family else []
-    mode = (
-        "record_confidence"
-        if v.record_confidence
-        else "full_cascade"
-        if v.full_cascade
-        else "cascade"
-    )
+    if v.record_confidence:
+        mode = "record_confidence"
+    elif v.full_cascade:
+        mode = "full_cascade"
+    else:
+        mode = "cascade"
     summary = {
         "judge": judge,
         "spec_sha256": file_digest(Path(args.spec)),
@@ -1850,7 +1856,7 @@ def _arm_lines(
             f"  {arm}: answers={n} mean answer_chars={chars:.0f} mean answer_usd=${answer_usd:.4f} "
             f"judge_usd=${judge_usd:.4f} judge_usd per answer=${judge_usd / n:.4f}"
         )
-        coverage, by_tier = tier_coverage(r.get("tiers") or {} for r in rows)
+        coverage, by_tier = tier_coverage(r["tiers"] for r in rows)
         lines.append(f"  {arm}: {coverage_line(coverage, by_tier, alpha)}")
     rows = [r for group in rows_of.values() for r in group]
     reasons = Counter(e["reason"] for r in rows for e in r.get("errors") or ())
@@ -2097,13 +2103,15 @@ def _parser() -> argparse.ArgumentParser:
         help="also run the verifier on the claims the checker supported, keeping the "
         "checker's decision: the run that measures how often the two agree",
     )
-    r.add_argument(
+    half = r.add_mutually_exclusive_group()
+    half.add_argument(
         "--record-confidence",
         action="store_true",
-        help="run every tier on every claim and record each tier's decision and confidence, "
-        "for judge_calibration.py --mode thresholds; its rows carry no verdict",
+        help="judge only the answers outside the scoring file's held-out half, running every "
+        "tier on every claim and recording each tier's decision and confidence, for "
+        "judge_calibration.py --mode thresholds; its rows carry no verdict",
     )
-    r.add_argument(
+    half.add_argument(
         "--held-out",
         action="store_true",
         help="judge only the answers in the scoring file's held-out half, the ones its "
