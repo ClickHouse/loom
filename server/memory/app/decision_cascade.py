@@ -16,9 +16,10 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
-extractor from the decision maker of the records an older build mined, for at most
-MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
+pass. After the ring, the decision maker backfill (`decision_backfill.maker_leg`) empties
+the extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past STOP_SHARE of it, so it takes only the time the
+ring's retirements and purges leave."""
 
 from __future__ import annotations
 
@@ -107,6 +108,7 @@ PUBLIC: Final = frozenset(
         "backfilled",
         "namespaces",
         "review_records_backfilled",
+        "makers_emptied",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -216,11 +218,6 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
-        maker_stop = min(
-            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
-            time.monotonic() + MAKER_SHARE * deadline,
-        )
-        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
@@ -254,6 +251,9 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
             pass_context.set_cursor(json.dumps(cursor))
         if finished:
             cursor.pop("after", None)
+        # The ring's retirements and purges come first: the backfill takes what it leaves.
+        maker_stop = min(started + STOP_SHARE * deadline, time.monotonic() + MAKER_SHARE * deadline)
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         if counts["page_cut"]:
             pass_context.mark_behind()
         _record_lags(lags, ring, reached)

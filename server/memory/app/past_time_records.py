@@ -74,13 +74,13 @@ def _item(row: dict[str, Any], states: dict[str, dict[str, str]], schema: str) -
     except json.JSONDecodeError:
         record = {}
     rid, later = str(row["rid"]), int(row["next_version"])
-    record, held = served_record(schema, record, states.get(rid, {}))
+    record, field_states = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=held,
+        field_states=field_states,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),

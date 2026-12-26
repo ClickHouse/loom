@@ -14,7 +14,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, Protocol
 
 from server.memory.domain.decision_schema import (
     BASES,
@@ -32,6 +32,7 @@ PEOPLE_FIELDS: Final = ("decision_maker", "owner", "due")
 MINING_PROCESS: Final = EXTRACTOR_AGENT
 # The record keys beside a decision maker's name, which an emptied maker holds no value of.
 _MAKER_EXTRAS: Final = ("decision_maker_basis", "decision_maker_ref")
+MAKER_FIELDS: Final = ("decision_maker", *_MAKER_EXTRAS)  # its name and the keys beside it
 # not a setting: the longest name a ref keeps, as quoted or sent
 NAME_CHARS: Final = 200
 
@@ -141,7 +142,7 @@ def without_extractor(record: Mapping[str, Any]) -> dict[str, Any] | None:
     maker = _ref(record, "decision_maker")
     if maker is None or maker.name != MINING_PROCESS:
         return None
-    return {**record, "decision_maker": ""} | {k: None for k in _MAKER_EXTRAS if k in record}
+    return dict(record) | {"decision_maker": ""} | {k: None for k in _MAKER_EXTRAS if k in record}
 
 
 def served_record(
@@ -154,8 +155,47 @@ def served_record(
     cleared = without_extractor(record) if schema_name == SCHEMA_NAME else None
     if cleared is None:
         return record, dict(states)
-    fields = ("decision_maker", *_MAKER_EXTRAS)
-    return cleared, dict(states) | {f: "absent" for f in fields if states.get(f) == "value"}
+    return cleared, dict(states) | {f: "absent" for f in MAKER_FIELDS if states.get(f) == "value"}
+
+
+class Conflict(Protocol):
+    """The fields of a record conflict row that `served_conflicts` reads. The rows one
+    fold wrote share its prior and incoming record ids."""
+
+    @property
+    def schema_name(self) -> str: ...
+    @property
+    def field_name(self) -> str: ...
+    @property
+    def prior_record_id(self) -> str: ...
+    @property
+    def incoming_record_id(self) -> str: ...
+    @property
+    def prior_value(self) -> Any: ...
+    @property
+    def incoming_value(self) -> Any: ...
+
+
+def served_conflicts[C: Conflict](rows: Sequence[C]) -> list[C]:
+    """The record conflict rows `rows` as a record read serves them. A decision record whose
+    maker is the extractor, read from its fold's maker rows as `without_extractor` reads a
+    record, serves its maker, basis and ref empty (`served_record`), and an empty field
+    disagrees with nothing: a fold records it as added, or as no change. So the maker rows
+    of a fold whose prior or incoming record names the extractor are left out, and every
+    other row is served as stored."""
+    sides: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+    for r in rows:
+        if r.schema_name == SCHEMA_NAME and r.field_name in MAKER_FIELDS:
+            prior, incoming = sides.setdefault(_fold(r), ({}, {}))
+            prior[r.field_name], incoming[r.field_name] = r.prior_value, r.incoming_value
+    void = {f for f, pair in sides.items() if any(without_extractor(s) is not None for s in pair)}
+    return [r for r in rows if not (r.field_name in MAKER_FIELDS and _fold(r) in void)]
+
+
+def _fold(row: Conflict) -> tuple[str, str]:
+    """The fold that wrote `row`: its prior and incoming record ids, which name records of
+    one schema."""
+    return row.prior_record_id, row.incoming_record_id
 
 
 def _ref_json(ref: PersonRef) -> str:

@@ -631,6 +631,9 @@ known, which the server sets:
 | `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
 | `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
 
+A call under the extractor's own name (`loom-decisions`), such as a body a `--dry-run` reports, stores no decision maker
+when it sends none or sends that name: the extractor stands in for no one, so the `self` basis does not apply.
+
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
 `decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, its

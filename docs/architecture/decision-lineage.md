@@ -1053,21 +1053,25 @@ decision maker equal to the extractor (`loom-decisions`) as no one, one equal to
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 The record reads (`memory.record.query`, at any time, and `memory.record.history`) serve
 such a decision's record with an empty maker and no maker basis or ref, each of those
-fields `absent` (`decision_people.served_record`).
+fields `absent` (`decision_people.served_record`). `memory.record.conflicts` leaves out
+the maker, maker basis and maker ref rows of a fold whose prior or incoming record names
+the extractor (`decision_people.served_conflicts`): as served, that record holds no maker,
+and an empty field disagrees with nothing.
 
 An older build stored the extractor as the decision maker of every decision it mined. Once
 every live server runs the build that never stores the extractor as a maker
 (`decision_categories.DECISION_CATEGORIES_MIGRATION`, read by
 `decision_gates.maker_backfill_ready`), the lineage worker's pass empties it
-(`server/memory/app/decision_backfill.py`) after the review leg, for at most a fifth of the
-pass's deadline and never past half of it. Org after org, it selects up to 500 decision
-records at a time whose `decision_maker` field row holds the extractor, by
-`(namespace, record_id)` after a keyset cursor kept in the pass's stored cursor. It reads
-the field rows through their `value_string` bloom index, never a record's JSON, without
-`FINAL`, so a page reads about its own granules wherever the cursor stands, and keeps the
-records whose field row holds the extractor as it stands (`FINAL`, at the page's ids); a
-row a rewrite replaced and no merge folded yet only moves the cursor. Each record of the
-extractor's identity among them is read again under its
+(`server/memory/app/decision_backfill.py`) after its namespace ring, in the time the ring
+leaves: at most a fifth of the pass's deadline, and never past 80% of it, past which the
+ring starts no namespace, so the ring's retirements and privacy purges come first. Org
+after org, it selects up to 500 decision records at a time whose `decision_maker` field
+row holds the extractor, by `(namespace, record_id)` after a keyset cursor kept in the
+pass's stored cursor. It reads the field rows through their `value_string` bloom index,
+never a record's JSON, without `FINAL`, so a page reads about its own granules wherever
+the cursor stands, and keeps the records whose field row holds the extractor as it stands
+(`FINAL`, at the page's ids); a row a rewrite replaced and no merge folded yet only moves
+the cursor. Each record of the extractor's identity among them is read again under its
 decision's review lease, never waited for, and rewritten by `restamp_records` without
 `scrub`, with an empty maker and no maker basis or ref: an insert at a higher version, so
 no mutation is queued. A decision record names no memory row, so the lease is the one of
@@ -1078,13 +1082,13 @@ land) is rewritten as it stands, which writes its field rows again from the JSON
 another writer wrote is left as it is, and so is a field row an older build's erasure
 stamped. A key whose lease another review holds is left, and so is every key from one a
 store refused for overload or that the share's time reached: the page's cursor stops
-before the first key left, and the next pass reads it again. The record-time history
-keeps the earlier rows, which the record reads serve with an empty maker as well. The
-decision's memory row is not written, since its statement names no maker. A round that
-has passed every org starts again a day later, for an org that was
-suspended during it or a record an older build wrote during a rollback; a cell gate shut
-during a pass keeps the cursor on the org it reached. The pass's outcome counts
-`makers_emptied`.
+before the first key left, and the next pass reads it again. The record-time history keeps
+the earlier rows, which the record reads serve with an empty maker as well; a conflict row
+that names the extractor is not rewritten, and `memory.record.conflicts` leaves it out.
+The decision's memory row is not written, since its statement names no maker. A round that
+has passed every org starts again a day later, for an org that was suspended during it or
+a record an older build wrote during a rollback; a cell gate shut during a pass keeps the
+cursor on the org it reached. The pass's outcome counts `makers_emptied`.
 
 `decision.record` stores the decision maker it is sent (the calling agent when none), the
 owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
@@ -1099,11 +1103,10 @@ verifiably (`decision_people_resolve.identify_sent`): an email an account holds 
 (`person_identity.keys_of_address`), at most 16 keys each. Any other value, an email no
 account holds verified included, is stored as a name with no keys, so a caller cannot link
 a decision to a person by typing a name, and a failed lookup stores the name too and notes
-`decision_people: person_unread`. The row's
-people tags are those keys. `memory.get` and `memory.get_by_id` serve a decision's people
-fields from its active record, one read per namespace of the page
-(`decision_trust.trust_fields`), as the decision rows serve them. Each read serves a
-keyed person's address as the reader's own reach resolves it
+`decision_people: person_unread`. The row's people tags are those keys. `memory.get` and
+`memory.get_by_id` serve a decision's people fields from its active record, one read per
+namespace of the page (`decision_trust.trust_fields`), as the decision rows serve them.
+Each read serves a keyed person's address as the reader's own reach resolves it
 (`person_identity.addresses`, through `decision_people_resolve.served_addresses`), in one
 lookup for the page that makes no read when no person of the page holds keys; a failed
 lookup serves no address and notes `decision_people: person_unread`. The answer of
