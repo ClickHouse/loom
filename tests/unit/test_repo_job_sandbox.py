@@ -312,21 +312,14 @@ def test_the_probe_retries_without_disable_userns_when_the_sysctl_is_refused(
     assert runs == tried and sandbox._disable_userns is tried[-1]
 
 
-def test_threads_asking_at_once_probe_once_and_read_the_final_flag(monkeypatch) -> None:
+def test_threads_asking_at_once_probe_once(monkeypatch) -> None:
     """Callers in worker threads (asyncio.to_thread) can ask while the first probe runs:
-    the second waits for it and reads the flag it settled on, never the one it tried
-    first."""
+    the second waits for it instead of probing again."""
     _fake_bwrap(monkeypatch, "--disable-userns")
     monkeypatch.setattr(sandbox, "_available", None)
     monkeypatch.setattr(sandbox, "_disable_userns", False)
     runs: list[bool] = []
-    seen: list[bool] = []
-
-    def ask() -> None:
-        if sandbox.sandbox_available():
-            seen.append(sandbox._disable_userns)
-
-    second = threading.Thread(target=ask)
+    second = threading.Thread(target=sandbox.sandbox_available)
 
     def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
         runs.append(disable_userns)
@@ -335,15 +328,13 @@ def test_threads_asking_at_once_probe_once_and_read_the_final_flag(monkeypatch) 
             # times out: the second thread waits on the probe lock; this gives it time to
             # get there
             second.join(timeout=0.5)
-        err = _SYSCTL_REFUSED if disable_userns else b""
-        return subprocess.CompletedProcess([], int(bool(err)), b"", err)
+        return subprocess.CompletedProcess([], 0, b"", b"")
 
     monkeypatch.setattr(sandbox, "_probe_job", job)
-    ask()
+    assert sandbox.sandbox_available() is True
     second.join(timeout=5)
     assert not second.is_alive()
-    assert runs == [True, False]
-    assert seen == [False, False]
+    assert runs == [True]
 
 
 def test_the_sandbox_memory_limit_has_a_floor() -> None:
@@ -392,6 +383,27 @@ async def test_choom_starts_a_sandboxed_job_in_front_of_prlimit(monkeypatch, tmp
             ["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=5, cwd=tmp_path
         )
     assert seen[0][:6] == [*CHOOM, "/usr/bin/prlimit", "--cpu=60:60"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the sandbox is Linux-only")
+@pytest.mark.parametrize(("stderr", "flag"), [({}, True), ({True: _SYSCTL_REFUSED}, False)])
+async def test_a_job_runs_with_the_flag_the_probe_settled_on(
+    monkeypatch, tmp_path, stderr: dict[bool, bytes], flag: bool
+) -> None:
+    _fake_bwrap(monkeypatch, "--disable-userns")
+    monkeypatch.setattr(sandbox, "_available", None)
+    # starts at the other value, so only the probe can set the one the job reads
+    monkeypatch.setattr(sandbox, "_disable_userns", not flag)
+
+    def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
+        err = stderr.get(disable_userns, b"")
+        return subprocess.CompletedProcess([], int(bool(err)), b"", err)
+
+    monkeypatch.setattr(sandbox, "_probe_job", job)
+    seen = _spawns(monkeypatch, run=False)
+    with pytest.raises(OSError, match="not started"):
+        await sandbox.run_job(["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=5, cwd=tmp_path)
+    assert ("--disable-userns" in seen[0]) is flag
 
 
 @pytest.mark.parametrize(("linux", "prefix"), [(True, CHOOM), (False, [])])
