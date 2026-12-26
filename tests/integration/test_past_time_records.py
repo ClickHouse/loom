@@ -353,16 +353,19 @@ async def test_record_predicates_at_k(client, me, ch_client) -> None:
 
 
 async def test_record_query_without_time_field_shape_unchanged(client, me, ch_client) -> None:
-    """With no time field the answer has the coverage block of the present and no item
-    field of a past-time read, and the request sends the statement over the current
-    records, with no read of their history."""
-    _record(ch_client, me, "svc/a", {"owner": "ana"}, _now() - _h(6))
+    """With no time field the answer has the coverage block of the present, the stamp of
+    the row served as its `version` (what a conditional write sends) and no item field
+    of a past-time read, and the request sends the statement over the current records,
+    with no read of their history."""
+    at = _now() - _h(6)
+    _record(ch_client, me, "svc/a", {"owner": "ana"}, at)
     body = {"org": me["org"], "namespace": me["namespace"], "schema_name": SCHEMA}
     r = await _post(client, "memory.record.query", {**body, "filters": {"owner": "ana"}})
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["coverage"] == _present_coverage(1) and len(out["rows"]) == 1
-    for name in ("version", "recorded_at", "valid_basis", "since", "superseded_at"):
+    assert out["rows"][0]["version"] == str(_stamp(at))
+    for name in ("recorded_at", "valid_basis", "since", "superseded_at"):
         assert out["rows"][0][name] is None
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     sent = [
