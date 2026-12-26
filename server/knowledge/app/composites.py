@@ -21,7 +21,7 @@ import pydantic
 from pydantic_core import ErrorDetails
 
 from server.auth import authz, machines
-from server.core import ch, leases
+from server.core import ch, instances, leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
@@ -193,7 +193,9 @@ def _view(f: catalog_card.LintFinding) -> LintView:
 
 @asynccontextmanager
 async def _lease(key: str) -> AsyncIterator[None]:
-    """`key`'s lease for one change: 503 `composite_busy` while another holds it."""
+    """`key`'s lease for one change: 503 `composite_busy` while another holds it. Every
+    caller takes it before it writes anything, so the refusal is resendable on an op that
+    is not idempotent too (`retryable`)."""
     async with leases.holding(
         key, ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
     ) as mine:
@@ -202,6 +204,7 @@ async def _lease(key: str) -> AsyncIterator[None]:
                 mark_notes.refusal_text("composite_busy"),
                 retry_after_s=1,
                 reason="composite_busy",
+                retryable=True,
             )
         yield
 
@@ -569,7 +572,7 @@ class CompositeCards:
         found = await _approved(org, [namespace])
         if not found:
             return []
-        ready = await machines.fleet_state_cached(COMPOSITES_MIGRATION)
+        ready = await instances.fleet_state_cached(COMPOSITES_MIGRATION)
         if ready is None:
             raise BackendUnavailableError("the Loom servers' versions are not read yet")
         if not ready:

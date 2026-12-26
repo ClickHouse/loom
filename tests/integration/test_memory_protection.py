@@ -100,7 +100,7 @@ class _Team:
         protect_from_agents(ch, self.org, NS)
 
     def post(self, who: str, op: str, **body: Any) -> httpx.Response:
-        if (who, op) == ("bot", "memory.pin"):
+        if who == "bot" and op in ("memory.pin", "memory.set"):
             body = {"labels": [], **body}  # a bot that read nothing says where its text is from
         return self.http.post(
             f"/v1/{op}",
@@ -347,6 +347,7 @@ def _pinned_entry(value: str) -> dict[str, Any]:
 
 
 def _entry(value: str, **more: Any) -> dict[str, Any]:
+    more = {"labels": [], **more}  # as `_Team.post` declares for a bot's single write
     return {k: v for k, v in _note(value, **more).items() if k != "agent"}
 
 

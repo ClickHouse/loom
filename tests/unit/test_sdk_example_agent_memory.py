@@ -59,6 +59,11 @@ def _install(
             return httpx.Response(200, json={"tombstoned": True})
         if op == "memory.no_such_op":
             return httpx.Response(404, json={"detail": {"code": "RESOURCE_NOT_FOUND"}})
+        if op == "memory.set":
+            # A server that applied the write's `labels` says so in `label_checked`.
+            return httpx.Response(
+                200, json={"memory_key": body["memory_key"], "label_checked": True}
+            )
         return httpx.Response(200, json={"memory_key": body.get("memory_key", "")})
 
     monkeypatch.delenv("LOOM_NAMESPACE", raising=False)
@@ -83,6 +88,9 @@ async def test_the_example_deletes_its_memories(
     else:
         await example.main()
     assert deleted == list(example.KEYS)
+    # What the user said reached Loom from outside it: each write declares `labels: []`.
+    sets = [body for op, body in calls if op == "memory.set"]
+    assert len(sets) == len(example.KEYS) and all(body["labels"] == [] for body in sets)
     (register,) = [body for op, body in calls if op == "namespace.register"]
     assert register["namespace"].startswith("py-example-")
     assert register["owner_email"] == "" and register["kind"] == "bench"

@@ -536,6 +536,10 @@ stores only declared identity columns, and the read stores nothing of the record
 entry, and no read receipt, since the record is no document. The one row it can leave is the
 audit row of a restricted namespace that holds the record, below. A `fields` that leaves the
 record out, as a cut graph's `next` does, reads neither the records joined to it nor its masking.
+The answer's `source_class` is the one the record's writer stored, as a document's answer names
+its own: `imported` for a catalogue's record and `external` for an identity stream's, so its label
+in `_meta.ifc` says it holds copied text with no live call run. The rows of a
+[fresh read](#fresh-reads-of-an-entity) make it `external`.
 
 The record's names and identity attributes are masked by the field classes its namespace hides
 from the reader, by each attribute's own name and by the column of the catalogue's live
@@ -612,8 +616,9 @@ The answer's `fresh` holds the rows the operation read, one object per row keyed
 broker served them to the caller (field classes masked, within the registration's byte bound), cut
 to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take the
 rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed` is
-false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so its
-label says the answer holds upstream text and MCP fences every text value. A call that does not read
+false: there is no stored copy to compare. Rows make the answer's `source_class` `external`,
+whatever class the record stores, so its label says the answer holds upstream text and MCP fences
+every text value. A call that does not read
 answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
 whose registration or operation is gone, or an operation that refuses the key before the call
 starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream
@@ -726,8 +731,9 @@ A namespace's pass reads from its watermark, a `code_index_state` row
 mention address it read and the `(version, kind, key)` of the last record. One write gives many
 rows one version, so a window ends at a row, not at a version, and the next pass reads on from
 that row. A window leaves out rows less than 2 minutes old, since such a row may still land
-behind one already read (a slow insert, a replica behind); they wait for a later pass. Both
-windows read with sequential consistency:
+behind one already read (a slow insert, a replica behind); they wait for a later pass. The
+watermark is read with sequential consistency, since the window before may have moved it a moment
+ago on another replica, and so are both windows:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
    watermark, at most 2,000 a pass. An address that an alias row or a record key of the namespace
@@ -877,18 +883,17 @@ step deletes last, so a release leg would have nothing left to find the held lin
 document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
-speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
-only the person's records included, and the namespaces of its stored scope and the mirrors it
-includes under a namespace admin's; there, a mention link in a namespace outside that reach, and a
-record outside it, stay
-until an org-wide confirmation, and the receipt neither counts nor names them. The user census
-counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
-principal). The census and the step read the two record columns apart, through `idx_user` and
-`idx_person_keys`: the census in two counts, the second without the first's rows, and the plan's
-first read in two branches of one statement. The step's own count
-is the residue check of the links and alias rows, which carry `user_id` `-` and so match no user
-predicate. A speaker erasure's census plans again in the same reach and counts the seven tables
-the step deletes from: records, pairs, links, end rows, target checks and both alias tables.
+speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds only
+the person's records included, and the namespaces of its stored scope and the mirrors it includes
+under a namespace admin's; there, a mention link in a namespace outside that reach, and a record
+outside it, stay until an org-wide confirmation, and the receipt neither counts nor names them. The
+user census counts the records (`user_id` or a person key) and the pair rows (a person key, or the
+user as a principal). The census and the step read the two record columns apart, through `idx_user`
+and `idx_person_keys`: the census in two counts, the second without the first's rows, and the plan's
+first read in two branches of one statement. The step's own count is the residue check of the links
+and alias rows, which carry `user_id` `-` and so match no user predicate. A speaker erasure's census
+plans again in the same reach and counts the seven tables the step deletes from: records, pairs,
+links, end rows, target checks and both alias tables.
 
 The keep-out entries a speaker erasure writes refuse a later record of the person in its stored
 scope's namespaces (`person_excluded`). A user erasure writes no keep-out entry, and an org-wide

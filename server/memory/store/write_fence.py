@@ -14,9 +14,10 @@ from server.core.leases import SlotGroup
 from server.core.naming import is_shadow
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit, other_names
+from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.proposal_review import other_name
 from server.memory.store import protection_gate, review_gate, suite_gate
-from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
 from server.observability.otel import traced
@@ -40,13 +41,28 @@ def lease_name(key: IdentityKey) -> str:
     return "memory_insert/" + hashlib.sha256(encoded).hexdigest()
 
 
+def _unread_deletion(key: IdentityKey, live: MemoryRow | None, read: MemoryRow | None) -> bool:
+    """Whether the key's head `live` is a tombstone its writer did not read. The version
+    alone does not say so: a live row and a tombstone can hold one version. A write under
+    the wildcard agent can read another agent's row as its head, which says nothing of the
+    wildcard key's own."""
+    if live is None or live.tombstoned_at is None:
+        return False
+    if read is None:
+        return True
+    return identity_key(read) == key and (
+        read.tombstoned_at is None or read.version != live.version
+    )
+
+
 @asynccontextmanager
 async def checked_write(
     rows: Sequence[Mapping[str, Any]],
     *,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     ch: _CHClient,
-    timer_sources: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    read_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    starts_over: bool = False,
     refuse_values: bool = False,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
@@ -64,6 +80,13 @@ async def checked_write(
     driver alone, so nothing between Loom and ClickHouse may send a request again by
     itself.
     An expected head no row writes is a guard: fenced and checked, not written.
+    `read_heads`: the head each writer read, a deleted one too, None for none; one of them,
+    or its key's head, that holds a capture timer is checked as an expected head is.
+    `starts_over`: the caller reads its heads and the patterns again on `HeadMoved`, raised
+    for a key whose head is a blacklist sweep's tombstone the write did not read. The write
+    may hold the text the sweep refuses, checked before the pattern was added, or a clean
+    rewrite its tombstone would hide. A plain delete's is left to `app/write_fence.py`,
+    which lifts the write above it.
     A row stored in a derived shadow takes the fence of its key under the target too, so a
     check that reads a key under both names (`admission.other_names`) excludes a write
     under either. A row of the target takes its own fence alone.
@@ -72,7 +95,7 @@ async def checked_write(
     if expected_heads is not None and not keys.issubset(expected_heads):
         raise ValueError("expected heads must include every inserted key")
     checked_heads = dict(expected_heads or {})
-    fenced_keys = keys.union(checked_heads, timer_sources or {})
+    fenced_keys = keys.union(checked_heads, read_heads or {})
     from server.memory.store import refusals
 
     names = {lease_name(key) for key in fenced_keys}
@@ -102,11 +125,17 @@ async def checked_write(
     ):
         with traced("memory.write.heads"):
             current = await memory_rows_by_identity_keys(
-                list(fenced_keys.union(other_names(rows, *rules))),
+                list(fenced_keys.union(other_names(rows, *rules, required))),
                 ch=ch,
                 sequential=True,
                 include_tombstoned=True,
             )
+        # Before `admit`: a refusal it raised would be judged over a head the write is about
+        # to read again.
+        for key, read in (read_heads or {}).items() if starts_over else ():
+            live = current.get(key)
+            if live is not None and is_sweep_tombstone(live) and _unread_deletion(key, live, read):
+                raise HeadMoved
         admit(
             rows,
             current,
@@ -118,7 +147,7 @@ async def checked_write(
         # A concurrent capture can start a timer where there was none, or
         # replace it with an interval of the same length starting later. A
         # concurrent sweep can end it. Unrelated keys keep their write rules.
-        for key, read in (timer_sources or {}).items():
+        for key, read in (read_heads or {}).items():
             live = current.get(key)
             if (read is not None and read.capture_demote_days is not None) or (
                 live is not None and live.capture_demote_days is not None

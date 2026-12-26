@@ -1324,7 +1324,7 @@ class MemoryClient:
         `labels` names the namespaces the value came from beyond what the run
         read, `[]` for content from outside Loom; `derived_from_run` names a
         run whose reads it derives from. A bot's write that read nothing and
-        sends neither is stored with `label_checked: false`. A set with either
+        sends neither is refused 422 `derivation_required`. A set with either
         is sent alone, never coalesced; a server a release behind ignores them
         and the SDK raises `NotAppliedError`.
 
@@ -1520,11 +1520,9 @@ class MemoryClient:
         `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
-        says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
+        says so in `conflict_verdict` / `noop` (its `version` is 0). As with
         `set`, a bot's pin that read nothing and sends neither `labels` nor
-        `derived_from_run` is refused 422 `derivation_required` once every
-        live replica records runs' reads; until then it is stored with
-        `label_checked: false`.
+        `derived_from_run` is refused 422 `derivation_required`.
         """
         payload = self._set_payload(
             memory_key,
@@ -3221,12 +3219,12 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
-        `entity_type` keeps the private memories naming an entity of that type
-        or of one of its subtypes; the result's `type_check` names the
-        namespaces where it is not a type, which were not searched. A shared
-        `scope`, `recent_first`, `anchor_first` and a time field are refused
-        beside it (422). Raises `NotAppliedError` when the server names
-        `entity_type` in `ignored_args`: it answered hits of every type.
+        `entity_type` keeps the namespace's own memories naming an entity of
+        that type or of one of its subtypes; the result's `type_check` names
+        the namespaces where it is not a type, which were not searched. A
+        shared `scope`, `recent_first`, `anchor_first` and a time field are
+        refused beside it (422). Raises `NotAppliedError` when the server
+        names `entity_type` in `ignored_args`: it answered hits of every type.
 
         `include_superseded=True` also serves the facts a later write replaced, each
         hit with `status` "superseded". In a call with no time field it also carries

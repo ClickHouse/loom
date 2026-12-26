@@ -23,7 +23,6 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, is_shadow, named
-from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -82,7 +81,7 @@ from server.memory.domain.request_repo import (
 )
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_publish, protection_gate, refusals
+from server.memory.store import early_admission, pg_publish, protection_gate, refusals
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -384,10 +383,10 @@ class _SetWrite:
     # for a restatement of a pinned row is not, and who a new pin records as its maker.
     persons_pin: bool = False
     hold_mark: str = ""
-    # The key's head as read where the row lands, of whichever label set wrote it, under
-    # Postgres a deleted head too: what the version is drawn above and the commit holds
-    # the write to (`commit_set_rows`). `existing` is the version the request is served,
-    # under either name (`labels.split_key`), which the write continues.
+    # The key's head as read where the row lands, of whichever label set wrote it, a deleted
+    # one too: what the version is drawn above and the commit holds the write to
+    # (`commit_set_rows`, `store.write_fence.checked_write`). `existing` is the version the
+    # request is served, under either name (`labels.split_key`), which the write continues.
     head: Any = None
     writer_actor: str = ""
     source_class: str = ""
@@ -478,11 +477,16 @@ async def _store_label_state(w: _SetWrite) -> None:
     """Store the label set and removal entries of the label the write's row stores
     (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
     before then leaves none: one over a memory only a person may change, under either name,
-    is refused here as its commit would refuse it. A dry run stores none."""
+    is refused here as its commit would refuse it, and so is one that repeats a version its
+    request is not served (`early_admission.refuse_hidden_text`). A dry run stores none."""
     input = w.input
-    if w.label is not None and not input.dry_run:
-        if w.pair is not None and labels.carries_label(w.label):
+    if input.dry_run:
+        return
+    if w.pair is not None:
+        if w.label is not None and labels.carries_label(w.label):
             await protection_gate.refuse_row(w.memory_row, w.pair.live)
+        await early_admission.refuse_hidden_text(w.memory_row, w.pair)
+    if w.label is not None:
         await labels.record_write(
             input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
         )
@@ -865,8 +869,9 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
         w.pending = w.pending or error
 
 
-def _timer_sources(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
-    """The source can be served under a different name from the target."""
+def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
+    """The head the write read under each name it lands over: a deleted one too, None for
+    none. The version it is served can be under a different name from its target."""
     heads = {identity_key(w.memory_row): w.head}
     if w.existing is not None and w.existing is not w.head:
         heads[identity_key(w.existing)] = w.existing
@@ -902,7 +907,8 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool, verdict: 
                 await insert_memory_versions(
                     [memory_row],
                     ch=ch,
-                    timer_sources=_timer_sources(w),
+                    read_heads=_read_heads(w),
+                    starts_over=True,
                     on_send=mark_sent,
                     on_inserted=mark_inserted,
                 )
@@ -922,8 +928,11 @@ async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
     """A dry run of a write that would insert its row: the refusal the commit's
     refused-value check gives the row (`refusals.check_rows`), which nothing before the
     commit reads. The commit runs that check after its admission, so a dry run runs it
-    after every other refusal it answers. A merge and a pinned rejection insert no row,
-    and are answered before it as the write answers them."""
+    after every other refusal it answers. For an entry of a batch written alone that is the
+    admission's too, since a batch answers what a required suite holds. A merge and a
+    pinned rejection insert no row, and are answered before it as the write answers them."""
+    if w.input._audited_as != "memory.set" and w.pair is not None:
+        await early_admission.admit_early(w.memory_row, w.pair, ch=ch)
     await refusals.check_rows(ch, [w.memory_row])
 
 
@@ -1014,7 +1023,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     await _relations_and_follow(w, ch)
 
 
-async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
+async def _set_embed(w: _SetWrite, embedder: Any) -> None:
     """Phase 8 of memory.set: the excerpt and both vectors (value axis, key axis).
 
     Sets embedder, excerpt, embedding, key_embedding and key_text ("" when the
@@ -1025,7 +1034,6 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
 
     input, serialized_value = w.input, w.serialized_value
 
-    embedder = embedder or get_embedder()
     # Procedural rows carry their graph, counters and trace log in the value; embedding that
     # JSON would let statistics churn drift the situation vector on every evolve. Embed and
     # excerpt the procedure's text only (situation, name, steps); the verbatim value column
@@ -1489,7 +1497,11 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
             await insert_memory_versions(
-                [memory_row], ch=ch, timer_sources=_timer_sources(w), on_inserted=mark_inserted
+                [memory_row],
+                ch=ch,
+                read_heads=_read_heads(w),
+                starts_over=True,
+                on_inserted=mark_inserted,
             )
 
     async def _insert_embedding() -> None:

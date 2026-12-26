@@ -503,7 +503,7 @@ Fetch many memory entries by key in one CH round-trip.
 
 Insert many memory entries in one batched CH insert.
 
-`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 1 (stable)
+`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -975,7 +975,7 @@ Resolve one duplicate pair.
 | `canonical_key` | `str` | The canonical row's key. |
 | `duplicate_key` | `str` | The duplicate row's key. |
 | `decision` | `str` | The decision applied, echoed. |
-| `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row. |
+| `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row, false when that row was deleted, rewritten or kept changing after the call read it, and a live one stays. |
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
 
@@ -2342,8 +2342,7 @@ WHAT: Save a standing fact and protect it.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
@@ -3108,7 +3107,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 Save a durable fact to Loom, which teammates and the user's other tools share.
 
-`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 1 (stable)
+`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -3156,11 +3155,17 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `core`, `atomic`, `all`, `core+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+| `coding`, `coding+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `labels`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |

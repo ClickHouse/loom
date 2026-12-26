@@ -12,10 +12,10 @@ named with the reason:
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
 - the graph is not built (`building`);
-- neither a `ready` row nor the `graph_verified_at` of a build that keeps the graph
-  serving vouches for it in the last ten minutes (`unverified`), a source of the
-  namespace is withheld (`filtered`), or this process saw a read of it fail in the last
-  30 s (`failed`);
+- neither a `ready` row nor the `graph_verified_at` of a build, or of a move to another
+  method, that keeps the graph serving vouches for it in the last ten minutes
+  (`unverified`), a source of the namespace is withheld (`filtered`), or this process
+  saw a read of it fail in the last 30 s (`failed`);
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
   `vector_filter_postfilter_min_share` of the graph's rows, or their count fails
@@ -129,8 +129,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
-import hashlib
-import json
 import logging
 import math
 from collections.abc import Awaitable, Iterable, Iterator, Mapping, Sequence
@@ -150,7 +148,6 @@ from server.core.vectors.index import budget, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
-from server.core.vectors.index.methods import MethodState
 from server.core.vectors.search_settings import codes_first_applies
 from server.knowledge.app import copy_freshness, ivf_routers, search
 from server.knowledge.domain import vector_copy
@@ -170,9 +167,6 @@ log = logging.getLogger(__name__)
 
 # The method word the answer's `vector_methods` names a scan by.
 _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_first": vi.BRUTE_FORCE}
-# How long a filter count of a namespace plans the searches that send the same filters.
-# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
-_SHARE_SECONDS: Final = 60.0
 # not a setting: the namespaces a plan counts at once, and the keyed statements each of a
 # group's reads has in flight (the rewrite leg runs its row and distance reads side by
 # side, each at this bound)
@@ -209,7 +203,8 @@ class Report:
     # Each namespace read through its graph whose filtered read the candidate ceiling
     # capped: the candidates it wanted and those it asked for.
     capped: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # What each run of the vector leg read (`search.hybrid_search`).
+    # What each run of the vector leg (`search.hybrid_search`) and of the literal leg
+    # (`search.literal_scan`) read.
     legs: list[leg_work.LegWork] = field(default_factory=list)
 
     def vector_methods(self) -> list[str]:
@@ -217,10 +212,11 @@ class Report:
         return sorted({_LEGACY_METHODS.get(m, m) for m in self.ranked.values()})
 
     def tier(self) -> leg_work.Tier | None:
-        """`cold` when a statement of a vector leg run reached `vector_cold_read_ms`, or a
-        namespace read its scan because its graph was not loaded on every replica or read
-        too slowly (`SKIP_COLD`); `warm` when the runs' statements were measured and
-        neither holds, None when no vector leg ran."""
+        """`cold` when a statement of a vector or literal leg run reached
+        `vector_cold_read_ms`, or a namespace read its scan because its graph was not
+        loaded on every replica or read too slowly (`SKIP_COLD`); `warm` when the runs'
+        statements were measured and neither holds; None when no statement of a run
+        carried its server time and no graph was skipped as cold."""
         graph: leg_work.Tier | None = "cold" if vi.SKIP_COLD in self.skipped.values() else None
         return leg_work.colder([graph, *(work.tier() for work in self.legs)])
 
@@ -410,7 +406,7 @@ _skips: TtlCache[tuple[str, str], str] = TtlCache(
 # The share of a namespace's index rows the request's filters, or the label removals it
 # does not hold, keep, by (org, namespace, model, digest of the terms and their values).
 _shares: TtlCache[tuple[str, str, str, str], float] = TtlCache(
-    _SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
+    vi.FILTER_SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
 )
 
 
@@ -456,13 +452,6 @@ def _copy_refused(q: search.HybridSearchQuery) -> bool:
     return bool(_clusters_reason(dataclasses.replace(q, shared_only=False)))
 
 
-def _not_served(state: MethodState) -> str | None:
-    """Why a namespace whose method is `hnsw` is not read through its graph; None when no
-    graph is planned for it: its `hnsw` is the class default, and a build begins only for
-    a namespace whose `method` row says `hnsw`."""
-    return None if state.source == "default" else vi.SKIP_BUILDING
-
-
 def _candidates(q: search.HybridSearchQuery) -> int:
     """The candidates a read of the request through a graph or clusters asks for."""
     return vi.candidate_count(max(int(q.top_k), 1), settings.vector_hnsw_rescore_multiplier)
@@ -475,23 +464,23 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
 
 
 def _postfilter_count(org: str, namespace: str, base: int) -> tuple[int, tuple[int, int] | None]:
-    """The candidates of a graph read under filters, or under removals that hide rows:
-    `vector_filter_fetch_multiplier` times `base`, at most the ceiling; and, where the
-    ceiling caps it, the candidates wanted and those asked for. A cap is logged at
-    debug."""
-    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
-    ceiling = settings.vector_index_candidate_ceiling
-    if want <= ceiling:
-        return want, None
+    """The candidates of a graph read under filters, or under removals that hide rows
+    (`vi.postfilter_count`); and, where the ceiling caps them, the candidates wanted and
+    those asked for. A cap is logged at debug."""
+    count, want = vi.postfilter_count(
+        base, settings.vector_filter_fetch_multiplier, settings.vector_index_candidate_ceiling
+    )
+    if want <= count:
+        return count, None
     log.debug(
         "vector index plan: org %s, namespace %s, a filtered graph read capped from %d"
         " candidates to the ceiling of %d",
         log_value(org),
         log_value(namespace),
         want,
-        ceiling,
+        count,
     )
-    return ceiling, (want, ceiling)
+    return count, (want, count)
 
 
 def _rescored(legs: Iterable[LegPlan], count: int = 0) -> float:
@@ -577,7 +566,7 @@ async def plan(
             legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
             exact_scan[ns] = full
         elif state.serving != "hnsw":
-            legs[ns] = LegPlan(ns, scan, _not_served(state))
+            legs[ns] = LegPlan(ns, scan, state.graph_skip())
             exact_scan[ns] = full
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)
@@ -786,11 +775,8 @@ async def _kept_share(
         return None
     # `since` is counted back from now, a new value at every request: the key takes the
     # request's `since_seconds` in its place.
-    values = sorted(
-        (name, q.since_seconds if name == "since" else value) for name, value in params.items()
-    )
-    text = json.dumps([terms, values], default=str)
-    key = (q.org, namespace, q.embedding_model, hashlib.sha256(text.encode()).hexdigest())
+    values = {name: q.since_seconds if name == "since" else v for name, v in params.items()}
+    key = (q.org, namespace, q.embedding_model, vi.filter_digest(terms, values))
     share = _shares.get(key)
     if share is not None:
         return share
@@ -887,21 +873,25 @@ async def default_search_skip(
 
 
 def record_leg(work: leg_work.LegWork) -> None:
-    """Keep what a run of the vector leg read in the request's report, for its tier.
-    Nothing outside `reporting()`."""
+    """Keep what a run of the vector or literal leg read in the request's report, for its
+    tier. Nothing outside `reporting()`."""
     report = _report.get()
     if report is not None:
         report.legs.append(work)
 
 
-def record(plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None) -> None:
+def record(
+    plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None, *, op: str = "knowledge"
+) -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace, the reason of each ranked otherwise than by its method, the over-fetch of
     each filtered graph read the ceiling capped, and the probes asked for and read of
     each namespace whose clustered read was clamped (`clamped`). A skip that is no part
-    of how the method works is named in `degraded`, without counting against a
-    provider: one namespace's index does not mark the deployment. A namespace that read
-    cold is noted for the request's ledger row. Nothing outside `reporting()`."""
+    of how the method works is named in `degraded` under `op`, without counting against
+    a provider: one namespace's index does not mark the deployment. A namespace that read
+    cold is noted for the request's ledger row. Nothing outside `reporting()`. Memory
+    search's fact leg records here too (`memory_vector_leg.record`): no request runs a
+    document leg and a memory leg under one report."""
     if any(leg.skipped == vi.SKIP_COLD for leg in plan.legs):
         request_work.note_vector_fallback(vi.SKIP_COLD)
     report = _report.get()
@@ -921,7 +911,7 @@ def record(plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None) -> 
     report.clamped.update(clamped or {})
     skipped = {leg.skipped for leg in plan.legs}
     for reason in sorted(vi.NOTED_SKIPS.intersection(skipped)):
-        degradations.partial("knowledge", "vector_index_fallback", reason)
+        degradations.partial(op, "vector_index_fallback", reason)
 
 
 class GraphPage(NamedTuple):

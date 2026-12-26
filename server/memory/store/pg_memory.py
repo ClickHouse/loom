@@ -1706,10 +1706,10 @@ async def commit_versions(
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)
-    beside = other_names(stored, rules, protection)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
+    beside = other_names(stored, rules, protection, required)
     async with pg.transaction() as conn:
         # After the BEGIN returned: no earlier than the `now()` the deliveries count from.
         opened = time.monotonic()
@@ -3418,6 +3418,20 @@ async def label_heads_by_identity_keys(
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}
+
+
+async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
+    """`reads.live_ids_by_identity_keys` from the authority: the memory id of the live head
+    of each exact key, expired ones included; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.memory_id::text AS mid {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): str(r["mid"]) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:

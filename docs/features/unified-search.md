@@ -1019,9 +1019,12 @@ alone filters nothing and skips no section. The counts are the answer's top-leve
 `facet_counts`, over every readable item that passes the filters and exact-text
 predicates, whatever the ranking; a count that left items out, could not be read or ran
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
-facet that `knowledge.search` would refuse fails the call with the same 422 and reason
-before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. A count over a person field where a namespace the search reads turned
+facet condition, or a field to count, that `knowledge.search` would refuse fails the call
+with the same 422 and reason before any section runs, and a time field beside either is
+refused with 422 `facet_past_time`. With `facet_counts` alone, a read of the knowledge
+scope or of its declared fields that fails, or a scope past a read's bound, lists the
+knowledge section `unavailable` instead, and the other sections serve. A count over a
+person field where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
 `person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
 naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
@@ -1090,6 +1093,15 @@ ranked results in or not searched in, and one when hits could not be type-checke
 field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings and a
 union of one of them with `context`, and served but not listed on `coding`, `atomic`,
 `context` alone and a union with `coding` or `atomic`.
+
+Every later page carries the `type_check` of the memory search's own pass: not of the
+taken-up or private-note reads beside it, nor of the repository pass, which runs on the
+first page alone, and less any namespace its reader no longer reads. The page the memory
+section's `cut.next` names, which repeats `entity_type`, serves the memory search's parked
+tail. A page of the hits a reply budget cut from the answer serves the typed rows its
+first call kept, with the check parked beside them, as a page a reply budget cuts from a
+`memory.search` answer does. Over MCP a page call that sends no type reads the check's
+lines as `The search's entity_type ...`.
 
 A refusal of the memory leg is the call's answer, a 422 or a 503 (the type resolves in
 no namespace read, `entity_type_scope`, `ontology_unread`, `entity_types_unread`); a time
@@ -1340,10 +1352,14 @@ working memory, profile, pins or a guide change.
   sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search` does, in the
   summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
-  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads the advice when a pack finds no fresh
-  answer and caches it for the packs that share it (the health per namespace, the mentor's profile per agent, window,
-  token and host). A pack that runs other sections waits for it only while those run; on a cold cache the read goes on
-  for later packs. `namespace_guide` renders only when the namespace has a
+  `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). The advice is stored for the whole deployment in
+  `loom.stored_advice` (the health per namespace, the mentor's read per agent and window under a plain label scope, the
+  one every reader of the namespace reads the same rows under): once it is older than the TTL, one process at a time
+  computes it again while the others serve the stored one, up to twice the TTL, and a process that finds none it may
+  serve computes its own. A mentor read with a step that failed, or under another scope, is not stored and serves only
+  the process that made it. Every process caches what it read for the packs that share it, and builds the mentor's
+  profile for each token and host from that read. A pack that runs other sections waits for it only while those run; on
+  a cold cache the read goes on for later packs. `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for a
   request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls in the

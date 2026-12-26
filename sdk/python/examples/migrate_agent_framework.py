@@ -173,7 +173,7 @@ async def stage_two(
 
 def _require_checked(reply: Mapping[str, Any]) -> None:
     if reply.get("label_checked") is not True:
-        raise RuntimeError(f"unlabelled write: {reply.get('label_unchecked_reason', 'unknown')}")
+        raise RuntimeError("unlabelled write: its label was not checked")
 
 
 def _ledger_line(found: Mapping[str, Any]) -> str:
@@ -210,7 +210,7 @@ async def answer_with_citations(
 async def _link_cited(
     agent: Agent, key: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> None:
-    # One link a cited item, sent side by side: a run cites up to 50.
+    # One link per cited item, sent side by side: an answer cites up to 50.
     await asyncio.gather(
         *(
             agent.client.memory.link(

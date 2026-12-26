@@ -1026,8 +1026,9 @@ floods (`auth`), retention TTLs (`retention`), the usage meter (`meter`), erasur
 compaction (`erasure`), bot run records (`labels`), live legs and live sources (`live`),
 throttled upstreams and catalog probes (`sources`), stale access lists (`access`), the
 governance journal's drain (`governance`), backups and patch folds (`backup`), overdue
-credential rotations (`credentials`), extractors below their precision floor (`links`)
-and assistant answer quality after a change (`answers`).
+credential rotations (`credentials`), extractors below their precision floor (`links`),
+assistant answer quality after a change (`answers`), orphan trace roots (`tracing`) and
+decision strata below the quality gate (`quality`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -1064,7 +1065,14 @@ unsupported or have a citation or name that failed its check must exceed
 `answerTrailShiftRatio` times its share over the week before, over at least
 `answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
 the change, so at 1.5 a doubling fires about 12.5 hours after it
-([runbook](./alerts.md#loomanswerqualityshift)).
+([runbook](./alerts.md#loomanswerqualityshift)). `traceOrphansThreshold` (0) is the trace
+roots one process may export in an hour, outside any request, worker pass or registered
+origin, before `LoomTraceOrphans` warns ([runbook](./alerts.md#loomtraceorphans)).
+`LoomStuckWork` warns when the oldest request, answer or live leg of a process has run
+`stuckWorkBudgetFactor` (2) times its budget for `stuckWorkFor` (`10m`): it fires about
+ten minutes after the process logs its stuck line, which the process writes at the first
+metrics export that reads the work at twice its budget
+([runbook](./alerts.md#loomstuckwork)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

@@ -149,14 +149,13 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
-from server.auth import machines
 from server.auth.directory import ClassificationUnavailable
 from server.clients import _vendor, gdrive, upstream_draw
 from server.clients._checked_access import Credential
 from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
-from server.core import leases, org_quota, org_registry, source_context, upstream_budget
+from server.core import instances, leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.document_formats import MEDIA_FORMATS
@@ -243,7 +242,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.source_profile import StoredProfile, needs_refetch, strip_entries
+from server.knowledge.domain.source_profile import needs_refetch, strip_entries
 from server.knowledge.domain.source_push import HINT_REQUEST, count_hint
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
@@ -902,7 +901,7 @@ class Pass:
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
-    profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
+    profiles: source_profile.ProfileMemo = field(default_factory=dict)
     # The archive import leg time the pass's turns share (`archive_leg.run_leg`):
     # ARCHIVE_LEG_MAX_S for the sync pass, its mirrored phase included,
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
@@ -2261,7 +2260,7 @@ async def rolling_turn(src: KnowledgeSource, detail: Mapping[str, Any], turn: Tu
         if detail.get(rolling.SINCE_KEY):
             turn.kind_state.update(rolling.cleared())
         return
-    if not await machines.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
+    if not await instances.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
         return
     turn.rolling, keys = rolling.clock(
         detail,

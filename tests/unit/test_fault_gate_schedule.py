@@ -106,7 +106,7 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 79)],
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 87)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -158,8 +158,9 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     then the quiesce and the oracle, the leakage file as the postgres profile runs it and the
     oracle again; none of the gate's own faults."""
     after = ("quiesce", "oracle 1", "leakage", "oracle 2", "teardown")
+    registered = [case.phase.name for case in cases.CASES.values()]
     names = [p.name for p in schedule.timeline(7, "content")]
-    assert names == ["setup", "preload", *after]
+    assert names == ["setup", "preload", *registered, *after]
     assert _phase("content", "leakage") == _phase("postgres", "leakage")
     phase = schedule.Phase("warm-up-killed", 6, (schedule.Step("kill_warmer"),))
     case = cases.Case(
@@ -399,7 +400,7 @@ def test_a_rung_with_no_row_or_no_timed_budget_is_refused() -> None:
 def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -> None:
     phases = schedule.hosted(7, 30.0, 30)
     assert phases == schedule.hosted(7, 30.0, 30)
-    assert schedule.total_budget_min(phases) == 125 + 2 * 30
+    assert schedule.total_budget_min(phases) == 127 + 2 * 30
     (f1b,) = [p for p in phases if p.name == "F1b"]
     names = [s.name for s in f1b.steps]
     order = ["stop_loom", "wait_two_terms", "read_replay_point", "wait_sync_standby", "reconcile"]

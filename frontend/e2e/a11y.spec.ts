@@ -208,7 +208,7 @@ for (const width of [1400, 375]) {
                 serving: "lead",
                 labels: 12,
                 lower_bound: 0.7575,
-                labels_to_pass: 61,
+                labels_to_promote: 61,
               },
             ],
           },
@@ -231,7 +231,7 @@ for (const width of [1400, 375]) {
             upper_bound: 1,
             floor: 0.95,
             min_labels: 50,
-            labels_to_pass: 61,
+            labels_to_promote: 61,
             samples: [
               {
                 sample_id: "00000000000000a1",
@@ -950,6 +950,7 @@ test.describe("open overlays", () => {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
     await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByRole("radio", { name: "Enter IDs", exact: true }).click();
     await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
     await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
     await pickOption(dialog, "Environment tier", "staging");

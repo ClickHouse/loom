@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, machines
+from server.auth import authz
+from server.core import instances
 from server.memory.app import entity_read, person_identity
 from server.memory.domain.entity_kinds import pair_ends
 from server.observability import metrics
@@ -195,7 +196,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> People:
 
     monkeypatch.setattr(person_identity, "person_kinds", person_kinds)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(metrics, "_person_address", world.counter)
     return world

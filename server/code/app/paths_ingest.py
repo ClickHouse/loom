@@ -732,9 +732,9 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     if shown is None and input.batch_id:
         raise NotFoundError(f"paths batch not found: {input.batch_id}")
     state = await repo.all_state(org, ns)
-    # What a delta's header must carry: the maps the last complete snapshot recorded. A
-    # delta applies at no stamps before one, or once a pass here recorded its own after
-    # it, so the status then returns none and a sender ships a complete snapshot.
+    # What a delta's header must carry: the maps and settings the last complete snapshot
+    # recorded. A delta applies at no stamps before one, or once a pass here recorded its
+    # own after it, so the status then returns none and a sender ships a complete snapshot.
     stages, families = shipped_stamps(state) if stamps_shipped(state) else ({}, {})
     out = CodePathsStatusOutput(
         format_version=path_snapshot.FORMAT_VERSION,

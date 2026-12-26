@@ -214,7 +214,7 @@ class _BulkWriteState:
     people_only: bool = False
     # Who a new pin of the batch records as its maker (`provenance.hold_mark`).
     hold_mark: str = ""
-    # Under Postgres, each other key's deleted head: a write goes above it too.
+    # Each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.
     generations: dict[tuple[str, str], int] = field(default_factory=dict)

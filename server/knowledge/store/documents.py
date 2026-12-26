@@ -1803,6 +1803,21 @@ async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[
     return {uri for uri, head in heads.items() if head.owed}
 
 
+async def head_versions(org: str, namespace: str, uris: Collection[str]) -> dict[str, int]:
+    """The version of the head of each of `uris` under the Postgres authority
+    (`pg_documents.heads`), live or deleted, owed to ClickHouse or not, read without a
+    title or text; a source with no head is absent. None under the ClickHouse authority,
+    where a source has no head."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return {}
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(org, namespace, list(uris), columns=_SOURCE_VERSION)
+    return {uri: int(head.row["version"]) for uri, head in heads.items()}
+
+
 class DocumentOwnerRow(TypedDict):
     """A document's address, whether it is retired, what decides where its text is
     changed (`text_owner`), and who protected it, which decides whether an agent may."""
@@ -1925,6 +1940,19 @@ def list_filters_sql(
     return where
 
 
+def holds_hidden_sql(params: dict[str, Any]) -> str:
+    """The term that holds for a document whose hidden spans list a detected passage
+    (`hidden_text.DETECTED`), which reads leave out while no person shows it, its value
+    set in `params`. Non-key columns: after `FINAL`, never in PREWHERE. `hidden_json !=
+    ''` is false for nearly every row, so the JSON is read only for those that hold
+    marks."""
+    params["hidden_detected"] = sorted(hidden_text.DETECTED)
+    return (
+        "hidden_json != '' AND arrayExists(x -> JSONExtractString(x, 'reason')"
+        " IN {hidden_detected:Array(String)}, JSONExtractArrayRaw(hidden_json))"
+    )
+
+
 def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     """' AND …' keeping the documents every filter of `hidden` keeps, its values set in
     `params`; '' for none. Non-key columns: the caller puts it after `FINAL`, never in
@@ -1932,11 +1960,7 @@ def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     for the documents that hold marks."""
     where = ""
     if "holds" in hidden:
-        params["hidden_detected"] = sorted(hidden_text.DETECTED)
-        where += (
-            " AND hidden_json != '' AND arrayExists(x -> JSONExtractString(x, 'reason')"
-            " IN {hidden_detected:Array(String)}, JSONExtractArrayRaw(hidden_json))"
-        )
+        where += f" AND {holds_hidden_sql(params)}"
     if "not_checked" in hidden:
         params["hidden_formats"] = list(hidden_text.CHECKED_FORMATS)
         where += (
@@ -2344,8 +2368,8 @@ async def list_rows_at(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """The list rows, with chunk counts, of the documents at these `(namespace,
-    source_uri)` addresses in one keyed read; an address with no row (no live row unless
-    `include_superseded`) is absent. No address, no read."""
+    source_uri)` addresses in keyed reads (`_rows_at`); an address with no row (no live
+    row unless `include_superseded`) is absent. No address, no read."""
     ch = ch or _default_client()
     page = await _rows_at(ch, _LIST_COLUMNS, org, addresses, live=not include_superseded)
     return await _with_chunk_counts(org, page, ch)
@@ -2355,16 +2379,29 @@ async def owner_rows_at(
     org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[DocumentOwnerRow]:
     """What decides where the text of each live document at these `(namespace,
-    source_uri)` addresses is changed, in one keyed read of the owner columns alone: no
-    preview, no chunk count. No address, no read."""
+    source_uri)` addresses is changed, in keyed reads of the owner columns alone
+    (`_rows_at`): no preview, no chunk count. No address, no read."""
     rows = await _rows_at(ch or _default_client(), _OWNER_COLUMNS, org, addresses, live=True)
     return cast(list[DocumentOwnerRow], rows)
+
+
+async def admitted_at(
+    org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The `(namespace, source_uri)` addresses among `addresses` whose newest document,
+    live or deleted, the request's label condition admits: keyed reads of the key columns
+    alone (`_rows_at`). No address, no read."""
+    rows = await _rows_at(
+        ch or _default_client(), "namespace, source_uri", org, addresses, live=False
+    )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 async def _rows_at(
     ch: _CHClient, columns: str, org: str, addresses: Sequence[tuple[str, str]], *, live: bool
 ) -> list[dict[str, Any]]:
-    """`columns` of the rows at `addresses` (the live ones when `live`), one keyed read."""
+    """`columns` of the rows at `addresses` (the live ones when `live`), keyed reads of a
+    form field's worth of addresses each."""
     wanted = sorted(set(addresses))
     if not wanted:
         return []
@@ -2373,7 +2410,8 @@ async def _rows_at(
     names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         f"""
         SELECT {columns}
         FROM loom.documents FINAL
@@ -2381,7 +2419,8 @@ async def _rows_at(
           AND (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
           AND {names}{current}
         """,
-        params=params,
+        params,
+        "addresses",
     )
 
 

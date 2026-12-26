@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.auth.fanout import named_scope
 from server.code.app.repo_scope import repo_cut_in_scope, repo_namespace_in_scope
-from server.core.errors import ValidationError
+from server.core.errors import ScopeTooLargeError, ValidationError
 from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
 from server.core.read_envelope import Applied
@@ -545,8 +545,12 @@ async def _linked_knowledge(
 ) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
     """`_prepare_knowledge`, with `input`'s link filters and facets compiled onto it first,
     outside the preparation, whose error only the knowledge section would report: a
-    filter or facet they refuse refuses the request, as on knowledge.search. The search
-    reads the scope they were compiled over."""
+    filter or facet they refuse refuses the request, as on knowledge.search. Fields to
+    count sent with no filter (`facet_counts` alone) filter nothing, so the other
+    sections serve beside them: a read of the scope or of the declared fields that fails,
+    or a scope past a read's bound, leaves the knowledge section unavailable, as a failed
+    preparation does, and only a field they refuse refuses the request (`_refused`). The
+    search reads the scope they were compiled over."""
     from server.knowledge.app.knowledge_search import (
         compile_facets,
         compile_links,
@@ -556,13 +560,25 @@ async def _linked_knowledge(
     )
 
     links, facets = link_filtered(input), faceted(input)
-    if links or facets:
+    if not (links or facets):
+        return await _prepare_knowledge(input, repo_namespace, scope)
+    try:
         scope = scope or await resolve_scope(input)
         if links:
             await compile_links(input, scope=scope)
         if facets:
             await compile_facets(input, scope=scope)
+    except Exception as error:  # fields to count alone leave the other sections available
+        if links or input.facets or _refused(error):
+            raise
+        return error, ReadPlan(input.org)
     return await _prepare_knowledge(input, repo_namespace, scope)
+
+
+def _refused(error: Exception) -> bool:
+    """Whether `error` refuses what the request sent rather than the scope it reads: a
+    ValidationError, but not a scope past a read's bound (`ScopeTooLargeError`)."""
+    return isinstance(error, ValidationError) and not isinstance(error, ScopeTooLargeError)
 
 
 async def _prepare_knowledge(

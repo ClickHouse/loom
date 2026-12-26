@@ -1006,7 +1006,7 @@ export interface SourceExtractor {
   serving?: string | null;
   labels?: number | null;
   lower_bound?: number | null;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */

@@ -232,6 +232,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,
+        ("_begin", "ALTER TABLE", "{schema}"): 1,
+        ("_begin", "INSERT INTO", "{schema}"): 1,
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
@@ -302,11 +304,12 @@ GENERIC_SQL_EXCLUSIONS = {
     # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
     "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 5,
+        ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of an index table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares), the graph mutation of a
+    # through `_from_copy`, the insert a revision's copy shares; a vector class's through
+    # `fill_sql`), the graph mutation of a
     # staging partition and the swap of its parts into the index table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
@@ -314,6 +317,7 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {

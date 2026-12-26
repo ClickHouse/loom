@@ -72,11 +72,12 @@ LIVE_WINDOW: Final = (
 _RECORD: Final = (
     "namespace, kind, key, origin, partition, names, name_keys, aliases, match_keys, "
     "person_keys, attributes, toString(state) AS state, retired_at, first_seen, last_seen, "
-    "version"
+    "version, source_class"
 )
 # What a suggestion pool reads of a record: the planners (`entity_suggest.plan_mention`,
 # `plan_record`) score its names and compare its origin, match keys and person keys, so its
-# name keys, aliases and attributes, the widest columns, stay unread (`_pool_record`).
+# name keys, aliases and attributes, the widest columns, and its source class stay unread
+# (`_pool_record`).
 _POOL_RECORD: Final = (
     "namespace, kind, key, origin, partition, names, match_keys, person_keys, "
     "toString(state) AS state, retired_at, first_seen, last_seen, version"
@@ -331,13 +332,14 @@ def _record(row: dict[str, Any]) -> EntityRecord:
         first_seen=to_naive_utc(row["first_seen"]),
         last_seen=to_naive_utc(row["last_seen"]),
         version=int(row["version"]),
+        source_class=str(row["source_class"]),
     )
 
 
 def _pool_record(row: dict[str, Any]) -> EntityRecord:
-    """A record as a pool read serves it (`_POOL_RECORD`): no name keys, aliases or
-    attributes."""
-    return _record(row | {"name_keys": (), "aliases": (), "attributes": {}})
+    """A record as a pool read serves it (`_POOL_RECORD`): no name keys, aliases,
+    attributes or source class."""
+    return _record(row | {"name_keys": (), "aliases": (), "attributes": {}, "source_class": ""})
 
 
 def _pool_records(rows: Sequence[dict[str, Any]]) -> list[EntityRecord]:
@@ -712,7 +714,9 @@ async def by_name_keys(
     """For each of `queries`, a name's blocking keys, the served records of `kind` in the
     namespace filed under one of them, the `pool` with most keys in common first and then
     by key: one statement per NAME_QUERIES_MAX queries, or fewer where their keys outgrow
-    a form field, none for a query with no key."""
+    a form field, none for a query with no key. Each record is a pool record
+    (`_pool_record`): its name keys, aliases and attributes are empty and its source class
+    is ''."""
     client = ch or _default_client()
     out: list[list[EntityRecord]] = [[] for _ in queries]
     asked = [(i, sorted(set(q))) for i, q in enumerate(queries) if q]
@@ -748,7 +752,9 @@ async def holders_by_match_key(
 ) -> dict[str, list[EntityRecord]]:
     """Match key -> the served records of `kind` in the namespace that hold it, by key, at
     most `pool` of each; a key no record holds is absent. One statement per
-    HOLDER_KEYS_MAX keys, or fewer where they outgrow a form field."""
+    HOLDER_KEYS_MAX keys, or fewer where they outgrow a form field. Each record is a pool
+    record (`_pool_record`): its name keys, aliases and attributes are empty and its
+    source class is ''."""
     client = ch or _default_client()
     out: dict[str, list[EntityRecord]] = {}
     for batch in batched(sorted(set(match_keys)), HOLDER_KEYS_MAX):

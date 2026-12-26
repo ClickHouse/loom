@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from scripts.gates.fault_gate import plant_writes
 from scripts.gates.testsupport.fault_gate.oracle import (
     Erasure,
     Find,
@@ -27,6 +28,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     Write,
     judge,
     judge_rung,
+    request_ref,
     rung_writes,
     settle,
     unfound,
@@ -189,7 +191,7 @@ def test_a_pending_write_still_open_may_follow_the_last_answered_version() -> No
 
 @pytest.mark.parametrize("last_pending", [False, True])
 @pytest.mark.parametrize("kind", ["timed out", "pending"])
-def test_an_open_write_read_back_below_the_last_answered_version_landed_first(
+def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     kind: str, last_pending: bool
 ) -> None:
     """A write still open when the last one was sent replaced it only at a later version, or
@@ -377,6 +379,28 @@ def test_a_bulk_identity_duplicate_or_merge_is_read_at_its_keeper() -> None:
     rb = world.readback[_ident("k-2")]
     world.readback[_ident("k-2")] = replace(rb, sentinels=(*rb.sentinels, merged.sentinel))
     _passes(world)
+
+
+def test_the_self_checks_lost_write_is_of_a_key_no_other_write_wrote() -> None:
+    """The oracle names the newest write of a key, so the self-check plants at a key the
+    workload never wrote again: planted at the first entry, its loss would name the later
+    memory.set."""
+    world = _world()
+    first, other = _bulk(world, 12, ["k-10", "k-11"])
+    again = _set(130, "k-10", at=40.0)
+    world.writes.append(again)
+    (last,) = _bulk(world, 14, ["k-12"])
+    for w in (first, other, again, last):
+        world.stored(w)
+    erased = Erasure(50, "user_id", A, "u-2", t_send=100.0)
+    assert plant_writes(world.writes, erased) == (other, last)
+    world.readback[first.ident()] = ReadBack(False)
+    report = world.judge()
+    assert [v.ref for v in report.violations] == [request_ref(again)]
+    world.stored(again)
+    world.readback[other.ident()] = ReadBack(False)
+    report = world.judge()
+    assert [v.ref for v in report.violations] == [request_ref(other)]
 
 
 @pytest.mark.parametrize("replica", [0, 1])

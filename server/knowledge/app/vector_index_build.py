@@ -1,7 +1,9 @@
-"""The build of each namespace's document vector index: core's build
-(`server/core/vectors/index/build.py`) over the chunk statements of
+"""The build of each namespace's document vector index: first the upgrade's pin of the
+namespaces from before the staging build to their scan (`vector_index_upgrade`), then
+core's build (`server/core/vectors/index/build.py`) over the chunk statements of
 `server/knowledge/store/vector_index.py`, with the erasure steps, the embedder, the
 audit log, the worker's pass context and the namespace's retention as its hooks, then
+the check of each namespace's move to a scan or to clusters (`vector_method_move`), then
 the `ivf` build of each namespace whose method is `ivf` (`vector_ivf_build`), then the
 count of every namespace's coded copy (`vector_copy_state`), then the upkeep of every
 clustered copy (`vector_ivf_maintenance`)."""
@@ -13,7 +15,13 @@ from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
-from server.knowledge.app import vector_copy_state, vector_ivf_build, vector_ivf_maintenance
+from server.knowledge.app import (
+    vector_copy_state,
+    vector_index_upgrade,
+    vector_ivf_build,
+    vector_ivf_maintenance,
+    vector_method_move,
+)
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.store import vector_index as repo
 from server.memory.domain.vector_index import INDEX_SPECS
@@ -28,15 +36,16 @@ def _model() -> str:
 
 
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
-    """The `ivf` builds, then the copy count, then the upkeep of the clustered copies,
-    over the `hnsw` pass's state read, inside its budget, of which the first leaves the
-    upkeep its end; the `ivf` builds take their slots from the builds in flight it left.
-    The deletes the build names a journal path for are its own
-    (`vector_index.ivf_build`); the others, copy rows moved into another cluster and
-    centroid generations no read routes by, are the upkeep's housekeeping
-    (`knowledge.vector_upkeep`)."""
+    """The checks of the moves to a scan or to clusters, then the `ivf` builds, then the
+    copy count, then the upkeep of the clustered copies, over the `hnsw` pass's state
+    read, inside its budget, of which the first two leave the upkeep its end; the `ivf`
+    builds take their slots from the builds in flight it left. The deletes the build
+    names a journal path for are its own (`vector_index.ivf_build`); the others, copy
+    rows moved into another cluster and centroid generations no read routes by, are the
+    upkeep's housekeeping (`knowledge.vector_upkeep`)."""
     with governance_journal.not_journalled("knowledge.vector_upkeep"):
-        outcome = await vector_ivf_build.run_once(after)
+        outcome = await vector_method_move.run_once(after)
+        outcome |= await vector_ivf_build.run_once(after)
         outcome |= await vector_copy_state.run_once(after)
         return outcome | await vector_ivf_maintenance.run_once(after)
 
@@ -68,7 +77,10 @@ DOCUMENTS = build.Plane(
 
 
 async def run_once() -> dict[str, int]:
-    """One pass of the document index build over every namespace that holds a state
-    row (`build.run_once`), with the `ivf` builds and the copy count over the same
-    read."""
-    return await build.run_once(DOCUMENTS)
+    """One pass of the document index build: the upgrade's pin of the orgs it has still
+    to mark, then the build over every namespace that holds a state row
+    (`build.run_once`), with the `ivf` builds and the copy count over the same read."""
+    upgraded = await vector_index_upgrade.run_once(
+        model=_model, check_stop=HOOKS.check_stop, note_failure=HOOKS.note_failure
+    )
+    return upgraded | await build.run_once(DOCUMENTS)

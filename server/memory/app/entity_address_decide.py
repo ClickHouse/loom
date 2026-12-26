@@ -33,11 +33,11 @@ from typing import Any, Final
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.auth.machines import fleet_at_cached
 from server.core import cursor_envelope, namespace_write_marks
 from server.core.ch import sequential_reads, statement_timeout
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_entity_kinds
 from server.knowledge.api.models_links import EntityResolution
 from server.knowledge.app import entity_link_reads, item_links_read, item_links_write

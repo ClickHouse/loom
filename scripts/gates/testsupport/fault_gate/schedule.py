@@ -19,8 +19,6 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from scripts.gates.testsupport.fault_gate import cases as content_cases
-
 PROFILES = ("postgres", "clickhouse", "lite", "content")
 # The gate's cases: the faults, the invariants (I4 on content shards alone) and the
 # two-store reconciliation.
@@ -37,6 +35,8 @@ MAX_DEADLINE_S = 900.0
 LEASE_TTL_S = 24
 # The lane slot TTL (server/memory/app/pg_lanes.py) that F3 stops its sender past, twice.
 LANE_TTL_S = 10.0
+# How long F3 waits for a publication insert to be held before the run fails.
+HELD_S = 120.0
 # Under ClickHouse alone `memory.set` answers a new key before its search document is
 # stored, and a kill or an outage can lose the step that stores it. The embedding worker's
 # orphan scan takes such a row once it is ORPHAN_GRACE_S old, longer than F2 holds an
@@ -320,6 +320,9 @@ def _content(_: int) -> tuple[Phase, ...]:
     """The registered content cases on the Postgres deployment with content shards, whose
     containers setup starts too, then the leakage file against the shards the cases left.
     The gate's own faults run in the postgres profile, and none reaches a shard."""
+    # Here, not at the top: cases.py builds its phases from this module's Phase and Step.
+    from scripts.gates.testsupport.fault_gate import cases as content_cases
+
     return (
         Phase("setup", 22),
         Phase("preload", 8, (Step("preload"), Step("workload_start"))),
@@ -489,9 +492,13 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             ),
         ),
         _f2(),
+        # The budget outlasts every wait of F3 run to its bound: HELD_S for a held insert,
+        # hosted.ACK_S for each of its four sidecar mode changes, the sender's stop, and the
+        # delay a request held at the release still waits plus hosted.UPSTREAM_S. A step
+        # past its bound already fails the run, so the budget adds no failure of its own.
         Phase(
             "F3",
-            3,
+            5,
             (
                 Step("hold_publication_response", 0, opens="F3"),
                 Step("delay_sender", after="held", args={"delay_s": stall_s}),

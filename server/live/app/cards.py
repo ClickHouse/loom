@@ -53,10 +53,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
-from server.auth import machines
 from server.auth import reach as auth_reach
 from server.auth.context import current_auth
-from server.core import leases
+from server.core import instances, leases
 from server.core.background import (
     bounded_gather,
     detached_task,
@@ -556,7 +555,8 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
     step that keeps the claim past RETIRE_WAIT_S refuses the remove, which may be sent
     again, as does a card write or retirement still owed to ClickHouse (`_owed`): the
     retirement's page of the stored cards would miss that card, which would outlive the
-    tombstone."""
+    tombstone. The remove enters before it retires or writes anything, so both refusals
+    are resendable on an op that is not idempotent too (`retryable`)."""
     async with (
         # A second remove of the name finds the mark held, which marks it all the same.
         leases.holding(
@@ -570,11 +570,13 @@ async def retiring(org: str, ns: str, name: str) -> AsyncIterator[None]:
             raise OverloadedError(
                 "the live source's cards are being written; remove it again shortly",
                 retry_after_s=int(CARDS_LEASE_WAIT_S),
+                retryable=True,
             )
         if await _owed(org, ns, name):
             raise OverloadedError(
                 f"a schema card of {name} is still being published; remove it again shortly",
                 retry_after_s=int(OWED_WAIT_S),
+                retryable=True,
             )
         yield
 
@@ -940,9 +942,9 @@ async def _admitted(
 async def _fleet_has_lines() -> bool:
     """Whether every live replica runs `schema_cards.CATALOG_LINES_MIGRATION`: an earlier
     build's index refresh turns each line it did not produce into a tombstone. One
-    heartbeat read per `machines.FLEET_CACHE_S`. Raises while the replicas cannot be read,
+    heartbeat read per `instances.FLEET_CACHE_S`. Raises while the replicas cannot be read,
     so the refresh keeps the lines it has rather than retiring them."""
-    ready = await machines.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
+    ready = await instances.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
     if ready is None:
         raise BackendUnavailableError("the Loom servers' versions are not read yet")
     return ready

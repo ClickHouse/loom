@@ -31,8 +31,7 @@ Append text to a working-memory block, creating it when missing.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
@@ -149,8 +148,7 @@ Replace exact text inside a working-memory block.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |
@@ -162,7 +160,7 @@ Replace exact text inside a working-memory block.
 
 Overwrite one working-memory block.
 
-`POST /v1/working_memory.set` · MCP `loom_working_memory_set` · role `writer` · idempotent · contract 1 (stable)
+`POST /v1/working_memory.set` · MCP `loom_working_memory_set` · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -179,10 +177,16 @@ Overwrite one working-memory block.
 | `content` | `str` | `''` | The block's whole new text, replacing what it held; empty stores an empty block. |
 | `char_limit` | `int` | `4096` | The block's size cap in characters; `content` longer than it is refused with 422. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `coding`, `coding+context` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `labels`, `org`, `session_id`, `user_id` |
+| `atomic`, `all` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `org`, `session_id`, `user_id` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `block_key` | `str` | The block that was written. |
 | `version` | `int` | Version of the row this write created (a nanosecond timestamp). |

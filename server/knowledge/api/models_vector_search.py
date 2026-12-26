@@ -17,10 +17,11 @@ A search ranks a document namespace with no `method` row by the documents defaul
 `hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
 set to one. A filtered search reads a namespace's `hnsw` index while its filters keep at
 least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
-otherwise. An `exact` memory default turns the codes-first read of a memory search's
-main fact leg off, and the memory default sets the method of a write's conflict check
-candidate read in a namespace with no `method` row. No search reads the other classes'
-defaults.
+otherwise. A memory search and a write's conflict check candidate read rank a scope
+with no memory `method` row by the memory default, and `hnsw` there by the scan; an
+`exact` memory default also turns the codes-first read of a memory search's main fact
+leg off. A search of another class ranks a scope with no `method` row by its class's
+default, and `hnsw` there by the scan.
 """
 
 from __future__ import annotations
@@ -189,7 +190,9 @@ class ScopeStatus(BaseModel):
 
     # '' for the whole namespace; agent:<agent>, read by a viewer as agent#<n>.
     scope: str
-    # A display name where the scope id does not say it; '' otherwise.
+    # A display name where the scope id does not say it: `<repository>@<branch>` for the
+    # code class's whole-namespace scope of a namespace that indexes a branch; ''
+    # otherwise.
     label: str = ""
     # The method chosen (the override, or the class default), and the one searches use
     # now.

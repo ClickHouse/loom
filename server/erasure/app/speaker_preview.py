@@ -57,12 +57,13 @@ from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, cast
 
-from server.auth import authz, machines
+from server.auth import authz
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
+from server.core import instances
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -1228,8 +1229,8 @@ async def _copies_found(
     copies: set[tuple[str, str]] = set()
     for code, of_mirror in groupby(found, key=lambda doc: doc[0]):
         person = ctx.ids.person(ctx.person, block_of[code])
-        async for page in _copies_naming(ctx, person, code, [uri for _c, uri in of_mirror]):
-            copies.update((code, uri) for uri, _d, m in page if m.basis in sm.STRONG_BASES)
+        async for page in _copies_tying(ctx, person, code, [uri for _c, uri in of_mirror]):
+            copies.update((code, uri) for uri, _d, _m in page)
     return copies
 
 
@@ -2046,7 +2047,7 @@ async def _mirrored(
     copy this search does not match goes with its line all the same (`_copies_found`), and
     a document linked to a mirror whose copies it cut is hidden
     (`speaker_derived.finish_blocks`)."""
-    if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
+    if not lines or not await instances.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     org, keys = ctx.input.org, person.speaker_keys()
     matched: list[tuple[str, str]] = []
@@ -2079,17 +2080,20 @@ def _copy_record(mirror: str, uri: str, runs: frozenset[str]) -> list[Item]:
     return rows
 
 
-async def _copies_naming(
+async def _copies_tying(
     ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
 ) -> AsyncIterator[list[tuple[str, docs.LoadedDoc, sm.DocMatch]]]:
-    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
-    the person, with its head and the person's match there."""
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map ties
+    the person by an email, an upstream id or a chat member id (`sm.STRONG_BASES`), with
+    its head and the person's match there. A copy that names them by a name alone is no
+    copy of theirs: its words may be a namesake's."""
     for start in range(0, len(uris), PAGE):
         loaded = await docs.load_current(ctx.input.org, mirror, uris[start : start + PAGE])
         yield [
             (uri, d, m)
             for uri, d in loaded.items()
             if (m := sm.match_turn_map(person, d.turn_map, d.text, selected=None)).basis
+            in sm.STRONG_BASES
         ]
 
 
@@ -2097,13 +2101,12 @@ async def _copy_runs(
     ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
 ) -> AsyncIterator[dict[str, frozenset[str]]]:
     """A page (PAGE) of `uris` in `mirror` at a time: each live copy that ties the person
-    by an email, an upstream id or a chat member id (`sm.STRONG_BASES`), with the keyed run
-    hashes of their words there. A copy that names them by a name alone holds nothing of
-    theirs, as the mirror's rewrite leaves it (`speaker_saga.plan_document`): its words
-    may be a namesake's."""
+    (`_copies_tying`), with the keyed run hashes of their words there. A copy that names
+    them by a name alone holds nothing of theirs, as the mirror's rewrite leaves it
+    (`speaker_saga.plan_document`)."""
     org = ctx.input.org
-    async for page in _copies_naming(ctx, person, mirror, uris):
-        yield {uri: _said_runs(org, d, m) for uri, d, m in page if m.basis in sm.STRONG_BASES}
+    async for page in _copies_tying(ctx, person, mirror, uris):
+        yield {uri: _said_runs(org, d, m) for uri, d, m in page}
 
 
 def _said_runs(org: str, d: docs.LoadedDoc, m: sm.DocMatch) -> frozenset[str]:

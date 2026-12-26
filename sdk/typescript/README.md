@@ -35,10 +35,12 @@ const pack = new Datapack("dev", "local", {
 });
 const bot = pack.agent("assistant");
 
-// write: dedup, conflict detection and validity dates are the server's job
+// write: dedup, conflict detection and validity dates are the server's job; `labels: []`
+// says the value was not read through Loom, which a bot's write that read nothing declares
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],
+  labels: [],
   wait_for_verdict: true, // so the search below finds it
 });
 

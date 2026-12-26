@@ -71,7 +71,7 @@ import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_caller
-from server.core import ch, governance_journal, request_work
+from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.diagnostics import private_work
@@ -152,9 +152,9 @@ _FIXED = ("reader", "ref")
 async def access_lists_stored() -> bool:
     """Whether every live process stores the access list a mirrored source's upload
     carries (`ACCESS_LISTS_MIGRATION`), which every claim and every ops.capabilities call
-    asks: read at most once per `machines.FLEET_CACHE_S` per process, False on a failed
+    asks: read at most once per `instances.FLEET_CACHE_S` per process, False on a failed
     read. An assignment's own gate reads the fleet afresh (`_planned`)."""
-    return await machines.fleet_at_cached(domain.ACCESS_LISTS_MIGRATION)
+    return await instances.fleet_at_cached(domain.ACCESS_LISTS_MIGRATION)
 
 
 def _registration(

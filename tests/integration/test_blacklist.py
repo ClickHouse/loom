@@ -8,9 +8,12 @@ Covered:
   - remove flips the matching write back to succeeding
   - observe.record stores a matching step without its content once the check interval
     passed, and under Postgres neither request touches loom.blacklist_version
+  - a write, a copy or a delete that lands inside a sweep, and a write in flight across one:
+    the sweep counts the rows it deleted, and no clean value is lost
 
 Live-verified at the SDK layer so transport + auth + cache invalidation
-are all exercised. Blacklist write/remove require ADMIN; list is VIEWER.
+are all exercised. Blacklist write/remove require ADMIN; list is VIEWER. Each write is a
+bot's that read nothing, so it declares its content from outside Loom (`labels=[]`).
 """
 
 from __future__ import annotations
@@ -18,11 +21,14 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -30,20 +36,22 @@ sys.path.insert(0, str(ROOT))
 
 
 from server.core import pg  # noqa: E402
+from server.memory.api.models_bulk import MemoryBulkSetInput  # noqa: E402
+from server.memory.api.models_crud import MemorySetInput  # noqa: E402
+from server.memory.app import blacklist_sweep, bulk_set, drops, write  # noqa: E402
+from server.memory.store import lifecycle  # noqa: E402
 from server.settings import settings  # noqa: E402
+from tests.integration import _in_process  # noqa: E402
+from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
 
 ORG = unique_org("blacklist")
 
 
 @pytest.fixture(autouse=True)
-async def _ch_connected():
-    from server.core.ch import get_client
-
-    ch = get_client()
-    await ch.connect()
-    yield
-    await ch.disconnect()
+async def _stores_open():
+    async with _in_process.stores():
+        yield
 
 
 @pytest.mark.asyncio
@@ -58,7 +66,7 @@ async def test_clear_write_succeeds_without_blacklist(
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        r = await a.memory.set("k", "anything goes here", memory_type="semantic")
+        r = await a.memory.set("k", "anything goes here", memory_type="semantic", labels=[])
         assert r["content_sha256"]
 
 
@@ -91,12 +99,13 @@ async def test_matching_write_rejected_with_422(
                 "med",
                 "user is taking medical leave",
                 memory_type="semantic",
+                labels=[],
             )
         msg = str(excinfo.value)
         assert "BLACKLISTED" in msg, msg
 
         # Non-matching write still goes through
-        ok = await a.memory.set("other", "unrelated content", memory_type="semantic")
+        ok = await a.memory.set("other", "unrelated content", memory_type="semantic", labels=[])
         assert ok["content_sha256"]
 
         # The hit counter is an asynchronous mutation.
@@ -131,12 +140,12 @@ async def test_remove_unblocks_matching_writes(
         )
         # Matching write is rejected
         with pytest.raises(LoomError):
-            await a.memory.set("s1", "this is a secret token", memory_type="semantic")
+            await a.memory.set("s1", "this is a secret token", memory_type="semantic", labels=[])
         # Remove the pattern
         result = await a.blacklist.remove(added["pattern_id"], removed_by="t")
         assert result["removed"] is True
         # Same value now writes
-        ok = await a.memory.set("s2", "this is a secret token", memory_type="semantic")
+        ok = await a.memory.set("s2", "this is a secret token", memory_type="semantic", labels=[])
         assert ok["content_sha256"]
 
 
@@ -175,6 +184,7 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
             memory_type=memory_type,
             sensitivity=sensitivity,
             wait_for_verdict=True,
+            labels=[],
         )
         await agent.memory.delete("blocked")
         before = [await persisted(table) for table in ("memory", "memory_embeddings")]
@@ -187,7 +197,7 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
 
         after = [await persisted(table) for table in ("memory", "memory_embeddings")]
         assert after == before, "a refusal changes no persisted memory or search field"
-        await agent.memory.set("allowed", "unrelated value", memory_type="semantic")
+        await agent.memory.set("allowed", "unrelated value", memory_type="semantic", labels=[])
         from server.memory.api.models_crud import MemoryDeleteInput
         from tests.integration._memory import retire_reversibly
 
@@ -260,3 +270,218 @@ async def test_under_postgres_a_blacklist_change_and_check_send_no_watermark_sta
     counted = {rid: (n, watermark) for rid, n, watermark in rows}
     assert counted.get(rids[0], (0, 0))[0] > 0, "the add's pattern row carries its request id"
     assert all(watermark == 0 for _, watermark in counted.values()), counted
+
+
+Call = Callable[..., Awaitable[dict[str, Any]]]
+_NOTE = {"agent": "t", "memory_key": "k", "memory_type": "semantic"}
+
+
+@asynccontextmanager
+async def _server(url: str, mint_test_token: Any) -> AsyncIterator[tuple[str, Call]]:
+    """A namespace of its own and an op caller on the running server, whose processes are
+    other replicas to the sweep or the write a test runs in its own process."""
+    ns = f"bl-race-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with httpx.AsyncClient(
+        base_url=url, headers={"Authorization": f"Bearer {tok}"}, timeout=60
+    ) as c:
+
+        async def call(op: str, **body: Any) -> dict[str, Any]:
+            payload = {"org": ORG, "namespace": ns, **body}
+            r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=payload))
+            assert r.status_code == 200, (op, r.text)
+            return dict(r.json())
+
+        yield ns, call
+
+
+async def _live_text(call: Call) -> str | None:
+    rows = (await call("memory.list", agent="t"))["entries"]
+    texts = [str(row["value"]) for row in rows if row["memory_key"] == "k"]
+    return texts[0] if texts else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lands", "deleted", "keeps"),
+    [
+        ("rewrite", 0, True),
+        ("refused_text", 1, False),
+        ("pin", 1, False),
+        ("touch", 1, False),
+        ("delete", 0, False),
+        ("second_sweep", 0, False),
+    ],
+)
+async def test_a_sweep_counts_only_the_row_it_deleted_whatever_lands_inside_it(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    lands: str,
+    deleted: int,
+    keeps: bool,
+) -> None:
+    """The sweep has read and judged the row, and another process changes it before the
+    tombstone lands. Fails when the tombstone lands over the change: a clean rewrite is lost
+    or counted as deleted, a copy of the refused text stays live, or a row another call
+    deleted is counted twice."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        await call("memory.set", **_NOTE, value=f"the {word} opens it", labels=[])
+        landed: list[str] = []
+
+        async def change() -> None:
+            if landed:
+                return
+            landed.append(lands)
+            if lands == "rewrite":
+                await call("memory.set", **_NOTE, value="nothing opens it", labels=[])
+            elif lands == "refused_text":
+                await call("memory.set", **_NOTE, value=f"{word} again", labels=[])
+            elif lands == "pin":
+                await call("memory.pin", **_NOTE, value=f"the {word} opens it", labels=[])
+            elif lands == "touch":
+                await call("memory.touch", agent="t", memory_key="k", ttl_seconds=3600)
+            elif lands == "delete":
+                assert (await call("memory.delete", agent="t", memory_key="k"))["found"]
+            else:
+                assert (await call("blacklist.add", pattern=word, sweep=True))["swept"] == 1
+
+        insert = lifecycle.insert_versions_over_heads
+
+        async def after_the_change(*args: Any, **kw: Any) -> int:
+            await change()
+            return await insert(*args, **kw)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_the_change)
+        swept = await blacklist_sweep.sweep_pattern(
+            org=ORG,
+            namespace=ns,
+            pattern_id="inside",
+            pattern=word,
+            pattern_type="substring",
+            scope="namespace",
+        )
+        await drops.flush_drops()
+        assert landed == [lands]
+        assert (swept.matched, swept.tombstoned, swept.error) == (1, deleted, "")
+        assert await _live_text(call) == ("nothing opens it" if keeps else None)
+
+        def recorded() -> int:
+            return int(
+                ch_client.query(
+                    "SELECT sum(n) FROM loom.memory_drops WHERE org = {o:String} AND "
+                    "namespace = {n:String} AND reason = 'pattern:inside'",
+                    parameters={"o": ORG, "n": ns},
+                ).result_rows[0][0]
+            )
+
+        async def counted() -> bool:
+            return recorded() == deleted
+
+        await eventually(counted, max_wait=30.0, description="the drop row of the sweep")
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_keeps_moving_leaves_the_rest_of_a_sweep_deleted(
+    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one row another process touches at each try refuses the rows read beside
+    it, is answered as deleted, or keeps the sweep going."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        for key in ("k", "k1", "k2", "k3"):
+            note = {**_NOTE, "memory_key": key}
+            await call("memory.set", **note, value=f"{key}: the {word} opens it", labels=[])
+        insert, touched = lifecycle.insert_versions_over_heads, 0
+
+        async def after_a_touch(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
+            nonlocal touched
+            if any(row["memory_key"] == "k" for row in rows):
+                touched += 1
+                await call("memory.touch", agent="t", memory_key="k", ttl_seconds=3600 + touched)
+            return await insert(rows, *args, **kw)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_a_touch)
+        swept = await blacklist_sweep.sweep_pattern(
+            org=ORG,
+            namespace=ns,
+            pattern_id="moving",
+            pattern=word,
+            pattern_type="substring",
+            scope="namespace",
+        )
+        assert (swept.matched, swept.tombstoned) == (4, 3)
+        assert swept.error.startswith("ADMISSION_CONTENDED")
+        # With the three beside it, with one of them, and alone.
+        assert touched == 2 + lifecycle.CONTENDED_TRIES
+        rows = (await call("memory.list", agent="t"))["entries"]
+        assert [row["memory_key"] for row in rows] == ["k"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["clean", "refused"])
+@pytest.mark.parametrize("op", ["memory.set", "memory.bulk_set"])
+async def test_a_write_in_flight_across_a_sweep_is_checked_again(
+    control_plane_url: str,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    text: str,
+) -> None:
+    """The write reads its key and checks its text, and while it embeds another process adds
+    a pattern and sweeps the key. Fails when the write is hidden under the sweep's
+    tombstone, or when it lands the text the pattern now refuses above it: this process has
+    read the watermark inside its check interval."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    value = "nothing opens it" if text == "clean" else f"{word} again"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        first = await call("memory.set", **_NOTE, value=f"the {word} opens it", labels=[])
+        embedder, embeds = write.get_embedder(), 0
+
+        class Held:
+            model_name, dim = embedder.model_name, embedder.dim
+            max_input_tokens = embedder.max_input_tokens
+
+            def count_tokens(self, sent: str) -> int:
+                return embedder.count_tokens(sent)
+
+            async def embed(self, sent: str) -> list[float]:
+                return await embedder.embed(sent)
+
+            async def embed_many(self, texts: list[str]) -> list[list[float]]:
+                nonlocal embeds
+                embeds += 1
+                if embeds == 1:
+                    added = await call("blacklist.add", pattern=word, sweep=True)
+                    assert added["swept"] == 1, added
+                return await embedder.embed_many(texts)
+
+        monkeypatch.setattr(write, "get_embedder", Held)
+        monkeypatch.setattr(bulk_set, "get_embedder", Held)
+        scope = {"org": ORG, "namespace": ns, "agent": "t"}
+        entry = {"memory_key": "k", "value": value, "memory_type": "semantic"}
+        stored = ""
+        if op == "memory.bulk_set":
+            out = await bulk_set.handle_memory_bulk_set(
+                MemoryBulkSetInput.model_validate({**scope, "entries": [entry]})
+            )
+            assert out.skipped_blacklisted == ([] if text == "clean" else ["k"])
+            stored = "".join(str(r.memory_id) for r in out.written)
+        elif text == "clean":
+            done = await write.handle_memory_set(
+                MemorySetInput.model_validate({**scope, **entry, "wait_for_verdict": True})
+            )
+            stored = str(done.memory_id)
+        else:
+            with pytest.raises(HTTPException) as refused:
+                await write.handle_memory_set(MemorySetInput.model_validate({**scope, **entry}))
+            assert refused.value.status_code == 422
+            assert dict(refused.value.detail)["code"] == "BLACKLISTED"  # type: ignore[call-overload]
+        assert embeds >= 1
+        if text == "clean":
+            assert await _live_text(call) == value
+            assert stored and stored != first["memory_id"], "a write after a delete is new"
+        else:
+            assert await _live_text(call) is None
