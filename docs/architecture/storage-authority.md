@@ -3610,11 +3610,11 @@ deleted from Postgres, and both answer not found.
   job once and, with no row, ends as a deleted job's. A run that ends on a deleted job
   deletes the chunk version it saved as its own clock stamp and sent no document row for,
   with that version's dataset rows, and writes no retirement, under either authority; a
-  version numbered one past the row the run read is left as it is stored. A run whose lease
-  lapsed while it ran therefore saves nothing more and retires no chunk version of a later
-  taker; between those reads, its chunk and document inserts are guarded by the lease
-  (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run, whatever
-  ClickHouse holds of it.
+  version numbered one past the row the run read is left as it is stored. A run whose
+  lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
+  later taker; between those reads, its chunk and document inserts are guarded by the
+  lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
+  whatever ClickHouse holds of it.
 - **Cancel.** A cancel sets `cancel_requested_at` on the job, which a run and
   `knowledge.ingest_status` read. No request path or worker reads or writes
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until

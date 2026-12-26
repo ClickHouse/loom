@@ -4,7 +4,8 @@ removed document leaves every read at once, a purge batch deletes every version 
 of it in every table that holds one, its original and, at the purge window's rebuild,
 its vector copies, `knowledge.restore` answers `purged`, the audit trail names the
 document by its address hash alone, and an ingestion run whose job row is gone deletes
-the chunk version it saved and sent no document row for, and no other row.
+the chunk version it saved as its own clock stamp and sent no document row for, and no
+other row.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
@@ -601,10 +602,11 @@ async def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPa
 async def test_a_run_whose_job_row_is_gone_deletes_its_chunk_version_alone(
     ch_client: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A run that finds its job's row gone deletes the chunk version it saved and sent no
-    document row for (`ingest_run._drop_unsent`), by the org, namespace, address and
-    version it holds: the address's published version and another address keep every
-    row, no retirement is written, no delete fails and each runs on its journal path."""
+    """A run that finds its job's row gone deletes the chunk version it saved as its own
+    clock stamp and sent no document row for (`ingest_run._drop_unsent`), by the org,
+    namespace, address and version it holds: the address's published version and another
+    address keep every row, no retirement is written, no delete fails and each runs on
+    its journal path."""
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
     uri, other = "notes/unsent.md", "notes/kept.md"
     await _add(org, ns, uri, "The published text of the first document.")
