@@ -193,7 +193,10 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: derivation_required",
           "reason": "derivation_required",
-          "namespaces": ["ns-a", "ns-b"],
+          "namespaces": [
+            "ns-a",
+            "ns-b"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Send `derived_from`, `derived_from_run` or `labels`."
@@ -204,7 +207,10 @@
         "reason": "derivation_required",
         "code": "VALIDATION_FAILED",
         "consent_link": "",
-        "namespaces": ["ns-a", "ns-b"],
+        "namespaces": [
+          "ns-a",
+          "ns-b"
+        ],
         "terminal": false
       }
     },
@@ -217,7 +223,10 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: derivation_unknown",
           "reason": "derivation_unknown",
-          "namespaces": ["ns-a", "ns-b"],
+          "namespaces": [
+            "ns-a",
+            "ns-b"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Cite a run that exists, holds a read, is within its retention and belongs to the writer or its registered bot."
@@ -228,7 +237,10 @@
         "reason": "derivation_unknown",
         "code": "VALIDATION_FAILED",
         "consent_link": "",
-        "namespaces": ["ns-a", "ns-b"],
+        "namespaces": [
+          "ns-a",
+          "ns-b"
+        ],
         "terminal": false
       }
     },
@@ -241,7 +253,10 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: derived_from_mirror",
           "reason": "derived_from_mirror",
-          "namespaces": ["ns-a", "ns-b"],
+          "namespaces": [
+            "ns-a",
+            "ns-b"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Do not store text derived from a mirror copy."
@@ -252,7 +267,10 @@
         "reason": "derived_from_mirror",
         "code": "VALIDATION_FAILED",
         "consent_link": "",
-        "namespaces": ["ns-a", "ns-b"],
+        "namespaces": [
+          "ns-a",
+          "ns-b"
+        ],
         "terminal": false
       }
     },
@@ -265,7 +283,10 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: label_too_wide",
           "reason": "label_too_wide",
-          "namespaces": ["ns-a", "ns-b"],
+          "namespaces": [
+            "ns-a",
+            "ns-b"
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Narrow the inputs, or ask a holder of the declassify role."
@@ -276,7 +297,10 @@
         "reason": "label_too_wide",
         "code": "VALIDATION_FAILED",
         "consent_link": "",
-        "namespaces": ["ns-a", "ns-b"],
+        "namespaces": [
+          "ns-a",
+          "ns-b"
+        ],
         "terminal": false
       }
     },

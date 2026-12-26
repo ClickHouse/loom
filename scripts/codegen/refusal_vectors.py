@@ -16,7 +16,6 @@ read only by an SDK with a token-exchange helper.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -99,14 +98,7 @@ def build() -> str:
     classes = reason_classes()
     vectors = [_http(row, classes) for row in REFUSALS]
     vectors += [_oauth(row, classes) for row in REFUSALS if row.oauth]
-    text = json.dumps({"description": DESCRIPTION, "vectors": vectors}, indent=2) + "\n"
-
-    # Biome prints the short namespace lists on one line.
-    return re.sub(
-        r'"namespaces": (\[\n[^\]]+\])',
-        lambda m: f'"namespaces": {json.dumps(json.loads(m[1]))}',
-        text,
-    )
+    return json.dumps({"description": DESCRIPTION, "vectors": vectors}, indent=2) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
