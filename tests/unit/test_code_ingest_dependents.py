@@ -1554,13 +1554,15 @@ async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the
     monkeypatch,
 ) -> None:
     """The drain leg takes the queued dependents before the walk on every pass, so the
-    reconcile drains nothing and its heal takes the whole budget."""
+    reconcile drains nothing and its heal takes the whole heal batch, whatever the drain's
+    own budget."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 3600)
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 5)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
 
     def _Cfg(*_a: Any, **_k: Any) -> Any:
@@ -2401,7 +2403,7 @@ def test_one_drain_leg_reads_every_saved_lookup_while_its_budget_lasts(monkeypat
     from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
     from server.embedding import embedder
 
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 10)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 10)
     repo = _Repo(edges_to={key: [_edge(f"src/{key}.cpp", key)] for key in ("x", "y")})
     for key in ("x", "y"):
         _run(repo, d.CommitDelta(symbols_tombstoned={key}), stop_after=0)
@@ -2454,7 +2456,7 @@ async def test_bootstrap_drains_both_lookups_before_the_next_slice(
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 0)
     monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 2)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2)
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     modules = ["p0.py", "p1.py", "p2.py"]
     repo = _Repo()
