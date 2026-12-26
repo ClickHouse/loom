@@ -412,17 +412,17 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
 def test_a_build_without_the_filters_names_them_ignored(model: str) -> None:
     """A build that predates the filters serves them as any field it does not know: named
     in `ignored_args`, which the SDKs raise as not applied, and searched unfiltered."""
-    from types import SimpleNamespace
-
     from pydantic import create_model
 
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.arg_check import ignored_block
 
-    current = OPERATIONS_BY_NAME[model].input_model
+    op = OPERATIONS_BY_NAME[model]
     filters = {"linked_to", "not_linked"}
     fields: dict[str, Any] = {
-        name: (f.annotation, f) for name, f in current.model_fields.items() if name not in filters
+        name: (f.annotation, f)
+        for name, f in op.input_model.model_fields.items()
+        if name not in filters
     }
     before = create_model("Before", **fields)  # type: ignore[call-overload]
     args = {
@@ -433,8 +433,8 @@ def test_a_build_without_the_filters_names_them_ignored(model: str) -> None:
         "not_linked": {"relations": ["fixes"], "direction": "in"},
     }
 
-    assert ignored_block(SimpleNamespace(input_model=before), args)["ignored_args"] == [
+    assert ignored_block(dataclasses.replace(op, input_model=before), args)["ignored_args"] == [
         "linked_to",
         "not_linked",
     ]
-    assert ignored_block(SimpleNamespace(input_model=current), args) == {}
+    assert ignored_block(op, args) == {}
