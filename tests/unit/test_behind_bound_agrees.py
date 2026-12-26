@@ -76,6 +76,33 @@ async def test_a_lagging_channel_holds_card_and_coverage_behind_at_its_time(
     assert coverage.last_synced_at == parse_iso_aware(content["at"]) == lagging
 
 
+async def test_a_channel_failing_after_its_recent_leg_reads_alike_on_card_and_coverage(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the catalogue card's content clock reads a source behind while a read's
+    coverage reads it current: a channel whose recent leg reaches the present before a
+    later leg fails keeps every turn incomplete, so the last complete turn stops, while
+    every channel's time moves on."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", INTERVAL)
+    # That channel's walk has failed for longer than the bound: no turn completed since.
+    stalled = (NOW - timedelta(seconds=2400)).isoformat()
+    detail: dict[str, object] = {"last_synced_at": stalled, "last_complete_at": stalled}
+    recent = NOW - timedelta(seconds=60)
+    turn = source_sync.TurnResult(container_ids=frozenset({"C1", "C2"}))
+    turn.container("C1", name="general", health="ok", synced_through=recent.isoformat())
+    turn.container("C2", name="random", health="ok", synced_through=recent.isoformat())
+    turn.container("C2", name="random", health="failing", error="http_503")
+    source_sync._record_turn(detail, turn, NOW.isoformat())
+    assert (turn.status, detail["last_complete_at"]) == ("ok", stalled)
+    stores.detail = detail
+    src = source()
+    states = {(src.namespace, src.name): {"detail": json.dumps(detail)}}
+    coverage = sync_health.health_rows([src], states, {}, NOW)[src.source_id]
+    assert await _both(stores) == (("current", 1800), ("current", 1800))
+    content = stores.clocks()["clocks"]["content"]
+    assert coverage.last_synced_at == parse_iso_aware(content["at"]) == recent
+
+
 async def test_a_failing_project_holds_a_mirrored_source_s_card_and_coverage_behind(
     stores: Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:

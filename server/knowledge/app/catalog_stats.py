@@ -152,22 +152,24 @@ def clocks_of(
     now: datetime,
 ) -> modes.Clocks:
     """The four clocks: content from the last complete turn (else the last sync, a
-    worker's last verified turn), or a live container's synced-through time when earlier,
-    so the card reads a lagging container as the source's coverage does; permissions,
-    for a mirrored source, from its mirror's listing start (`listed_at`);
-    discoverability, which no source has yet; deletion from the last complete listing (a
-    worker's last verified turn), which always withholds for mirrored and worker copies."""
+    worker's last verified turn); permissions, for a mirrored source, from its mirror's
+    listing start (`listed_at`); discoverability, which no source has yet; deletion from
+    the last complete listing (a worker's last verified turn), which always withholds for
+    mirrored and worker copies. The content clock of a source whose turns record
+    containers runs from the last sync, or its earliest live container's time when
+    earlier, as the source's coverage does: a failed container leaves its turn
+    incomplete, so the last complete turn would stop while any one fails, however recently
+    each was read, and the failing one already holds that time back."""
     worker = is_worker_source(src)
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
     written = synced_at(src, detail)
-    content_at = (
-        written
-        if worker
-        else source_containers.source_synced_through(
-            parse_iso_aware(detail.get("last_complete_at")) or written, detail
-        )
-    )
+    if worker:
+        content_at = written
+    elif source_containers.CONTAINERS in detail:
+        content_at = source_containers.source_synced_through(written, detail)
+    else:
+        content_at = parse_iso_aware(detail.get("last_complete_at")) or written
     deletion_at = written if worker else parse_iso_aware(detail.get("full_listed_at"))
     evidence: dict[ClockName, tuple[datetime | None, int, bool]] = {
         "content": (content_at, bounds.content_s, True),

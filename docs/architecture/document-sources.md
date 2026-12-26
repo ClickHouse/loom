@@ -287,12 +287,14 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   `read_from`) and its `synced_through` stay where they were before the read that
   failed, and the other containers go on: a channel whose recent leg reached the present
   before a later leg of the same turn failed keeps that leg's time. The turn ends `ok`,
-  with `sync.error` saying a container could not be read. It counts as incomplete, so it
-  retires nothing and leaves the stamp where it was. It still settles the sync request
-  it served, a full one included, since the other containers were read: a container that
-  keeps failing holds no request, and a channel a full request found failing is walked
-  again on its own schedule. The turn fails only when every container it could read
-  failed, and then it keeps the first one's error and settles no request.
+  with `sync.error` saying a container could not be read. It counts as incomplete: the
+  failing container's copies are kept and the stamp stays where it was. A Linear turn
+  then retires nothing, as its list is not whole; a Slack turn still applies the other
+  channels' deletions and retires the channels the source dropped. It still settles the
+  sync request it served, a full one included, since the other containers were read: a
+  container that keeps failing holds no request, and a channel a full request found
+  failing is walked again on its own schedule. The turn fails only when every container
+  it could read failed, and then it keeps the first one's error and settles no request.
   `cut_reason` does not count a failing container: the turn was not cut, one of its
   readers failed.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
@@ -306,22 +308,28 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   up, the container advances on its next complete read.
 - **Not reached.** A channel that a turn's legs did not reach keeps its entry as
   stored, its health included. One the source has that no turn has reached yet is
-  recorded `ok`, never read, and named by its id until a turn reads its name.
+  recorded `ok`, never read, and named by its id until a turn reads its name. A turn
+  whose follow item was not resolved keeps the channels that item reads among the
+  source's, so it drops only a channel item the source no longer holds.
 - **Stopped.** A channel that turned private, was shared with another organisation, was
   archived or deleted, or that the app was removed from is `stopped`, with its status as
   the code. Every surface leaves it out of the source's time, so it never holds the
   source behind. A channel the app was removed from still fails the turn, as the step
-  that fixes it, inviting the app back, is the administrator's.
+  that fixes it, inviting the app back, is the administrator's. An archived channel is
+  looked up every turn, since it can be restored; a turn whose lookup of it fails records
+  it `failing`, as it cannot tell whether the channel reads again.
 - **The source's time.** A source with containers is synced through the earlier of its
   `last_synced_at` and the earliest live container's time. A container never read whole
   counts from when it was first recorded (`first_seen`), however often its health
   changed since. The source's health (a read's coverage, the lagging container) and its
   catalogue card use that time, so a source whose one channel lags reads `behind` once
-  that channel passes the bound, while its status stays `ok`. A mirrored source's
-  entries are under its mirror, which its card reads for a platform administrator; its
-  namespace row, which a read's coverage and every other reader's card read, keeps their
-  earliest time (`containers_synced_through`), a time with no name or id, so every
-  surface reads it `behind` at the same time.
+  that channel passes the bound, while its status stays `ok`. The card's content clock
+  runs from that time too, not from the last complete turn, which a failing container
+  keeps from moving while it fails, however recently each container was read. A
+  mirrored source's entries are under its mirror, which its card reads for a platform
+  administrator; its namespace row, which a read's coverage and every other reader's
+  card read, keeps their earliest time (`containers_synced_through`), a time with no
+  name or id, so every surface reads it `behind` at the same time.
 - **Surfaces.** `knowledge.source.list` and `inspect` answer `sync.containers` (at most
   50: failing ones first, then the one synced longest ago, stopped ones last) and
   `sync.containers_total`, and name the container past the freshness bound longest in

@@ -3242,19 +3242,23 @@ def _record_follow(t: _Turn) -> None:
 def _note_channels(t: _Turn) -> None:
     """The channels as the source's containers (`source_sync.TurnResult.container`), beyond
     the ones its legs read or failed on: the channel of each waiting thread or day, from
-    its file id, and each channel whose status stops its reading, `stopped`. A readable
-    channel the legs did not reach keeps its stored entry. A turn stopped short, or whose
-    follow item was not resolved, did not learn every channel: no entry is dropped."""
+    its file id, and each channel whose status stops its reading, `stopped`, unless its
+    lookup failed this turn: that one stays `failing`. A readable channel the legs did not
+    reach keeps its stored entry. The source's channels are its channel items and the ones
+    its follow item reads, as the last resolution left them when this turn's failed; a
+    turn stopped short did not learn them all, so it drops no entry."""
     result = t.result
     result.listed_in = {
         fid: cid for fid in result.waits if (cid := fid.split("/", 1)[0]) in t.items
     }
-    if t.stopped or result.kind_state.get("follow_read") == "failed":
-        return
-    for cid in t.items:
+    current = set(t.items)
+    if result.kind_state.get("follow_read") == "failed":
+        current.update(cid for cid, e in t.entries.items() if e["follow"] == "reading")
+    for cid in current - t.unreadable:
         if (status := t.entries[cid]["status"]) != "ok":
             result.container(cid, name=t.name(cid), health="stopped", error=status)
-    result.container_ids = frozenset(t.items)
+    if not t.stopped:
+        result.container_ids = frozenset(current)
 
 
 __all__ = [

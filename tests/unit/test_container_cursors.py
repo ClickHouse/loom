@@ -25,17 +25,20 @@ from server.knowledge.domain import source_containers, sync_health
 from server.knowledge.domain.source_contract import content_bound_s
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.settings import settings
+from tests.unit.slack_fake import refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     LEADERSHIP,
     RANDOM,
     _added,
     _detail,
+    _stored,
     _turn,
     _World,
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_source_slack_follow import ENG_API, FOLLOW, _confirm
 from tests.unit.test_knowledge_source_sync_slack import DAY, _busy, _Docs, _msg, _stored_entry
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
@@ -107,6 +110,65 @@ def test_a_failing_channel_keeps_its_position_while_the_others_advance(
         held[LEADERSHIP]["synced_through"]
     ) + timedelta(hours=1)
     assert (moved[RANDOM]["health"], moved[RANDOM]["error"]) == ("stopped", "archived")
+
+
+def test_an_archived_channel_whose_lookup_fails_is_recorded_failing(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived channel whose lookup failed is recorded `stopped` from the
+    status it held: the turn says a container could not be read while no entry does, and
+    the failing channel no longer counts in the source's time."""
+    src = _added(world, links=LINKS)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    world.slack.channel(RANDOM, "random", archived=True)
+    world.advance(600)
+    _turn(world, src, monkeypatch)
+    assert _detail(world)["containers"][RANDOM]["health"] == "stopped"
+    # Left out of the app's listing, the archived channel is looked up alone, which fails.
+    world.slack.channel(RANDOM, "random", archived=True, member=False)
+    real = slack_client.channel_info
+
+    async def channel_info(token: str, channel: str) -> Any:
+        if channel == RANDOM:
+            raise slack_client.VendorError("conversations.info: http_503", status=503)
+        return await real(token, channel)
+
+    monkeypatch.setattr(slack_client, "channel_info", channel_info)
+    world.advance(600)
+    result = _turn(world, src, monkeypatch)
+    assert result.status == "ok" and source_sync.TurnMark.CONTAINER_FAILED in result.marks
+    entry = _detail(world)["containers"][RANDOM]
+    assert (entry["health"], entry["error"]) == ("failing", "http_503")
+
+
+def test_a_turn_whose_follow_item_failed_records_its_channel_items(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn whose follow item was not resolved keeps the live entry of a
+    channel item that was archived or that the source no longer holds, so the source reads
+    behind in a channel it does not read, or drops a followed channel the turn left
+    unread."""
+    world.slack.channel(ENG_API, "eng-api")
+    _added(world, links=LINKS, items=[FOLLOW])
+    assert _turn(world, _stored(world), monkeypatch).status == "ok"
+    world.advance(3600)
+    _confirm(world, monkeypatch, ENG_API)
+    world.advance(900)
+    assert _turn(world, _stored(world), monkeypatch).status == "ok"
+    assert set(_detail(world)["containers"]) == {DESIGN, LEADERSHIP, RANDOM, ENG_API}
+    src = _stored(world)
+    kept = [i for i in src.items if i.get("id") != LEADERSHIP]
+    world.store.rows[(ORG, NS, src.name)] = dataclasses.replace(src, items=kept)
+    world.slack.channel(RANDOM, "random", archived=True)
+    # The app's channel listing fails once: the follow item reads no channel this turn.
+    world.slack.queue("users.conversations", refused("internal_error"))
+    world.advance(900)
+    result = _turn(world, _stored(world), monkeypatch)
+    assert result.kind_state["follow_read"] == "failed"
+    containers = _detail(world)["containers"]
+    assert set(containers) == {DESIGN, RANDOM, ENG_API}
+    assert (containers[RANDOM]["health"], containers[RANDOM]["error"]) == ("stopped", "archived")
+    assert containers[ENG_API]["health"] == "ok"
 
 
 def _asked(

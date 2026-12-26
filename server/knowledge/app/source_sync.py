@@ -65,12 +65,14 @@ one pass; the item and walk bounds keep it there.
 A kind whose source reads several containers (a chat source's channels, a tracker
 source's projects) records each one's outcome (`TurnResult.container`) in the sync
 state's `containers` (`source_containers`). A container that fails keeps its
-synced-through time and leaves the turn incomplete, so nothing is retired and the stamp
-holds, while the others advance, the turn ends ok and the sync request it served is
-settled; a turn fails when every container failed. A container with an item still
-waiting short of the give-up count keeps its time too: that item is not in Loom yet. A
-mirrored source's entries are under its mirror, and its namespace row keeps their earliest
-time, so a read's coverage holds it behind as the catalogue card does.
+synced-through time and its copies and leaves the turn incomplete, so the stamp holds,
+while the others advance, the turn ends ok and the sync request it served is settled; a
+turn fails when every container failed. What else such a turn retires is the kind's: a
+tracker turn retires nothing without its whole list, while a chat turn still applies the
+other channels' deletions and retires the channels the source dropped. A container with
+an item still waiting short of the give-up count keeps its time too: that item is not in
+Loom yet. A mirrored source's entries are under its mirror, and its namespace row keeps
+their earliest time, so a read's coverage holds it behind as the catalogue card does.
 
 A turn of a kind whose listing cannot report a removal, a move or a child record's edit
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
@@ -538,9 +540,9 @@ class TurnResult:
     ) -> None:
         """Record one container's outcome this turn; a later record of it keeps the time
         an earlier one reached. A failing container marks the turn incomplete
-        (`CONTAINER_FAILED`): nothing is retired and the stamp holds, while the status is
-        left to the turn-wide rules and the sync request is still settled, so one
-        container's failure fails no source and holds no request."""
+        (`CONTAINER_FAILED`): the stamp holds and the engine keeps that container's
+        copies, while the status is left to the turn-wide rules and the sync request is
+        still settled, so one container's failure fails no source and holds no request."""
         key = cid[:CONTAINER_ID_MAX]
         if synced_through is None and (prior := self.containers.get(key)) is not None:
             synced_through = prior["synced_through"]
@@ -3120,9 +3122,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
 def _record_containers(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """The turn's container records merged into the sync state's `containers`: a
     container with an item that waited this turn keeps its synced-through time, and each
-    container recorded `ok` counts its items given up (`_spent`). A
-    malformed stored entry is dropped, never raised on, and counted on the turn
-    (`containers_dropped`) for `_end_turn` to log with its source."""
+    container recorded `ok` counts its items given up (`_spent`). A malformed stored entry
+    is dropped, never raised on, and counted on the turn (`containers_dropped`) for
+    `_end_turn` to log with its source."""
     key = source_containers.CONTAINERS
     held = {cid for item in turn.waited if (cid := turn.listed_in.get(item)) is not None}
     containers, turn.containers_dropped = source_containers.merge(
