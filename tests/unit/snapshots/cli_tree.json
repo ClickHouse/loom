@@ -38516,7 +38516,7 @@
           },
           {
            "title": "aliases: other names of the term",
-           "description": null,
+           "description": "Of an entity type, delivery, extraction and filters accept them. Of a relation, upstream spellings stored under it.",
            "dests": [
             "alias",
             "add_alias",
