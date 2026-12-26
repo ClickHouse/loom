@@ -645,3 +645,36 @@ async def test_a_mixed_preview_keeps_the_python_suggestion() -> None:
     preview["results"][1].update(kind="function", body="1\texport function readFrame() {\n")
     result = await CodeClient(_agent(preview)).file_selection("read frame", namespace="code-lib")
     assert result.shortlist == ("io.py",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are frames parsed and where does the decoder handle errors?",
+        "Where is read_frame called?\nWhere is the buffer released?",
+    ],
+)
+async def test_one_owner_does_not_settle_two_location_questions(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::compress", "def compress(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+async def test_distinct_named_owners_can_settle_two_location_questions() -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    query = "Where is read_frame defined and where is send_frame defined?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ("pkg/frames.py", "pkg/utils.py")
+    assert tool_files(query, "code-lib", preview) == (None, result.shortlist)

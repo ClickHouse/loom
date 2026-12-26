@@ -281,6 +281,14 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     return _preview_files(rows, namespace, commit)
 
 
+def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Separate location questions need separate evidence. One topic can hide another."""
+    for count, _ in enumerate(re.finditer(r"\bwhere\b", query, re.IGNORECASE), start=1):
+        if count > len(paths):
+            return ()
+    return paths
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
@@ -288,7 +296,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    return chosen
+    return _locations(query, chosen)
 
 
 def _root(word: str) -> str:
@@ -484,7 +492,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         proposed = _prose_files(query, rows, files)
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
-    return proposed or choices
+    return _locations(query, proposed or choices)
 
 
 def _first_file(

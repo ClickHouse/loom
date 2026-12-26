@@ -202,6 +202,9 @@ identify two files, and a topic can match a module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
+When a question asks where two operations happen, a single matching file
+can leave one operation unexplained. For each separate “where” in the
+question, the SDK needs a distinct candidate before suggesting paths.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
