@@ -1254,6 +1254,21 @@ _FEEDBACK_TABLE = "442_answer_feedback.sql"
 _MISSING = (404, {"code": "RESOURCE_NOT_FOUND"})
 # What a base build without the op answers it with.
 _NOT_SERVED: tuple[int, dict[str, object]] = (404, {})
+# How N refuses an ask whose asker holds no grant on the home namespace: the answer's
+# token is delegated from the asker's and carries the namespace on the asker's grant.
+_NO_READ = '403 {"detail":{"code":"AUTH_INSUFFICIENT","reason":"no_read"}}'
+
+
+def _fake_mint(
+    _org: str,
+    _ns: str,
+    role: str = "admin",
+    subject: str = "sa:mixed-version",
+    person: bool = False,
+    **_kw: object,
+) -> str:
+    """A token that names its subject, role and kind, in place of a signed one."""
+    return f"{subject}|{role}|{'person' if person else 'service'}"
 
 
 @pytest.mark.parametrize(
@@ -1265,6 +1280,7 @@ _NOT_SERVED: tuple[int, dict[str, object]] = (404, {})
         pytest.param((), "serves-the-label", 1, id="serves-a-label-beside-n-1"),
         pytest.param((), "never-records", 1, id="never-records"),
         pytest.param((), "refuses-the-label", 1, id="refuses-the-askers-label"),
+        pytest.param((), "refuses-the-grant", 1, id="refuses-the-askers-grant"),
         pytest.param((_FEEDBACK_TABLE,), "", 0, id="base-carries-the-table"),
         pytest.param((_FEEDBACK_TABLE,), "never-records", 1, id="unrecorded-beside-the-table"),
     ],
@@ -1277,17 +1293,26 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     answer, refuses its asker's label or takes a label on the run it left unrecorded.
     Beside a base build that carries the table, N records at once and the base build is
     never stopped. N's record gate counts the base build, restarted when it began serving,
-    only from N's next beat, so an answer asked before then would be recorded."""
+    only from N's next beat, so an answer asked before then would be recorded. N refuses
+    an ask, 403 `no_read`, from an asker who holds no grant on the gate's namespace, such
+    as the gate's own token: the case asks and labels as a person it granted viewer there,
+    and a refused grant is a failure with nothing asked."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     for name in carried:
         (migrations / name).write_text("SELECT 1;\n")
     clock = ManualClock()
     monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", _fake_mint)
     beat = 10.0
     steps: list[str] = []
     recorded: set[str] = set()
+    # Each subject's grant on the gate's namespace, and the tokens that asked and labelled.
+    granted: dict[str, str] = {}
+    askers: set[str] = set()
+    labellers: set[str] = set()
     fleet = SimpleNamespace(stopped_at=None)
+    scenario = object.__new__(mixed_version.Scenario)
 
     def below() -> bool:
         """Whether N's fleet in memory holds the base build without the table."""
@@ -1297,11 +1322,26 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
             return clock.t >= beat
         return clock.t < fleet.stopped_at + beat
 
-    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
-        assert (build, op) == ("N", "assistant.ask")
+    def call(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> dict[str, object]:
+        assert build == "N"
         assert (body["org"], body["namespace"]) == ("org", "mixed")
+        caller = token or scenario.token
+        if op == "grants.create":
+            # N writes a grant for an admin of the namespace only.
+            if fault == "refuses-the-grant" or caller.split("|")[1] != "admin":
+                raise AssertionError(f"N {op}: 403 {{}}")
+            steps.append("grant")
+            granted[str(body["subject"])] = str(body["role"])
+            return dict(body)
+        assert op == "assistant.ask"
+        subject = caller.split("|")[0]
+        if subject not in granted:
+            raise AssertionError(f"N {op}: {_NO_READ}")
         steps.append("ask")
         run_id = f"assistant-{len(steps):032x}"
+        askers.add(caller)
         kept = fault != "never-records" and (fault == "records-beside-n-1" or not below())
         if kept:
             recorded.add(run_id)
@@ -1310,10 +1350,13 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
             "completion": {"feedback_recorded": kept, "feedback_note_chars": 2000 * kept},
         }
 
-    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+    def answer(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> tuple[int, dict[str, object]]:
         assert op == "assistant.feedback.submit"
         assert (body["org"], body["label"]) == ("org", "wrong")
         steps.append(f"label {build}")
+        labellers.add(token or scenario.token)
         if build == "N-1":
             return _NOT_SERVED
         # The label's gate reads the fleet from the store, which drops a stopped process.
@@ -1330,18 +1373,28 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     base = SimpleNamespace(
         tree=tmp_path, serving_since=0.0, stop=stop, start=lambda: steps.append("start")
     )
-    scenario = object.__new__(mixed_version.Scenario)
     scenario.builds = {"N-1": base}  # type: ignore[dict-item]
     scenario.org, scenario.failures = "org", []
     scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.token = mixed_version.mint("org", "mixed")
     scenario.call = call  # type: ignore[method-assign,assignment]
     scenario.answer = answer  # type: ignore[method-assign,assignment]
     scenario.answer_feedback_waits_for_the_fleet()
     assert len(scenario.failures) == failures, scenario.failures
+    if fault == "refuses-the-grant":
+        assert steps == []
+        assert scenario.failures == [
+            "N grants gate-labeller@example.com a read of the gate's namespace"
+        ]
+        return
+    # Every ask and every label comes from the one granted viewer.
+    (asker,) = askers
+    assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer|person")
+    assert labellers == {asker}
     if carried:
         assert "stop" not in steps
         return
-    assert steps[:4] == ["label N", "label N-1", "ask", "stop"] and steps[-1] == "start"
+    assert steps[:5] == ["grant", "label N", "label N-1", "ask", "stop"] and steps[-1] == "start"
     assert clock.t <= mixed_version.BEAT_READ_S + mixed_version.REOPEN_WAIT_S + 2
 
 
