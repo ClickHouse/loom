@@ -2277,25 +2277,36 @@ def test_a_run_whose_job_row_is_gone_leaves_a_version_numbered_one_past_the_row_
     assert logged == [("INFO", _DELETED.format(job_id))]
 
 
+@pytest.mark.parametrize("insert", ["returns", "raises"])
 def test_a_job_gone_after_the_document_row_was_sent_deletes_nothing(
-    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, insert: str
 ) -> None:
     """Once the run has sent its document row the version is no longer the run's to
-    delete: a published version keeps its chunks when the save after the row finds the
-    job gone."""
+    delete: a published version keeps its chunks when the next read of the job finds it
+    gone, whether the insert returned or raised with the row in (the retirement of the
+    older chunks failed), so the note is dropped before the row is sent."""
     job_id = _ingest(world, _upload(world))
     insert_one = ingest_run.documents_repo.insert_one
+    if insert == "raises":
+        world.fail_retire_older = RuntimeError("a defect")
 
-    async def landed_as_the_job_goes(row: dict[str, Any], **kw: Any) -> None:
-        await insert_one(row, **kw)
-        world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
+    async def sent_as_the_job_goes(row: dict[str, Any], **kw: Any) -> None:
+        try:
+            await insert_one(row, **kw)
+        finally:
+            world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
 
-    monkeypatch.setattr(ingest_run.documents_repo, "insert_one", landed_as_the_job_goes)
-    logged = _run_logged(world, caplog, job_id)
+    monkeypatch.setattr(ingest_run.documents_repo, "insert_one", sent_as_the_job_goes)
+    *after_row, ended = _run_logged(world, caplog, job_id)
     [doc] = world.documents
     assert world.deleted == [] and doc["version"] not in world.dead
     assert world.chunks and {c["doc_version"] for c in world.chunks} == {doc["version"]}
-    assert logged == [("INFO", _DELETED.format(job_id))]
+    assert ended == ("INFO", _DELETED.format(job_id))
+    if insert == "raises":  # the row is in: the run goes on as a published job's
+        [(level, text)] = after_row
+        assert level == "WARNING" and "published; a step after its row failed" in text
+    else:
+        assert after_row == []
 
 
 def test_a_job_gone_before_its_chunk_version_is_saved_notes_and_deletes_nothing(
