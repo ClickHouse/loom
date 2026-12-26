@@ -149,12 +149,15 @@ async def test_a_name_cannot_promote_an_untyped_row_over_the_requested_accounts(
     allowed = {name, "invoices", "renewal", "timeouts"}
     assert len(_keys(first)) == 1 and set(_keys(first)) <= allowed
     page = first["cut"]["next"]["arguments"]
-    assert "entity_type" not in page
-    await _cut_typed_page(org, page, allowed - set(_keys(first)))
+    assert page["entity_type"] == "account"
+    remaining = allowed - set(_keys(first))
+    await _cut_typed_page(org, page, remaining)
+    # The client can also omit the filter and let the handle restore it.
+    await _cut_typed_page(org, {k: v for k, v in page.items() if k != "entity_type"}, remaining)
 
 
 async def _cut_typed_page(org: str, page: dict[str, Any], allowed: set[str]) -> None:
-    """A reply budget may cut the ranked tail even when its reader sent only the handle."""
+    """A budget cut must retain the filter with or without it in the continuation."""
     from server.core.errors import ValidationError
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import parked
