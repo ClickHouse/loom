@@ -3453,7 +3453,10 @@ it lists was set to a scan or cleared to its class default, and only the newer b
 drops its graph. One still listed after the rollback keeps its graph, and an erasure the
 older build runs waits for a drop that never comes: write `brute_force` over its
 `method` row with the second statement
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). A namespace whose
+move to `codes_first`, or under `default` to a class default of `codes_first` or `ivf`,
+failed its recall check keeps its `build` row `failed` and stays listed: the second
+statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with

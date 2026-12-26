@@ -240,8 +240,9 @@ side as its share of the CPUs, and every file in flight feeds them
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
 process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session whose inference holds every thread the
-process has.
+for it. A server process keeps one session with up to one thread per CPU in its share.
+On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
+Larger thread pools can slow down both short queries and document batches.
 
 ### Protocol and paths
 
@@ -281,10 +282,10 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider. The local embedder reads it too:
-  an inference holds every ONNX thread the process has, so the sections of one
-  `context.pack` and the legs of one search that embed the same query at the same
-  moment run one. Its entries are keyed by the model's alias and pinned revision. With
+  other. A cache failure falls through to the provider. The local embedder reads the cache
+  too. The sections of one `context.pack` and the legs of one search that embed the same
+  query at the same moment share one inference. The cache keys include the model's alias
+  and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted

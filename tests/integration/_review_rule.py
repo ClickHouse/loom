@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from server.memory.domain.proposal_review import rule_scope
+
 
 def rules_off(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
-    return {(str(row["org"]), str(row["namespace"])): "" for row in rows}
+    return {rule_scope(row): "" for row in rows}
