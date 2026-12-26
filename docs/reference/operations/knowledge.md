@@ -1776,7 +1776,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by their last change, one unscored hit per document; it reads by words alone, so it serves `search_mode` as lexical with no reranker and no `narrow_spans`, each named in… |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `page` | `str` | `''` | The handle a reply cut by its budget names in `cut.next` for the hits it left out. |
-| `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
+| `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits, or a word ICU's dictionaries find in Chinese, Japanese, Thai, Lao, Khmer or Myanmar text, of three bytes or more), in every mode; a… |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents in hybrid mode, and their hits rank first; off: no such passes. |
@@ -1835,7 +1835,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (a scan, exact or codes first), `hnsw` (a namespace's graph, approximate), `ivf` (its clusters, approximate), or more than one; empty for none. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each namespace ranked otherwise than by its method, as `{namespace, reason}`: `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified`, `cold` or `failed`. |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each namespace ranked otherwise than by its method, as `{namespace, reason}`: `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified`, `cold`, `failed` or `below_min_size`. |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -3274,7 +3274,7 @@ Claim, read, label, adjudicate or give back the sampled items of a namespace's d
 
 ## `knowledge.suites.decision_sample`
 
-Draw, read or close a namespace's measurement task of mined decisions.
+Draw, read, report on or close a namespace's measurement task of mined decisions.
 
 `POST /v1/knowledge.suites.decision_sample` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -3282,8 +3282,8 @@ Draw, read or close a namespace's measurement task of mined decisions.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `action` | `Literal['draw', 'get', 'close']` | required | `draw` a new task (refused while one is open), `get` a task, `close` it. |
-| `task_id` | `str` | `''` | With `get` or `close`, the task; '' names the open task, else the newest closed one. |
+| `action` | `Literal['draw', 'get', 'report', 'close']` | required | `draw` a new task (refused while one is open), `get` a task with its stored report, `report` to compute and store the task's figures, `close` it. |
+| `task_id` | `str` | `''` | With `get`, `report` or `close`, the task; '' names the open task, else the newest closed one. |
 | `rule` | `SampleRuleIn \| None` | `None` | With `draw` only: the rule the task is drawn by; unset takes every default. |
 | `include_items` | `bool` | `False` | With `get`: also list the sampled items your own read admits, a page at a time. |
 | `limit` | `int` | `50` | Items per page (1-100). |
@@ -3300,6 +3300,11 @@ Draw, read or close a namespace's measurement task of mined decisions.
 | `items` | `list[SampledItemOut]` | With `include_items`: the page's items your own read admits, by reference. |
 | `hidden_items` | `int` | The page's items your read does not admit. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+| `figures` | `dict[str, OriginFigures]` | The task's latest report, as `report` computed it: every figure per drawn origin with its interval and state; empty before the first report. |
+| `by_source` | `dict[str, SourceFigures]` | The latest report's decision precision and recall per source. |
+| `below_gate` | `list[str]` | The origins with a figure below the gate in the latest report. |
+| `reported_at` | `datetime \| None` | When the latest report was computed (UTC); null before the first. |
+| `public_default_origins` | `list[str]` | The origins Loom ships decision mining on for, whose public stratum passed the gate. |
 
 ## `knowledge.suites.dismiss_drafts`
 

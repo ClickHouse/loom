@@ -181,9 +181,10 @@ export interface RelationAttribute {
 }
 
 /** What a relation verb says about links. A memory verb's aliases count for declared
- *  cardinality, for a closure and for the ontology warnings. A closure also accepts the
- *  verb's inverse, which walks the verb's facts the other way; facts stated under the
- *  inverse are not walked. The other fields apply to links only. */
+ *  cardinality, for a closure and for the ontology notes, and a fact stated under one is
+ *  stored under the verb's own form. A closure also accepts the verb's inverse, which walks
+ *  the verb's facts the other way; facts stated under the inverse are not walked. The other
+ *  fields apply to links only. */
 export interface RelationFields {
   /** The relation's name read from the other end; "" for none. */
   inverse: string;
@@ -370,6 +371,12 @@ export interface OntologyEntry extends Partial<RelationFields> {
    *  when neither ever set the term. */
   source?: string;
 }
+
+const STARTER_SOURCE = "starter:";
+
+/** The starter a term's `source` names, `name@version`; null for a source no starter wrote. */
+export const starterOf = (source: string | undefined): string | null =>
+  source?.startsWith(STARTER_SOURCE) ? source.slice(STARTER_SOURCE.length) : null;
 
 /** The spellings Loom's decision relations hold, their names and inverses, read off a listing's
  *  reserved seed entries: links read each one as the decision relation's, whatever namespace
@@ -1107,19 +1114,24 @@ export interface OntologyPlan {
   first_types?: string | null;
   types_accepted?: number;
   offered_per_input?: number;
+  /** The starter planned, as `name@version`; null for a document. */
+  version?: string | null;
 }
 
-/** What an apply wrote: the plan it applied, the term rows stored and the refused terms
- *  `on_refusal: "skip"` left out. */
+/** What an apply wrote: the plan it applied, the term rows stored, the refused terms
+ *  `on_refusal: "skip"` left out, and the starter every stored row records as its source
+ *  ("" for none, another source or several starters). */
 export interface OntologyApplied extends OntologyPlan {
-  applied: { written: number; skipped: TermRef[] };
+  applied: { written: number; skipped: TermRef[]; starter?: string };
 }
 
-/** What a plan or an apply of a file is sent. No `source` is sent from here: the file
- *  record is for a file a repository keeps, applied by its workflow or `loom ontology apply`. */
+/** What a plan or an apply of a file or a starter is sent: a document, or a starter as
+ *  `name` or `name@version`. No `source` is sent from here: the file record is for a file a
+ *  repository keeps, applied by its workflow or `loom ontology apply`. */
 export interface PlanRequest {
-  document: string;
-  format: OntologyFileFormat;
+  document?: string;
+  format?: OntologyFileFormat;
+  starter?: string;
   base?: string;
   mode?: "create_update" | "create_only";
   prune?: boolean;
@@ -1135,8 +1147,7 @@ export interface PlanRequest {
 function planBody(id: Scope, r: PlanRequest) {
   return {
     ...scope(id),
-    document: r.document,
-    format: r.format,
+    ...(r.starter ? { starter: r.starter } : { document: r.document, format: r.format }),
     ...(r.base !== undefined ? { base: r.base } : {}),
     ...(r.mode ? { mode: r.mode } : {}),
     ...(r.prune ? { prune: true } : {}),
@@ -1157,11 +1168,46 @@ export async function planOntology(id: Scope, r: PlanRequest, opts: RequestOpts 
 }
 
 /** POST /v1/namespace.apply_ontology with the plan's `expect`, so it writes exactly what the
- *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`. */
+ *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`.
+ *  With no `expect` it writes what the server plans now. `keepalive`: sent as the page goes,
+ *  and allowed to finish after it. */
 export async function applyOntology(
   id: Scope,
   r: PlanRequest,
-  expect: OntologyPlan["expect"],
+  expect: OntologyPlan["expect"] | undefined,
+  opts: { keepalive?: boolean } = {},
 ): Promise<OntologyApplied> {
-  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect });
+  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect }, undefined, opts);
+}
+
+/** A term of a starter vocabulary; `follow: "seed"` for a seed relation it puts in use for
+ *  memory facts. */
+export interface StarterTerm {
+  kind: OntologyKind;
+  name: string;
+  description: string;
+  aliases: string[];
+  follow: "" | "seed";
+}
+
+/** One version of a starter vocabulary (`namespace.list_ontology_starters`), with Loom's
+ *  words for it and the newest version Loom ships. */
+export interface OntologyStarter {
+  name: string;
+  version: number;
+  latest: number;
+  title: string;
+  summary: string;
+  terms: StarterTerm[];
+}
+
+/** POST /v1/namespace.list_ontology_starters: the starter vocabularies a plan takes as
+ *  `starter`; a server without the op answers as for an absent op (`isOpAbsent`). */
+export async function listStarters(org: string, opts: RequestOpts = {}): Promise<OntologyStarter[]> {
+  const answer = await post<{ starters: OntologyStarter[] }>(
+    "/v1/namespace.list_ontology_starters",
+    { org },
+    opts.signal,
+  );
+  return answer.starters;
 }

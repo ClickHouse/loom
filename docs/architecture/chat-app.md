@@ -683,10 +683,11 @@ past it.
 ## Posting only verified answers
 
 The app reads the whole stream before it posts. Text arrives before its citations, and
-Loom may take back text it streamed (`loom.text_retry`) and write it again, so nothing is
-posted from a text event: the only input of an answer post is `Final`, which holds the
-corrected text, the citations Loom verified and the completion. A stream that fails
-after its text posts Loom's next step and none of the text.
+the app asks for the correction turn (`loom.citation_retry`), in which Loom takes back
+text it streamed (`loom.text_retry`) and writes it again, so nothing is posted from a
+text event: the only input of an answer post is `Final`, which holds the corrected text,
+the citations Loom verified and the completion. A stream that fails after its text posts
+Loom's next step and none of the text.
 
 An answer with nothing to show, such as no text or only markers Loom did not verify,
 posts the `empty_answer` entry and settles `failed` with the outcome `error` and the
@@ -836,8 +837,10 @@ once its charts are posted, under its lease: its pass holds its slot meanwhile, 
    series draws in the dashboard and posts as rows in chat.
 2. `layout` places one point per value row, in data order, with nothing aggregated,
    sorted or folded: bars side by side within a band, a line per series from left to
-   right broken at a gap, a pie clockwise from the top. Each title, axis label and
-   legend name is drawn on one line, its white space folded to single spaces.
+   right broken at a gap, a pie clockwise from the top, each slice in its category's
+   colour. An x label shows only where it clears the last one shown, as in the
+   dashboard, and one at the image's right edge moves inside it. Each title, axis label
+   and legend name is drawn on one line, its white space folded to single spaces.
    `render_png` draws it with Pillow, in process, with no network or file access, in a
    worker thread; the wait for the image is bounded at 5 seconds, and a drawing past it
    finishes in its thread and is dropped. Series 1 to 3 draw circles and series 4 to 8

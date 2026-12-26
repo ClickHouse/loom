@@ -116,6 +116,10 @@ export interface AssistantAskInput {
   live?: boolean | null;
   /** Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. */
   charts?: boolean;
+  /** Give the answer one turn to fix a citation or name that fails its check; true by default. */
+  citation_retry?: boolean;
+  /** Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. */
+  require_quotes?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -124,6 +128,7 @@ export interface AssistantCitation {
   text: string;
   verified?: boolean;
   reason?: string;
+  quote?: string;
   ref?: string;
   anchor?: string;
   /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
@@ -222,7 +227,7 @@ export interface DocSetWindow {
 
 export interface CitationDecision {
   /** Where the decision came from: meeting, chat, document or recorded. */
-  origin: "meeting" | "chat" | "document" | "recorded";
+  origin: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   /** The title of the source the decision's quote is from, on one line. */
   source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
@@ -1700,7 +1705,7 @@ export interface DecisionRow {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded";
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
   memory_key: string;
@@ -1726,6 +1731,7 @@ export interface DecisionRow {
   addressed_to?: string;
   question_id?: string;
   record_id?: string;
+  lineage_folded?: number;
 }
 
 export interface Confirmation {
@@ -2520,6 +2526,7 @@ export interface CodeFilesInput {
   path_prefix?: string;
   limit?: number;
   include_declarations?: boolean;
+  include_links?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -5086,7 +5093,7 @@ export interface ConflictsListInput {
 }
 
 export interface ConflictRow {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_id: string;
@@ -5479,7 +5486,7 @@ export interface ContextBlock {
 
 export interface ContextUseGuidance {
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   section: string;
@@ -6985,7 +6992,7 @@ export interface DecisionReviewQueueInput {
   reply_set?: string | null;
   org: string;
   namespace: string;
-  origin?: "meeting" | "chat" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7009,7 +7016,7 @@ export interface QueueRow {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded";
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
   memory_id: string;
@@ -17088,6 +17095,8 @@ export interface KnowledgeSourceWorkerBatchResult {
   reason?: string;
   error_code?: string;
   retry_after_s?: number;
+  category?: string;
+  retryable?: boolean;
   links_invalid?: number;
   facets_invalid?: number;
   links_refused?: Record<string, number>;
@@ -17907,7 +17916,7 @@ export interface SampleRuleIn {
 export interface KnowledgeSuitesDecisionSampleInput {
   org: string;
   namespace: string;
-  action: "draw" | "get" | "close";
+  action: "draw" | "get" | "report" | "close";
   task_id?: string;
   rule?: SampleRuleIn | null;
   include_items?: boolean;
@@ -17917,6 +17926,7 @@ export interface KnowledgeSuitesDecisionSampleInput {
 
 export interface OriginProgress {
   precision_drawn?: number;
+  precision_reviewed?: number;
   documents_drawn?: number;
   linked_drawn?: number;
   claimed?: number;
@@ -17939,6 +17949,31 @@ export interface SampledItemOut {
   memory_key?: string;
 }
 
+export interface OriginFigures {
+  decision_precision?: FigureOut;
+  maker_precision?: FigureOut;
+  owner_precision?: FigureOut;
+  due_precision?: FigureOut;
+  decision_recall?: FigureOut;
+  owner_recall?: FigureOut;
+  lineage_precision?: FigureOut;
+  lineage_recall?: FigureOut;
+}
+
+export interface FigureOut {
+  hits?: number;
+  n?: number;
+  value?: number | null;
+  ci_low?: number | null;
+  ci_high?: number | null;
+  state?: "pass" | "fail" | "too_few" | "not_measured";
+}
+
+export interface SourceFigures {
+  decision_precision?: FigureOut;
+  decision_recall?: FigureOut;
+}
+
 export interface KnowledgeSuitesDecisionSampleOutput {
   task_id?: string;
   state: "open" | "closed" | "none";
@@ -17949,6 +17984,11 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   items?: SampledItemOut[];
   hidden_items?: number;
   next_cursor?: string;
+  figures?: Record<string, OriginFigures>;
+  by_source?: Record<string, SourceFigures>;
+  below_gate?: string[];
+  reported_at?: string | null;
+  public_default_origins?: string[];
 }
 
 export interface KnowledgeSuitesDismissDraftsInput {
@@ -19492,7 +19532,7 @@ export interface MemorySearchHit {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -19852,7 +19892,7 @@ export interface MemoryGetOutput {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   dependencies_changed?: DependencyChange[];
@@ -20990,7 +21030,7 @@ export interface MemoryEvidenceItem {
 
 export interface MemoryEvidenceOutput {
   audience?: string | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   found: boolean;
@@ -21191,7 +21231,7 @@ export interface MemoryForFileHit {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -21406,7 +21446,7 @@ export interface MemoryGetByIdOutput {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
@@ -21815,7 +21855,7 @@ export interface InspectCount {
 }
 
 export interface InspectRow {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -22185,7 +22225,7 @@ export interface MemoryListEntry {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
@@ -23107,7 +23147,7 @@ export interface MemoryRelatedInput {
 }
 
 export interface MemoryRelatedHit {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -23636,7 +23676,7 @@ export interface MemoryStackInput {
 
 export interface StackEntry {
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   use_guidance?: UseGuidance | null;
@@ -23835,7 +23875,7 @@ export interface MemoryTimelineInput {
 }
 
 export interface MemoryTimelineEntry {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -24322,7 +24362,8 @@ export interface NamespaceApplyOntologyInput {
   audience?: string | null;
   org: string;
   namespace: string;
-  document: string;
+  document?: string | null;
+  starter?: string | null;
   format?: "yaml" | "json";
   base?: string | null;
   mode?: "create_update" | "create_only";
@@ -24384,6 +24425,7 @@ export interface AppliedCounts {
   written: number;
   skipped?: TermRef[];
   recorded?: boolean;
+  starter?: string;
 }
 
 export interface NamespaceApplyOntologyOutput {
@@ -24399,6 +24441,7 @@ export interface NamespaceApplyOntologyOutput {
   first_types?: string | null;
   types_accepted?: number;
   offered_per_input?: number;
+  version?: string | null;
   applied: AppliedCounts;
 }
 
@@ -25198,6 +25241,35 @@ export interface NamespaceListOntologyOutput {
   files_truncated?: boolean;
 }
 
+export interface NamespaceListOntologyStartersInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org?: string;
+}
+
+export interface OntologyStarter {
+  name: string;
+  version: number;
+  latest: number;
+  title: string;
+  summary: string;
+  terms: StarterTerm[];
+}
+
+export interface StarterTerm {
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  description: string;
+  aliases?: string[];
+  follow?: "" | "seed";
+}
+
+export interface NamespaceListOntologyStartersOutput {
+  starters: OntologyStarter[];
+}
+
 export interface NamespaceMarkSeenInput {
   org: string;
   namespace: string;
@@ -25244,7 +25316,8 @@ export interface NamespacePlanOntologyInput {
   audience?: string | null;
   org: string;
   namespace: string;
-  document: string;
+  document?: string | null;
+  starter?: string | null;
   format?: "yaml" | "json";
   base?: string | null;
   mode?: "create_update" | "create_only";
@@ -25275,6 +25348,7 @@ export interface NamespacePlanOntologyOutput {
   first_types?: string | null;
   types_accepted?: number;
   offered_per_input?: number;
+  version?: string | null;
 }
 
 export interface NamespaceRetrievalDefaults {
@@ -26111,7 +26185,7 @@ export interface WorklistKind {
 
 export interface WorklistItem {
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   kind: string;
@@ -27601,7 +27675,7 @@ export interface QuestionAskInput {
 }
 
 export interface QuestionPrecedent {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -31521,6 +31595,7 @@ export type OpName =
   | "namespace.list_categories"
   | "namespace.list_mine"
   | "namespace.list_ontology"
+  | "namespace.list_ontology_starters"
   | "namespace.mark_seen"
   | "namespace.ontology_verbs"
   | "namespace.plan_ontology"
@@ -32150,6 +32225,7 @@ export interface OpMap {
   "namespace.list_categories": { input: NamespaceListCategoriesInput; output: NamespaceListCategoriesOutput };
   "namespace.list_mine": { input: NamespaceListMineInput; output: NamespaceListMineOutput };
   "namespace.list_ontology": { input: NamespaceListOntologyInput; output: NamespaceListOntologyOutput };
+  "namespace.list_ontology_starters": { input: NamespaceListOntologyStartersInput; output: NamespaceListOntologyStartersOutput };
   "namespace.mark_seen": { input: NamespaceMarkSeenInput; output: NamespaceMarkSeenOutput };
   "namespace.ontology_verbs": { input: NamespaceOntologyVerbsInput; output: NamespaceOntologyVerbsOutput };
   "namespace.plan_ontology": { input: NamespacePlanOntologyInput; output: NamespacePlanOntologyOutput };
@@ -32321,7 +32397,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "turn_key": ""} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "citation_retry": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "require_quotes": "", "turn_key": ""} },
   { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"label": "", "note": ""} },
@@ -32779,6 +32855,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "files_source": "", "names": "", "reply_offset": "", "audience": "audience"} },
+  { name: "namespace.list_ontology_starters", group: "namespace", method: "listOntologyStarters", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
@@ -33297,6 +33374,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_list_categories": "namespace.list_categories",
   "loom_namespace_list_mine": "namespace.list_mine",
   "loom_namespace_list_ontology": "namespace.list_ontology",
+  "loom_namespace_list_ontology_starters": "namespace.list_ontology_starters",
   "loom_namespace_mark_seen": "namespace.mark_seen",
   "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
   "loom_namespace_plan_ontology": "namespace.plan_ontology",

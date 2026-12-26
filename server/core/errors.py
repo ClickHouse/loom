@@ -108,7 +108,10 @@ class ValidationError(LoomServerError):
     `document_too_large` for a document over 2 MiB and `document_invalid` for a document
     that is no `loom-ontology/1` file (with the 1-based `line` where the file has one),
     each with the `document` it refuses, `file` or `base`, and `document_invalid` for
-    `keep_source` with `source` or `commit`, or `prune` with `mode: "create_only"`;
+    `keep_source` with `source`, `commit` or `starter`, `prune` with
+    `mode: "create_only"`, neither or both of `document` and `starter`, or a starter with
+    `base`, `prune`, `source` or `commit`, and `starter_unknown` for a starter Loom does not
+    ship;
     `namespace.apply_ontology` answers it with `reason` `plan_refused`, the plan's `rows`
     and nothing written, for a term the plan refused or a conflict left unresolved. A
     register, a seed move or an apply that would leave a namespace more live terms than
@@ -1013,11 +1016,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
     holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
     preview of `knowledge.source.update` (`dry_run`), `knowledge.dedup_list`, the list
-    and a release or purge without its confirm of `knowledge.source.held`, and an
-    `insights.query` that names `doc_sets` or whose statement may read the documents
-    table, in a namespace with a field of such a class: they mask no value. A search's
-    `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
-    facet field of such a class: the items a filter keeps would confirm its value.
+    and a release or purge without its confirm of `knowledge.source.held`, a `sample` of
+    `knowledge.links.audit`, and an `insights.query` that names `doc_sets` or whose
+    statement may read the documents table, in a namespace with a field of such a class:
+    they mask no value. A search's `facets` condition, and a facets dataset's `where`,
+    answer it, with `field`, for a facet field of such a class: the items a filter keeps
+    would confirm its value.
     `knowledge.suites.decision_label` answers it with `reason: person_required` to a
     credential with no person behind it, and with `reason: not_assigned` for an item the
     caller holds no claim on, no longer reads, or holds to do something else with (a
@@ -1444,8 +1448,10 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
     action other than `list` while the namespace has no open task, or naming a closed
     one; `"item_changed"` for a label of an item whose document changed after it was
-    labelled, or, with each pinned revision by item in `revisions`, of an item the label
-    is read from that is pinned at another revision than the one it was read at;
+    labelled, or with a pointer to such an item or to one whose document is gone, each
+    named in `items`, or, with each pinned revision by item in `revisions`, of an item
+    the label is read from that is pinned at another revision than the one it was read
+    at;
     `"stale"`, with the current `label_version`, for an `if_version` of another version;
     `"both_labelled"` for a label that would replace one once the item's other label is
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
@@ -2295,11 +2301,12 @@ class OverloadedError(LoomServerError):
     replica does not read public grants, a live source's add, rotate or remove while a
     live replica lacks the live source tables, a `decision.record` that sends `owner`,
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
-    preview record holds a derived document, memory or shadow row, and a
+    preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), and a `content.screen_terms.set` while a live replica lacks the
-    outbound screen's terms table; a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    (`delegation.revoke`), a `content.screen_terms.set` while a live replica lacks the
+    outbound screen's terms table, and a `learnings.review` promote of a proposed live
+    operation, which a later build approves; a live source's add, rotate or remove while
+    another change of the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); an archive import's undo while a document
@@ -2351,8 +2358,8 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
     `retry_after_s` 5; nothing was written).
-    Safe to resend on an idempotent op, when it came before the handler ran, or when it
-    names `retryable`; `retry_after_s` is the wait."""
+    Safe to resend on an idempotent op, when it came before the handler ran, or when the
+    raise names `retryable` itself; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -2494,6 +2501,8 @@ class BackendUnavailableError(LoomServerError):
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
     restored: resend the call.
+    `memory.instructions_plan` answers it when each of its two passes read a memory
+    that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
@@ -2510,8 +2519,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
     `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
-    were written but the file's record was not: resend the call, which writes nothing more
-    and records the file.
+    were written but the file's record was not: resend it with a `base` or without
+    `prune`, which records the file and writes nothing more; a prune with no `base` sent
+    again with the same `expect` is refused and records nothing, and planned again it steps
+    its seed relations again.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
@@ -2648,7 +2659,8 @@ class BackendUnavailableError(LoomServerError):
     classes): nothing was served, so resend the call. Values past one read's bound are
     served: the items' texts read `masked` whole. A write that is stored (a metadata
     update, a dataset approval, a draft decision, each corrections op but
-    `knowledge.corrections.get`) never answers it: its answer's texts read `masked` whole
+    `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
+    answers it: its answer's texts, for a hold each document title, read `masked` whole
     and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
@@ -3249,6 +3261,19 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
     if status >= 500:
         return "internal", False
     return "input", False
+
+
+def coded_statuses() -> dict[str, int]:
+    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
+    code alone. Walked on each call, not cached: a subclass imported later must not read
+    as a code no class declares."""
+    out: dict[str, int] = {}
+    stack: list[type[LoomServerError]] = [LoomServerError]
+    while stack:
+        cls = stack.pop()
+        out[cls.code] = int(cls.status_code)
+        stack.extend(cls.__subclasses__())
+    return out
 
 
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
