@@ -253,6 +253,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_fields import (
     BYTES_KEY,
     DATE_KEY,
+    DOCUMENT_ID_KEY,
     stamped,
     stored_date,
     stored_link,
@@ -3168,7 +3169,7 @@ def upload_fields(
         "source_reader": turn.config.reader,
         "source_name": src.name,
         "source_revision": upload.revision,
-        "source_document_id": upload.document_id,
+        DOCUMENT_ID_KEY: upload.document_id,
         "source_link": checked.link,
         "ingested_from": upload.document_id,
         "ingested_format": ingested_format,

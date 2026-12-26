@@ -489,9 +489,12 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
 `tool_calls`, `run_id`, `model`, `request_id`, `outcome`, `effort_applied` (whether a
-model turn was sent with a reasoning effort, False from a server that does not send it)
-and `turn_key_checked` ([how an answer ran](../architecture/assistant.md#how-an-answer-ran);
-None from an older server), and `history_used`, what the server did with `history` to
+model turn was sent with a reasoning effort, False from a server that does not send it),
+`turn_key_checked` ([how an answer ran](../architecture/assistant.md#how-an-answer-ran);
+None from an older server), `feedback_recorded`, whether the run takes a label (None from
+a server that predates [answer feedback](../architecture/assistant.md#answer-feedback)),
+and `feedback_note_chars`, the characters a label's note may hold then (0 when the run
+takes none), and `history_used`, what the server did with `history` to
 fit its budget: an `AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over
 the messages that hold text ([caller history](../architecture/assistant.md#caller-history);
 None from an older server). Each `history` item is a mapping with `role` and `content`,
@@ -540,6 +543,18 @@ off does: the answer may have run. An answer that began is never resent, nor one
 with a 429; a stored login's 401, which comes before the answer starts, is sent once
 more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer is
 silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
+
+`agent.assistant.feedback(run_id, label, note=...)` labels one answer's run through
+`assistant.feedback.submit`, in the Agent's org: `label` is `correct`, `partly_correct`,
+`wrong`, `unsure`, or `retracted` to withdraw the caller's label, which takes no note. Send
+it once the answer's `completion.feedback_recorded` is True. The label is stored under the
+person the token stands for (or acts for) and replaces their earlier label on the run. A
+run the caller cannot read, of another org, past retention or with no record raises the
+404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
+`completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
+default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`)
+and `recorded_at`.
 
 ### Audience labels
 

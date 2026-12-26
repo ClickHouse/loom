@@ -1934,7 +1934,31 @@ change's address (`github://<owner>/<name>/pull/<n>`) to each issue it names, as
 as `extractor:code.closing/closing_references@<version>` with the writer
 `worker:code-pr-closing`. The one trust entry makes a reference into the entry's own
 repository strong and any other a lead. Each change's links and its derivation record
-are owned by `code:closing/<change address>`, an address no document holds: where a
+are owned by `code:closing/<change address>`, an address where no caller writes a
+document: every document route but an exempt one (a source's, an import's, an internal
+rewrite's) and a removal answers 422 `closing_address` there, whether or not a document
+is live (`document_review.refuse_reserved_address`), and so does a draft's publish. A
+document an exempt route or an earlier build stored there keeps apart from the change's
+rows in every wave that derives it, a write's or a deletion's (`on_wave`) and the
+catch-up's (`catch_up_wave`), through `item_links_write._at_closing_owner`: its write
+gives it its lookup alias and its deletion retracts the rows it owns, while the closing
+extractor's links stay as stored (`Entry.held`) and the derivation record stays the
+change's. A failed wave of it marks no record `pending`, since the record is the
+change's, so the alias repair, which reads `pending` records, never takes it up: a write
+that failed leaves the document without its alias until an exempt route writes it again
+(the org's alias walk, a backfill that runs once, reaches it only while unfinished),
+and a deletion that failed leaves the rows the document owned (its alias, and a link a
+person or an agent declared on it) live at an address with no document, where a reader
+finds a missing document, until a privacy purge of the document or the namespace's
+erasure deletes them. A privacy purge of such a document deletes every row the document
+owns and keeps the closing extractor's links, their ends and their targets' checks
+(`document_purge._KEEPS_CLOSING`), which the catch-up wrote from the change's ledger row
+and which hold no text of the document. It keeps the change's record only while that
+record is the newest version at the owner (`document_purge._closing_records`): the
+derivation table keeps one row per address, so where the document's own record is
+newer, as a wave of an earlier build writes it, the purge deletes the change's versions
+too, and the next catch-up that reads the records derives the change again rather than
+read an older version the merge would bring back. Where a
 `github` source stores the change's own document in the same namespace, its derive,
 its record, a retraction and a purge of that document act on the document's address and
 never meet these rows, and the record's source name `code.closing` is no source's key,
@@ -2540,10 +2564,11 @@ lookup per link.
 **Erasure fence.** A turn reads nothing but a fence a cut turn left (below) while an
 erasure that reaches its namespace is open: the namespace's own, any user erasure of the
 org, and a speaker erasure whose entity step reaches the namespace, every namespace
-under an org-wide confirmation and the stored scope's under a namespace admin's
-(`scopes.may_cover_links`). A page that read before an erasure began or ended deletes,
-after its insert, the rows whose link `item_links` no longer holds, and ends the turn
-with its cursor where it was. The delete counts as done once every active replica
+under an org-wide confirmation and the stored scope's, with the mirrors it includes,
+under a namespace admin's (`scopes.may_cover_links`). A page that read before an
+erasure began or ended deletes, after its insert, the rows whose link `item_links` no
+longer holds, and ends the turn with its cursor where it was. The delete counts as done
+once every active replica
 applied it, so a replica that is down holds back no turn. A page with nothing to write
 ends it the same way, so no cursor is written while such an erasure runs. The keys of a
 page's rows are written to the namespace's fence row in one write before its first
@@ -2673,10 +2698,10 @@ Both end rows go, then the link row and its check row. It deletes the entity ali
 (`entity:` canonical addresses) that the person's records and decisions own, or that are
 keyed by one of their addresses in the namespace where it is theirs, by whole key from
 both alias tables. Its reach is every namespace of the org for a user erasure and for a
-speaker erasure an org admin confirmed, and the stored scope's namespaces for one a
-namespace admin confirmed. These rows carry `user_id` `-`, so no user predicate of the
-census matches them: the step counts what it left before it deletes the records, and a
-speaker erasure's residue plans again and counts them. The step binds no legal hold: a
+speaker erasure an org admin confirmed, and the stored scope's namespaces and included
+mirrors for one a namespace admin confirmed. These rows carry `user_id` `-`, so no user
+predicate of the census matches them: the step counts what it left before it deletes the
+records, and a speaker erasure's residue plans again and counts them. The step binds no legal hold: a
 held document's mention links of the person go too.
 
 A legal hold keeps a held owner's rows. A link, check or alias row belongs to the item

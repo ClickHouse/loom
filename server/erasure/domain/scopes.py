@@ -1005,9 +1005,9 @@ class SpeakerFence:
 
     def reaches_entities(self, namespace: str) -> bool:
         """Whether the saga erases the person's entity rows and mention links in
-        `namespace`: every namespace under an org-wide confirmation, its own otherwise
-        (`speaker_saga.entity_reach`)."""
-        return self.decisions_reach == "org" or namespace in self.namespaces
+        `namespace`: every namespace under an org-wide confirmation, those it covers
+        otherwise, its included mirrors among them (`speaker_saga.entity_reach`)."""
+        return self.decisions_reach == "org" or self.covers(namespace)
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:

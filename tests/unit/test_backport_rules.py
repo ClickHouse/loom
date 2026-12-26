@@ -276,6 +276,22 @@ async def test_rules_are_stored_only_once_every_replica_runs_them(
     assert back.profile.backports == sent.backports and back.profile.link_edges is False
 
 
+async def test_an_edit_that_keeps_the_stored_rules_applies_while_the_fleet_is_behind(
+    profile_world: ProfileWorld, fleet: dict[int, bool]
+) -> None:
+    """Fails when stored rules hold back every later edit of the source while a replica
+    does not run them, although storing them again changes nothing for that replica."""
+    profile_world.source = GITHUB
+    profile_world.store(SourceProfile.model_validate({"backports": [BRANCH]}), 1)
+    trust = SourceProfile.model_validate({"trust": TRUSTED})
+    assert (await source_profile.apply(GITHUB, trust)).changed
+    assert profile_world.values()["p_profile"]["backports"] == [{**BRANCH, "title": None}]
+    # a change of the rules still waits for the fleet
+    other = {**BRANCH, "name": "carried"}
+    with pytest.raises(OverloadedError):
+        await source_profile.apply(GITHUB, SourceProfile.model_validate({"backports": [other]}))
+
+
 async def test_another_kind_s_apply_refuses_them(
     profile_world: ProfileWorld, fleet: dict[int, bool]
 ) -> None:

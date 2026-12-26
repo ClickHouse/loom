@@ -104,6 +104,8 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_THINKING` | `'' \| 'adaptive'` | `''` | live | Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
+| `LOOM_ANSWER_FEEDBACK_NOTE_CHARS` | `int` | `2000` | live | Characters one answer-feedback note may hold; a longer note is refused (422), never cut, and 0 refuses every note. |
+| `LOOM_ANSWER_FEEDBACK_RETENTION_DAYS` | `int` | `365` | live | Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value. |
 
 ## Auth
 
@@ -1431,7 +1433,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_EXTRACTORS_PER_SOURCE_MAX` | `int` | `64` | live | The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_MATCHES_PER_ITEM_MAX` | `int` | `500` | live | The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its extractors with a link or mention output share one allowance, the rest counted per item and extractor (`capped`), and those with a key output share another, the rest giving no key and counted in a dry run's totals (`key_capped`). |
 | `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` | `int` | `64` | live | The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`). |
-| `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` | `int` | `50` | live | Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`. |
+| `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` | `int` | `50` | live | Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first 100 costs one more GraphQL query, and the rest count as `commits_omitted`. A change derives no stored pull request again: each takes the new bound at its next write. |
 | `LOOM_KNOWLEDGE_BOARDS_PER_SOURCE_MAX` | `int` | `50` | live | The boards a github source reads at most, 1 to 500, selected on its repository items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the room selection leaves are counted, not listed. |
 | `LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX` | `int` | `256` | live | The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`. |
 | `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` | `int` | `32` | live | The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties. |

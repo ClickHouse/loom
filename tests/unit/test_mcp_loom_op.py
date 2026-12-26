@@ -713,4 +713,4 @@ def test_a_help_row_names_the_contract_of_a_pinned_op() -> None:
 
     assert row("knowledge.get")["contract"] == OPERATIONS_BY_NAME["knowledge.get"].contract == 1
     assert row("search.query")["contract"] == 1
-    assert "contract" not in row("memory.set")
+    assert "contract" not in row("memory.get")
