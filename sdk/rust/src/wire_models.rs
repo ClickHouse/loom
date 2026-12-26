@@ -91062,6 +91062,8 @@ pub enum ScopeWarningCode {
     OneCluster,
     #[serde(rename = "default_not_built")]
     DefaultNotBuilt,
+    #[serde(rename = "index_rows_expire")]
+    IndexRowsExpire,
     #[serde(other)]
     Unknown,
 }
@@ -91189,6 +91191,8 @@ pub enum DryRunWarningCode {
     OneCluster,
     #[serde(rename = "default_not_built")]
     DefaultNotBuilt,
+    #[serde(rename = "index_rows_expire")]
+    IndexRowsExpire,
     #[serde(other)]
     Unknown,
 }

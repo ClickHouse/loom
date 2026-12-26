@@ -934,12 +934,18 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         to_version=7,
         model="m",
         dim=8,
+        stamp=(0, 0, 0),
+        created_at=_DT,
         ch=ch,
     )
-    await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, ch=ch)
+    # A restore's fill, and the status's count of live chunks, in a namespace whose rows
+    # never expire and in one whose rows expire.
+    for days in (0, 7):
+        await V.fill_versions(ORG, NS, "doc://a", [5, 6], model="m", dim=8, days=days, ch=ch)
     # What the op that sets a namespace's method writes, and reads before it does.
     await S.write_method(DOCS, ORG, NS, "hnsw", actor="user:x", ch=ch)
-    await V.live_chunks(ORG, NS, model="m", ch=ch)
+    for days in (0, 7):
+        await V.live_chunks(ORG, NS, model="m", days=days, ch=ch)
     await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     await preflight.oldest_replica_version(ch)
@@ -963,11 +969,12 @@ async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
             to_namespace="n2" if f is None else NS,
             to_version=7,
             stamp=stamp,
+            created_at=_DT,
             flags=f,
             ch=ch,
         )
     move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
-    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
+    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, created_at=_DT, ch=ch)
 
 
 async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1031,7 +1038,7 @@ async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
 _INDEX_BUILD_ROWS = rows_by_substring(
     {
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
-        "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
+        "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0, "expired": 0}],
         "FROM system.parts": [
             {
                 "partition_id": "0a1b",
@@ -1080,13 +1087,18 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
+    # The walk's reads, fills and counts in a namespace whose rows never expire and in one
+    # whose rows expire.
     for staged in (False, True):
-        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
-        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        for days in (0, 7):
+            await V.missing(ORG, NS, **span, staged=staged, days=days, ch=ch)
+            await V.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
         await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
         await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
-    await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
-    await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
+    for days in (0, 7):
+        expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
+        await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", **expiry, ch=ch)
+        await V.counts(ORG, NS, model="m", after="doc://b", upto=None, **expiry, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
     await index_staging.parts(DOCS, ["0a1b"], ch=ch)
     await index_staging.clock(ch=ch)
@@ -1113,7 +1125,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
 _MEMORY_INDEX_ROWS = rows_by_substring(
     {
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b", "scope": "agent"}],
-        "uniqExact(toString(scope)": [{"n": 1, "keys": 1, "dead": 0}],
+        "uniqExact(toString(scope)": [{"n": 1, "keys": 1, "dead": 0, "expired": 0}],
         "is_done = 0": [],
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
@@ -1157,13 +1169,18 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    # The walk's reads, fills and counts in a namespace whose rows never expire and in one
+    # whose rows expire.
     for staged in (False, True):
-        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
-        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        for days in (0, 7):
+            await V.missing(ORG, NS, **span, staged=staged, days=days, ch=ch)
+            await V.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
         await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
         await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
-    await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
-    await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
+    for days in (0, 7):
+        expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
+        await V.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
+        await V.counts(ORG, NS, model="m", after=start, upto=None, **expiry, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
     await index_staging.parts(MEMORY_INDEX, ["0a1b"], ch=ch)
     await index_staging.materialize(MEMORY_INDEX, "0a1b", ch=ch)
