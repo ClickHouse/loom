@@ -485,7 +485,9 @@ async def uris_at_address_sha256(
 ) -> list[str]:
     """The addresses of the namespace's documents, deleted ones included, whose sha256
     (`removal_audit.address_sha256`) is among `address_sha256s`, in one statement: no table
-    keys a document by its address hash, so it hashes every row of the namespace."""
+    keys a document by its address hash, so it hashes every row of the namespace. It reads
+    every row whatever the label condition hides: its caller (`document_state.stored_at`)
+    answers hashes alone, each judged by its address's head under the condition."""
     at = sorted(set(address_sha256s))
     if not at:
         return []

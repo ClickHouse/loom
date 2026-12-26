@@ -2530,7 +2530,11 @@ class Scenario:
         unrecorded as missing; N-1 then starts again for the cases after this one. That run
         stands for one N-1 answered, which has no record either. Beside a base build that
         carries the table, N records an answer at once and answers a run no answer recorded
-        as missing."""
+        as missing. A person granted viewer on the gate's namespace sends every ask and
+        label (`granted_asker`)."""
+        asker = self.granted_asker("gate-labeller@example.com")
+        if asker is None:
+            return
         op = "assistant.feedback.submit"
         probe = {"org": self.org, "run_id": "assistant-" + "0" * 32, "label": "wrong"}
         question = {
@@ -2540,10 +2544,10 @@ class Scenario:
         }
 
         def asked() -> dict[str, Any]:
-            return self.call("N", "assistant.ask", question)
+            return self.call("N", "assistant.ask", question, asker)
 
         def labelled(run_id: str) -> tuple[int, Any]:
-            status, detail = self.answer("N", op, {**probe, "run_id": run_id})
+            status, detail = self.answer("N", op, {**probe, "run_id": run_id}, asker)
             return status, detail.get("code")
 
         def taken(answer: dict[str, Any]) -> tuple[Any, Any]:
@@ -2568,7 +2572,7 @@ class Scenario:
                 "that has the table",
             )
             return
-        status, detail = self.answer("N", op, probe)
+        status, detail = self.answer("N", op, probe, asker)
         self.check(
             (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
             == (503, "OVERLOADED", 30, "rollout_incomplete"),
@@ -2576,7 +2580,7 @@ class Scenario:
             "30-second retry while N-1 serves",
         )
         self.check(
-            self.refusal("N-1", op, probe)[0] == 404,
+            self.answer("N-1", op, probe, asker)[0] == 404,
             "N-1 answers an answer label it does not have as 404",
         )
         base = self.builds["N-1"]
@@ -4509,18 +4513,9 @@ class Scenario:
         if "namespaces_read" in models.read_text():
             print("  skip  answer sets: N-1 reads the loom object")
             return
-        scope = {"org": self.org, "namespace": self.ident["namespace"]}
-        asker = "gate-asker@example.com"
-        admin = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
-        try:
-            # An answer reads under a token delegated from its asker's, capped by the
-            # asker's grant on the namespace.
-            self.call("N", "grants.create", {**scope, "subject": asker, "role": "viewer"}, admin)
-        except AssertionError as e:
-            print(f"  {e}")
-            self.check(False, "N grants the asker a read of the gate's namespace")
+        token = self.granted_asker("gate-asker@example.com")
+        if token is None:
             return
-        token = mint(self.org, scope["namespace"], "viewer", subject=asker, person=True)
         named = [f"absent-{uuid.uuid4().hex[:8]}"]
         body = {
             "messages": [{"role": "user", "content": "What changed this week?"}],
@@ -4529,7 +4524,7 @@ class Scenario:
         echo = ("namespaces_read", "namespaces_unread_count")
         status, answer = self.chat("N", token, body)
         self.check(
-            status == 200 and [answer.get(k) for k in echo] == [[scope["namespace"]], 1],
+            status == 200 and [answer.get(k) for k in echo] == [[self.ident["namespace"]], 1],
             f"N answers over the home namespace and counts the name it left out ({status})",
         )
         status, answer = self.chat("N-1", token, body)
@@ -4548,6 +4543,22 @@ class Scenario:
             outcome == ("assistant_audience_unsupported" if refuses else "not_applied:audience"),
             f"N-1 answers no text for an audience the Python SDK sends ({outcome or 'answered'})",
         )
+
+    def granted_asker(self, subject: str) -> str | None:
+        """A person's viewer token for `subject` once N grants it viewer on the gate's
+        namespace, or None, the failure recorded, when N refuses the grant. An answer reads
+        under a token delegated from its asker's, and that token carries a namespace only
+        where the asker's subject holds a grant (`server.auth.delegation.delegate`): the
+        gate's own token reaches the namespace by its claim, with no grant, and N refuses
+        its ask 403 `no_read`."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        try:
+            self.call("N", "grants.create", {**scope, "subject": subject, "role": "viewer"})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, f"N grants {subject} a read of the gate's namespace")
+            return None
+        return mint(self.org, scope["namespace"], "viewer", subject=subject, person=True)
 
     def chat(self, build: str, token: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """`build`'s status and whole chat answer to `body` on the gate's namespace, asked

@@ -19,12 +19,14 @@ verdict:
   keeps the MAJORITY of its judged labels (tie = WRONG, the conservative
   side; judged runs outvote errors). `flip_rate` is the share of items whose
   N labels disagreed — the bench's own noise reading, printed beside the
-  delta it qualifies.
+  delta it qualifies. A judge that abstains below its confidence threshold
+  labels a run UNDECIDED, a vote of its own: a tie it is in is UNDECIDED.
 * `paired_gate` — run health first, then the paired, cluster-resampled
   bootstrap (`bench.bootstrap`) over the majority labels of two arms. Five
   verdicts, the `Verdict` every judged gate gives:
-    withheld    an arm has an item with no result, or its share of broken
-                runs is above `failure_limit`: a `WithheldResult`, with the
+    withheld    an arm has an item with no result, its share of broken
+                runs is above `failure_limit`, or its share of UNDECIDED items
+                is above `undecided_limit`: a `WithheldResult`, with the
                 health counts and no accuracy, delta or bound
     pass        the 95% lower bound clears `min_delta_pp`
     fail        the 95% upper bound is below `min_delta_pp`
@@ -70,6 +72,11 @@ verdict:
   which live in the SDK package (`loom.parity.thresholds`), for a bench that
   gates on them itself; `baseline_replay` gates through `loom.parity.report`,
   which reads the same module.
+* `identifier_case`, `identifier_verdict` — the one identifier rule, in the SDK
+  package (`loom.parity.identifiers`): a query reduced to the expected hits it
+  missed and the decoys it served (a text holding the identifier only inside a
+  longer one), and the verdict over such cases. Served on first access, like
+  `parity_thresholds`.
 * `judged_set_size` — the questions a gate at a margin needs under a judge of
   Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
   490 at 5 with a perfect judge. No gate runs under a judge below
@@ -82,6 +89,7 @@ bench run as a script (`python bench/x.py`) or as a module.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import math
 import sys
@@ -116,13 +124,28 @@ except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.pat
 if TYPE_CHECKING:
     from server.observability.judge_trust import TrustSnapshot, TrustThresholds
 
+if TYPE_CHECKING:  # binds the names `__getattr__` serves, so `__all__` can list them
+    from loom.parity.identifiers import (
+        IdentifierCase,
+        IdentifierVerdict,
+        identifier_case,
+        identifier_verdict,
+    )
+
 JUDGED = ("CORRECT", "WRONG")
+# A judge that abstains below its confidence threshold labels the answer UNDECIDED: a
+# label of its own, neither judged nor an error.
+UNDECIDED: Final = "UNDECIDED"
+_VOTES: Final = (*JUDGED, UNDECIDED)
 
 # The measured null band: two identical single-trial runs of the ask reader
 # differed by up to 4.9 points at n=164 (±3–4 typical).
 # `--gate-band` overrides it with a band measured on the fixture at hand.
 DEFAULT_BAND_PP = 4.0
 DEFAULT_FAILURE_LIMIT = 0.05
+# The largest share of an arm's items whose final label, after every judge tier, is
+# UNDECIDED. A harness that never labels UNDECIDED never reaches it.
+DEFAULT_UNDECIDED_LIMIT: Final = 0.10
 GATE_REPEATS = 3
 
 # Below this many clusters a percentile bootstrap interval is too narrow to
@@ -181,12 +204,14 @@ def judged_set_size(j: float, margin_pp: float) -> int:
 
 
 def normalize_label(label: Any) -> str:
-    """Any bench's per-run verdict as CORRECT / WRONG / ERROR: booleans,
-    `correct`/`wrong`/`abstained` (route_replay), `CORRECT`/`WRONG`."""
+    """Any bench's per-run verdict as CORRECT / WRONG / UNDECIDED / ERROR: booleans,
+    `correct`/`wrong`/`abstained` (route_replay), `CORRECT`/`WRONG`, and the UNDECIDED
+    of a judge that abstained. An answer that abstained is WRONG; a judge that did is
+    not."""
     if isinstance(label, bool):
         return "CORRECT" if label else "WRONG"
     s = str(label or "").strip().upper()
-    if s in JUDGED:
+    if s in _VOTES:
         return s
     if s in ("TRUE", "1", "YES"):
         return "CORRECT"
@@ -196,20 +221,24 @@ def normalize_label(label: Any) -> str:
 
 
 def majority_label(labels: Sequence[str]) -> str:
-    """The label an item keeps after N repeats: CORRECT only when more than
-    half the judged runs said so (a tie is WRONG — the conservative side);
-    ERROR only when every run errored. Judged runs outvote errors."""
-    judged = [normalize_label(lb) for lb in labels]
-    judged = [lb for lb in judged if lb in JUDGED]
-    if not judged:
+    """The label an item keeps after N repeats: the strict plurality of its CORRECT,
+    WRONG and UNDECIDED runs. A tie for the most runs is UNDECIDED when UNDECIDED is in
+    it, else WRONG (the conservative side). ERROR only when every run errored: the
+    other runs outvote errors."""
+    counts = Counter(lb for lb in map(normalize_label, labels) if lb in _VOTES)
+    if not counts:
         return "ERROR" if labels else "WRONG"
-    correct = sum(lb == "CORRECT" for lb in judged)
-    return "CORRECT" if 2 * correct > len(judged) else "WRONG"
+    top = max(counts.values())
+    tied = [lb for lb, n in counts.items() if n == top]
+    if len(tied) == 1:
+        return tied[0]
+    return UNDECIDED if UNDECIDED in tied else "WRONG"
 
 
 def is_unstable(labels: Sequence[str]) -> bool:
-    """True when the item's repeated runs disagreed (both judged labels seen)."""
-    seen = {normalize_label(lb) for lb in labels} & set(JUDGED)
+    """True when the item's repeated runs disagreed: two of CORRECT, WRONG and
+    UNDECIDED seen."""
+    seen = {normalize_label(lb) for lb in labels} & set(_VOTES)
     return len(seen) > 1
 
 
@@ -222,17 +251,18 @@ def agreement(labels: Sequence[str]) -> float:
 
 
 def flip_rate(label_lists: Iterable[Sequence[str]]) -> float | None:
-    """Share of repeated items (≥ 2 judged labels) whose labels disagreed;
-    None when nothing was repeated. This is the per-item flip rate the gate
-    prints beside the delta: 8.5% single-trial on LoCoMo's ask reader."""
+    """Share of repeated items (≥ 2 labels of CORRECT, WRONG or UNDECIDED) whose
+    labels disagreed, as `is_unstable` reads them; None when nothing was repeated.
+    This is the per-item flip rate the gate prints beside the delta: 8.5%
+    single-trial on LoCoMo's ask reader."""
     repeated = 0
     flipped = 0
     for labels in label_lists:
-        judged = [lb for lb in (normalize_label(x) for x in labels) if lb in JUDGED]
-        if len(judged) < 2:
+        votes = [lb for lb in (normalize_label(x) for x in labels) if lb in _VOTES]
+        if len(votes) < 2:
             continue
         repeated += 1
-        flipped += is_unstable(judged)
+        flipped += is_unstable(votes)
     return round(flipped / repeated, 4) if repeated else None
 
 
@@ -430,7 +460,7 @@ def require_people_gold(
 
 
 def _is_fingerprint(value: object) -> bool:
-    from server.observability.judge_trust import FINGERPRINT_RE
+    from server.core.judge_fingerprint import FINGERPRINT_RE
 
     return isinstance(value, str) and FINGERPRINT_RE.fullmatch(value) is not None
 
@@ -638,13 +668,26 @@ class RunHealth:
     unfinished: int
     broken: int
     reasons: dict[str, int]
+    # Items whose majority label is UNDECIDED: excluded, and neither broken nor unfinished.
+    undecided: int = 0
 
     @property
     def broken_share(self) -> float:
         return self.broken / self.expected if self.expected else 0.0
 
+    @property
+    def undecided_share(self) -> float:
+        return self.undecided / self.expected if self.expected else 0.0
+
     def as_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "broken_share": self.broken_share}
+        record = {**asdict(self), "broken_share": self.broken_share}
+        if self.undecided:
+            record["undecided_share"] = self.undecided_share
+        else:
+            # Absent rather than 0, so the record of an arm whose judge never abstains
+            # carries no undecided fields.
+            del record["undecided"]
+        return record
 
 
 def _run_health(
@@ -655,34 +698,52 @@ def _run_health(
     says the item ran and why it has no usable result. An item with neither
     labels nor a receipt is unfinished: nothing says it ran. It is excluded
     under the reason `no_output` and is not a broken run, so the broken share
-    counts only the items the failure limit applies to."""
+    counts only the items the failure limit applies to. An item whose majority
+    label is UNDECIDED is excluded under the reason `undecided` and counted
+    apart: the undecided limit applies to it, not the failure limit."""
     reasons: Counter[str] = Counter()
     excluded: set[Any] = set()
-    unfinished = 0
+    unfinished = undecided = 0
     for key in keys:
         if broken.get(key):
             reason = broken[key]
         elif key not in labels or not any(str(x).strip() for x in labels[key]):
             unfinished += 1
             reason = "no_output"
-        elif majority_label(labels[key]) == "ERROR":
+        elif (majority := majority_label(labels[key])) == "ERROR":
             reason = "all_repeats_errored"
+        elif majority == UNDECIDED:
+            undecided += 1
+            reason = "undecided"
         else:
             continue
         reasons[reason] += 1
         excluded.add(key)
-    return RunHealth(len(keys), unfinished, len(excluded) - unfinished, dict(reasons)), excluded
+    broken_runs = len(excluded) - unfinished - undecided
+    return RunHealth(len(keys), unfinished, broken_runs, dict(reasons), undecided), excluded
 
 
-def _health_lines(excluded: int, a: RunHealth, b: RunHealth, failure_limit: float) -> list[str]:
+def _health_lines(
+    excluded: int, a: RunHealth, b: RunHealth, failure_limit: float, undecided_limit: float
+) -> list[str]:
+    cap = f" undecided_limit={undecided_limit}" if a.undecided or b.undecided else ""
     return [
-        f"run health: excluded={excluded} failure_limit={failure_limit}",
+        f"run health: excluded={excluded} failure_limit={failure_limit}{cap}",
         *[
             f"  {name}: expected={h.expected} unfinished={h.unfinished} "
             f"broken={h.broken} share={h.broken_share:.4f} reasons={h.reasons}"
+            + (f" undecided={h.undecided} ({h.undecided_share:.4f})" if h.undecided else "")
             for name, h in (("A", a), ("B", b))
         ],
     ]
+
+
+def _without_unused_cap(record: dict[str, Any], a: RunHealth, b: RunHealth) -> dict[str, Any]:
+    """`record` without `undecided_limit` when neither arm has an undecided item, so the
+    record of a judge that never abstains carries no undecided field."""
+    if not (a.undecided or b.undecided):
+        del record["undecided_limit"]
+    return record
 
 
 @dataclass(frozen=True)
@@ -691,6 +752,7 @@ class WithheldResult:
     health_a: RunHealth
     health_b: RunHealth
     failure_limit: float
+    undecided_limit: float
     reason: str
     verdict: Verdict = "withheld"
     # The judge's fingerprint ("" for a gate over fixed labels) and its trust state.
@@ -700,14 +762,20 @@ class WithheldResult:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            **asdict(self),
+            **_without_unused_cap(asdict(self), self.health_a, self.health_b),
             "health_a": self.health_a.as_dict(),
             "health_b": self.health_b.as_dict(),
         }
 
     def lines(self) -> list[str]:
         return [
-            *_health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit),
+            *_health_lines(
+                self.excluded,
+                self.health_a,
+                self.health_b,
+                self.failure_limit,
+                self.undecided_limit,
+            ),
             _judge_line(self.judge, self.trust),
             f"  VERDICT WITHHELD — {self.reason}",
         ]
@@ -744,6 +812,7 @@ class GateResult:
     health_a: RunHealth
     health_b: RunHealth
     failure_limit: float
+    undecided_limit: float
     # The items of the validated pair, in arm A's order: the `n` items neither
     # arm left unusable. A harness computes its own report over them, so the
     # report and the verdict read the same rows. Left out of `as_dict`.
@@ -793,14 +862,16 @@ class GateResult:
             # apply to writes the record every harness wrote before the rule.
             del record["small_sample"]
         return {
-            **record,
+            **_without_unused_cap(record, self.health_a, self.health_b),
             "discordance": self.discordance,
             "health_a": self.health_a.as_dict(),
             "health_b": self.health_b.as_dict(),
         }
 
     def health_lines(self) -> list[str]:
-        return _health_lines(self.excluded, self.health_a, self.health_b, self.failure_limit)
+        return _health_lines(
+            self.excluded, self.health_a, self.health_b, self.failure_limit, self.undecided_limit
+        )
 
     def lines(self) -> list[str]:
         fr_a = "-" if self.flip_rate_a is None else f"{100 * self.flip_rate_a:.1f}%"
@@ -924,18 +995,36 @@ def verdict_for(
     )
 
 
+# The names of `loom.parity.identifiers` this module serves on first access.
+_IDENTIFIER_NAMES: Final = frozenset(
+    {"IdentifierCase", "IdentifierVerdict", "identifier_case", "identifier_verdict"}
+)
+
+
+def _parity_module(name: str) -> ModuleType:
+    """`loom.parity.<name>` from the SDK package, imported on first use: the bench CLIs run
+    without the SDK installed, so an import at load would break every one of them."""
+    try:
+        return importlib.import_module(f"loom.parity.{name}")
+    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+        return importlib.import_module(f"loom.parity.{name}")
+
+
 def parity_thresholds() -> ModuleType:
     """The parity replay's coverage and retrieval thresholds, which live in the SDK package
     (`loom.parity.thresholds`), for a bench that gates on them itself: the replay harness
     gates through `loom.parity.report`, which reads the same module, so every gate on a
     replay uses one copy. Imported on first use, so a bench that never asks imports no
     SDK."""
-    try:
-        from loom.parity import thresholds
-    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
-        from loom.parity import thresholds
-    return thresholds
+    return _parity_module("thresholds")
+
+
+def __getattr__(name: str) -> Any:
+    """The identifier rule's names, read from `loom.parity.identifiers` on first access."""
+    if name in _IDENTIFIER_NAMES:
+        return getattr(_parity_module("identifiers"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def paired_gate(
@@ -953,6 +1042,7 @@ def paired_gate(
     broken_a: Mapping[Any, str] | None = None,
     broken_b: Mapping[Any, str] | None = None,
     failure_limit: float = DEFAULT_FAILURE_LIMIT,
+    undecided_limit: float = DEFAULT_UNDECIDED_LIMIT,
     confirm_few_clusters: int = 0,
     _stable_only: bool = False,
 ) -> GateResult | WithheldResult:
@@ -970,12 +1060,20 @@ def paired_gate(
     correlated items for resampling. `failure_limit` is the largest share of
     broken runs an arm may have: a policy value, 0.05 by default, that stored
     outputs bracket and do not fix (the methodology's run-health section).
+    `undecided_limit` is the largest share of an arm's items whose majority label
+    is UNDECIDED: an abstaining judge's final label, after every tier.
     `confirm_few_clusters` turns on the few-cluster rule (`_confirm_few_clusters`)
     for a gate over fewer clusters than it; 0, the default, leaves it off. `judge` is the
     judge of the labels, None for labels no model judged; otherwise the verdict passes
     through `trusted_verdict` once, after the statistics."""
     health = _paired_health(
-        a, b, expected=expected, broken_a=broken_a, broken_b=broken_b, failure_limit=failure_limit
+        a,
+        b,
+        expected=expected,
+        broken_a=broken_a,
+        broken_b=broken_b,
+        failure_limit=failure_limit,
+        undecided_limit=undecided_limit,
     )
     if isinstance(health, WithheldResult):
         return _with_trust(health, judge)
@@ -1041,6 +1139,7 @@ def paired_gate(
             resamples=resamples,
             seed=seed,
             failure_limit=failure_limit,
+            undecided_limit=undecided_limit,
             confirm_few_clusters=confirm_few_clusters,
             _stable_only=True,
         ).as_dict()
@@ -1049,6 +1148,7 @@ def paired_gate(
         health_a=health_a,
         health_b=health_b,
         failure_limit=failure_limit,
+        undecided_limit=undecided_limit,
         keys=tuple(keys),
         n=n,
         clusters=boot.clusters,
@@ -1092,6 +1192,7 @@ def paired_score_gate(
     broken_a: Mapping[Any, str] | None = None,
     broken_b: Mapping[Any, str] | None = None,
     failure_limit: float = DEFAULT_FAILURE_LIMIT,
+    undecided_limit: float = DEFAULT_UNDECIDED_LIMIT,
     confirm_few_clusters: int = 0,
 ) -> GateResult | WithheldResult:
     """`paired_gate` over fractional item scores (0–1), arm B against arm A.
@@ -1110,6 +1211,7 @@ def paired_score_gate(
         broken_a=broken_a,
         broken_b=broken_b,
         failure_limit=failure_limit,
+        undecided_limit=undecided_limit,
     )
     if isinstance(health, WithheldResult):
         return _with_trust(health, judge)
@@ -1138,6 +1240,7 @@ def paired_score_gate(
         health_a=health_a,
         health_b=health_b,
         failure_limit=failure_limit,
+        undecided_limit=undecided_limit,
         keys=tuple(keys),
         n=n,
         clusters=boot.clusters,
@@ -1195,12 +1298,15 @@ def _paired_health(
     broken_a: Mapping[Any, str] | None,
     broken_b: Mapping[Any, str] | None,
     failure_limit: float,
+    undecided_limit: float,
 ) -> WithheldResult | tuple[RunHealth, RunHealth, set[Any]]:
     """Both arms' run health over the inventory: a `WithheldResult` when the
     pair cannot be compared, else each arm's health and the items either arm
     left unusable."""
     if not 0 <= failure_limit <= 1:
         raise ValueError("failure_limit must be a finite share between 0 and 1")
+    if not 0 <= undecided_limit <= 1:
+        raise ValueError("undecided_limit must be a finite share between 0 and 1")
     inventory = list(
         dict.fromkeys([*(expected or ()), *a, *b, *(broken_a or {}), *(broken_b or {})])
     )
@@ -1214,8 +1320,12 @@ def _paired_health(
         reason = "no usable paired items"
     elif any(h.broken_share > failure_limit for h in (health_a, health_b)):
         reason = "an arm's broken-run share exceeds the failure limit"
+    elif any(h.undecided_share > undecided_limit for h in (health_a, health_b)):
+        reason = "an arm's undecided share after the cascade exceeds the undecided cap"
     if reason:
-        return WithheldResult(len(excluded), health_a, health_b, failure_limit, reason)
+        return WithheldResult(
+            len(excluded), health_a, health_b, failure_limit, undecided_limit, reason
+        )
     return health_a, health_b, excluded
 
 
@@ -1387,6 +1497,14 @@ def add_gate_arguments(
             "fields; off = every bench read leaves the reinforcement counts alone",
         )
     p.add_argument(
+        f"--{prefix}-undecided-limit",
+        type=float,
+        default=DEFAULT_UNDECIDED_LIMIT,
+        help="maximum share of an arm's items whose final label, after every tier of an "
+        f"abstaining judge, is UNDECIDED (0–1; default {DEFAULT_UNDECIDED_LIMIT}). A share "
+        "above it withholds the comparison; a judge that never abstains never reaches it",
+    )
+    p.add_argument(
         "--judge-calibration",
         default="",
         help="judge TPR/FPR from bench/judge_calibration.py: a JSON path or "
@@ -1447,6 +1565,7 @@ def gate_from_args(
         broken_a=broken_a,
         broken_b=broken_b,
         failure_limit=getattr(args, f"{prefix}_failure_limit", DEFAULT_FAILURE_LIMIT),
+        undecided_limit=getattr(args, f"{prefix}_undecided_limit", DEFAULT_UNDECIDED_LIMIT),
         confirm_few_clusters=confirm_few_clusters,
     )
 
@@ -1503,6 +1622,7 @@ __all__ = [
     "ASK_MEASUREMENT_FIELDS",
     "DEFAULT_BAND_PP",
     "DEFAULT_FAILURE_LIMIT",
+    "DEFAULT_UNDECIDED_LIMIT",
     "FEW_CLUSTERS",
     "GATE_EXIT",
     "GATE_REPEATS",
@@ -1510,6 +1630,8 @@ __all__ = [
     "GateResult",
     "GoldProvenance",
     "GoldProvenanceError",
+    "IdentifierCase",
+    "IdentifierVerdict",
     "JUDGE_J_FLOOR",
     "JudgeCalibration",
     "JudgeContext",
@@ -1519,6 +1641,7 @@ __all__ = [
     "SEARCH_MEASUREMENT_FIELDS",
     "SIGN_FLIP_ALPHA",
     "ScoreGateResult",
+    "UNDECIDED",
     "VERDICTS",
     "Verdict",
     "WORST_FIRST",
@@ -1531,6 +1654,8 @@ __all__ = [
     "gate_from_args",
     "group_by",
     "identical_share",
+    "identifier_case",
+    "identifier_verdict",
     "is_unstable",
     "judge_context",
     "judged_set_size",

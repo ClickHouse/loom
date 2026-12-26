@@ -210,6 +210,38 @@
       "block": ""
     },
     {
+      "name": "a bare continuation sends nothing",
+      "prompt": "Please continue.",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a long continuation across whitespace sends nothing",
+      "prompt": "  Yes,\tplease continue with the same task\nand let me know when done.  ",
+      "query": null,
+      "block": ""
+    },
+    {
+      "name": "a continuation with an explicit recheck keeps the search",
+      "prompt": "Please continue. Recheck how uploads retry.",
+      "query": "Please continue. Recheck how uploads retry.",
+      "top_k": 1,
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": "uploads"
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/uploads/retry.py:6-15 uploads.retry::retry_upload"
+    },
+    {
+      "name": "a continuation followed by a formatting request still searches",
+      "prompt": "Please continue. Reply with the names of the parser files.",
+      "query": "Please continue.",
+      "reply": null,
+      "block": ""
+    },
+    {
       "name": "a task over supplied source sends nothing",
       "prompt": "Use only the provided source to say what retry_upload returns.",
       "query": null,

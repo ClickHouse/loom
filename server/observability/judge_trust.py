@@ -23,17 +23,18 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
 from server.core.hashing import sha256_value
+from server.core.judge_fingerprint import FINGERPRINT_RE
 
 _SHA = re.compile(r"[0-9a-f]{64}")
-FINGERPRINT_RE: Final = re.compile(r"jf1:[0-9a-f]{32}")
-# Bounds the stored text: a snapshot holds counts and rates, one pair per cohort.
+# not a setting: the snapshot file's bound, which snapshot_json and parse_snapshot both
+# apply, so what one process writes loads in every other; it grows one pair per cohort.
 SNAPSHOT_MAX_CHARS: Final = 16_384
 SNAPSHOT_VERSION: Final = 1
 # Rates are stored to 4 places, so `youden_j` may differ from tpr - fpr by half the last.
@@ -157,6 +158,21 @@ class TrustThresholds:
     self_agreement: float = 0.9
     min_j: float = 0.6
     cohorts: tuple[str, ...] = ()  # the main cohorts; () reads every cohort present
+
+
+def tier_coverage(
+    counts: Iterable[Mapping[str, int]],
+) -> tuple[float, tuple[tuple[str, float], ...]]:
+    """(coverage, coverage_by_tier) of an abstaining judge from its operative claims'
+    counts by deciding tier: the share some tier decided, and each tier's share in TIERS
+    order, rounded to 4 places. (1.0, ()) when no claim was counted."""
+    totals: Counter[str] = Counter()
+    for c in counts:
+        totals.update({t: c.get(t, 0) for t in TIERS})
+    n = sum(totals.values())
+    if not n:
+        return 1.0, ()
+    return round(1 - totals["undecided"] / n, 4), tuple((t, round(totals[t] / n, 4)) for t in TIERS)
 
 
 def passes(s: TrustSnapshot, t: TrustThresholds | None = None) -> tuple[bool, tuple[str, ...]]:

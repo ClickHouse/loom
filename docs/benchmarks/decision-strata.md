@@ -8,14 +8,14 @@ stratum, per origin, against gold decisions matched by quote position
 The origins that passed are the released default origins in
 `server/core/decision_origins.py`.
 
-- Gold version: none
+- Gold version: `c368e29d00194441286dcebedb6c7e2244c762903fc2f24795cee3a339a11898`
 - Miner model: none
 - Released default origins: none
 
 | Origin   | State   | Gold decisions | Person-verified | Quotes unplaced |
 | -------- | ------- | -------------: | --------------: | --------------: |
-| meeting  | not run |              0 |               0 |               0 |
-| chat     | not run |              0 |               0 |               0 |
-| email    | not run |              0 |               0 |               0 |
-| issue    | not run |              0 |               0 |               0 |
-| document | not run |              0 |               0 |               0 |
+| meeting  | not run |            177 |               0 |               0 |
+| chat     | not run |            126 |               0 |               0 |
+| email    | not run |            123 |               0 |               0 |
+| issue    | not run |            126 |               0 |               0 |
+| document | not run |            118 |               0 |               0 |

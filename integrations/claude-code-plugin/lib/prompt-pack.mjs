@@ -49,6 +49,8 @@ const LITERAL_QUERY_RE =
 const LOCAL_QUERY_RE =
   /^i (?:just )?(?:created|edited) (?:an? |the )?(?:untracked|uncommitted|unindexed)\b|^(?:review|inspect|read|use) (?:my|this|the) (?:uncommitted|untracked|unindexed|working[- ]tree)\b/i;
 const CHAT_RE = /^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$/i;
+const CONTINUATION_RE =
+  /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
 
 /** A local code task can still need saved context; supplied-only tasks cannot. */
 export function shouldRecall(prompt, asksMemory) {
@@ -174,6 +176,8 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
       return compactLookup(brief, brief, token) ?? null;
     return null;
   }
+  // searchQuery can strip a second sentence that names the next task.
+  if (CONTINUATION_RE.test(oneLine(prompt))) return null;
   const text = searchQuery(prompt);
   const query = text.slice(0, 2000);
   if (compact) {

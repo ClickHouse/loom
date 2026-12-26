@@ -509,6 +509,59 @@ that stopped running it.
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
 [monitoring](monitoring.md#audit-verifier-behind).
 
+## LoomConversationEmbedRepairBehind
+
+The conversation embedding repair walk has trailed the end of its window by more than an
+hour, for 30 minutes (gauge `loom.conversation.embed_repair_lag_seconds`).
+`conversation.append` answers once the turn is stored and builds its vector after the
+answer; a turn whose vector did not land then is found by its words at once and by meaning
+only once the `conversation_embed_repair` worker embeds it. The walk takes turns five
+minutes old that still owe a vector, at most 100 tries a pass, and never reaches a turn
+older than `conversation_embed_repair_window_seconds` (a day by default). A turn whose text
+failed its embed on the walk (too long for the model, or refused or not answered while the
+provider embedded a probe) is not tried again. A turn of a thread whose lock stays busy, of
+an identity whose calls are held, or of an org whose key a metering gateway refuses is left
+for a later pass: the walk goes on with the other turns, but its cursor stays before the
+first such turn, which sets the lag this alert reads, and a later pass embeds them once the
+hold ends. A pass that walks every page it may read steps past them.
+
+First step: the worker's `last_outcome` in `loom workers status`. `tried` counts the walk's
+tries; each ends `embedded`, `failed` (the turn's text was too long for the model, or the
+provider refused it or answered no call of it while it embedded a probe, or the store
+failed), `busy` (its thread's lock stayed held; the thread's later turns in the pass are
+counted `busy` without a try), `held`, or none of them, for a turn whose embed failed as
+every turn's would, where the walk stops. `held`: the call was held for the turn's identity
+(its org and whatever of its namespace, writer and user the gateway's identity headers name)
+or, behind a metering gateway that refuses the org's key, for its org; until the hold ends,
+the passes leave that identity's or org's turns without a try and count them `held`. An org
+whose model calls were switched off during the pass is counted once, and its turns are
+passed over. A turn the walk finds deleted, expired, high or embedded meanwhile is counted
+in none and costs no try.
+
+- `failed` near `tried`: the turns' texts are too long for the model, or the provider
+  refuses them or answers no call of them while it embeds a probe, or the store fails; the
+  errors are in the server log. The appends' own embeds failed too, which is why the walk
+  has this many turns.
+- `tried` at 100 on every pass with `embedded` near it: more turns lack a vector than a pass
+  embeds, so the appends' own stores are failing. Look in the server log for
+  `its vector was not stored` and for embedder errors.
+- `busy` high: some threads' locks stay held past the walk's 30 s wait, by their own stores
+  after a burst of turns; their turns hold the cursor, and a later pass embeds them once the
+  lock is free.
+- The cursor stays on one turn pass after pass, the pass's error naming
+  `ProviderUnavailableError`, `RetryBudgetExhaustedError`, `ProviderRefusedError`,
+  `CredentialsRefused`, `EgressRefused`, `GatewayRequiredError` or `SwitchUnread`: every
+  turn would fail alike, so the walk waits on that turn until the cause ends. The embedder
+  fails the turn and then a probe sent after it, sheds calls (past this server's retry
+  share, or rate limited) or fails in a way no text explains; the provider refuses the
+  deployment's key or model; the deployment's outbound or gateway settings refuse its host;
+  or this process cannot read the model-call switch. With no such error, a turn left for a
+  later pass holds it, and `busy` or `held` is counted on every pass.
+- `held` on every pass: the gateway refuses or defers an identity's calls or an org's key,
+  or what names an identity cannot be read. A later pass embeds the held turns once the hold
+  ends, except those of an org whose model calls are off, which stay without a vector, found
+  by their words.
+
 ## LoomIntegrityInvariantBroken
 
 One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity
@@ -869,8 +922,8 @@ Causes and remedies:
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
-several orgs: a host, the egress path, a git proxy credential or an indexer image. The
-ratio and floors are the chart's `codeTier*` values
+several orgs: a host, the egress path, a git proxy credential, an indexer image or the
+dependents drain's pace. The ratio and floors are the chart's `codeTier*` values
 ([when a tier fails](code-index-operations.md#when-a-tier-fails)).
 
 First step: the code plane dashboard's failing-tiers tile splits the entries by kind and
@@ -1056,6 +1109,35 @@ the workers-lease holder.
 First step: the cache size and the graphs' bytes on that replica. The other replicas'
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomVectorIndexCold
+
+For 15 minutes a ClickHouse replica has not held the graphs of one or more vector
+indexes a search may read (`loom.vector_index.cold_scopes`, by replica). A search reads
+an index's graphs only while every replica of `LOOM_CH_CLUSTER` has loaded them since it
+started and none of its searches missed them in its vector index cache since, so the
+searches of those namespaces scan their coded copies meanwhile: correct, and slower. The
+index worker loads each ready index's graphs on every replica in each pass, the cold
+indexes first, until the pass's budget is spent, so a restart or an eviction is cold for
+a pass or two; one that stays cold is a replica that does not finish loading the graphs
+within the warm-up read's 60 seconds, a cache too small to keep them, more cold indexes
+than a pass's budget warms, or a warm-up read that fails on the index itself, not at
+its time limit or on a ClickHouse that is busy or not reached, which marks the index
+cold on every replica. The replica `unread` counts every index of a pass that could not read the
+replica list, or whose warm-up a server outside that list answered: every graph is cold
+then.
+
+First step: `loom knowledge vector-search status --namespace NS` lists each replica and
+whether it holds the index loaded. The index worker's log names a warm-up that failed
+(`vector index warm-up <org>/<namespace> failed`) with ClickHouse's error. For `unread`,
+read the index worker's log for `vector index replicas unread`, a replica that does not
+answer, or for the warning that the connected server does not know `LOOM_CH_CLUSTER`: a
+ClickHouse of more than one replica needs it set to its cluster. Compare that replica's
+`vector_similarity_index_cache_size` and its document searches' cache misses
+(`loom.vector_index.document_cache_misses`) with the others': a cache that cannot keep
+every graph needs to be larger, or fewer indexes held within the vector index memory
+budget ([LoomVectorIndexBudget](#loomvectorindexbudget),
+[document vector index](deployment.md#document-vector-index)).
 
 ## LoomSearchLegCpuHigh
 

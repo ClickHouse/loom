@@ -328,7 +328,11 @@ async def test_the_answer_previews_as_its_example_answer_posts(
     await put(store, platform)
     await both_passes(store, make_runner())
     shown = inventory.preview(platform.name, "answer")
-    assert shown == {"parts": [dict(p.payload.body) for p in answers(platform)]}
+    posted = [dict(p.payload.body) for p in answers(platform)]
+    # The buttons the answer ends with preview as their own entry, `answer_actions`.
+    for key in ("buttons", "labels", "confirms"):
+        posted[-1].pop(key, None)
+    assert shown == {"parts": posted}
     assert "Release calendar" in str(shown)
 
 

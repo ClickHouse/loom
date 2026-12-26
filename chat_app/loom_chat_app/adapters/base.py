@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar, Final, Literal, Protocol
 
@@ -116,6 +116,7 @@ class PlatformEvent:
         "deleted",
         "action",
         "stop",
+        "dialog_submit",
         "home_opened",
         "conversation_started",
         "other",
@@ -140,6 +141,13 @@ class PlatformEvent:
     # button is on. A platform stop (kind "stop") names its thread in `thread_key`.
     action: str = ""
     value: str = ""
+    # What a click hands `Adapter.open_dialog` to open a dialog for the clicker, briefly.
+    trigger: str = ""
+    # A dialog sent (kind "dialog_submit"): its entry in `action`, what its fields hold
+    # by name, a field left empty left out, and the `private` its dialog carried.
+    # `requester` is who sent it.
+    values: Mapping[str, str] = field(default_factory=dict)
+    private: str = ""
     # An edit (kind "edit"), which an adapter delivers only from a direct conversation
     # with the app: whether it added a mention of the app the message lacked. `key` and
     # `posted_at` are the edited message's own.
@@ -307,7 +315,20 @@ class Adapter(Protocol):
         """Show an inventory payload in place of a post's, keeping its metadata."""
 
     async def delete(self, posted: Posted) -> None:
-        """Delete a post of the app."""
+        """Delete a post of the app, or a file it uploaded (`kind` "file")."""
+
+    async def upload(self, png: bytes, *, title: str, alt: str) -> Posted:
+        """Upload a PNG image the app drew, shared with no conversation, so it posts no
+        message of its own: an `ir.Image` names it by the key `Posted` holds, with
+        `conversation` "" and `kind` "file"."""
+
+    async def open_dialog(self, trigger: str, dialog: ir.Dialog) -> None:
+        """Open an inventory dialog for the person whose click handed over `trigger`;
+        sending it comes back as a `dialog_submit` event."""
+
+    async def is_workspace_admin(self, user_id: str) -> bool:
+        """Whether the user administers or owns the workspace, read afresh at each call;
+        `PlatformError` when the lookup fails."""
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
         """Mark the message with the platform mark `mark`, such as a reaction; a mark

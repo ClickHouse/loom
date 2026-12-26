@@ -321,11 +321,11 @@ bench-capture-precision:
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
 		--out /tmp/loom_capture_precision_$$(date +%s).csv
 
-# The decision strata example set's free checks: the gold set's structure and provenance, with
-# no coverage minimum, no server and no spend (bench/decision_strata.py; the paid run is on
-# request).
+# The public decision stratum's free checks: the gold set's structure, its provenance and at
+# least 100 gold decisions per origin, with no server and no spend (bench/decision_strata.py;
+# the paid run is on request).
 bench-decision-strata-check:
-	@$(BENCH_PYTHON) bench/decision_strata.py check
+	@$(BENCH_PYTHON) bench/decision_strata.py check --minimum 100
 
 # Retrieval-quality release gate. Fails (exit 1) when recall falls under the
 # recorded baseline, so a ranking regression can block a release instead of being
