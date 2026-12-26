@@ -6267,7 +6267,7 @@ def _copied_document(
     )
 
     async def discussion(
-        _input: object, _row: object, _start: int, *, persons: bool
+        _input: object, _row: object, _start: int, *, persons: bool, cuts: object
     ) -> tuple[DiscussionDocument | None, None]:
         # its participants hold no person keys: a read with `persons` addresses none of them
         return meeting, None

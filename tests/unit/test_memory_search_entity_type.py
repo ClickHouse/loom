@@ -266,7 +266,7 @@ async def test_a_type_that_names_no_accepted_one_is_refused(
 @pytest.mark.parametrize(
     ("field", "message"),
     [
-        ({"scope": "shared"}, "entity_type filters private memories"),
+        ({"scope": "shared"}, "entity_type filters the namespace's own memories"),
         ({"recent_first": 3}, "^entity_type cannot be combined with recent_first$"),
         ({"anchor_first": 2}, "^entity_type cannot be combined with anchor_first$"),
     ],
@@ -761,7 +761,8 @@ def test_the_key_match_component_reads_the_entities_its_filter_tests() -> None:
     where = _key_match_where(_arm_input(), params, LabelScope(targets=(HOME,)), ETYPE)
     sql = key_match_component_sql(" AND ".join(where), "namespace = {ns:String}")
     inner = sql.split("FROM (", 1)[1].split(") AS e", 1)[0]
-    assert re.search(r"^\s*entities,$", inner, re.M)
+    # The column, then the place the caller fills with the namespace condition's label columns.
+    assert re.search(r"^\s*entities/\*label_columns\*/,$", inner, re.M)
     assert "hasAny(e.entities, {etype:Array(String)})" in sql.split(") AS e", 1)[1]
 
 
