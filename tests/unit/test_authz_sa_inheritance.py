@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, fail_closed
+from server.core.grant_cache import GrantMap
 from server.operations.base import Role, grant_rank
 from tests.unit.principals import principal
 
@@ -114,9 +115,9 @@ _OWN_VIEWER = {"sa:ci": "viewer", "u2": "admin"}
 async def test_an_own_grant_that_cannot_be_read_takes_no_role_from_the_creator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An own grant that could not be read answers no role, with the failure noted, and
-    neither the account row nor the creator's grant is read. One that is read answers its
-    own role."""
+    """An own grant that could not be read, its role statement or its grant map, answers no
+    role, with the failure noted, and neither the account row nor the creator's grant is
+    read. One that is read answers its own role."""
     ch = _FakeCH(creator="u2", roles=_OWN_VIEWER, unread={"sa:ci"})
     _patch(monkeypatch, ch)
     answer = await fail_closed.noting_failures(authz._lookup_grant("org-a", "a", "sa:ci"))
@@ -130,14 +131,28 @@ async def test_an_own_grant_that_cannot_be_read_takes_no_role_from_the_creator(
     assert answer == (Role.VIEWER, False)
     assert readable.role_reads == [["sa:ci"]]
 
+    # The account's grant map, read before its role statement, fails; its creator's answers.
+    async def down_for_the_account(org: str, subject: str) -> GrantMap:
+        if subject == "sa:ci":
+            raise ConnectionError("down")
+        return GrantMap(ranks={})
 
-@pytest.mark.parametrize("required", [Role.WRITER, Role.ADMIN])
+    mapless = _FakeCH(creator="u2", roles=_OWN_VIEWER)
+    _patch(monkeypatch, mapless)
+    monkeypatch.setattr("server.core.grant_cache.grant_map", down_for_the_account)
+    answer = await fail_closed.noting_failures(authz._lookup_grant("org-a", "a", "sa:ci"))
+    assert answer == (None, True)
+    assert mapless.role_reads == []
+    assert mapless.account_reads == 0
+
+
+@pytest.mark.parametrize("required", [Role.VIEWER, Role.WRITER, Role.ADMIN])
 async def test_the_gate_refuses_an_account_whose_own_grant_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch, required: Role
 ) -> None:
-    """The gate refuses an account whose claim does not decide the call and whose own grant
-    could not be read, in its words for an account with no grant, marked unverified, and
-    does not read the creator's grant."""
+    """The gate refuses, at each role, an account whose claim does not decide the call and
+    whose own grant could not be read, in its words for an account with no grant, marked
+    unverified, and does not read the creator's grant."""
     auth = principal("viewer", org="org-a", namespaces=("b",), subject="sa:ci")
 
     _patch(monkeypatch, _FakeCH(creator=None))  # no grant of its own and no creator
