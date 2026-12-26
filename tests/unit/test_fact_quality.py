@@ -1086,6 +1086,7 @@ async def test_a_retry_pass_merges_in_no_second_hint(monkeypatch, quality_filter
         # parked: the first pass's hint ranked below the window, for the next page
         final_hits=[fact] if parked else [first],
         page_tail=[first] if parked else [],
+        type_scope=None,
         chronological_intent=None,
         llm_free=False,
         search_budget=budget,
