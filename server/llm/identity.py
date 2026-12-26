@@ -25,6 +25,7 @@ that fails serves the copy in hand, and with none the call waits
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import string
@@ -32,6 +33,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from server.core import principals
 from server.core.errors import BackendUnavailableError
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -41,8 +43,8 @@ log = logging.getLogger(__name__)
 
 # How long a trust's claims and a namespace's owner are kept before they are read again.
 _KEEP_S = 60.0  # not a setting: both change only when an operator re-registers them
-# key -> (read at, value). No expiry: a copy past _KEEP_S still serves a failed re-read.
-_kept: TtlCache[tuple[str, str, str], tuple[float, str]] = TtlCache(
+# key -> (read at, value, warn_hidden, ok); no expiry so a stale copy serves a failed re-read.
+_kept: TtlCache[tuple[str, str, str], tuple[float, str, bool, bool]] = TtlCache(
     math.inf, name="llm.identity", maxsize=10_000, fresh_s=_KEEP_S
 )
 
@@ -155,7 +157,7 @@ async def _values(a: Attribution, used: frozenset[str]) -> dict[str, str]:
     from server.auth import agents
 
     found = agents.parse(subject)
-    trust = subject.removeprefix("sa:").partition(":")[0] if subject.startswith("sa:") else ""
+    trust = principals.bot_of(subject)
     raw = {
         "org": org,
         "namespace": namespace,
@@ -228,18 +230,47 @@ async def _email(org: str, subject: str) -> str:
 async def _kept_read(
     key: tuple[str, str, str], read: Callable[[], Awaitable[str]], what: str
 ) -> str:
+    from server.core.diagnostics import public_diagnostics
+
     now = time.monotonic()
     hit = _kept.get(key)
-    if hit is not None and now - hit[0] < _KEEP_S:
+    warn_hidden = hit[2] if hit is not None else False
+    warn_due = warn_hidden and public_diagnostics()
+    if hit is not None and now - hit[0] < _KEEP_S and not warn_due:
         return hit[1]
+    claimed = False
+    if hit is not None and warn_due:
+        # Claim the retry before awaiting so concurrent callers serve the cached copy.
+        _kept.put(key, (hit[0], hit[1], False, hit[3]))
+        claimed = True
+    next_warn_hidden = False
+    failed = False
     try:
         value = await read()
+    except asyncio.CancelledError:
+        if claimed and hit is not None:
+            current = _kept.get(key)
+            if current is not None and current[0] == hit[0] and current[1] == hit[1]:
+                _kept.put(key, (hit[0], hit[1], True, hit[3]))
+        raise
     except Exception as e:  # any failed read: the copy in hand serves; with none the call waits
         if hit is None:
             raise IdentityUnread(f"the identity headers could not read {what}") from e
         log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
+        next_warn_hidden = not public_diagnostics()
         value = hit[1]
-    _kept.put(key, (now, value))
+        failed = True
+    current = _kept.get(key)
+    if hit is not None:
+        if current is None and claimed and failed:
+            return value
+        if current is not None and (current[0] != hit[0] or current[1] != hit[1]):
+            # Failed reads never replace other entries; successes replace failed or older ones.
+            if failed or (current[3] and current[0] > now):
+                return current[1]
+    elif current is not None and (current[3] and current[0] > now):
+        return current[1]
+    _kept.put(key, (now, value, next_warn_hidden, not failed))
     return value
 
 

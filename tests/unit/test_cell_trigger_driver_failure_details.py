@@ -139,7 +139,7 @@ def test_shared_sanitizer_keeps_only_closed_pg_values(cause_state):
     from scripts.gates.testsupport.cell_trigger.fixture import native_failure_metadata
     from server.core.pg import PostgresUnavailableError
 
-    cause = OSError(104, "secret-trigger-diagnostic-payload")
+    cause = ConnectionResetError(104, "secret-trigger-diagnostic-payload")
     cause.sqlstate = cause_state
     error = PostgresUnavailableError("secret-trigger-diagnostic-payload", outcome_unknown=True)
     error.__cause__ = cause

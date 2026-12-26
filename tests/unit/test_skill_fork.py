@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core.errors import LoomServerError, NotFoundError, OverloadedError, ValidationError
 from server.identity.api.models_skills import (
@@ -28,6 +29,7 @@ from server.identity.app.skill_save import handle_skill_save, lease_name
 from server.identity.app.skills import handle_skill_get
 from server.identity.domain import skill_decide, skill_drafts
 from server.identity.domain.skill_format import NAMESPACE_TOKEN, content_sha256
+from server.settings import settings
 from tests.unit import skill_store
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import ORIGINAL, Skills, folder, fork_input, save_input
@@ -137,6 +139,33 @@ async def test_fork_answers_missing_for_each_unreadable_original(store: Skills) 
         "may have no published revision, may be in a namespace this token cannot read, or "
         "may be a built-in skill, which is not forked."
     )
+
+
+@pytest.fixture()
+def labelled_original(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sign-in on, and the namespace that holds the original labelled `k`."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": ORIGINAL, "default_label": ["k"]}])
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+
+
+async def test_fork_out_of_a_labelled_namespace_is_refused_and_writes_nothing(
+    store: Skills, labelled_original: None
+) -> None:
+    """Fails when a caller who holds the label `k`, and whom the gate therefore admits to
+    the original, forks it: the fork is a plain draft of the target that carries no
+    label, served to its readers who do not hold `k`. Nothing of the original is read."""
+    store.original(folder())
+    holder = principal(
+        "writer", subject="alice@example.com", service_account=False, namespaces=(*BOTH, "k")
+    )
+    with pytest.raises(ValidationError) as refused:
+        await _fork(holder)
+    assert refused.value.extra["reason"] == "source_labelled"
+    assert store.read == [] and _target(store) == []
 
 
 async def test_fork_of_own_namespace_is_a_validation_error(store: Skills) -> None:

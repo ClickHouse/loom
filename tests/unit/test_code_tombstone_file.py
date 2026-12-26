@@ -1,9 +1,10 @@
 """A file deleted at HEAD leaves no live row behind: tombstone_file retires
 its chunks, parser symbols, parser edges, caller guards, declined call sites,
-contract facts and file row, each as a newer version of the same key, and
-forgets the file's cached header text. The two disclosure tables are best
-effort: their failure never keeps the file's own rows alive. The contract
-facts are not: their failure fails the delete before the file row goes."""
+contract facts, registration facts and file row, each as a newer version of
+the same key, and forgets the file's cached header text. The two disclosure
+tables are best effort: their failure never keeps the file's own rows alive.
+The contract and registration facts are not: their failure fails the delete
+before the file row goes."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import ingest, ingest_headers, ingest_stats
+from server.settings import settings
 
 PATH = "src/gone.cpp"
 
@@ -22,9 +24,16 @@ def _live(**key: Any) -> dict[str, Any]:
 
 
 class _Repo:
-    def __init__(self, *, fail: str = "", contracts: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail: str = "",
+        contracts: list[dict[str, Any]] | None = None,
+        registrations: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.fail = fail
         self.contracts = contracts or []
+        self.registrations = registrations or []
         self.inserted: dict[str, list[dict[str, Any]]] = {}
         self.order: list[str] = []
         self.tiers: list[tuple[str, str]] = []
@@ -61,6 +70,11 @@ class _Repo:
         if self.fail == "contracts":
             raise RuntimeError("code_contract_facets unavailable")
         return list(self.contracts)
+
+    async def live_registrations_for_path(self, org: str, ns: str, path: str) -> list[Any]:
+        if self.fail == "registrations":
+            raise RuntimeError("code_registrations unavailable")
+        return list(self.registrations)
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return [_live(lang="cpp")]
@@ -124,11 +138,39 @@ def test_a_deleted_file_takes_its_contract_rows_before_its_file_row() -> None:
     assert repo.order[-1] == "code_files"
 
 
-def test_a_failing_contract_read_fails_the_delete_and_keeps_the_file_row() -> None:
-    repo = _Repo(fail="contracts")
-    with pytest.raises(RuntimeError, match="code_contract_facets unavailable"):
+def test_a_deleted_file_takes_its_registration_rows_before_its_file_row() -> None:
+    held = [
+        _live(role="table", key="T.run", line=4, ordinal=0, symbol="run_get"),
+        _live(role="file", key="", line=0, ordinal=0, symbol="b" * 40),
+    ]
+    repo = _Repo(registrations=held)
+    _tombstone(repo)
+
+    rows = repo.inserted["code_registrations"]
+    assert [(r["role"], r["key"], r["path"]) for r in rows] == [
+        ("table", "T.run", PATH),
+        ("file", "", PATH),
+    ]
+    assert all(r["tombstoned_at"] is not None and r["version"] > 1 for r in rows)
+    assert repo.order[-2:] == ["code_registrations", "code_files"]
+
+
+def test_with_the_facts_off_a_delete_neither_reads_nor_retires_registration_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_registration_facts", False)
+    repo = _Repo(fail="registrations", registrations=[_live(role="file", key="")])
+    _tombstone(repo)
+    assert "code_registrations" not in repo.inserted
+    assert repo.order[-1] == "code_files"
+
+
+@pytest.mark.parametrize("fail", ["contracts", "registrations"])
+def test_a_failing_fact_read_fails_the_delete_and_keeps_the_file_row(fail: str) -> None:
+    repo = _Repo(fail=fail, registrations=[_live(role="file", key="")])
+    with pytest.raises(RuntimeError, match="unavailable"):
         _tombstone(repo)
-    assert "code_contract_facets" not in repo.inserted
+    assert "code_registrations" not in repo.inserted
     assert "code_files" not in repo.inserted
 
 

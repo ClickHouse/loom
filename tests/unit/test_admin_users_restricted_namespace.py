@@ -317,21 +317,17 @@ async def test_a_caller_who_may_not_read_it_leaves_no_access_row_when_it_names_i
     assert noted == []
 
 
-def _sent(served: Transports, transport: str, key: str, **arguments: Any) -> dict[str, Any]:
-    """The answer to an `admin.users` call sent over `transport` with an idempotency key,
-    as the caller `served.auth` holds, service accounts included."""
+def _sent(served: Transports, key: str, **arguments: Any) -> dict[str, Any]:
+    """The answer to `POST /v1/admin.users` with an idempotency key, as the caller
+    `served.auth` holds, service accounts included. MCP does not serve the op."""
     arguments = {"org": "o", "include_service_accounts": True, **arguments}
-    if transport == "http":
-        answer = served.post(admin_users_op, arguments, key)
-        assert answer.status_code == 200, answer.text
-        return answer.json()  # type: ignore[no-any-return]
-    result = served.call(admin_users_op, arguments, key)
-    assert result["isError"] is False, result
-    return result["structuredContent"]  # type: ignore[no-any-return]
+    answer = served.post(admin_users_op, arguments, key)
+    assert answer.status_code == 200, answer.text
+    return answer.json()  # type: ignore[no-any-return]
 
 
 def _listed(answer: dict[str, Any]) -> dict[str, list[tuple[str, str, bool, str | None]]]:
-    """`_memberships` of an answer as a transport serves it; MCP leaves an unset field out."""
+    """`_memberships` of an answer as the router serves it."""
     return {
         u["subject"]: [
             (g["namespace"], g["role"], g["is_owner"], g.get("pending_role")) for g in u["grants"]
@@ -341,18 +337,16 @@ def _listed(answer: dict[str, Any]) -> dict[str, list[tuple[str, str, bool, str 
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
     handler_client: _Recording,
     noted: list[_Noted],
     monkeypatch: pytest.MonkeyPatch,
-    transport: str,
 ) -> None:
-    """Behind the real router and MCP dispatch, two tokens of ann send one body under one
-    key. The token that names `vault` lists every membership; the `*` token, which the
-    restricted gate refuses there, is answered by a run of its own, without the
-    memberships of `vault`. The naming token then names `vault` twice under one key and
-    leaves two access rows. No answer is kept for a later call."""
+    """Behind the real router, two tokens of ann send one body under one key. The token
+    that names `vault` lists every membership; the `*` token, which the restricted gate
+    refuses there, is answered by a run of its own, without the memberships of `vault`.
+    The naming token then names `vault` twice under one key and leaves two access rows.
+    No answer is kept for a later call."""
     served = wire(monkeypatch, [admin_users_op])
     monkeypatch.setattr(
         bearer_mod, "authenticate_token", AsyncMock(side_effect=lambda _token: served.auth)
@@ -362,14 +356,14 @@ def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
     for caller, memberships in ((names_vault, _EVERY_MEMBERSHIP), (star, _OUTSIDE_VAULT)):
         served.auth = caller
         handler_client.sent.clear()
-        assert _listed(_sent(served, transport, "one-key")) == memberships
+        assert _listed(_sent(served, "one-key")) == memberships
         assert len(handler_client.sent) == 6  # the handler's statements, sent for this call
     assert noted == []
 
     served.auth = names_vault
     for _ in range(2):
         handler_client.sent.clear()
-        assert _listed(_sent(served, transport, "another-key", namespace="vault")) == _IN_VAULT
+        assert _listed(_sent(served, "another-key", namespace="vault")) == _IN_VAULT
     assert noted == [("vault", "admin.users", "op", "human:ann", 0)] * 2
     assert served.stored == {}
 

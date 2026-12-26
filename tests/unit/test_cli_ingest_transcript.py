@@ -1740,3 +1740,15 @@ def test_an_undo_ends_with_the_notes_of_its_answers(
         printed.append(capsys.readouterr())
     assert printed[0].err == "" and printed[1].out == printed[0].out
     assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)
+
+
+def test_a_transcript_line_the_parser_refuses_is_skipped(tmp_path: Path) -> None:
+    """Fails when a JSONL line nested past the JSON parser's depth, or holding an integer
+    past its digit limit, raises out of the read: it is skipped as a line that is no
+    JSON is."""
+    from server.cli._transcripts.model import _read_jsonl_records
+
+    path = tmp_path / "session.jsonl"
+    lines = ['{"a": 1}', "[" * 100_000 + "]" * 100_000, '{"n": ' + "9" * 5000 + "}", '{"b": 2}']
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _read_jsonl_records(path) == [{"a": 1}, {"b": 2}]

@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person erasure reads an included mirror by every stored version of its documents, not
+-- their heads alone, and purges the versions below a head that no longer holds the person.
+-- A confirmation that includes a mirror waits until every live replica runs this version
+-- (`MIRROR_VERSIONS_MIGRATION` in server/erasure/domain/scopes.py), and its stored scope
+-- holds `mirror_versions`, which an older build's parser refuses: such a build would leave
+-- those versions and its census would not count them.

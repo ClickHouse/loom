@@ -5,7 +5,7 @@ import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { ApiError } from "../lib/errors";
-import { UNDECIDED_TIP } from "../lib/format";
+import { PROTECTED_TIP, UNDECIDED_TIP } from "../lib/format";
 import { MemoryInspector } from "./MemoryInspector";
 import { toast } from "./Toast";
 
@@ -112,6 +112,7 @@ describe("MemoryInspector pin", () => {
     vi.mocked(pinMemory).mockRejectedValueOnce(pending);
     render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={onChanged} />);
     await screen.findByText("oat milk, no sugar");
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, pinned: true });
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Pin" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
@@ -120,6 +121,7 @@ describe("MemoryInspector pin", () => {
     expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     cleanup();
+    vi.mocked(getMemory).mockResolvedValue(LIVE);
     onChanged.mockClear();
     vi.mocked(pinMemory).mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL", detail: {} }));
     render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={onChanged} />);
@@ -130,6 +132,19 @@ describe("MemoryInspector pin", () => {
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     expect(await screen.findByRole("menuitem", { name: "Pin" })).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Whether the pin protects the row is the namespace's rule, which only the server knows.
+  it("says Protected once the server does, after the pin", async () => {
+    render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findByText("oat milk, no sugar");
+    expect(screen.queryByText("Protected")).toBeNull();
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, pinned: true, protected: true });
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Pin" }));
+    expect(await screen.findByText("Protected")).toBeInTheDocument();
+    await userEvent.hover(screen.getByRole("button", { name: "About protected" }));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(PROTECTED_TIP);
   });
 
   it("unpins the row it read, by that row's own agent, user and session", async () => {

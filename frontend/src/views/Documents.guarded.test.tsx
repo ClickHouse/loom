@@ -111,7 +111,9 @@ describe("Library writes guarded by the revision opened", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Reload" }));
     // The list is read again and the document opens as it is now.
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBeGreaterThan(reads));
-    await waitFor(() => expect(api.getKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", {}));
+    await waitFor(() =>
+      expect(api.getKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", { replyChars: 100_000 }),
+    );
     expect(screen.queryByRole("dialog", { name: "Not deleted" })).toBeNull();
   });
 
@@ -150,7 +152,9 @@ describe("Library writes guarded by the revision opened", () => {
     // Reload opens the document with its row read again, as it is now.
     const reads = api.listKnowledge.mock.calls.length;
     await userEvent.click(within(replace).getByRole("button", { name: "Reload" }));
-    await waitFor(() => expect(api.getKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", {}));
+    await waitFor(() =>
+      expect(api.getKnowledge).toHaveBeenCalledWith(PLACE, "docs/refunds.md", { replyChars: 100_000 }),
+    );
     expect(
       api.listKnowledge.mock.calls.slice(reads).some(([, opts]) => opts.uriPrefix?.[0] === "docs/refunds.md"),
     ).toBe(true);

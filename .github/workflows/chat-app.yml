@@ -1,0 +1,218 @@
+name: Chat app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/chat-app.yml
+      - chat_app/**
+      - sdk/python/**
+      - pyproject.toml
+      - tests/unit/snapshots/assistant_contract.json
+      # The image's base pins match the source worker's; both carry the license files.
+      - source_worker/Dockerfile
+      - LICENSE
+      - NOTICE
+  pull_request:
+    paths:
+      - .github/workflows/chat-app.yml
+      - chat_app/**
+      - sdk/python/**
+      - pyproject.toml
+      - tests/unit/snapshots/assistant_contract.json
+      # The image's base pins match the source worker's; both carry the license files.
+      - source_worker/Dockerfile
+      - LICENSE
+      - NOTICE
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Installed chat app (Python ${{ matrix.python }}, Postgres ${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.12"
+            postgres: "16"
+          - python: "3.14"
+            postgres: "18"
+    env:
+      LOOM_CHAT_APP_TEST_DSN: postgresql://postgres:chatapp@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          # The app depends on the Python SDK by path; the root pyproject carries the
+          # lint, type-check and test configuration; the stream fixtures are checked
+          # against the assistant contract snapshot; the image's base pins against the
+          # source worker's.
+          sparse-checkout: |
+            /chat_app/
+            /sdk/python/
+            /pyproject.toml
+            /tests/unit/snapshots/assistant_contract.json
+            /source_worker/Dockerfile
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - name: Start Postgres
+        env:
+          POSTGRES_MAJOR: ${{ matrix.postgres }}
+        run: |
+          docker run -d --name chat-app-pg -e POSTGRES_PASSWORD=chatapp -p 127.0.0.1:5432:5432 \
+            "postgres:$POSTGRES_MAJOR"
+          for _ in $(seq 60); do
+            docker exec chat-app-pg pg_isready -U postgres -h 127.0.0.1 && exit 0
+            sleep 1
+          done
+          docker logs chat-app-pg
+          exit 1
+      - name: Build and install the app wheel
+        # The tests run against exactly the lock's dependency set. The export names the
+        # SDK by its path from chat_app/, so it is installed from there.
+        working-directory: chat_app
+        run: |
+          uv build --wheel . --out-dir "$RUNNER_TEMP/chat-app-wheel"
+          uv venv "$RUNNER_TEMP/chat-app"
+          uv export --frozen --no-emit-project --group test -o "$RUNNER_TEMP/chat-app-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/chat-app/bin/python" \
+            -r "$RUNNER_TEMP/chat-app-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/chat-app/bin/python" --no-deps \
+            "$RUNNER_TEMP/chat-app-wheel"/*.whl
+      - name: Lint and type-check the app
+        run: |
+          "$RUNNER_TEMP/chat-app/bin/ruff" check chat_app
+          "$RUNNER_TEMP/chat-app/bin/ruff" format --check chat_app
+          "$RUNNER_TEMP/chat-app/bin/mypy" --strict chat_app/loom_chat_app
+      - name: Test the installed app against Postgres and the embedded store
+        run: |
+          "$RUNNER_TEMP/chat-app/bin/python" -m pytest -q chat_app/tests
+
+  rules:
+    name: Chat app alert rules under promtool
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: /chat_app/
+          sparse-checkout-cone-mode: false
+      - name: Install the pinned render and rule tools
+        run: |
+          tools=$(mktemp -d)
+          cd "$tools"
+          curl -sSfL -o helm.tgz https://get.helm.sh/helm-v3.16.2-linux-amd64.tar.gz
+          echo '9318379b847e333460d33d291d4c088156299a26cd93d570a7f5d0c36e50b5bb  helm.tgz' | sha256sum -c -
+          tar -xzf helm.tgz
+          curl -sSfL -o prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+          echo 'e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a  prometheus.tgz' | sha256sum -c -
+          tar -xzf prometheus.tgz prometheus-3.5.0.linux-amd64/promtool
+          echo "$tools/linux-amd64" >> "$GITHUB_PATH"
+          echo "$tools/prometheus-3.5.0.linux-amd64" >> "$GITHUB_PATH"
+      - name: Render the rules and run their cases
+        run: python3 -IBu chat_app/tools/rules_promtool.py
+
+  image:
+    name: Chat app image build, smoke and scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          # The image builds from the repository root: the app, the SDK it installs by
+          # path and the license files.
+          sparse-checkout: |
+            /chat_app/
+            /sdk/python/
+            /LICENSE
+            /NOTICE
+          sparse-checkout-cone-mode: false
+      - name: Build the image
+        run: docker build -f chat_app/Dockerfile -t loom-chat-app:smoke .
+      - name: Check a config in the chart's shape, and a refused one
+        run: |
+          set -euo pipefail
+          test "$(docker inspect --format '{{.Config.User}}' loom-chat-app:smoke)" = 10001:10001
+          # Placeholder secret files the unprivileged user can read.
+          secrets=$(mktemp -d)
+          chmod 755 "$secrets"
+          for name in loom-token platform-app_token platform-bot_token; do
+            printf placeholder > "$secrets/$name"
+          done
+          chmod 644 "$secrets"/*
+          refused="$(mktemp -d)/config.yaml"
+          cp chat_app/chart/examples/config.yaml "$refused"
+          printf 'limits:\n  inflight_per_replica: 0\n' >> "$refused"
+          chmod 644 "$refused"
+          check() {
+            docker run --rm --read-only --tmpfs /tmp --user 10001:10001 \
+              -v "$1:/etc/loom-chat-app/config.yaml:ro" \
+              -v "$secrets:/run/secrets/loom-chat-app:ro" \
+              loom-chat-app:smoke --config /etc/loom-chat-app/config.yaml "${@:2}" check-config
+          }
+          ok="$PWD/chat_app/chart/examples/config.yaml"
+          test "$(check "$ok")" = ok
+          test "$(check "$ok" --json)" = '{"ok": true}'
+          if out=$(check "$refused" 2>&1); then
+            echo "accepted: inflight_per_replica 0" >&2
+            exit 1
+          else
+            code=$?
+          fi
+          test "$code" = 2
+          grep -Fq 'out_of_bounds at limits.inflight_per_replica' <<< "$out"
+      # Only a dispatched run fails on a fixed critical CVE; other runs report it.
+      - name: Scan the image with the release's scan settings
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
+        with:
+          image-ref: loom-chat-app:smoke
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  chart:
+    name: Chat app chart lint, schema and refusals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: /chat_app/
+          sparse-checkout-cone-mode: false
+      - name: Install the pinned render and schema tools
+        run: |
+          tools=$(mktemp -d)
+          cd "$tools"
+          curl -sSfL -o helm.tgz https://get.helm.sh/helm-v3.16.2-linux-amd64.tar.gz
+          echo '9318379b847e333460d33d291d4c088156299a26cd93d570a7f5d0c36e50b5bb  helm.tgz' | sha256sum -c -
+          tar -xzf helm.tgz
+          curl -sSfL -o kubeconform.tgz https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          echo '95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73  kubeconform.tgz' | sha256sum -c -
+          tar -xzf kubeconform.tgz kubeconform
+          echo "$tools/linux-amd64" >> "$GITHUB_PATH"
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Lint and render the examples, and check the refusals
+        run: python3 -IBu chat_app/tools/chart_check.py

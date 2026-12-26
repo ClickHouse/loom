@@ -776,7 +776,7 @@ async def _evaluate(
             org,
             namespace,
             keys,
-            label=label_scope.plain([namespace, naming.shadow_of(namespace)]),
+            label=label_scope.every_row(namespace, naming.shadow_of(namespace)),
             ch=ch,
         )
         mine = await repo.copies(

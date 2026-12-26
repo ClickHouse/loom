@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodeRepoSummary, MyNamespaceEntry, TokenEntry, TokenCreated, WhoAmI } from "../api";
+import type { CodeRepoSummary, MyNamespaceEntry, NamespaceInfo, TokenEntry, TokenCreated, WhoAmI } from "../api";
+import { ApiError } from "../lib/errors";
 import { docsText } from "../lib/docsText";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -9,6 +10,7 @@ import { invalidateShared } from "../lib/sharedReads";
 import { Setup } from "./Setup";
 import { QuickConnect } from "./Tokens";
 import { codexToolTables } from "../lib/clients";
+import { axeViolations } from "../test/axe";
 
 // One token form: what it reads (everything you belong to, or only the ticked
 // namespaces), where it saves, a name and an expiry; one result dialog for every tool.
@@ -29,6 +31,11 @@ const created = (over: Partial<TokenCreated> = {}): TokenCreated => ({
   ...over,
 });
 
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+  toastError: vi.fn(),
+}));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -41,11 +48,24 @@ vi.mock("../api", async (importOriginal) => {
     createToken: vi.fn(async () => created()),
     isAuthDisabled: vi.fn(() => false),
     storedToken: vi.fn(() => null),
+    // The create step reads the name first: no namespace is stored under it.
+    getNamespace: vi.fn(async (): Promise<NamespaceInfo | null> => null),
     registerNamespace: vi.fn(async () => ({ registered: true })),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
   };
 });
-import { createToken, isAuthDisabled, listCodeRepos, listCollections, listMine, listTokens, storedToken } from "../api";
+import {
+  createToken,
+  getNamespace,
+  isAuthDisabled,
+  listCodeRepos,
+  listCollections,
+  listMine,
+  listTokens,
+  registerNamespace,
+  storedToken,
+} from "../api";
+import { toast, toastError } from "../components/Toast";
 
 const ORG = "dev";
 function row(namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry {
@@ -74,6 +94,26 @@ const REPOS = [
 ] as unknown as CodeRepoSummary[];
 const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
 const WAIT = { timeout: 5000 };
+/** The namespace stored under `namespace`, as the create step's read of the name answers it. */
+const storedNs = (namespace: string, over: Partial<NamespaceInfo> = {}): NamespaceInfo => ({
+  namespace,
+  owner_email: "a@x",
+  description: "kept",
+  tags: [],
+  active: true,
+  consolidation_enabled: false,
+  conflict_threshold: null,
+  created_at: "",
+  updated_at: "",
+  ...over,
+});
+/** Opens "Only what you choose", types `name` as a namespace of its own and presses Create namespace. */
+const createNamespaceNamed = async (name: string) => {
+  await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+  await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT);
+  await userEvent.type(screen.getByLabelText("New namespace name"), name);
+  await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+};
 
 const switchTo = (namespace: string) =>
   act(() => {
@@ -99,6 +139,18 @@ const openOptions = async (label: RegExp) => {
 const pickOption = async (label: RegExp, option: RegExp) => {
   await userEvent.click(await within(await openOptions(label)).findByText(option, undefined, WAIT));
 };
+const TOOLSET_KEY = "loom_last_mcp_toolset_v1";
+const TOOLSETS = [
+  "Client default",
+  "Read only (context)",
+  "Memory and read (core+context)",
+  "Coding and read (coding+context)",
+];
+const pickToolset = (name: string) => userEvent.click(screen.getByRole("radio", { name }));
+/** The `claude mcp add` line of the created dialog's Claude Code setup. */
+const mcpAdd = () => screen.getByText(/^claude mcp add /).textContent;
+/** The `server_url` the Claude Code plugin step installs with. */
+const pluginUrl = () => /server_url=(\S+)"/.exec(screen.getByTestId("claude-code-recommended").textContent ?? "")?.[1];
 
 describe("the token form", () => {
   beforeEach(() => {
@@ -406,6 +458,217 @@ describe("the token form", () => {
     await waitFor(() => expect(within(order).getAllByRole("listitem")).toHaveLength(3), WAIT);
     expect(within(order).getAllByRole("listitem")[2]).toHaveTextContent("nightly-bot");
     expect(screen.getByRole("status")).toHaveTextContent("");
+    // The button stays disabled over the emptied field, which takes the focus.
+    expect(screen.getByLabelText("New namespace name")).toHaveFocus();
+    // The name was read first, and registered as no namespace was stored under it.
+    expect(getNamespace).toHaveBeenCalledExactlyOnceWith({ org: ORG, namespace: "nightly-bot" });
+    expect(registerNamespace).toHaveBeenCalledExactlyOnceWith(
+      { org: ORG, namespace: "nightly-bot" },
+      { owner_email: "a@x", description: "Namespace for a token" },
+    );
+  });
+
+  it("only what you choose: a name that exists and is listed is ticked, and nothing is written", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("ns-b"));
+    render(<Setup />);
+    await createNamespaceNamed("ns-b");
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
+    expect(toast).toHaveBeenCalledExactlyOnceWith("ns-b already exists: ticked it", "info");
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("New namespace name")).toHaveValue("");
+    // The button stays disabled over the emptied field, which takes the focus.
+    expect(screen.getByLabelText("New namespace name")).toHaveFocus();
+    // At the role the person holds there, as its checkbox ticks it: a created one is at admin.
+    expect((await create()).namespaces).toEqual([{ namespace: "ns-b", role: "writer" }]);
+  });
+
+  it("only what you choose: a ticked name that exists keeps its place and its role", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("ns-a"));
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    await pickOption(/^Role on ns-a$/, /^Viewer$/);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+    await createNamespaceNamed("ns-a");
+    // Nothing was ticked, and the notice does not say it was.
+    await waitFor(
+      () => expect(toast).toHaveBeenCalledExactlyOnceWith("ns-a already exists and is ticked", "info"),
+      WAIT,
+    );
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect((await create()).namespaces).toEqual([
+      { namespace: "ns-a", role: "viewer" },
+      { namespace: "ns-b", role: "writer" },
+    ]);
+  });
+
+  it("only what you choose: a name that exists and is listed as a repository is ticked there", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("code-x"));
+    render(<Setup />);
+    await createNamespaceNamed("code-x");
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read org/x branch main" })).toBeChecked(), WAIT);
+    expect(toast).toHaveBeenCalledExactlyOnceWith("code-x already exists: ticked it", "info");
+    expect(registerNamespace).not.toHaveBeenCalled();
+    // Read-only, as its checkbox ticks it.
+    expect((await create()).namespaces).toEqual([{ namespace: "code-x", role: "viewer" }]);
+  });
+
+  it.each([
+    ["exists and is not listed", storedNs("elsewhere"), "elsewhere already exists. Choose another name."],
+    [
+      "was deleted, though the list still holds it",
+      storedNs("ns-b", { active: false }),
+      "ns-b is the name of a deleted namespace. Choose another name.",
+    ],
+  ])(
+    "only what you choose: a name whose namespace %s is the field's error, and nothing is ticked or written",
+    async (_which, stored, words) => {
+      vi.mocked(getNamespace).mockResolvedValueOnce(stored);
+      render(<Setup />);
+      await createNamespaceNamed(stored.namespace);
+      const field = screen.getByLabelText("New namespace name");
+      await waitFor(() => expect(field).toHaveAccessibleDescription(words), WAIT);
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue(stored.namespace);
+      expect(registerNamespace).not.toHaveBeenCalled();
+      expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
+      expect(await axeViolations(field.closest("fieldset") as HTMLElement)).toEqual([]);
+      // The reason goes once the name changes.
+      await userEvent.type(field, "-2");
+      expect(field).not.toHaveAttribute("aria-invalid");
+    },
+  );
+
+  it.each([
+    ["a listed namespace", "ns-b", storedNs("ns-b")],
+    ["an unlisted namespace", "elsewhere", storedNs("elsewhere")],
+    ["no namespace", "nightly-bot", null],
+  ])("only what you choose: %s the read answers for a name edited since is dropped", async (_what, name, late) => {
+    let settle!: (answer: NamespaceInfo | null) => void;
+    vi.mocked(getNamespace).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    render(<Setup />);
+    await createNamespaceNamed(name);
+    const field = screen.getByLabelText("New namespace name");
+    await userEvent.type(field, "-2");
+    // The form has acted on the answer once this resolves.
+    await act(async () => {
+      settle(late);
+      await new Promise((done) => setTimeout(done));
+    });
+    // Neither the old name's tick or reason, nor its register.
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(field).toHaveValue(`${name}-2`);
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    // The button is free for the name as it stands.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled(), WAIT);
+  });
+
+  // Holds the read of the name; the form has acted on the answer once the returned promise resolves.
+  const heldNameRead = () => {
+    let settle!: (answer: NamespaceInfo | null) => void;
+    vi.mocked(getNamespace).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    return (answer: NamespaceInfo | null) =>
+      act(async () => {
+        settle(answer);
+        await new Promise((done) => setTimeout(done));
+      });
+  };
+
+  it("only what you choose: a keystroke the field strips leaves the create waiting on its read", async () => {
+    const answer = heldNameRead();
+    render(<Setup />);
+    await createNamespaceNamed("ns-b");
+    const field = screen.getByLabelText("New namespace name");
+    await userEvent.type(field, " ");
+    expect(field).toHaveValue("ns-b");
+    await answer(storedNs("ns-b"));
+    // The name is the one that was read, so its answer stands.
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
+    expect(toast).toHaveBeenCalledExactlyOnceWith("ns-b already exists: ticked it", "info");
+    expect(registerNamespace).not.toHaveBeenCalled();
+  });
+
+  it("only what you choose: a control the person moved to while the name was read keeps the focus", async () => {
+    const answer = heldNameRead();
+    render(<Setup />);
+    await createNamespaceNamed("ns-b");
+    const tokenName = screen.getByLabelText("Name");
+    await userEvent.click(tokenName);
+    await answer(storedNs("ns-b"));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
+    expect(tokenName).toHaveFocus();
+  });
+
+  it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
+    const failure = new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
+    vi.mocked(getNamespace).mockRejectedValueOnce(failure);
+    render(<Setup />);
+    await createNamespaceNamed("nightly-bot");
+    // Worded as a read: nothing was sent to be saved.
+    await waitFor(
+      () => expect(toastError).toHaveBeenCalledExactlyOnceWith("Failed to create namespace", failure, { read: true }),
+      WAIT,
+    );
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+    expect(screen.getByLabelText("New namespace name")).toHaveValue("nightly-bot");
+  });
+
+  it("only what you choose: a new name the server refuses to read is created", async () => {
+    vi.mocked(getNamespace).mockRejectedValueOnce(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" }));
+    render(<Setup />);
+    await createNamespaceNamed("nightly-bot");
+    await waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith("Created nightly-bot", "ok"), WAIT);
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("only what you choose: a name the server refuses to read is left to the register call", async () => {
+    // The answer for a name the person holds no role on, whether or not it is registered.
+    vi.mocked(getNamespace).mockRejectedValueOnce(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" }));
+    const refused = new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "only an admin changes it" });
+    vi.mocked(registerNamespace).mockRejectedValueOnce(refused);
+    render(<Setup />);
+    await createNamespaceNamed("theirs");
+    await waitFor(
+      () => expect(toastError).toHaveBeenCalledExactlyOnceWith("Failed to create namespace", refused, { read: false }),
+      WAIT,
+    );
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+  });
+
+  // The read answered no namespace and the register one: the name was registered in between.
+  // A name the server refused to read and lets the caller update gets the same notice.
+  it("only what you choose: a name registered since the read says its settings were changed", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "ns-a",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+    await userEvent.type(screen.getByLabelText("New namespace name"), "ns-a");
+    await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+    await waitFor(
+      () =>
+        expect(toast).toHaveBeenCalledWith("ns-a already exists: its settings were changed", "info", { stays: true }),
+      WAIT,
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Created ns-a/), "ok");
   });
 
   it("only what you choose on a touch screen: no grip to drag, and the hint names the arrows", async () => {
@@ -640,6 +903,121 @@ describe("the token form", () => {
     );
   });
 
+  it("the token form offers no toolset, and the token is made without one", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(screen.queryByRole("radio", { name: "Client default" })).toBeNull();
+    expect(await create()).not.toHaveProperty("toolset");
+  });
+
+  it("the created dialog offers the toolsets under Connect for an MCP client, and none for a script", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    const dialog = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    const group = within(dialog).getByRole("radiogroup", { name: "Toolset" });
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(TOOLSETS);
+    expect(within(group).getByRole("radio", { name: "Client default" })).toBeChecked();
+    const connect = within(dialog).getByLabelText(/^Connect/);
+    expect(connect.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(dialog)).toEqual([]);
+    await pickOption(/^Connect/, /^A script/);
+    expect(within(dialog).queryByRole("radiogroup", { name: "Toolset" })).toBeNull();
+  });
+
+  it("the chosen toolset rides the client's command, and Client default takes it off", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding"');
+    await pickToolset("Read only (context)");
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    // A chat client mounts it too.
+    await pickOption(/^Connect/, /^Claude Desktop$/);
+    expect(screen.getByText(/"mcp-remote"/).textContent).toContain('"http://loom.test/mcp?toolset=context"');
+    await pickOption(/^Connect/, /^Claude Code$/);
+    await pickToolset("Client default");
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding"');
+    expect(mcpAdd()).not.toContain("context");
+  });
+
+  it("the toolset picked is kept for the next token, and blocked storage starts from Client default", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    await pickToolset("Memory and read (core+context)");
+    expect(localStorage.getItem(TOOLSET_KEY)).toBe("core+context");
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(screen.getByRole("radio", { name: "Memory and read (core+context)" })).toBeChecked();
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=core+context"');
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    const getItem = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === TOOLSET_KEY) throw new DOMException("blocked", "SecurityError");
+      return getItem.call(this, key);
+    });
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(screen.getByRole("radio", { name: "Client default" })).toBeChecked();
+  });
+
+  it("an answer whose MCP URL names a toolset shows the one chosen, not both", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(created({ mcp_url: "http://loom.test/mcp?toolset=core" }));
+    localStorage.setItem(TOOLSET_KEY, "context");
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    expect(mcpAdd()?.match(/toolset=/g)).toHaveLength(1);
+  });
+
+  it("a My coding agent token's setup carries Coding and read when chosen", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
+    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await screen.findByRole("region", { name: "New token" }, WAIT);
+    expect(await create()).toMatchObject({ personal: true });
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    await pickToolset("Coding and read (coding+context)");
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding+context"');
+    expect(pluginUrl()).toBe("http://loom.test/mcp?toolset=coding+context&schema_profile=plugin");
+    expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
+  });
+
+  it("the plugin step keeps the coding tools under a toolset without them, and says so", async () => {
+    localStorage.setItem(TOOLSET_KEY, "context");
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    const coding = "http://loom.test/mcp?toolset=coding&schema_profile=plugin";
+    expect(pluginUrl()).toBe(coding);
+    expect(screen.getByTestId("plugin-keeps-coding-tools")).toHaveTextContent(
+      "The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the command below.",
+    );
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    await pickToolset("Memory and read (core+context)");
+    expect(pluginUrl()).toBe(coding);
+    expect(screen.getByTestId("plugin-keeps-coding-tools")).toBeInTheDocument();
+    await pickToolset("Client default");
+    expect(pluginUrl()).toBe(coding);
+    expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
+  });
+
   it("the result of a `*` token whose claim names a collection names it, and no other", async () => {
     const rows = [...ROWS, row("col-r", { role: "viewer", kind: "collection", title: "Research" })];
     vi.mocked(listMine).mockResolvedValue(rows);
@@ -815,7 +1193,7 @@ describe("the token form", () => {
     render(<Setup />);
     expect(
       await screen.findByText(
-        "Every namespace and repository you are a member of, including ones you join later, at your role in each.",
+        "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do, and administers nothing unless you are an org or platform admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
         undefined,
         WAIT,
       ),
@@ -1160,9 +1538,57 @@ describe("the token form", () => {
     expect(screen.getByText(docsText("ui.review.tokens_hint"))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
     expect(screen.queryByText("Pick what this token is for.")).toBeNull();
-    // A "My coding agent" token keeps both reach choices and sends no capture origin.
+    // A "My coding agent" token keeps both reach choices and sends no capture origin; it
+    // searches your connected accounts live unless you turn that off.
     expect(screen.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
-    expect(await create()).toEqual({ name: undefined, namespaces: ["ns-a", "*"], ttl_days: 90, personal: true });
+    expect(screen.getByRole("checkbox", { name: "Search my connected accounts live" })).toBeChecked();
+    expect(await create()).toEqual({
+      name: undefined,
+      namespaces: ["ns-a", "*"],
+      ttl_days: 90,
+      personal: true,
+      live_accounts: true,
+    });
+  });
+
+  it("a My coding agent token's live search of your accounts can be turned off", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    // Only a token that acts as you offers it.
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    expect(screen.queryByRole("checkbox", { name: "Search my connected accounts live" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    const live = screen.getByRole("checkbox", { name: "Search my connected accounts live" });
+    expect(live).toHaveAccessibleDescription(
+      "It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads neither.",
+    );
+    await userEvent.click(live);
+    expect(live).not.toBeChecked();
+    expect(await create()).toMatchObject({ personal: true, live_accounts: false });
+  });
+
+  it("a My coding agent token made by a server still being upgraded says it does not search your accounts live", async () => {
+    // The previous build's answer has no `live_accounts`: its token carries no claim.
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const dialog = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(
+      within(dialog).getByText(
+        "This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true, live_accounts: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const echoed = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(within(echoed).queryByText(/does not search your connected accounts live/)).toBeNull();
   });
 
   it("connect form preselects my coding agent for a signed-in person", async () => {
@@ -1202,7 +1628,9 @@ describe("the token form", () => {
     await screen.findByRole("region", { name: "New token" }, WAIT);
     const personal = screen.getByRole("radio", { name: "My coding agent (acts as you)" });
     expect(personal).toHaveAttribute("aria-disabled", "true");
-    expect(personal).toHaveAccessibleDescription("Sign in with your password or SSO to connect your own agent.");
+    expect(personal).toHaveAccessibleDescription(
+      "Sign in with single sign-on, or run `loom login`, to connect your own agent; a password sign-in to the dashboard or a token opened from a link cannot make one.",
+    );
     expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
     // A sign-in session of the dashboard carries both claims and makes one.
     cleanup();

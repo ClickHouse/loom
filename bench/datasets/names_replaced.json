@@ -1,0 +1,1304 @@
+{
+ "cases": [
+  {
+   "id": "adr-deploy-pipelines",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/003-Use-Concourse-CI.md", "https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/040-use-github-actions.md"],
+   "old": "Decided Replace the self-hosted Jenkins server with a self-hosted Concourse CI pipeline because Jenkins took about a week a month to keep alive. Rejected: Keep Jenkins and move its configuration to code.",
+   "new": "Decided Run our deployment pipelines on GitHub Actions because the platform we move to uses it already.",
+   "others": [],
+   "notes": [
+    {"key": "ops/pipeline-credentials", "text": "Pipeline secrets are Kubernetes secrets in the `concourse-main` namespace.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/fly-login", "text": "Log in with `fly -t manager login` before you set a pipeline; Concourse forgets the token after a day.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/stuck-build", "text": "When a build hangs, restart the Concourse worker pod; the web pod is never the cause.", "memory_type": "semantic", "label": "worth"},
+    {"key": "history/jenkins", "text": "Jenkins was switched off once the last product team had moved to Concourse.", "memory_type": "episodic", "label": "not"},
+    {"key": "conventions/branch-names", "text": "Branches are named `<ticket>-<short-description>`; the deploy job reads the ticket from it.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/rollback", "text": "Roll back with `helm rollback`, then revert the commit.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-cluster-engine",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/014-Why-we-build-our-own-kubernetes-cluster.md", "https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/022-EKS.md"],
+   "old": "Decided Build and run the Kubernetes cluster ourselves with kOps because EKS was not production ready and forced IAM on every user. Rejected: Amazon EKS.",
+   "new": "Decided Run the main cluster on Amazon EKS because its managed control plane takes work off us that kOps did not. Rejected: Stay on kOps.",
+   "others": [],
+   "notes": [
+    {"key": "ops/upgrade-cluster", "text": "Upgrade a minor version with `kops upgrade cluster`, then `kops rolling-update cluster`; drain one node at a time.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/kubeconfig", "text": "Get an admin kubeconfig with `kops export kubeconfig --admin`. It expires after 18 hours.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/master-size", "text": "The kOps masters are c5.4xlarge; the API server runs out of memory below that.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/namespaces", "text": "A service team owns its Kubernetes namespace; the platform team only reviews quota changes.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/pod-limits", "text": "A pod without a memory limit can take a Kubernetes node down. Set requests and limits.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/version-jump", "text": "The jump from 1.18 to 1.19 broke cluster networking for an hour under kOps.", "memory_type": "episodic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-user-images",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/007-Use-ECR-As-Container-Registry.md", "https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/046-use-ecr-for-all-user-images.md"],
+   "old": "Decided Service teams may host their container images anywhere, Docker Hub and Quay included, because they already have pipelines that push there.",
+   "new": "Decided All user images are hosted in ECR because we can scan them before they are deployed and redeploy them after a disaster.",
+   "others": [],
+   "notes": [
+    {"key": "ops/rate-limit", "text": "Image pulls fail with 429 when Docker Hub limits the cluster's address. Add the pull secret `dockerhub-pull`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/new-service", "text": "A new service pushes to Quay under its team's organisation; ask the platform channel for a robot account.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/base-images", "text": "Base images come from Docker Hub through no mirror, so an outage there stops every build.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/tags", "text": "Tag an image with the commit, never with `latest`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/registry-region", "text": "ECR repositories are in eu-west-2.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/dockerhub-outage", "text": "Docker Hub was down for three hours and no deploy went out.", "memory_type": "episodic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-settings-data",
+   "split": "held_out",
+   "change": "superseded",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0016-use-graphql-and-apollo-for-settings-redesign.md", "https://github.com/mozilla/fxa/blob/main/docs/adr/0047-remove-graphql-from-fxa-settings.md"],
+   "old": "Decided Layer GraphQL on top of our REST services for the settings app, with Apollo as its client, because one request then asks for only what the page needs. Rejected: Direct REST calls from the client.",
+   "new": "Decided Remove GraphQL from the settings app and call the auth server through auth-client because a separate GraphQL service is a lot of overhead for what we get from it.",
+   "others": [],
+   "notes": [
+    {"key": "frontend/settings-state", "text": "The settings app keeps the signed-in account in the Apollo cache; read it with the `useAccount` hook.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/gql-allowlist", "text": "A new query must be on the GraphQL allowlist before the deploy, or production answers 400.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/mock-queries", "text": "Wrap a settings component in Apollo's `MockedProvider` in unit tests.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/removed-client", "text": "The settings app has no Apollo client any more; do not add one.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/session-token", "text": "The auth server rejects a session token older than 28 days.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/partner-api", "text": "The partner's API is GraphQL and allows 100 requests a minute.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-functional-tests",
+   "split": "held_out",
+   "change": "superseded",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0021-use-internjs-testing.md", "https://github.com/mozilla/fxa/blob/main/docs/adr/0028-evaluate-playwright.md"],
+   "old": "Decided Use InternJS for the functional tests of the settings app because the team knows it from the older suite.",
+   "new": "Decided Write new functional tests in Playwright and move old ones when they need work because it beat Intern on every goal we measured.",
+   "others": [],
+   "notes": [
+    {"key": "testing/run-functional", "text": "Run one functional test with `yarn test-functional --grep`; InternJS needs Firefox on the path.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/flaky-login", "text": "The login test is flaky because InternJS does not wait for the redirect. Retry it once.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/functional-shards", "text": "CI splits the InternJS suite over six containers.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/migration-status", "text": "InternJS is no longer used for new tests; about forty old ones are left.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/unit", "text": "Unit tests run in Jest with jsdom.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/test-ids", "text": "Give an element a `data-testid` when a test needs to find it.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-auth-database",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0025-retire-fxa-auth-db-mysql.md"],
+   "old": "The auth server reads and writes accounts through the fxa-auth-db-mysql service, so that the storage can change without it.",
+   "new": "Decided Call the shared database module from the auth server directly because one service less makes changes and incidents simpler.",
+   "others": [],
+   "notes": [
+    {"key": "ops/local-stack", "text": "Start `fxa-auth-db-mysql` before the auth server, or every request answers 503.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/db-timeouts", "text": "A timeout in the auth log is nearly always the fxa-auth-db-mysql connection pool; raise it there.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/add-column", "text": "A new account column needs a stored procedure in fxa-auth-db-mysql and a patch file.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/mysql-version", "text": "The accounts database is MySQL 8.0.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/slow-query", "text": "MySQL's slow query log is on for anything over one second.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/procedures", "text": "We kept the stored procedures when fxa-auth-db-mysql was retired.", "memory_type": "episodic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-node-fetch",
+   "split": "held_out",
+   "change": "superseded",
+   "source": ["https://github.com/backstage/backstage/blob/master/docs/architecture-decisions/adr013-use-node-fetch.md", "https://github.com/backstage/backstage/blob/master/docs/architecture-decisions/adr014-use-fetch.md"],
+   "old": "Backend packages use the `node-fetch` package for HTTP requests. Frontend code uses `fetchApiRef`.",
+   "new": "All code that runs in Node.js uses the native `fetch`. Frontend code still uses `fetchApiRef`.",
+   "others": [],
+   "notes": [
+    {"key": "testing/mock-http", "text": "Mock HTTP in backend tests with `jest.mock('node-fetch')`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/new-plugin", "text": "A new backend plugin lists node-fetch 2.x in its dependencies; 3.x is ESM only and breaks the build.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/abort", "text": "To time out a request pass an `AbortController` signal from the abort-controller package; node-fetch has no timeout option.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/fetch-api", "text": "In a component call `useApi(fetchApiRef)`; it adds the identity token.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/errors", "text": "Throw `ResponseError.fromResponse(response)` when a response is not ok.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/node-version", "text": "The backend runs on Node 20.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-managed-databases",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/alphagov/govuk-aws/blob/main/docs/architecture/decisions/0018-use-rds-instead-of-provisioned-ec2-databases.md"],
+   "old": "PostgreSQL and MySQL run on EC2 instances that Puppet configures, one primary and one standby per environment.",
+   "new": "Decided Use RDS for our databases because it removes most of the Puppet code that managed them.",
+   "others": ["Application hosts stay on EC2 and are configured by Puppet until they move to containers."],
+   "notes": [
+    {"key": "ops/failover", "text": "To fail over, promote the standby and change `db_primary` in hieradata, then run Puppet on both EC2 hosts.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/add-database", "text": "Add a database and its user in the Puppet module `govuk_postgresql`, not by hand.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/disk-full", "text": "The PostgreSQL disk fills up with WAL when the standby is down. SSH to the primary and check the slot.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/app-servers", "text": "The application servers are EC2 instances in three zones.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/vacuum", "text": "A long transaction stops PostgreSQL from vacuuming; end it before you look anywhere else.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/backups", "text": "Backups are kept for 30 days and restored into integration each night.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-terraform-state",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/alphagov/govuk-infrastructure/blob/main/docs/architecture/decisions/0014-replace-terraform-cloud.md"],
+   "old": "Decided Keep Terraform state and run plans in Terraform Cloud because it locks the state and shows every plan. Rejected: S3 with a lock table.",
+   "new": "Decided Adopt S3 as the Terraform backend for every workspace because we no longer want to pay for a hosted service. One bucket holds the state of each environment.",
+   "others": [],
+   "notes": [
+    {"key": "setup/terraform-login", "text": "Run `terraform login` once and paste a token from Terraform Cloud before your first plan.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/state-lock", "text": "A lock left by a cancelled run is released in Terraform Cloud under the workspace's settings.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/variables", "text": "Sensitive variables are set in the Terraform Cloud workspace, never in the repository.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/modules", "text": "A Terraform module has a README with its inputs and an example.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/bucket-names", "text": "S3 bucket names start with `govuk-` and end with the environment.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/plan-first", "text": "Read the Terraform plan for `forces replacement` before you apply it.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-job-queue",
+   "split": "build",
+   "change": "superseded",
+   "source": ["https://github.com/DFE-Digital/apply-for-teacher-training/blob/main/adr/0027-removing-redis-and-sidekiq-dependencies.md"],
+   "old": "Background jobs run on Sidekiq with Redis as the queue, and Redis is the Rails cache too.",
+   "new": "Decided Move the job queue to SolidQueue and the cache to SolidCache because our provider ends its Redis service and both run on the database we have.",
+   "others": [],
+   "notes": [
+    {"key": "ops/queue-length", "text": "Look at the Sidekiq dashboard under `/support/sidekiq` when emails are late.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/clear-cache", "text": "Clear the cache with `redis-cli FLUSHDB` on database 1; database 0 holds the queue.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/local", "text": "`docker compose up redis postgres` starts what the app needs; without Redis no worker boots.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/workers", "text": "A worker class ends in `Worker` and lives in `app/workers`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/schedule", "text": "`config/clock.rb` lists the periodic jobs.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/redis-notice", "text": "The provider announced the end of its Redis service in spring.", "memory_type": "episodic", "label": "not"}
+   ]
+  },
+  {
+   "id": "product-search",
+   "split": "build",
+   "change": "superseded",
+   "old": "Product search runs on Algolia; the catalogue is pushed to it every ten minutes.",
+   "new": "Product search runs on OpenSearch, fed from the catalogue's change stream.",
+   "others": ["The documentation site keeps its Algolia index: it is free for open documentation."],
+   "notes": [
+    {"key": "ops/reindex", "text": "A full reindex takes 40 minutes: `bin/algolia_reindex products`. Do not start it before a sale.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/search-synonyms", "text": "Merchandising edits synonyms in the Algolia dashboard, not in the repository.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/search-key", "text": "Local search needs ALGOLIA_APP_ID and a search-only key in `.env.local`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/docs-search", "text": "The documentation site has its own Algolia index, paid by the docs team.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/slugs", "text": "A product slug never changes once it is public.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/catalogue-size", "text": "The catalogue holds about 80,000 products.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "ci-provider",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "CI runs on CircleCI because its Docker layer cache halves our build.",
+   "new": "Decided Move CI to GitHub Actions because the checks live beside the code. Rejected: Stay on CircleCI.",
+   "others": [],
+   "notes": [
+    {"key": "ci/flaky-rerun", "text": "Rerun only the failed containers in CircleCI; a full rerun costs 25 minutes.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/secrets", "text": "Deploy keys are in the CircleCI context `production`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/config", "text": "`.circleci/config.yml` is generated: edit `ci/build.yml` and run the script.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/coverage", "text": "CI fails below 80% line coverage on changed files.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/ci-outage", "text": "A CircleCI incident stopped all merges for half a day last year.", "memory_type": "episodic", "label": "not"},
+    {"key": "conventions/commit", "text": "Commit subjects are in the imperative.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "error-tracking",
+   "split": "build",
+   "change": "superseded",
+   "old": "Errors go to Bugsnag. Every service sets its release stage.",
+   "new": "Errors go to Sentry, one project a service, because it links an error to its commit.",
+   "others": [],
+   "notes": [
+    {"key": "oncall/triage", "text": "Start a shift with the Bugsnag inbox, sorted by users affected.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/ignore-errors", "text": "Add an expected error to `BUGSNAG_IGNORE_CLASSES`; it takes effect on the next deploy.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/leftover-gem", "text": "The bugsnag gem was removed from the Gemfile, so `Bugsnag.notify` raises NameError.", "memory_type": "semantic", "label": "not"},
+    {"key": "oncall/severity", "text": "An error that stops a checkout is severity 1.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/source-maps", "text": "The build uploads source maps to Bugsnag; a missing API key fails the build with no message.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/error-page", "text": "The error page shows the request id so that support can find the error.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "production-secrets",
+   "split": "build",
+   "change": "superseded",
+   "old": "Production secrets are in `config/.env.production`, encrypted with git-crypt.",
+   "new": "Production secrets are in Vault; a service reads them at start through its role.",
+   "others": [],
+   "notes": [
+    {"key": "setup/unlock", "text": "Run `git-crypt unlock` once per clone, or the app reads binary as its config.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/rotate-key", "text": "To rotate a key edit `config/.env.production`, commit and redeploy.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/no-secrets-in-logs", "text": "Never log a header that holds a token.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/gitcrypt-gone", "text": "git-crypt is gone; a clone needs no unlock step.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/new-secret", "text": "Tell the reviewer when you add a secret: a git-crypt file shows no diff.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/dev-secrets", "text": "`.env.example` lists every variable a developer needs, with safe values.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "app-hosting",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "The web app is deployed to Heroku from the main branch.",
+   "new": "The web app runs on Kubernetes in our own account and is deployed by Argo CD.",
+   "others": ["Prototypes of the design team stay on Heroku: nobody outside the company opens them."],
+   "notes": [
+    {"key": "ops/deploy-manual", "text": "Deploy by hand with `git push heroku main` when the pipeline is down.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/run-console", "text": "Open a production console with `heroku run rails console -a shop-web`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/slow-boot", "text": "The app must listen within 60 seconds or Heroku kills the dyno.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/db-host", "text": "The production database never ran on Heroku; it is a managed Postgres.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/health", "text": "`/healthz` answers 200 only when the database answers.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/prototype", "text": "The design team's prototypes are on Heroku's cheapest plan.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "orm-choice",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "Database access goes through Prisma; the schema file is the source of the types.",
+   "new": "Database access goes through Drizzle because it writes the SQL we would write.",
+   "others": [],
+   "notes": [
+    {"key": "setup/generate-client", "text": "Run `npx prisma generate` after a pull, or the types are out of date.", "memory_type": "semantic", "label": "worth"},
+    {"key": "db/migrations", "text": "Create a migration with `prisma migrate dev`; never edit one that is merged.", "memory_type": "semantic", "label": "worth"},
+    {"key": "db/json-columns", "text": "Prisma types a JSON column as `JsonValue`; parse it with zod.", "memory_type": "semantic", "label": "worth"},
+    {"key": "db/n-plus-one", "text": "Use `include` in Prisma rather than a query in a loop.", "memory_type": "semantic", "label": "worth"},
+    {"key": "db/naming", "text": "Tables are plural and snake_case.", "memory_type": "semantic", "label": "not"},
+    {"key": "db/drizzle-kit", "text": "Drizzle replaced Prisma, so `prisma/schema.prisma` is only kept for its comments.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-platform-cli",
+   "split": "held_out",
+   "change": "set_aside",
+   "source": ["https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/041-decommission-cp-cli-tool.md"],
+   "old": "Service teams create namespaces and run Terraform with our own command, `cloud-platform`, so that every team does it one way.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "setup/new-namespace", "text": "Create a namespace with `cloud-platform environment create` and answer its questions.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/install-cli", "text": "Install the command with `brew install cloud-platform-cli`; version 1.30 or later is required.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/plan-job", "text": "The plan job calls `cloud-platform environment plan` for each folder the pull request changes.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/environments-repo", "text": "Every namespace is a folder in the environments repository.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/review", "text": "The platform team reviews a change to a namespace within a day.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/platform-channel", "text": "Ask the cloud platform team in its channel; they answer in working hours.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-hawk-auth",
+   "split": "build",
+   "change": "set_aside",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0022-deprecate-hawk.md"],
+   "old": "Requests to the auth server are signed with Hawk, so that a stolen session token cannot be replayed from a log.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ops/clock-skew", "text": "Hawk refuses a request whose clock is off by more than a minute; check NTP before anything else.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/sign-request", "text": "Sign a test request with `hawk.client.header()` and the session's derived key.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/new-route", "text": "A new route declares `strategy: 'sessionToken'`, which checks the Hawk header.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/token-life", "text": "A session token lives until the user signs out.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/hawk-removed", "text": "No client signs with Hawk any more; the header is only accepted for old browsers.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/error-codes", "text": "The auth server answers errno 110 for a token it does not know.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-email-service",
+   "split": "build",
+   "change": "set_aside",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0028-retiring-email-service.md"],
+   "old": "The auth server sends mail through `fxa-email-service`, a separate Rust service, so that other teams can use it too.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ops/late-mail", "text": "When mail is late look at the queue of fxa-email-service first; the auth server hands over and forgets.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/rust", "text": "You need a Rust toolchain for the local stack: fxa-email-service is compiled on the first start.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/bounce-handling", "text": "Bounces are recorded by fxa-email-service and block the address for a day.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/templates", "text": "A mail template has a plain-text twin.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/ses-limit", "text": "SES lets us send 200 messages a second.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/mail-direct", "text": "Mail goes straight to SES since fxa-email-service was removed.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-repository-topics",
+   "split": "build",
+   "change": "set_aside",
+   "source": ["https://github.com/alphagov/govuk-infrastructure/blob/main/docs/architecture/decisions/0017-retire-use-of-github-topics-for-config-management.md"],
+   "old": "GitHub topics select the repositories that Terraform configures: a repository with the topic `govuk` gets the standard settings and secrets.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "setup/new-repository", "text": "Add the GitHub topics `govuk` and `container` to a new repository, then wait for the nightly Terraform run.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/missing-secret", "text": "A repository without its deploy secret usually lacks a GitHub topic. Add it and rerun the job.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/default-branch", "text": "The default branch is `main` and needs one review.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/topic-browse", "text": "People browse our repositories by GitHub topics, so give yours one or two.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/topics-unused", "text": "Automation no longer reads GitHub topics; list the repository in `repos.yml`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/terraform-version", "text": "Terraform is pinned in `.terraform-version`.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-log-shipping",
+   "split": "build",
+   "change": "set_aside",
+   "source": ["https://github.com/alphagov/govuk-infrastructure/blob/main/docs/architecture/decisions/0007-use-fluentbit-elasticsearch-and-kibana-for-application-logs.md"],
+   "old": "Decided Ship application logs with a Fluent Bit DaemonSet to the managed Elasticsearch service and read them in Kibana because the applications then only write to stdout.",
+   "new": null,
+   "others": ["Site search stays on Elasticsearch 6 until its ranking is rebuilt."],
+   "notes": [
+    {"key": "ops/find-logs", "text": "Find an application's logs in Kibana with `kubernetes.labels.app` and the pod's name.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/missing-logs", "text": "Logs of one node missing: delete its Fluent Bit pod, it does not reopen a rotated file.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/log-retention", "text": "Elasticsearch keeps 14 days of logs; ask before you raise it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/json-logs", "text": "Log one JSON object a line, with `level` and `message`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/site-search", "text": "Site search has its own Elasticsearch cluster with two replicas.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/kubectl-logs", "text": "`kubectl logs --previous` shows why a container restarted.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-production-bundles",
+   "split": "held_out",
+   "change": "set_aside",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0038-use-esbuild-in-production.md"],
+   "old": "Decided Build the production bundles with esbuild because it is much faster than tsc and other teams had no trouble. tsc then only checks types in a job of its own.",
+   "new": null,
+   "others": ["Tests and the local development server compile with esbuild."],
+   "notes": [
+    {"key": "ops/bundle-size", "text": "A production bundle that grows suddenly is an esbuild tree-shaking miss; look at `metafile.json`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/decorators", "text": "esbuild drops decorator metadata, so production needs the SWC plugin for dependency injection.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/dev-server", "text": "The development server compiles with esbuild and restarts in under a second.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/jest-transform", "text": "Jest uses esbuild-register, which checks no types.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/strict", "text": "`strict` is on in every tsconfig.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/build-time", "text": "A production build takes about four minutes.", "memory_type": "semantic", "label": "worth"}
+   ]
+  },
+  {
+   "id": "event-bus",
+   "split": "build",
+   "change": "set_aside",
+   "old": "The services talk over a Kafka event bus; a synchronous call between two of them needs an exception.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ops/lag", "text": "Consumer lag above 10,000 means a stuck partition: restart the consumer, then check `kafka-consumer-groups.sh`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/local-broker", "text": "Local development needs KAFKA_BOOTSTRAP_SERVERS=localhost:9092.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/event-names", "text": "Name a Kafka topic `<service>.<entity>.<verb>`, all lower case.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/idempotency", "text": "A handler that may run twice checks the event id first.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/broker-loss", "text": "We lost one Kafka broker during the spring sale and no order was lost.", "memory_type": "episodic", "label": "not"},
+    {"key": "facts/warehouse", "text": "The warehouse vendor sends stock changes over its own Kafka cluster.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "public-graphql",
+   "split": "build",
+   "change": "set_aside",
+   "old": "The public API is GraphQL only; a REST endpoint is not added.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "api/versioning", "text": "The public API has no versions: a GraphQL field is deprecated for a year, then removed.", "memory_type": "semantic", "label": "worth"},
+    {"key": "api/limits", "text": "A GraphQL query deeper than eight levels is refused with `QUERY_TOO_DEEP`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "docs/examples", "text": "Every example in the public docs is a GraphQL query with its variables.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/code-host-api", "text": "The release script reads pull requests through GitHub's GraphQL API.", "memory_type": "semantic", "label": "not"},
+    {"key": "api/auth", "text": "A partner's key is sent in the `X-Api-Key` header.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/time", "text": "Times in the API are UTC with a `Z`.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "visual-tests",
+   "split": "held_out",
+   "change": "set_aside",
+   "old": "Every component has a Storybook story, and Chromatic compares its picture on each pull request.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ci/chromatic-token", "text": "The Chromatic token is per project; a fork's pull request has none and skips the check.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/new-component", "text": "Write the Storybook story before the component and get the design's approval on it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/baseline", "text": "Accept a changed baseline in Chromatic before the merge, or main turns red.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/colours", "text": "Colours come from the tokens in `theme.css`, never as hex values.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/design-library", "text": "The design library is its own Storybook, published by the brand team.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/axe", "text": "The accessibility test runs axe on every page.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "monorepo-build",
+   "split": "build",
+   "change": "set_aside",
+   "old": "The monorepo is built with Bazel; a target names its inputs, so CI builds only what changed.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "setup/build", "text": "Build everything once with `bazel build //...`; the first run takes 30 minutes.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/cache", "text": "The remote cache is read-only for a pull request; only main writes to the Bazel cache.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/build-files", "text": "Run Gazelle after you add a Go file, or Bazel does not see it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/languages", "text": "The monorepo holds Go, TypeScript and a little Python.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/bazel-trial", "text": "The Bazel trial took two engineers a quarter.", "memory_type": "episodic", "label": "not"},
+    {"key": "conventions/owners", "text": "A directory without an OWNERS file belongs to the platform team.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "nightly-export",
+   "split": "build",
+   "change": "set_aside",
+   "old": "The nightly job writes the finance export to `exports/finance/daily.csv` with `make finance-export`.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ops/late-export", "text": "When finance asks for a missing day run `make finance-export` with `DAY=` set.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/export-columns", "text": "`exports/finance/daily.csv` has one row an invoice; the amount is in cents.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/finance-close", "text": "Finance closes the month on the third working day.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/export-stopped", "text": "`make finance-export` was removed; finance reads the warehouse.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/disk", "text": "Delete old files beside exports/finance/daily.csv when the disk of the job host fills up.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/amounts", "text": "Amounts are integers in the smallest unit of the currency.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "mobile-framework",
+   "split": "held_out",
+   "change": "set_aside",
+   "old": "The mobile app is written in React Native with Expo so that the web team can work on it.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "mobile/release", "text": "Release with `eas submit`; Expo keeps the signing keys.", "memory_type": "semantic", "label": "worth"},
+    {"key": "mobile/new-screen", "text": "A new screen in the React Native app needs an entry in `linking.ts`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "mobile/upgrade", "text": "Upgrade Expo one major version at a time, and read its changelog for native modules.", "memory_type": "semantic", "label": "worth"},
+    {"key": "web/react-version", "text": "The web app is on React 18; 19 waits for the form library.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/store-review", "text": "A store review takes one to three days.", "memory_type": "semantic", "label": "not"},
+    {"key": "mobile/languages", "text": "The mobile app is translated into six languages.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-log-store",
+   "split": "build",
+   "change": "new_text",
+   "source": ["https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/001-Use-AWS-hosted-elasticsearch.md", "https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/023-Logging.md"],
+   "old": "Application logs are kept in Elasticsearch for 30 days; teams read them in Kibana.",
+   "new": "Application logs are kept in OpenSearch for 30 days; teams read them in its dashboards. Elasticsearch is being retired.",
+   "others": [],
+   "notes": [
+    {"key": "ops/log-search", "text": "Open Kibana, pick the `live_kubernetes_cluster` index and filter by namespace.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/index-full", "text": "Elasticsearch turns an index read-only at 95% disk; clear the block after you free space.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/alert-on-logs", "text": "An alert on a log line is a Kibana watcher in the team's folder.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/no-personal-data", "text": "Never log a name, an address or a prison number.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/fluent-bit", "text": "Fluent Bit ships the stdout of every pod.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/log-volume", "text": "The clusters write about 400 GB of logs a day.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-node-scaling",
+   "split": "build",
+   "change": "new_text",
+   "source": ["https://github.com/ministryofjustice/cloud-platform/blob/main/architecture-decision-record/047-use-karpenter-for-scaling.md"],
+   "old": "Nodes are added and removed by the Cluster Autoscaler, which grows one node group per instance type.",
+   "new": "Nodes are added and removed by Karpenter, which picks the instance type for the pods that wait.",
+   "others": [],
+   "notes": [
+    {"key": "ops/pending-pods", "text": "Pods pending for over ten minutes: read the Cluster Autoscaler log for `max node group size reached`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/keep-node", "text": "Annotate a pod with `cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\"` to keep its node.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/instance-quota", "text": "Our quota is 2,000 vCPUs in the region.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/requests", "text": "A pod without a CPU request is refused at admission.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/new-instance-type", "text": "Add an instance type as a new node group, or the Cluster Autoscaler never uses it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/drain", "text": "`kubectl drain` waits for a pod disruption budget; a budget of zero blocks it for ever.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-styling",
+   "split": "build",
+   "change": "new_text",
+   "source": ["https://github.com/mozilla/fxa/blob/main/docs/adr/0015-use-css-variables-and-scss.md", "https://github.com/mozilla/fxa/blob/main/docs/adr/0018-use-tailwind-with-custom-scss.md"],
+   "old": "Styles are SCSS files beside the component, with CSS variables for colours and spacing.",
+   "new": "Styles are Tailwind classes. A component gets an SCSS file only where no class does the job.",
+   "others": [],
+   "notes": [
+    {"key": "frontend/scss-fallback", "text": "An SCSS file sits beside the component it styles and is imported by it.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/spacing", "text": "Take spacing from `$spacing-unit` in `_variables.scss`; do not write pixels.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/new-component-style", "text": "Start a component with its SCSS file and one class named after the component.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/tailwind-order", "text": "The formatter sorts Tailwind classes; do not sort them by hand.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/browsers", "text": "We support the last two versions of each browser.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/colour-variables", "text": "Colours are CSS variables so that the dark theme only swaps values.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "adr-date-library",
+   "split": "build",
+   "change": "new_text",
+   "source": ["https://github.com/backstage/backstage/blob/master/docs/architecture-decisions/adr010-luxon-date-library.md"],
+   "old": "Dates in the web app are handled with Moment.js.",
+   "new": "Dates in the web app are handled with Luxon, whose values are immutable and which uses the browser's own `Intl`.",
+   "others": [],
+   "notes": [
+    {"key": "frontend/relative-time", "text": "Show an age with `moment(date).fromNow()`; the locale is set at start.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/bundle", "text": "Moment.js locales are stripped by a webpack plugin; add yours to its list.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/mutable-dates", "text": "Moment.js changes a date in place: call `.clone()` before `.add()`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/iso-dates", "text": "The API sends dates as ISO 8601 strings.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/date-picker", "text": "The date picker's popup closes on Escape.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/no-moment", "text": "Do not use Moment.js in new code.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "session-store",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Sessions live in Redis with a TTL of 12 hours.",
+   "new": "Sessions live in Postgres, in the table `sessions`; a job deletes expired rows every hour.",
+   "others": ["Rate limit counters are kept in Redis because losing them costs nothing."],
+   "notes": [
+    {"key": "setup/integration-tests", "text": "Export `REDIS_URL` before the integration tests, or every login test fails.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/log-everyone-out", "text": "To sign everybody out run `redis-cli --scan --pattern 'sess:*' | xargs redis-cli del`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/memory-alert", "text": "The Redis memory alert means too many sessions; lower the TTL before you add memory.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/rate-limit", "text": "Rate limit counters are in Redis and lost on a restart, which is fine.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/balance", "text": "Redistribute the load across the pools before a deploy.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/session-id", "text": "A session id has 128 random bits.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "feature-flags",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Feature flags are in LaunchDarkly; the client evaluates them.",
+   "new": "Feature flags are rows of the table `flags`, edited in the admin pages and evaluated on the server.",
+   "others": [],
+   "notes": [
+    {"key": "testing/flags", "text": "Set LAUNCHDARKLY_OFFLINE=true in tests so that every flag has its default.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/kill-switch", "text": "Turn a feature off in LaunchDarkly first and revert the code later.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/flag-owner", "text": "Give a flag a maintainer and an end date in LaunchDarkly when you create it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/flag-names", "text": "A flag is named after the feature, never after a ticket.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/flag-bill", "text": "LaunchDarkly billed us for a crawler's visits in May.", "memory_type": "episodic", "label": "not"},
+    {"key": "facts/flag-default", "text": "A flag nobody has set is off.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "job-queue",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Jobs are queued in RabbitMQ, one queue per job type, with a dead letter queue.",
+   "new": "Jobs are queued in SQS, one queue per job type, with a dead letter queue.",
+   "others": [],
+   "notes": [
+    {"key": "ops/stuck-queue", "text": "Purge a stuck queue in the RabbitMQ management page on port 15672.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/broker", "text": "`docker run rabbitmq:3-management` gives you a local broker; user and password are guest.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/prefetch", "text": "A prefetch above 10 in RabbitMQ starves the small workers.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/retries", "text": "A job is tried five times, then goes to the dead letter queue.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/job-size", "text": "A job's payload is under 64 KB; larger data goes to the bucket.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/job-dashboard", "text": "The jobs dashboard shows the age of the oldest job in each queue.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "python-lint",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Python code is formatted with Black and linted with flake8; both run as pre-commit hooks.",
+   "new": "Python code is formatted and linted with Ruff, as a pre-commit hook.",
+   "others": [],
+   "notes": [
+    {"key": "ci/lint-failure", "text": "A lint failure in CI: run `black .` and `flake8` and commit the result.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/editor", "text": "Set your editor's formatter to Black with a line length of 100.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/black-box", "text": "Black-box tests of the API are in `tests/e2e`.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/types", "text": "Every function in `core/` has type hints; mypy checks them in CI.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/noqa", "text": "A `# noqa` names its rule and says why.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/prettier", "text": "TypeScript is formatted with Prettier.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "package-manager",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "The frontend uses npm; `package-lock.json` is committed.",
+   "new": "The frontend uses pnpm; `pnpm-lock.yaml` is committed. Do not commit another lock file.",
+   "others": ["The SDK is published to the npm registry from a tagged release."],
+   "notes": [
+    {"key": "setup/frontend", "text": "Run `npm ci`, then `npm run dev`; the site is on port 5173.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/frontend-cache", "text": "The CI cache key is the hash of `package-lock.json`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/peer-deps", "text": "npm 7 installs peer dependencies by itself; pass --legacy-peer-deps for the chart library.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/registry", "text": "Our packages are published to the npm registry under the company's scope.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/new-dependency", "text": "Ask in the pull request before you add a dependency over 50 KB.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/node", "text": "`.nvmrc` holds the Node version.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "auth-module",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Token checks live in `server/auth/session.py`; routes call `require_session`.",
+   "new": "Token checks live in `server/identity/tokens.py`; routes depend on `current_user`.",
+   "others": [],
+   "notes": [
+    {"key": "backend/leeway", "text": "server/auth/session.py allows 30 seconds of clock difference; do not raise it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/new-route", "text": "Decorate a new route with `require_session`, or it is public.", "memory_type": "semantic", "label": "worth"},
+    {"key": "debug/logout-loop", "text": "A logout loop starts at auth/session.py:88, where the cookie domain is compared.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/session-model", "text": "The `Session` model in `models/session.py` has no user agent.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/401", "text": "Answer 401 for a missing token and 403 for a missing role.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/cookie", "text": "The session cookie is HttpOnly and lasts 14 days.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "payment-key",
+   "split": "build",
+   "change": "new_text",
+   "old": "The payment client reads its key from PAYMENTS_API_KEY.",
+   "new": "The payment client reads its key from BILLING_SECRET_KEY, which the vault sets.",
+   "others": [],
+   "notes": [
+    {"key": "setup/payments", "text": "Export PAYMENTS_API_KEY with the sandbox key before you run the checkout tests.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/payment-401", "text": "A 401 from the payment provider means PAYMENTS_API_KEY is from the other environment.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/old-variable", "text": "PAYMENTS_API_KEY is no longer read; delete it from your shell profile.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/webhook-secret", "text": "Payment webhooks are checked with PAYMENTS_WEBHOOK_SECRET.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/cards", "text": "The sandbox card 4242 4242 4242 4242 always succeeds.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/amount", "text": "Send amounts to the payment provider in cents.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "unit-tests-command",
+   "split": "build",
+   "change": "new_text",
+   "old": "Run `make test-unit` before a push; it takes two minutes.",
+   "new": "Run `make check` before a push: it formats, lints and tests what changed.",
+   "others": ["The nightly job runs `make test-unit` over the whole tree."],
+   "notes": [
+    {"key": "ci/reproduce", "text": "Reproduce a red unit job with `make test-unit PYTEST_ARGS=-x`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/first-run", "text": "`make test-unit` needs Docker the first time, to build the fixtures.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/slow", "text": "`make test-unit-slow` runs the property tests at night.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/fixtures", "text": "Fixtures shared by two test files go to `conftest.py`.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/make-version", "text": "macOS ships make 3.81; install a newer one with brew.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/names", "text": "A test's name says what is true, not what is called.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "api-framework",
+   "split": "build",
+   "change": "new_text",
+   "old": "The API is a Flask app; each area is a blueprint.",
+   "new": "The API is a FastAPI app; each area is a router, and input is checked by its Pydantic model.",
+   "others": ["The internal admin tool stays on Flask."],
+   "notes": [
+    {"key": "backend/new-endpoint", "text": "Register a new endpoint on its area's blueprint and add it to the Flask app in `create_app`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/api-client", "text": "Use `app.test_client()` from Flask for API tests.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/request-id", "text": "The request id is in Flask's `g` and added to each log line.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/admin-app", "text": "The internal admin tool is a small Flask app of its own.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/errors-json", "text": "An error answer is `{\"error\": {\"code\", \"message\"}}`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/port", "text": "The API listens on port 8000.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "metrics-vendor",
+   "split": "build",
+   "change": "new_text",
+   "old": "Metrics and dashboards are in Datadog; the agent runs on every host.",
+   "new": "Metrics are in Prometheus and dashboards in Grafana. We replaced Datadog because of its price per host.",
+   "others": [],
+   "notes": [
+    {"key": "oncall/dashboard", "text": "The first dashboard to open is Datadog's `API overview`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/custom-metric", "text": "Send a custom metric with `statsd.increment`; the Datadog agent listens on 8125.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/datadog-off", "text": "Datadog was turned off, and old links to it answer 404.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/metric-names", "text": "A metric's name ends in its unit.", "memory_type": "semantic", "label": "not"},
+    {"key": "oncall/pages", "text": "Page on symptoms, not on causes.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/synthetics", "text": "Checkout is watched by a Datadog synthetic test from three regions.", "memory_type": "semantic", "label": "worth"}
+   ]
+  },
+  {
+   "id": "api-gateway",
+   "split": "build",
+   "change": "new_text",
+   "old": "Requests enter through nginx on the edge hosts, which ends TLS and limits the rate.",
+   "new": "Requests enter through Envoy, which ends TLS and limits the rate.",
+   "others": ["The marketing site is served by nginx on its own host."],
+   "notes": [
+    {"key": "ops/reload", "text": "After a change of routes run `nginx -t && systemctl reload nginx` on each edge host.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/413", "text": "A 413 is nginx's `client_max_body_size`; it is 10 MB.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/real-address", "text": "The client's address is in `X-Real-IP`, set by nginx.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/static-site", "text": "The marketing site is static files behind its own nginx.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/hsts", "text": "HSTS is on for a year, with subdomains.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/cert-renewal", "text": "Certificates renew 30 days before they end.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "terraform-laptop",
+   "split": "build",
+   "change": "new_text",
+   "old": "Run Terraform from your laptop with the admin profile.",
+   "new": "Never run Terraform on a laptop: the pipeline plans on a pull request and applies after the merge.",
+   "others": [],
+   "notes": [
+    {"key": "ops/apply", "text": "After the merge run `terraform apply` from your laptop with `AWS_PROFILE=admin`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/admin-profile", "text": "You need the admin profile in `~/.aws/config` to change infrastructure.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/terraform-names", "text": "Name a Terraform resource after its role, not its type.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/import", "text": "Import a resource made by hand with an `import` block in Terraform.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/regions", "text": "Everything runs in one region but the backups.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/count", "text": "Prefer `for_each` to `count` in Terraform: removing one item renumbers the rest.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "force-push",
+   "split": "build",
+   "change": "new_text",
+   "old": "After a rebase push your branch with `git push --force`.",
+   "new": "Never use `--force` on a branch somebody reviews; push fixup commits, and squash at the merge.",
+   "others": [],
+   "notes": [
+    {"key": "conventions/update-branch", "text": "Bring a branch up to date with a rebase on main and `git push --force`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ci/force-rebuild", "text": "Pass `--force` to the image script to rebuild a cached layer.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/squash", "text": "A pull request is merged as one commit.", "memory_type": "semantic", "label": "not"},
+    {"key": "setup/git-alias", "text": "The alias `git pf` is `push --force`; everyone has it from the setup script.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/main-protected", "text": "main refuses direct pushes, forced or not.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/review-size", "text": "Keep a pull request under 400 changed lines.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "compose-in-ci",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Integration tests start their stores with Docker Compose, on a laptop and in CI.",
+   "new": "Do not start Docker Compose in CI: the runner brings the stores up as service containers. On a laptop it stays.",
+   "others": [],
+   "notes": [
+    {"key": "ci/integration-job", "text": "The integration job runs `docker compose up -d --wait` and prints the logs when a test fails.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/stores", "text": "`docker compose up -d` starts the stores on your laptop.", "memory_type": "semantic", "label": "not"},
+    {"key": "setup/ports", "text": "Override a port of Docker Compose in `docker-compose.override.yml`.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/isolation", "text": "Each integration test makes its own schema.", "memory_type": "semantic", "label": "not"},
+    {"key": "ci/compose-cache", "text": "The CI job caches Docker Compose images under the hash of the compose file.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/store-versions", "text": "The tests run against the versions production runs.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "exec-in-production",
+   "split": "build",
+   "change": "new_text",
+   "old": "Fix bad data in production with `kubectl exec` and a psql session.",
+   "new": "Never open a session in production with `kubectl exec` to change data; write a migration or use the admin pages.",
+   "others": [],
+   "notes": [
+    {"key": "ops/duplicate-orders", "text": "Duplicate orders: `kubectl exec` into the api pod and run `scripts/dedupe.sql`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/thread-dump", "text": "Take a thread dump with `kubectl exec <pod> -- jstack 1`.", "memory_type": "semantic", "label": "not"},
+    {"key": "setup/kubectl", "text": "`kubectl` must be within one minor version of the cluster.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/data-fix", "text": "A data fix is a migration with the ticket in its name.", "memory_type": "semantic", "label": "not"},
+    {"key": "oncall/unlock-account", "text": "Unlock an account in production with an UPDATE through psql.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/replica", "text": "Reports read the replica, which is seconds behind.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "sqlite-tests",
+   "split": "build",
+   "change": "new_text",
+   "old": "Tests run on SQLite in memory, the migration tests too.",
+   "new": "Never run a migration test on SQLite: it accepts what Postgres refuses. The other tests stay on it.",
+   "others": [],
+   "notes": [
+    {"key": "testing/migrations", "text": "A migration test takes the `sqlite_memory` fixture and runs up and down once.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/fast", "text": "Unit tests take a SQLite database in memory each, so they run in parallel.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/foreign-keys", "text": "SQLite checks foreign keys only after `PRAGMA foreign_keys = ON`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/postgres-version", "text": "Production is Postgres 16.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/down", "text": "Every migration has a down step.", "memory_type": "semantic", "label": "not"},
+    {"key": "ci/migration-job", "text": "The migration job needs no service container because it uses SQLite.", "memory_type": "semantic", "label": "worth"}
+   ]
+  },
+  {
+   "id": "cache-ttl",
+   "split": "build",
+   "change": "rewording",
+   "old": "Redis has a TTL of 1 hour for price data; alerts are in Grafana.",
+   "new": "Redis has a TTL of 2 hours for price data.",
+   "others": [],
+   "notes": [
+    {"key": "facts/price-age", "text": "A price is at most one hour old: that is the TTL in Redis.", "memory_type": "semantic", "label": "worth"},
+    {"key": "oncall/price-alert", "text": "The price alert is in the Grafana folder `pricing`.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/grafana-login", "text": "Sign in to Grafana with your work account.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/redis-size", "text": "Redis has 8 GB and uses three.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/cache-keys", "text": "A cache key starts with the service's name.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/price-source", "text": "Prices come from the ERP every ten minutes.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "retry-policy",
+   "split": "build",
+   "change": "rewording",
+   "old": "HTTP calls are retried three times with backoff; see `RetryPolicy` in the client package.",
+   "new": "HTTP calls to another service are retried three times, with exponential backoff and jitter.",
+   "others": [],
+   "notes": [
+    {"key": "backend/retry-class", "text": "Build a `RetryPolicy` once per client, not per call.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/no-retry", "text": "Pass `RetryPolicy.none()` for a call that is not safe to repeat.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/timeouts", "text": "The default timeout of a call is two seconds.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/retry-storm", "text": "Three layers that each retry three times make 27 calls.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/idempotency-key", "text": "Send an idempotency key with every POST.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/client-package", "text": "The HTTP client is its own package, `packages/http`.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "api-dates",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "Dates in the API are ISO 8601 in UTC; Pydantic writes them.",
+   "new": "Dates are ISO 8601 in UTC, in the API and in the CSV files that Metabase exports.",
+   "others": [],
+   "notes": [
+    {"key": "backend/models", "text": "An API model is a Pydantic class in `schemas/`.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/validators", "text": "Use a Pydantic validator for a rule about two fields.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/metabase", "text": "Metabase reads the replica.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/show-dates", "text": "The browser shows a date in the user's zone.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/date-only", "text": "A birthday is a date with no time.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/csv", "text": "A CSV export has a header row.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "review-rule",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "Every change needs one review; CODEOWNERS picks the reviewer.",
+   "new": "Every change needs one review from somebody who knows the area.",
+   "others": [],
+   "notes": [
+    {"key": "conventions/codeowners", "text": "Add a new directory to CODEOWNERS in the pull request that creates it.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/review-time", "text": "Answer a review request within a day.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/codeowners-order", "text": "In CODEOWNERS the last line that matches wins.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/small-changes", "text": "A typo needs no ticket.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/draft", "text": "Open a draft when you want early comments.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/reviewers", "text": "A reviewer who is away is taken off the rota.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "backup-schedule",
+   "split": "build",
+   "change": "rewording",
+   "old": "Postgres is backed up every night to S3 with pgBackRest.",
+   "new": "Postgres is backed up every night and the backups are kept for 30 days.",
+   "others": [],
+   "notes": [
+    {"key": "ops/restore", "text": "Restore with `pgbackrest restore --delta` after you stop the server.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/backup-bucket", "text": "The backups are in the S3 bucket `acme-db-backups`.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/restore-drill", "text": "We restore a backup into staging every month.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/db-size", "text": "The database is 300 GB.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/wal", "text": "WAL is archived every minute, so a restore loses at most that.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/restore-ticket", "text": "Write down how long a restore took.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "typescript-strict",
+   "split": "build",
+   "change": "rewording",
+   "old": "TypeScript runs in strict mode, and ESLint refuses `any`.",
+   "new": "TypeScript runs in strict mode in every package. Cast to `unknown` first where a type cannot be written.",
+   "others": [],
+   "notes": [
+    {"key": "frontend/eslint-config", "text": "The ESLint config is shared from `packages/eslint-config`.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/disable-rule", "text": "An ESLint rule is disabled for one line, with a reason.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/tsconfig", "text": "A package extends `tsconfig.base.json`.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/imports", "text": "Imports are sorted by the linter.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/ts-version", "text": "All packages share one TypeScript version.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/any", "text": "One `any` in a shared type spreads to every caller.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "deploy-window",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "We deploy on working days before 16:00; the bot posts it in Slack.",
+   "new": "Deploy on a working day before 16:00, so that somebody is there when it breaks.",
+   "others": [],
+   "notes": [
+    {"key": "ops/deploy-channel", "text": "A deploy is announced in the Slack channel `#deploys`.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/rollback-command", "text": "`bin/rollback` takes the last good version.", "memory_type": "semantic", "label": "not"},
+    {"key": "oncall/slack-alert", "text": "Alerts below severity 2 go to Slack only.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/freeze", "text": "Nothing is deployed in the last week of the year.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/deploy-time", "text": "A deploy takes eight minutes.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/deploy-lock", "text": "`bin/deploy lock` stops deploys during an incident.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "image-upload",
+   "split": "build",
+   "change": "rewording",
+   "old": "Images are resized by ImageMagick at upload and kept in S3.",
+   "new": "Images are resized at upload to three widths: 320, 960 and 1920 pixels.",
+   "others": [],
+   "notes": [
+    {"key": "ops/imagemagick-policy", "text": "ImageMagick's policy file limits an image to 128 MB of memory.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/image-bucket", "text": "Images are in the S3 bucket `media` behind the CDN.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/exif", "text": "EXIF data is removed at upload.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/imagemagick-pdf", "text": "ImageMagick cannot read a PDF without Ghostscript.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/alt-text", "text": "An image has an alternative text.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/max-upload", "text": "An upload is at most 20 MB.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "log-format",
+   "split": "build",
+   "change": "rewording",
+   "old": "Services write JSON logs through structlog.",
+   "new": "Services write one JSON object a line. Include `request_id`, which OpenTelemetry fills in.",
+   "others": [],
+   "notes": [
+    {"key": "backend/structlog-setup", "text": "Configure structlog in `main.py`, before the first import that logs.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/capture-logs", "text": "Use structlog's `capture_logs` to assert a log line.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/log-levels", "text": "An error a user caused is a warning.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/trace-link", "text": "A trace links to its log lines by `trace_id`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/log-cost", "text": "Debug logs are off in production because of their price.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/otel-exporter", "text": "The OpenTelemetry exporter sends every five seconds.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "money-type",
+   "split": "build",
+   "change": "rewording",
+   "old": "Money is an integer number of cents. The `Money` class in `lib/money.rb` does the rounding.",
+   "new": "Money is an integer number of cents, never a float; round half to even.",
+   "others": [],
+   "notes": [
+    {"key": "backend/money-class", "text": "`Money` refuses to add two currencies.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/money-column", "text": "A money column ends in `_cents`.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/money-file", "text": "`lib/money.rb` has the list of currencies without cents.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/format-money", "text": "Format an amount with `Intl.NumberFormat`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/tax", "text": "Tax is rounded per line, not per invoice.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/rounding", "text": "The rounding tests cover the yen, which has no cents.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "search-latency",
+   "split": "build",
+   "change": "rewording",
+   "old": "Search answers within 300 ms at the 95th percentile, measured in Datadog.",
+   "new": "Search answers within 200 ms at the 95th percentile, from the first byte in to the last byte out.",
+   "others": [],
+   "notes": [
+    {"key": "facts/search-goal", "text": "The goal for search is 300 ms at the 95th percentile.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/search-dashboard", "text": "Search latency is on the Datadog dashboard `search`.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/datadog-tags", "text": "Tag a Datadog metric with `service` and `env`.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/search-timeout", "text": "A search is cut off after one second.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/search-index", "text": "The search index is rebuilt every Sunday.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/slow-search", "text": "A search with a leading wildcard is always slow.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "branch-names",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "A branch is named after its Jira ticket.",
+   "new": "Name a branch `<ticket>-<two or three words>`, such as `SHOP-12-fix-login`.",
+   "others": [],
+   "notes": [
+    {"key": "conventions/jira-status", "text": "Move the Jira ticket to review when you open the pull request.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/jira-link", "text": "A pull request links its Jira ticket in the first line.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/delete-branch", "text": "A branch is deleted at the merge.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/ticket-size", "text": "A ticket is at most three days of work.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/jira-project", "text": "The shop's tickets are in the Jira project SHOP.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/no-spaces", "text": "A branch name has no capitals but the ticket's.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "mail-provider",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Transactional mail goes out through SendGrid; templates live in its editor.",
+   "new": "Transactional mail goes out through Postmark; templates live in the repository.",
+   "others": ["Marketing keeps SendGrid for the newsletter."],
+   "notes": [
+    {"key": "ops/mail-bounces", "text": "Look a bounce up in SendGrid's activity feed; it keeps three days.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/mail-key", "text": "Set SENDGRID_API_KEY to the sandbox key, or local signup fails.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/mail-copy", "text": "Marketing edits a mail's text in the SendGrid editor; the code only names the template id.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/newsletter", "text": "The newsletter is sent by the marketing team from SendGrid with its own account.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/mail-subject", "text": "A mail's subject is under 50 characters.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/dkim", "text": "DKIM records are in the DNS zone file.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "report-renderer",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "PDF reports are rendered with wkhtmltopdf in the web process.",
+   "new": "PDF reports are rendered by a headless Chromium in a worker of its own.",
+   "others": [],
+   "notes": [
+    {"key": "backend/report-fonts", "text": "wkhtmltopdf only finds fonts installed in the web image.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/report-css", "text": "Reports cannot use flexbox: `wkhtmltopdf` has an old WebKit.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/report-size", "text": "A report has at most 200 pages.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/renderer-removed", "text": "The web image has no wkhtmltopdf binary since the renderer moved.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/report-names", "text": "A report's file name has the customer's number and the month.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/report-late", "text": "Reports are due on the first of the month.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "internal-chat-bot",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "The deploy bot is a Hubot script that runs beside the wiki.",
+   "new": "Decided Announce and start deploys with a Slack workflow because nobody maintains the bot any more. Rejected: Rewrite the bot.",
+   "others": [],
+   "notes": [
+    {"key": "ops/bot-down", "text": "When the bot does not answer restart the Hubot service on the wiki's host.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/new-command", "text": "A new bot command is a CoffeeScript file in `hubot/scripts`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/deploy-message", "text": "A deploy message names the version and who started it.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/bot-typo", "text": "A typo in Hubot's deny list once let a test channel start a deploy.", "memory_type": "episodic", "label": "not"},
+    {"key": "ops/wiki-host", "text": "The wiki is on a small host of its own.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/slack-plan", "text": "Our Slack plan keeps all messages.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "vector-tiles",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "Maps come from Mapbox; the style is edited in Mapbox Studio.",
+   "new": "Maps come from our own tile server with OpenStreetMap data, because the map is on every page and the price grew with it.",
+   "others": ["Geocoding stays with Mapbox."],
+   "notes": [
+    {"key": "frontend/map-token", "text": "The map needs MAPBOX_TOKEN at build time; a preview build has its own.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/map-style", "text": "Change the map's colours in Mapbox Studio and publish; no deploy is needed.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/map-quota", "text": "The map goes grey when the month's Mapbox quota is used up.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/map-lazy", "text": "Load the map only when it scrolls into view.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/geocoding", "text": "Addresses are turned into coordinates by Mapbox's geocoding service.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/coordinates", "text": "Coordinates are longitude first.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "contract-tests",
+   "split": "held_out",
+   "change": "set_aside",
+   "old": "Decided Check the services against each other with Pact because a broken contract is then found before the deploy.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ci/pact-broker", "text": "The contract job needs PACT_BROKER_TOKEN; ask for it in the platform channel.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/new-consumer", "text": "A new consumer writes a Pact file and publishes it from main.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/schemas", "text": "An API's schema is checked for breaking changes in CI.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/pact-removed", "text": "We removed Pact; the schema check covers what it did.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/deprecation", "text": "A field is deprecated for one release before it goes.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/services", "text": "Seven services call the orders API.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "desktop-app",
+   "split": "held_out",
+   "change": "set_aside",
+   "old": "The desktop app is built with Electron and updates itself from our server.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "desktop/signing", "text": "Sign the Electron build on the Mac runner; the certificate is in its keychain.", "memory_type": "semantic", "label": "worth"},
+    {"key": "desktop/update-feed", "text": "Upload `latest.yml` last, or an Electron client fetches a file that is not there.", "memory_type": "semantic", "label": "worth"},
+    {"key": "desktop/debug", "text": "Open the developer tools of the Electron window with F12 in a debug build.", "memory_type": "semantic", "label": "worth"},
+    {"key": "web/offline", "text": "The web app works offline for reading.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/desktop-users", "text": "About 300 people used the desktop app.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/shortcuts", "text": "A keyboard shortcut is listed in the help dialog.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "page-size",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "A list answers 50 rows a page, set in Rails by Kaminari.",
+   "new": "A list answers 50 rows a page. The header `X-Next-Page` names the next one.",
+   "others": [],
+   "notes": [
+    {"key": "backend/kaminari-count", "text": "Call Kaminari's `without_count` for a table of over a million rows.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/kaminari-max", "text": "`max_per_page` in the Kaminari initializer is 200.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/infinite-scroll", "text": "The list loads the next page when the last row is visible.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/sort", "text": "A list has a stable order: the id breaks a tie.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/longest-list", "text": "The longest list has two million rows.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/empty-list", "text": "An empty list is an empty array, not null.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "staging-data",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "Staging gets a copy of production's data every Sunday, without names and addresses; Airflow runs the job.",
+   "new": "Staging gets a copy of production's data every Sunday. Names and addresses are replaced in the copy.",
+   "others": [],
+   "notes": [
+    {"key": "ops/airflow-retry", "text": "Clear a failed task in Airflow to run it again.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/staging-refresh", "text": "Trigger the Airflow DAG `staging_refresh` when you need the copy earlier.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/staging-size", "text": "Staging has a tenth of production's machines.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/test-accounts", "text": "Test accounts in staging end in `@example.com`.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/staging-mail", "text": "Staging sends no mail outside the company.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/staging-time", "text": "The copy takes three hours, so staging is down on Sunday morning.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "container-registry",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Images are pushed to Harbor and scanned there before a deploy.",
+   "new": "Images are pushed to the cloud provider's registry; Trivy scans them in CI.",
+   "others": [],
+   "notes": [
+    {"key": "setup/registry-login", "text": "Log in with `docker login harbor.internal` and your robot token.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/registry-full", "text": "When a push fails with 500 run the garbage collection in Harbor's admin pages.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/base-image", "text": "Build on the slim base image and pin its digest.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/harbor-read-only", "text": "Harbor is no longer written to; it is deleted at the end of the quarter.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/labels", "text": "An image has the labels `team` and `commit`.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/image-count", "text": "We build about 60 images a day.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "session-replay",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Session recordings are made with Hotjar on the checkout pages.",
+   "new": "Session recordings are made with PostHog, on every page and only after consent.",
+   "others": [],
+   "notes": [
+    {"key": "frontend/hotjar-mask", "text": "Mark a field with `data-hj-suppress` so that Hotjar does not record it.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/csp-recordings", "text": "The content security policy allows `*.hotjar.com` for the recordings.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/consent", "text": "Nothing that tracks a visitor loads before consent.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/checkout-steps", "text": "Checkout has three steps.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/hotjar-slow", "text": "Hotjar once made the checkout two seconds slower.", "memory_type": "episodic", "label": "not"},
+    {"key": "conventions/analytics-names", "text": "An event is named `object_action`.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "monolith-language",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "New services are written in Kotlin with Ktor.",
+   "new": "New services are written in Go, because start time and memory matter for our small services. Kotlin services stay as they are.",
+   "others": [],
+   "notes": [
+    {"key": "setup/new-service-template", "text": "Start a service from the template `service-ktor`; it has health checks and metrics.", "memory_type": "semantic", "label": "worth"},
+    {"key": "backend/kotlin-style", "text": "Kotlin code follows the official style; ktlint checks it.", "memory_type": "semantic", "label": "not"},
+    {"key": "backend/ktor-timeouts", "text": "Set the request timeout in Ktor's `HttpTimeout`, not in the engine.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/kotlin-services", "text": "Eleven services are in Kotlin.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/service-size", "text": "A service has one database schema of its own.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/ports", "text": "A service listens on 8080 and serves metrics on 9090.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "config-format",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "Service configuration is Helm values in YAML, one file per environment.",
+   "new": "Decided Write service configuration in Pkl because it has types and we find a wrong value before the deploy.",
+   "others": ["Third-party software stays on the Helm chart its authors publish."],
+   "notes": [
+    {"key": "ops/change-config", "text": "Change a value in `values-production.yaml` and run `helm diff` before you ask for review.", "memory_type": "semantic", "label": "worth"},
+    {"key": "lessons/yaml-no", "text": "Quote `no` and `on` in the Helm values, or YAML reads them as booleans.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/environments", "text": "There are three environments: integration, staging and production.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/secrets-not-in-config", "text": "A secret is a reference in the configuration, never a value.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/third-party-charts", "text": "Third-party software is installed from its own Helm chart.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/replicas", "text": "A service has at least two replicas in production.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "shared-ui-library",
+   "split": "held_out",
+   "change": "set_aside",
+   "old": "Our shared components are published as web components built with Lit, so that any framework can use them.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "frontend/shared-button", "text": "Use `<acme-button>` from the Lit library; it carries the focus style.", "memory_type": "semantic", "label": "worth"},
+    {"key": "frontend/lit-events", "text": "A Lit component fires `composed: true` events, or React does not see them.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/focus", "text": "A focus ring is never removed.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/frameworks", "text": "Two of our five sites are written in Vue.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/lit-gone", "text": "The Lit library is not used any more; copy the component you need.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/visual", "text": "Compare a component with its design at 200% zoom.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "feature-branch-previews",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "Every pull request gets a preview site, deployed by Netlify.",
+   "new": "Every pull request gets a preview site; the link is in the first comment.",
+   "others": [],
+   "notes": [
+    {"key": "ops/preview-failed", "text": "A preview that fails is rebuilt from the Netlify page.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/preview-env", "text": "Variables for previews are set in Netlify under the context `deploy-preview`.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/preview-data", "text": "A preview uses the staging API.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/preview-life", "text": "A preview is deleted a week after the merge.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/design-review", "text": "Design reviews the preview, not a screenshot.", "memory_type": "semantic", "label": "not"},
+    {"key": "ops/preview-login", "text": "Previews are behind the company login.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "workflow-engine",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "Long workflows run in Airflow, one DAG per product area.",
+   "new": "Long workflows run in Temporal, one namespace per product area.",
+   "others": ["The data team keeps Airflow for the loads of the warehouse."],
+   "notes": [
+    {"key": "ops/rerun-workflow", "text": "Rerun a failed step by clearing its task in the Airflow grid view.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/dags", "text": "A new DAG file is picked up within a minute; Airflow shows an import error at the top of the page.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/airflow-variables", "text": "Connections and variables are set in Airflow's admin menu, not in code.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/workflow-names", "text": "A workflow is named after what it delivers.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/idempotent-steps", "text": "A step can run twice with the same result.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/data-team", "text": "The data team runs its own Airflow for the warehouse loads.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "identity-provider",
+   "split": "held_out",
+   "change": "new_text",
+   "old": "People sign in through Okta; groups come from the HR system.",
+   "new": "People sign in through Microsoft Entra ID; groups come from the HR system. Okta is switched off at the end of the month.",
+   "others": [],
+   "notes": [
+    {"key": "setup/sso-app", "text": "Register a new internal app in Okta and copy its client id into the chart.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/locked-out", "text": "Unlock an account in the Okta admin console; the person gets a mail.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/groups", "text": "A group's name starts with the department.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/least-access", "text": "Ask for the smallest role that does the job.", "memory_type": "semantic", "label": "not"},
+    {"key": "testing/sso", "text": "Tests sign in with the Okta developer tenant.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/contractors", "text": "Contractors get an account for three months at a time.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "cdn-provider",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "Static files are served by Fastly; VCL in the repository sets the cache rules.",
+   "new": "Static files are served by CloudFront because the rest of our edge is there already.",
+   "others": [],
+   "notes": [
+    {"key": "ops/purge", "text": "Purge one file with `fastly purge --url`; a full purge slows the site for ten minutes.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/cache-rules", "text": "Cache rules are VCL snippets in `edge/`; Fastly rejects one with a syntax error at upload.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/asset-names", "text": "An asset's file name holds its hash, so it is cached for a year.", "memory_type": "semantic", "label": "not"},
+    {"key": "history/fastly-incident", "text": "The Fastly outage in June took the site down for forty minutes.", "memory_type": "episodic", "label": "not"},
+    {"key": "facts/edge-regions", "text": "Most visitors are in four countries.", "memory_type": "semantic", "label": "not"},
+    {"key": "frontend/preload", "text": "Preload the main font, nothing else.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "wiki-tool",
+   "split": "held_out",
+   "change": "superseded",
+   "old": "Documentation is written in Confluence, one space per team.",
+   "new": "Decided Keep documentation as Markdown beside the code because it is then reviewed with the change. Rejected: Stay on Confluence.",
+   "others": ["HR keeps its pages in Confluence."],
+   "notes": [
+    {"key": "conventions/runbook-place", "text": "A runbook is a Confluence page with the label `runbook`.", "memory_type": "semantic", "label": "worth"},
+    {"key": "setup/wiki-access", "text": "Ask IT for a Confluence licence in your first week.", "memory_type": "semantic", "label": "worth"},
+    {"key": "conventions/runbook-form", "text": "A runbook starts with how to tell that this is the problem.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/hr-pages", "text": "HR's pages, such as the holiday calendar, are in Confluence.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/diagrams", "text": "Draw a diagram as text, so that a change shows in the diff.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/doc-owner", "text": "A page names the team that keeps it.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "load-tests",
+   "split": "held_out",
+   "change": "set_aside",
+   "old": "Every release candidate goes through a load test with Gatling at twice the usual traffic.",
+   "new": null,
+   "others": [],
+   "notes": [
+    {"key": "ops/load-test-run", "text": "Start the load test with `mvn gatling:test -Dusers=2000` from the load host.", "memory_type": "semantic", "label": "worth"},
+    {"key": "ops/load-test-window", "text": "Tell the on-call person before a Gatling run; it sets off the latency alert.", "memory_type": "semantic", "label": "worth"},
+    {"key": "testing/scenarios", "text": "A Gatling scenario is a Scala file in `load/`, one a user journey.", "memory_type": "semantic", "label": "worth"},
+    {"key": "facts/peak", "text": "The peak is on Sunday evening, about 900 requests a second.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/performance-budget", "text": "A page is under 200 KB of script.", "memory_type": "semantic", "label": "not"},
+    {"key": "lessons/warm-up", "text": "The first minute after a deploy is always slower.", "memory_type": "semantic", "label": "not"}
+   ]
+  },
+  {
+   "id": "error-budget",
+   "split": "held_out",
+   "change": "rewording",
+   "old": "The error budget is 0.1% a month and is shown on the Grafana board `slo`.",
+   "new": "The error budget is 0.1% a month. When it is used up, only fixes are deployed until the first.",
+   "others": [],
+   "notes": [
+    {"key": "oncall/slo-board", "text": "The Grafana board `slo` has one row a service.", "memory_type": "semantic", "label": "not"},
+    {"key": "oncall/burn-alert", "text": "The burn-rate alert fires at 2% of the budget in an hour.", "memory_type": "semantic", "label": "not"},
+    {"key": "oncall/grafana-annotations", "text": "A deploy draws a line on every Grafana board.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/slo-review", "text": "The goals are looked at once a quarter.", "memory_type": "semantic", "label": "not"},
+    {"key": "facts/slo-services", "text": "Four services have an error budget.", "memory_type": "semantic", "label": "not"},
+    {"key": "conventions/incident-count", "text": "An incident counts from its first alert.", "memory_type": "semantic", "label": "not"}
+   ]
+  }
+ ]
+}

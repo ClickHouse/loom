@@ -81,6 +81,14 @@ def test_the_shared_host_goes_to_the_first_cell_with_no_token() -> None:
 def test_a_token_on_the_shared_host_goes_by_its_issuer() -> None:
     auth = f"Bearer {_jwt('https://idp.example/eu-2')}"
     assert _to(_table(), host=SHARED, authorization=auth) == "http://eu-2.internal:7777"
+    # A token bound to a proof key, sent under the DPoP scheme, goes by its issuer alike.
+    auth = f"DPoP {_jwt('https://idp.example/eu-2')}"
+    assert _to(_table(), host=SHARED, authorization=auth) == "http://eu-2.internal:7777"
+
+
+def test_a_cell_or_operator_credential_is_read_as_bearer_only() -> None:
+    assert routing.bearer("Bearer lcr_abc") == "lcr_abc"
+    assert routing.bearer("DPoP lcr_abc") == routing.bearer("DPoP lco_abc") == ""
 
 
 def test_an_issuer_no_cell_accepts_answers_401() -> None:

@@ -309,6 +309,7 @@ def _files(repo: Any, **kw: Any) -> Any:
         with (
             patch.object(files_mod, "CodeRepo", return_value=repo),
             patch.object(files_mod, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(files_mod, "schedule_code_trace", new=lambda **k: None),
         ):
             return await files_mod.handle_code_files(CodeFilesInput(org="o", namespace="n", **kw))
@@ -435,7 +436,7 @@ def _outline(repo: Any, path: str) -> Any:
     async def go() -> Any:
         with (
             patch.object(h, "CodeRepo", return_value=repo),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
         ):
             return await h.handle_code_outline(CodeOutlineInput(org="o", namespace="n", path=path))

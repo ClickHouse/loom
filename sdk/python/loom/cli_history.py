@@ -84,13 +84,13 @@ have a record time only. A definition whose text was deleted since is listed by 
 with no term.
 
 `loom history search` searches what the namespace held then, with `memory.search`: one
-line a hit (the key, when its version was recorded, `vector` or `words` for what matched
-it, what happened to the key since, the start of its text) and the coverage sentence
-last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's, every user's and every session's keys, and the copies
-the namespace shared then, each marked `(shared)` after its key; `--shared` searches
-those copies alone. `--answer` asks `memory.ask` instead and prints the answer, or that
-it abstained, above the hits.
+line a hit (the key, when its version was recorded, `vector` or `words` for how its
+similarity was measured, what happened to the key since, the start of its text) and the
+coverage sentence last. Only this namespace is searched, and the ranking and the vectors
+are today's. The default searches every agent's, every user's and every session's keys,
+and the copies the namespace shared then, each marked `(shared)` after its key;
+`--shared` searches those copies alone. `--answer` asks `memory.ask` instead and prints
+the answer, or that it abstained, above the hits.
 
 `loom history search --documents` searches the passages the namespace's documents
 held at `--known-as-of`, with `knowledge.search`: one line a hit (the document, when
@@ -107,20 +107,27 @@ revision, when it was recorded, when it was retired, its passages).
 
 `loom history changes` lists the keys that changed after `--since` and by `--until`
 (now when it is not given), with `memory.changes`: the counts by kind for the whole
-window first, then one line a change (the kind, the key, when it took effect, who wrote
-it) and the coverage sentence last. No line carries a text. `--kind` keeps the lines to
-that kind and may be repeated; the counts are not narrowed. The default lists every
-agent's, user's and session's keys the token may read; `--agent`, `--user-id` and
-`--session-id` keep it to one. `--all` follows the cursor to the end.
+window first, then one line a change (the kind, the key, when it took effect and,
+after `written by`, the writer its newest version stores) and the coverage sentence
+last. A `deleted` line names the writer of the version that was removed: the audit log
+(`loom call audit.list`) names who removed it. A `revised` line ends with
+`text unchanged` when the two versions hold the same text: the row was stored again
+with the text it had, or its state alone changed. No line carries a text. `--kind`
+keeps the lines to that kind and may be repeated; the counts are not narrowed. The
+default lists every agent's, user's and session's keys the token may read; `--agent`,
+`--user-id` and `--session-id` keep it to one. `--all` follows the cursor to the end.
 
 `loom history versions` lists the revisions of one key, newest first, with
-`memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, the world-time period it holds for with where its start came from,
-`amended` for a correction of a past period, when and why it was redacted, why its text
-is withheld, the record-time period it stood for and, for a rejected revision, the
-reason given). `--since` and `--until` keep the revisions recorded in that period.
-`--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
-and a unified diff of the two texts, or says which side is redacted or withheld.
+`memory.history`: one line a revision (its version, when it was recorded, after
+`written by` the writer it stores, its status, the world-time period it holds for with
+where its start came from, `amended` for a correction of a past period, when and why it
+was redacted, why its text is withheld, the record-time period it stood for and, for a
+rejected revision, the reason given). The writer is the one the revision stores: a
+`deleted` revision names the writer of the version it removed, and the audit log names
+who removed it. `--since` and `--until` keep the revisions recorded in that period.
+`--diff A B` reads the two versions with `memory.get`, prints when each was recorded
+and, after `written by`, the writer it stores, and a unified diff of the two texts, or
+says which side is redacted or withheld.
 
 `loom history restore` writes an earlier version of a key back as a new version, with
 `memory.update_by_id`. It prints what it would do and sends nothing until `--apply`:
@@ -151,10 +158,12 @@ item (its kind, its key, its state, the version its report named, the versions i
 served at, when it was last served, and with `--content` how the history names the
 revision and what happened to the item since) and the coverage sentence last. A revision
 every read of which carried a time field is marked `past-time read`. `--request-id ID`
-lists what one request served instead of a run. `--content` prints under each revision
-the text the run was served, where its history retains it, and under the item what it
-says now when that differs; a revision that is not retained, removed or withheld says so
-and prints no text. `--key` keeps the items with that key and may be repeated.
+lists what one request served instead of a run: your own receipts, and every reader's in
+a namespace you administer that is not another person's own. `--content` prints under
+each revision the text the run was served, where its history retains it, and under the
+item what it says now when that differs; a revision that is not retained, removed or
+withheld says so and prints no text. `--key` keeps the items with that key and may be
+repeated.
 `--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
 memory key, or with `--kind` a document's source URI or a skill's name.
 `--also-namespace NS` also lists what the run was served from another namespace you can
@@ -727,8 +736,9 @@ def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
 
 
 def render_hit(hit: Mapping[str, Any]) -> str:
-    """One hit on one line: the key, when its version was recorded, what matched it,
-    what happened to the key since, and the start of its text or why it has none."""
+    """One hit on one line: the key, when its version was recorded, how its similarity
+    was measured, what happened to the key since, and the start of its text or why it has
+    none."""
     if hit.get("withheld"):
         text = f"(text withheld: {_line(hit['withheld'])})"
     else:
@@ -1151,10 +1161,24 @@ def render_counts(counts: Mapping[str, Any]) -> str:
     return "  ".join(f"{kind}: {int(counts.get(kind) or 0)}" for kind in CHANGE_KINDS)
 
 
+def _written_by(row: Mapping[str, Any]) -> str:
+    """The writer a change or a revision stores, labelled as what it is. On a `deleted`
+    line that is the writer of the removed version, and a bare name there would read as
+    who deleted it."""
+    return f"written by {_line(row.get('actor') or '-')}"
+
+
 def render_change(change: Mapping[str, Any]) -> str:
-    """One change on one line: the kind, the key, when it took effect, who wrote it."""
+    """One change on one line: the kind, the key, when it took effect and the writer its
+    newest version stores, which for a delete is the writer of the removed version. A
+    `revised` change whose two versions hold the same text ends with `text unchanged`:
+    the row was stored again with the text it had, or its state alone changed. Every
+    other kind says what happened to the key."""
     parts = (change.get("kind"), change.get("memory_key"), change.get("changed_at"))
-    return "  ".join((*(_line(part or "") for part in parts), _line(change.get("actor") or "-")))
+    line = [*(_line(part or "") for part in parts), _written_by(change)]
+    if change.get("kind") == "revised" and change.get("text_changed") is False:
+        line.append("text unchanged")
+    return "  ".join(line)
 
 
 async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
@@ -1229,10 +1253,10 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def render_version(row: Mapping[str, Any]) -> str:
-    """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, the marks it has (its world-time period, an amended period, a redaction,
-    withheld text), the record-time period it stood for and, where the server answers
-    one, why it was rejected."""
+    """One revision on one line: its version, when it was recorded, the writer it stores
+    (a delete's is the removed version's), its status, the marks it has (its world-time
+    period, an amended period, a redaction, withheld text), the record-time period it
+    stood for and, where the server answers one, why it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
@@ -1241,7 +1265,7 @@ def render_version(row: Mapping[str, Any]) -> str:
     return "  ".join(
         (
             *(_line(p) for p in parts),
-            _line(row.get("actor") or "-"),
+            _written_by(row),
             _line(status),
             *cli_history_restore.version_marks(row),
             period,
@@ -1252,13 +1276,14 @@ def render_version(row: Mapping[str, Any]) -> str:
 
 
 def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
-    """One side of a diff: the line that says who wrote the revision and when, and its
-    text, or None with the reason on the line when the read serves none."""
+    """One side of a diff: the line that says when the revision was recorded and the
+    writer it stores, and the text, or None with the reason on the line when the read
+    serves none. A read by version finds no revision in the record of a delete, so that
+    side names no writer."""
     head = f"version {version}"
     if not answer.get("found"):
         return f"{head}: no such revision", None
-    recorded, actor = answer.get("recorded_at") or "", answer.get("actor") or "-"
-    head += f"  recorded {_line(recorded)}  by {_line(actor)}"
+    head += f"  recorded {_line(answer.get('recorded_at') or '')}  {_written_by(answer)}"
     if answer.get("withheld"):
         return f"{head}  (text withheld: {_line(answer['withheld'])})", None
     if answer.get("verdict") == "redacted":
@@ -1268,7 +1293,8 @@ def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
 
 
 def render_diff(a: Mapping[str, Any], b: Mapping[str, Any], versions: tuple[int, int]) -> str:
-    """Who wrote each of two revisions and when, then a unified diff of their texts.
+    """When each of two revisions was recorded and the writer it stores, then a unified
+    diff of their texts.
     A side with no text to serve says why, and no diff is printed."""
     (head_a, text_a), (head_b, text_b) = _side(a, versions[0]), _side(b, versions[1])
     lines = [head_a, head_b]
@@ -1574,7 +1600,9 @@ def render_run(answer: Mapping[str, Any], *, content: bool, namespace: str = "")
     what happened since and its text, then the coverage sentence. An item that a
     namespace other than `namespace`, the run's, holds says which."""
     if not answer.get("found"):
-        return _sentence_last(answer, ["no run or request with this id in the namespace"])
+        return _sentence_last(
+            answer, ["no run or request with this id in the namespace, or none that you may list"]
+        )
     lines: list[str] = []
     for item in answer.get("items") or []:
         revisions = item.get("revisions") or []

@@ -5,7 +5,91 @@
     "namespace": "team"
   },
   "answer": {
-    "sources": []
+    "sources": [
+      {
+        "name": "parity",
+        "source_id": "7055c26d-a110-4e32-ab16-88bed84b7244",
+        "engine": "clickhouse",
+        "credential_mode": "service",
+        "generation": 1,
+        "check_state": "ready",
+        "serving": "ready",
+        "checked_at": "2026-12-22T09:45:43.047000",
+        "check_ok_at": "2026-12-22T09:45:43.047000",
+        "check_expires_at": "2026-12-22T11:45:43.047000",
+        "objects": ["live_remote_053d0defa4.events", "live_remote_053d0defa4.errors"],
+        "cluster_reads": false,
+        "active_spec": "e93711f0a302a0d16bcd6c890af653138b5433ec4452cd4052346946273c3ccb",
+        "pending_spec": "",
+        "operations": [
+          {
+            "id": "count_by_service",
+            "address": "team/parity/count_by_service",
+            "kind": "query",
+            "title": "Error count by service",
+            "description": "How many errors one service logged since a time.",
+            "tags": ["topic:errors"],
+            "params": [
+              {
+                "name": "service",
+                "type": "string",
+                "required": true,
+                "min": null,
+                "max": null,
+                "max_length": 128,
+                "pattern": null,
+                "values": [],
+                "max_range_s": null,
+                "pair": null,
+                "narrows": false,
+                "description": "The service whose errors are counted."
+              },
+              {
+                "name": "since",
+                "type": "datetime",
+                "required": true,
+                "min": null,
+                "max": null,
+                "max_length": null,
+                "pattern": null,
+                "values": [],
+                "max_range_s": null,
+                "pair": null,
+                "narrows": false,
+                "description": "The oldest time counted, included."
+              }
+            ],
+            "columns": [
+              {
+                "name": "service",
+                "type": "String"
+              },
+              {
+                "name": "n",
+                "type": "UInt64"
+              }
+            ],
+            "probe_state": "unknown",
+            "probed_at": null,
+            "probe_reason": ""
+          }
+        ],
+        "ad_hoc_sql": false,
+        "checks": null,
+        "host": null,
+        "login": null,
+        "port": null,
+        "secure": null,
+        "database": null,
+        "replica_hosts": null,
+        "limits": null,
+        "attested_objects": null,
+        "value_columns": null,
+        "required_filters": null,
+        "ad_hoc_sql_stored": null,
+        "ad_hoc_sql_off": null
+      }
+    ]
   },
-  "volatile": []
+  "volatile": ["/sources/0/checked_at", "/sources/0/check_ok_at", "/sources/0/check_expires_at"]
 }

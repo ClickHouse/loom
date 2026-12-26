@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import replicas
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.erasure.api.erasure import ErasureRequestInput, ErasureStatusInput
@@ -68,7 +69,7 @@ def _seed(ch_client: Any, org: str, months_back: int) -> str:
 
 async def _stamp(ch: Any, left: str) -> None:
     """The stamp of a pass that left `left` masked, at the end of the pass."""
-    masks = await storage_clear.newest_masks([left], await reclaim_store.cluster(ch), ch=ch)
+    masks = await storage_clear.newest_masks([left], await replicas.cluster(ch), ch=ch)
     await storage_clear.stamp(naive_utc_now(), naive_utc_now(), masks, ch=ch)
 
 

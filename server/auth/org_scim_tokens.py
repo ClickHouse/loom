@@ -31,9 +31,13 @@ _LIVE = (
     "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL)"
 )
 _LIVE_ORGS = "SELECT DISTINCT org FROM loom.org_scim_tokens WHERE revoked_at IS NULL"
+# The revoke of one token and, by the same snapshot, whether the org holds a token under
+# the id, live or revoked: what the op's audit row names.
 _REVOKE_ONE = (
-    "UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() "
-    "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL"
+    "WITH done AS (UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() "
+    "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL RETURNING 1) "
+    "SELECT (SELECT count(*) FROM done) AS revoked, EXISTS (SELECT 1 FROM "
+    "loom.org_scim_tokens WHERE org = $1 AND token_hash = $2) AS held"
 )
 _REVOKE_ALL = (
     "UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() "
@@ -75,32 +79,45 @@ async def org_of(presented: str) -> str | None:
 
 
 async def issue(org: str) -> tuple[str, str]:
-    """A new token of `org`, stored as its id: the token, shown once, and its id."""
+    """A new token of `org`, stored as its id: the token, shown once, and its id. A commit
+    whose answer was lost (`outcome_unknown`) may leave a live token nobody was shown: the
+    error carries its `token_id`, which revokes it."""
     from server.auth import authz
 
     token = PREFIX + secrets.token_hex(32)
     token_id = id_of(token)
     with authz.identity_write(org):  # the org's person decisions read its users from now on
         try:
-            await pg.execute(
+            await pg.execute_in_transaction(
                 "INSERT INTO loom.org_scim_tokens (org, token_hash) VALUES ($1, $2)", org, token_id
             )
+        except pg.PostgresUnavailableError as e:
+            if not pg.may_have_committed(e):
+                raise
+            lost = pg.PostgresUnavailableError(
+                "the commit's answer was lost: the token may be live, and org.scim.revoke "
+                "with this error's token_id revokes it",
+                outcome_unknown=True,
+            )
+            lost.extra["token_id"] = token_id
+            raise lost from e
         finally:
             _INDEX.note_change()
     return token, token_id
 
 
-async def revoke(org: str, token_id: str) -> int:
+async def revoke(org: str, token_id: str) -> tuple[int, bool]:
     """Revoke `org`'s live token `token_id`, or every live token of the org when it is '':
-    how many it revoked."""
+    how many it revoked, and whether the org holds a token under `token_id`, live or
+    revoked, as the revoke's own statement read it (False for '', which names none)."""
     from server.auth import authz
 
     with authz.identity_write(org):  # its active users admit nobody once none is live
         try:
-            if token_id:
-                done = await pg.execute(_REVOKE_ONE, org, token_id)
-            else:
-                done = await pg.execute(_REVOKE_ALL, org)
+            if not token_id:
+                done = await pg.execute_in_transaction(_REVOKE_ALL, org)
+                return int(done.split()[-1]), False
+            row = await pg.fetchrow_in_transaction(_REVOKE_ONE, org, token_id)
+            return int(row["revoked"]), bool(row["held"])
         finally:
             _INDEX.note_change()
-    return int(done.split()[-1])

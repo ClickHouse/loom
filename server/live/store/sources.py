@@ -1,6 +1,7 @@
 """Live source registrations (`loom.live_sources`): one row per version of each
-registration, the newest one serving. The credential stays sealed on this boundary, and
-the namespace list leaves it out.
+registration, the newest one serving. The credential stays sealed on this boundary, the
+namespace list leaves it out, and the read of several namespaces' registrations leaves
+out the description of their tables too.
 
 Every write of a registration reads its head first under the namespace's registration
 claim, so the head read is a decision statement: sequentially consistent, with the
@@ -18,6 +19,8 @@ from server.core.versions import next_version as _next_version
 from server.live.domain.model import SourceRow
 
 TABLE: Final = "loom.live_sources"
+# What a registration's `credential_enc` is sealed for, on every engine.
+CREDENTIAL_PURPOSE: Final = "live_sources.credential"
 SPECS: Final = "loom.live_specs"
 # schemas/migrations/290_live_sources.sql: no registration is written until every live
 # replica runs it, so every build that runs a namespace erasure knows both tables.
@@ -26,6 +29,10 @@ M_LV_SOURCES: Final = 290
 COLUMNS: Final = tuple(SourceRow.__dataclass_fields__)
 _SELECT = ", ".join(COLUMNS)
 _LISTED = ", ".join(c for c in COLUMNS if c != "credential_enc")
+# What `rows_of` leaves out: the credential, and the description of the tables, which
+# holds every column of every allowed table.
+ROWS_LEFT_OUT: Final = ("credential_enc", "objects_json")
+_ROWS_SELECT = ", ".join(c for c in COLUMNS if c not in ROWS_LEFT_OUT)
 # Every column of loom.live_specs: a spec row is written whole, so FINAL never serves a
 # column's default over the value an earlier version held.
 SPEC_COLUMNS: Final = (
@@ -56,6 +63,22 @@ SPEC_COLUMNS: Final = (
     "updated_at",
 )
 _KEY = "org = {org:String} AND namespace = {ns:String} AND source_name = {name:String}"
+# The registrations their environment tier lets serve on a deployment of tier
+# `{dep:String}`, the rule of `registration_tiers.held`: the deployment or the
+# registration sets no tier, the two match, or its stored override is one
+# `environment_tier.override_from_json` reads (a reason, an actor and a time) for their
+# pair. A time ClickHouse parses but `datetime.fromisoformat` refuses still serves here
+# and holds in Python; `override_json` never writes one. The check worker's queues and
+# its other gauges leave a held one out, which `unsafe_counts` counts apart: nothing
+# checks or probes it, so its check and probe times never move.
+TIER_SERVES: Final = (
+    "(tier = '' OR {dep:String} = '' OR tier = {dep:String} "
+    "OR (JSONExtractString(tier_override, 'tier') = tier "
+    "AND JSONExtractString(tier_override, 'deployment_tier') = {dep:String} "
+    "AND JSONHas(tier_override, 'reason') AND JSONHas(tier_override, 'by') "
+    "AND parseDateTime64BestEffortOrNull(JSONExtractString(tier_override, 'at'), 3) "
+    "IS NOT NULL))"
+)
 # not a setting: a memory bound on the registrations one statement reads
 _ROWS_MAX = 100_000
 
@@ -75,9 +98,10 @@ async def head(
 async def rows_of(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The live registrations of `namespaces`, every column, in key order."""
+    """The live registrations of `namespaces`, in key order, every column but those of
+    ROWS_LEFT_OUT."""
     return await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL "
+        f"SELECT {_ROWS_SELECT} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND deleted = 0 "
         "ORDER BY namespace, source_name LIMIT {lim:UInt32}",
         params={"org": org, "nss": list(namespaces), "lim": _ROWS_MAX},
@@ -149,11 +173,18 @@ async def ready_namespaces(org: str, *, limit: int, ch: _CHClient | None = None)
 
 
 async def ready_heads(
-    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    limit: int,
+    skip_modes: Sequence[str] = (),
+    keep_engines: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """The ready registrations with an approved spec in `namespaces`, the first `limit` by
-    namespace and name (`namespace`, `source_name`, `active_spec`), and how many there are
-    in all."""
+    """The ready registrations with an approved spec in `namespaces`, but those whose
+    credential mode is one of `skip_modes` and whose engine is not one of `keep_engines`,
+    the first `limit` by namespace and name (`namespace`, `source_name`, `active_spec`),
+    and how many there are in all."""
     if not namespaces:
         return [], 0
     rows = await (ch or _default_client()).query_all(
@@ -161,37 +192,61 @@ async def ready_heads(
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND deleted = 0 "
         "AND check_state = 'ready' AND active_spec != '' "
+        "AND (credential_mode NOT IN {skip:Array(String)} OR engine IN {keep:Array(String)}) "
         "ORDER BY namespace, source_name LIMIT {lim:UInt32}",
-        params={"org": org, "nss": list(namespaces), "lim": limit},
+        params={
+            "org": org,
+            "nss": list(namespaces),
+            "skip": list(skip_modes),
+            "keep": list(keep_engines),
+            "lim": limit,
+        },
     )
     return rows, int(rows[0]["total"]) if rows else 0
 
 
 async def due_for_check(
-    recheck_s: int, *, refused: Sequence[str], limit: int, ch: _CHClient | None = None
+    recheck_s: int,
+    *,
+    deployment_tier: str,
+    refused: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The registrations whose last check ran `recheck_s` or more ago, the longest
-    unchecked first, of every org but those `refused`."""
+    unchecked first, of every org but those `refused`; one held for its tier on a
+    deployment of `deployment_tier` (TIER_SERVES) is never due."""
     return await (ch or _default_client()).query_all(
         f"SELECT org, namespace, source_name, source_id, engine FROM {TABLE} FINAL "
         "WHERE deleted = 0 AND org NOT IN {refused:Array(String)} "
-        "AND checked_at < now64(3) - toIntervalSecond({recheck:UInt32}) "
+        f"AND checked_at < now64(3) - toIntervalSecond({{recheck:UInt32}}) AND {TIER_SERVES} "
         "ORDER BY checked_at LIMIT {lim:UInt32}",
-        params={"refused": list(refused), "recheck": recheck_s, "lim": limit},
+        params={
+            "refused": list(refused),
+            "recheck": recheck_s,
+            "dep": deployment_tier,
+            "lim": limit,
+        },
     )
 
 
-async def unsafe_counts(max_age_s: int, *, ch: _CHClient | None = None) -> tuple[int, int]:
-    """How many registrations their last check refused, and how many ready ones no check
-    passed within `max_age_s`: (refused, stale)."""
+async def unsafe_counts(
+    max_age_s: int, *, deployment_tier: str, ch: _CHClient | None = None
+) -> tuple[int, int, int]:
+    """How many registrations their last check refused, how many ready ones no check
+    passed within `max_age_s`, and how many are held for their tier on a deployment of
+    `deployment_tier` (not TIER_SERVES): (refused, stale, held). A held one counts as held
+    alone: a tier configuration, not a failing check, which no check renews."""
     row = await (ch or _default_client()).query_one(
-        "SELECT countIf(check_state = 'refused') AS refused, "
-        "countIf(check_state = 'ready' "
-        "AND check_ok_at < now64(3) - toIntervalSecond({max_age:UInt32})) AS stale "
+        f"WITH {TIER_SERVES} AS serves "
+        "SELECT countIf(serves AND check_state = 'refused') AS refused, "
+        "countIf(serves AND check_state = 'ready' "
+        "AND check_ok_at < now64(3) - toIntervalSecond({max_age:UInt32})) AS stale, "
+        "countIf(NOT serves) AS held "
         f"FROM {TABLE} FINAL WHERE deleted = 0",
-        params={"max_age": max_age_s},
+        params={"max_age": max_age_s, "dep": deployment_tier},
     )
-    return (int(row["refused"]), int(row["stale"])) if row else (0, 0)
+    return (int(row["refused"]), int(row["stale"]), int(row["held"])) if row else (0, 0, 0)
 
 
 async def approved_hosts(*, ch: _CHClient | None = None) -> dict[str, frozenset[str]]:
@@ -213,11 +268,11 @@ async def approved_hosts(*, ch: _CHClient | None = None) -> dict[str, frozenset[
 
 
 async def sealed_keys(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The key of every registration that holds a sealed credential, for `loom secrets
-    reseal`; a removed one holds none."""
+    """The key and sealed credential of every registration that holds one, for `loom
+    secrets reseal`; a removed one holds none."""
     return await (ch or _default_client()).query_all(
-        f"SELECT org, namespace, source_name FROM {TABLE} FINAL WHERE credential_enc != '' "
-        "ORDER BY org, namespace, source_name"
+        f"SELECT org, namespace, source_name, credential_enc FROM {TABLE} FINAL "
+        "WHERE credential_enc != '' ORDER BY org, namespace, source_name"
     )
 
 

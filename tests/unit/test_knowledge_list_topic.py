@@ -24,6 +24,7 @@ def _row(uri: str, *, fmt: str = "transcript", revision: int | None = 2) -> Docu
         "namespace": "team",
         "source_uri": uri,
         "title": "Meeting 2026-11-03 14:00",
+        "source_class": "",
         "tags": [],
         "ingested_at": AT,
         "superseded_at": None,
@@ -86,7 +87,13 @@ async def test_a_source_s_copy_names_the_topic_of_its_map_in_the_mirror(
         document = {"dated_at": AT, "version": 1, "revision": 2, "content_sha256": "h"}
 
     monkeypatch.setattr(source_listing, "_family", lambda item: ("team", "zoom://m/copy"))
-    stored = {"title": "Planner sync", "tags": [], "ingested_at": AT, "chunk_count": 1}
+    stored = {
+        "title": "Planner sync",
+        "source_class": "",
+        "tags": [],
+        "ingested_at": AT,
+        "chunk_count": 1,
+    }
     copy = source_listing._public({**stored, "ingested_format": "transcript"}, _Item())  # type: ignore[arg-type]
     # Served as text no extraction checks, read where it is stored.
     assert copy["ingested_format"] == ""

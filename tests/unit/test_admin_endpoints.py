@@ -1069,3 +1069,86 @@ def test_a_setting_change_without_a_token_names_the_single_user(
     inp = admin_models.SettingSetInput(name="recall_default_limit", value=5)
     asyncio.run(admin.admin_settings_set(request, inp, None))  # type: ignore[arg-type]
     assert changed == [actor]
+
+
+@pytest.fixture
+def bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The registered bots, name -> org, as `machines.get` reads them."""
+    registry = {"b1": "acme"}
+
+    async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Any:
+        return {"name": name, "org": registry[name]} if name in registry else None
+
+    monkeypatch.setattr("server.auth.machines.get", get)
+    return registry
+
+
+def test_ratelimit_set_stores_a_bots_quota_and_applies_it_here(
+    client: TestClient, bots: dict[str, str]
+) -> None:
+    from server.core.bot_quota import DEFAULT, BotQuota
+    from server.core.ratelimit import get_limiter
+
+    body = {"org": "acme", "subject": "sa:b1", "daily_requests": 5000, "daily_cost_usd": 20}
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["scope"], out["key"], out["subject"]) == ("subject", "b1", "sa:b1")
+    assert (out["daily_requests"], out["daily_cost_usd"], out["rate_per_s"]) == (5000, 20.0, None)
+    stored = {"daily_requests": 5000, "daily_cost_usd": 20.0}
+    assert persisted == [("ratelimit.subject", ("acme", "b1"), stored)]
+    assert get_limiter().bot_quota("acme", "b1") == BotQuota(
+        daily_requests=5000, daily_cost_usd=20.0
+    )
+    # A bare name is the same bot; a second set replaces the first. A rate's burst is
+    # stored as the bucket's size, one second's calls when unset.
+    body = {"org": "acme", "subject": "b1", "rate_per_s": 2}
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 200 and r.json()["burst"] == 2.0
+    stored = {"rate_per_s": 2.0, "burst": 2.0}
+    assert persisted[-1] == ("ratelimit.subject", ("acme", "b1"), stored)
+    assert get_limiter().bot_quota("acme", "b1") == BotQuota(rate_per_s=2.0, burst=2.0)
+    clear = {"org": "acme", "subject": "sa:b1", "clear": True}
+    r = client.post("/v1/admin/ratelimit.set", json=clear)
+    assert r.status_code == 200 and r.json()["cleared"] is True
+    assert persisted[-1] == ("ratelimit.subject", ("acme", "b1"), None)
+    assert get_limiter().bot_quota("acme", "b1") == DEFAULT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"org": "acme", "subject": "sa:b1", "op_class": "memory", "daily_requests": 5},
+        {"org": "acme", "subject": "sa:b1", "capacity": 5, "rate": 1},
+        {"namespace": "team", "subject": "sa:b1", "daily_requests": 5},
+        {"org": "acme", "subject": "sa:b1"},
+        {"org": "acme", "subject": "sa:b1", "daily_requests": 0},
+        {"org": "acme", "subject": "sa:b1", "burst": 5},
+        {"org": "acme", "subject": "sa:b1", "rate_per_s": 0},
+        {"org": "acme", "subject": "sa:b1", "daily_cost_usd": -1},
+        {"org": "acme", "subject": "", "daily_requests": 5},
+        {"org": "acme", "capacity": 5, "rate": 1},
+        # A quota field needs a subject: never dropped from an org's limit.
+        {"org": "acme", "op_class": "memory", "capacity": 5, "rate": 1, "daily_requests": 5},
+        {"namespace": "team", "op_class": "memory", "capacity": 5, "rate": 1, "burst": 5},
+    ],
+)
+def test_ratelimit_set_refuses_a_malformed_bot_quota_before_storing_it(
+    client: TestClient, bots: dict[str, str], body: dict[str, Any]
+) -> None:
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 422, r.text
+    assert persisted == []
+
+
+def test_ratelimit_set_refuses_a_bot_another_org_holds_or_none_registered(
+    client: TestClient, bots: dict[str, str]
+) -> None:
+    bots["b2"] = "other"
+    for subject in ("sa:b2", "sa:ghost"):
+        body = {"org": "acme", "subject": subject, "daily_requests": 5}
+        r = client.post("/v1/admin/ratelimit.set", json=body)
+        assert r.status_code == 404, r.text
+        name = subject.removeprefix("sa:")
+        assert r.json()["detail"]["message"] == f"no bot {name!r} in org 'acme'"
+    assert persisted == []

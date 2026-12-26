@@ -57,8 +57,11 @@ class FakeServer:
         fail: dict[str, tuple[int, dict[str, Any]]] | None = None,
         job: dict[str, Any] | None = None,
         default: tuple[int, dict[str, Any]] | None = None,
+        health: dict[str, Any] | None = None,
     ):
         self.fake_llm = fake_llm
+        # More `/v1/health` fields; a build before `llm_jobs_enabled` sends none.
+        self.health = health or {}
         # What `GET /v1/me/default-namespace` answers a token.
         self.default = default or (200, {"org": "acme", "namespace": "team", "readable": []})
         self.synth = synth or {}
@@ -76,7 +79,12 @@ class FakeServer:
             return self.default
         if "health" in self.fail:
             return self.fail["health"]
-        return 200, {"status": "ok", "fake_llm": self.fake_llm, "llm_model": "gpt-4o-mini"}
+        return 200, {
+            "status": "ok",
+            "fake_llm": self.fake_llm,
+            "llm_model": "gpt-4o-mini",
+            **self.health,
+        }
 
     def post_bytes(
         self, url: str, data: bytes, token: str, timeout: float = 90.0
@@ -247,6 +255,35 @@ def test_demo_search_only_skips_synthesis_without_the_fake_hint(repo: Path, serv
     assert "synthesis needs a real LLM" not in capsys.readouterr().out
 
 
+def test_demo_on_a_server_with_no_llm_prints_hits_and_says_why(repo: Path, serve, capsys) -> None:
+    fake = serve(fake_llm=False, health={"llm_jobs_enabled": False, "llm_model": ""})
+    assert demo._cmd_demo(_args()) == 0
+    out = capsys.readouterr().out
+    assert [op for op, _, _ in fake.posts][-1] == "knowledge.search"
+    assert "knowledge.synthesize" not in [op for op, _, _ in fake.posts]
+    assert " llm=none" in out and "Top 3 knowledge hits" in out
+    assert "no server-side LLM job runs (LOOM_LLM_PROVIDER=none): hits only, no answer" in out
+    assert "synthesis needs a real LLM" not in out
+
+
+@pytest.mark.parametrize(
+    ("fake_llm", "health", "label"),
+    [
+        (True, {}, "fake"),
+        (False, {"llm_jobs_enabled": False, "llm_model": ""}, "none"),
+        (False, {}, "gpt-4o-mini"),
+    ],
+    ids=["fake", "none", "model"],
+)
+def test_the_first_line_names_the_llm_the_server_runs(
+    repo: Path, serve, capsys, fake_llm: bool, health: dict[str, Any], label: str
+) -> None:
+    serve(fake_llm=fake_llm, health=health)
+    assert demo._cmd_demo(_args(search_only=True)) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == f"→ http://localhost:7777  llm={label}"
+
+
 # ---- errors are actionable ---------------------------------------------------------------------
 
 
@@ -327,7 +364,7 @@ def test_demo_names_the_server_without_a_credential(repo: Path, serve, capsys) -
     serve(fake_llm=True)
     assert demo._cmd_demo(_args(base_url="https://robot:s3cret@loom.example")) == 0
     out = capsys.readouterr().out
-    assert "→ https://loom.example  org=dev namespace=local " in out
+    assert out.splitlines()[0] == "→ https://loom.example  llm=fake"
     assert not any(mark in out + err for mark in ("robot", "s3cret", "key=word", "#frag"))
 
 
@@ -361,7 +398,9 @@ def test_token_resolution_order(repo: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert demo.resolve_token("FLAG.TOK") == ("FLAG.TOK", "--token")
 
 
-def test_identity_is_the_tokens_org_and_the_default_the_server_names(repo: Path, serve) -> None:
+def test_identity_is_the_tokens_org_and_the_default_the_server_names(
+    repo: Path, serve, capsys
+) -> None:
     """Fails when the demo takes the token's first claim, which a `loom token create`
     token holds as `*`, instead of the default namespace the server names for it."""
     tok = _jwt({"org": "acme", "namespaces": ["*"]})
@@ -369,6 +408,8 @@ def test_identity_is_the_tokens_org_and_the_default_the_server_names(repo: Path,
     assert demo._cmd_demo(_args(token=tok)) == 0
     body = fake.posts[0][1]
     assert (body["org"], body["namespace"]) == ("acme", "personal-ada")
+    out = capsys.readouterr()
+    assert all(word not in out.out + out.err for word in (tok, "acme", "personal-ada", "--token"))
     assert fake.posts[0][2] == tok and fake.uploads[0][2] == tok
     assert ("http://localhost:7777/v1/me/default-namespace", tok) in fake.gets
     no_token = argparse.Namespace(org=None, namespace="x")

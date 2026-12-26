@@ -5,11 +5,14 @@ The server is an `httpx.MockTransport` that records each body and answers what t
 server's own builders make of an index row (`unit_from_symbol`, `outline_entry`, the
 output models), so a field the server names otherwise fails here. These fail when a
 line loses a definition's name, when a lookup asks for a block it does not print, when
-an ambiguous name or an empty answer exits 0, and when a refusal exits 0.
+an ambiguous name or an empty answer exits 0, when a refusal exits 0, when a lookup in a
+checkout reads another repository without saying so, and when it is silent about a file
+whose lines moved.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -17,14 +20,21 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_lookup
+from loom import _checkout, cli, cli_lookup
 
 from server.cli.login import SDK_COMMANDS
 from server.code.api.models_navigation import CodeOutlineOutput
-from server.code.api.models_symbol import CodeCallersOutput, CodeEdgeWire, CodeSymbolOutput
+from server.code.api.models_repos import CodeRepoDocuments, CodeRepoSummary
+from server.code.api.models_symbol import (
+    CodeCallersOutput,
+    CodeEdgeWire,
+    CodeSymbolOutput,
+    RegistrationWire,
+)
 from server.code.app.symbol.outline import outline_entry
 from server.code.app.symbol.resolve import _parse_location
 from server.code.domain.units import unit_from_symbol
+from tests.unit.git_repo import git
 from tests.unit.test_cli_curator import _wired
 
 NS = "code-api"
@@ -72,16 +82,19 @@ def _outline(path: str, rows: list[dict[str, Any]], **fields: Any) -> dict[str, 
 
 
 class _Server:
-    """Answers every call with `reply` (a body, or a `(status, body)` pair) and records
-    the op and body of each."""
+    """Answers `code.repos` with `repos` and every other call with `reply` (each a body, or
+    a `(status, body)` pair), and records the op and body of each."""
 
     def __init__(self, reply: Any) -> None:
         self.reply = reply
+        self.repos: Any = {"repos": []}
         self.sent: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.sent.append((request.url.path.removeprefix("/v1/"), json.loads(request.content)))
-        status, answer = self.reply if isinstance(self.reply, tuple) else (200, self.reply)
+        op = request.url.path.removeprefix("/v1/")
+        self.sent.append((op, json.loads(request.content)))
+        reply = self.repos if op == "code.repos" else self.reply
+        status, answer = reply if isinstance(reply, tuple) else (200, reply)
         return httpx.Response(status, json=answer)
 
 
@@ -325,7 +338,8 @@ def test_several_definitions_with_no_recorded_caller_exit_4(wired, capsys) -> No
     ],
 )
 def test_a_path_and_line_is_what_the_server_reads_as_one(target: str) -> None:
-    assert cli_lookup._at_line(target) == bool(_parse_location(target))
+    path, _ = _parse_location(target) or ("", 0)
+    assert cli_lookup._file_at_line(target) == path
 
 
 def test_a_path_with_backslashes_is_a_path_and_line(wired, capsys) -> None:
@@ -408,3 +422,250 @@ def test_no_session_and_no_org_exits_2(monkeypatch, tmp_path, capsys) -> None:
     code = cli.main(["lookup", "def", "parse"])
     printed = capsys.readouterr()
     assert (code, printed.out) == (2, "") and "not signed in" in printed.err
+
+
+# ---- in a checkout ------------------------------------------------------------------
+
+DEFAULT = (
+    "answered from the server's default repository: this checkout's is not indexed here, or "
+    "could not be read. Name one with --namespace\n"
+)
+CALLED = _edges([_edge("src/main.py", 12, "main")], ["Parser::parse"])
+
+
+def _row(head: str = "", key: str = "github.com/acme/api", **fields: Any) -> dict[str, Any]:
+    named = {"org": "code-org", "namespace": NS, "primary_namespace": NS, **fields}
+    docs = CodeRepoDocuments(repo_id=hashlib.sha256(key.encode()).hexdigest()[:10])
+    row = CodeRepoSummary(
+        repo="acme/api", repo_key=key, branch="main", git_head=head, documents=docs, **named
+    )
+    return row.model_dump(mode="json")
+
+
+@pytest.fixture
+def checkout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The root of a checkout of acme/api, with the current directory its `src`."""
+    root = tmp_path / "work"
+    git(tmp_path, "init", "-b", "main", str(root))
+    (root / "src").mkdir()
+    for name in ("parser.py", "main.py", "table.py"):
+        (root / "src" / name).write_text("one\n")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "first")
+    git(root, "remote", "add", "origin", "https://ci:made-up@github.com/Acme/Api.git")
+    monkeypatch.chdir(root / "src")
+    return root
+
+
+def _head(root: Path) -> str:
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+def _here(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(["lookup", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_a_checkout_reads_the_repository_its_origin_names(wired, capsys, checkout) -> None:
+    server = wired(_symbols(PARSE))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    line = "src/parser.py:40  Parser::parse(self, text)\n"
+    assert _here(capsys, "def", "parse") == (0, line, "")
+    (listed, asked), (op, body) = server.sent
+    assert (listed, asked["repo"]) == ("code.repos", "github.com/acme/api")
+    assert (op, body["org"], body["namespace"]) == ("code.symbol", "code-org", NS)
+
+
+@pytest.mark.parametrize(
+    "repos",
+    [
+        {"repos": []},
+        {"repos": [_row(key="git.example/acme/api")]},
+        {"repos": [_row(), _row(namespace="code-b", primary_namespace="code-b")]},
+        (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no code namespace"}}),
+    ],
+)
+def test_the_default_repository_answers_a_checkout_not_indexed_and_says_so(
+    wired, capsys, checkout, repos
+) -> None:
+    server = wired(_edges([], ["Parser::parse"]))
+    server.repos = repos
+    none = "no caller recorded in the index\n"
+    # A path is one of the default repository: a file of this checkout does not resolve it.
+    assert _here(capsys, "callers", "parser.py:4") == (4, "", DEFAULT + none)
+    body = server.sent[-1][1]
+    assert "namespace" not in body and body["name"] == "parser.py:4"
+    # The answer names no repository, so a script that reads it is told too.
+    code, out, err = _here(capsys, "callers", "parse", "--json")
+    assert (code, json.loads(out), err) == (4, server.reply, DEFAULT)
+    server.reply = (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "not found"}})
+    refusal = "loom lookup: [RESOURCE_NOT_FOUND] not found\n"
+    assert _here(capsys, "callers", "nope") == (4, "", DEFAULT + refusal)
+
+
+def test_a_server_with_no_default_prints_its_refusal_alone(wired, capsys, checkout) -> None:
+    wired((422, {"detail": {"code": "NO_CODE_NAMESPACE", "message": "no code namespace given"}}))
+    code, out, err = _here(capsys, "def", "parse")
+    assert (code, out) == (1, "") and err.startswith("loom lookup: ") and DEFAULT not in err
+
+
+def test_a_namespace_or_no_checkout_sends_the_target_as_typed(
+    wired, capsys, checkout, monkeypatch
+) -> None:
+    server = wired(_outline("parser.py", [PARSER]))
+    (checkout / "src" / "parser.py").write_text("two\n")
+    assert _run(capsys, "outline", "parser.py")[2] == ""
+    git(checkout, "remote", "remove", "origin")
+    assert _here(capsys, "outline", "parser.py")[2] == ""
+    monkeypatch.chdir(checkout.parent)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(checkout.parent))
+    assert _here(capsys, "outline", "parser.py")[2] == ""
+    sent = [(op, body.get("namespace"), body["path"]) for op, body in server.sent]
+    assert sent == [("code.outline", ns, "parser.py") for ns in (NS, None, None)]
+
+
+def test_a_path_is_read_from_the_current_directory(wired, capsys, checkout) -> None:
+    server = wired(_outline("src/parser.py", [PARSER]))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    line = "src/parser.py:10  class  Parser\n"
+    assert _here(capsys, "outline", "parser.py") == (0, line, "")
+    assert server.sent[-1][1]["path"] == "src/parser.py"
+    server.reply = _symbols(PARSE)
+    # A path that names no file from here is one from the root already.
+    for typed in ("parser.py:44", "src/parser.py:44", str(checkout / "src" / "parser.py") + ":44"):
+        assert _here(capsys, "def", typed)[0] == 0
+        assert server.sent[-1][1]["name"] == "src/parser.py:44"
+
+
+def test_an_outline_of_a_path_outside_the_checkout_exits_2(wired, capsys, checkout) -> None:
+    server = wired({})
+    server.repos = {"repos": [_row(_head(checkout))]}
+    line = (
+        "loom lookup: ../../x.py is outside this checkout; name its repository with --namespace\n"
+    )
+    assert _here(capsys, "outline", "../../x.py") == (2, "", line)
+    assert [op for op, _ in server.sent] == ["code.repos"]
+
+
+def test_callers_lists_where_a_function_is_registered(wired, capsys) -> None:
+    text = "registered in `commands` (field `run` of `struct cmd`) at `src/table.c:{}`"
+    found = [
+        RegistrationWire(
+            text=text.format(n), role="table", key="cmd.run", path="src/table.c", line=n
+        )
+        for n in (4, 9)
+    ]
+    listed = [f"  {r.text}" for r in found]
+    server = wired(_edges([], ["run"], registrations=found, registrations_more=3))
+    code, out, err = _run(capsys, "callers", "run")
+    assert (code, out) == (4, "")
+    assert err.splitlines() == [
+        "no direct call recorded; the function is registered, so it can be called indirectly:",
+        *listed,
+        "  and 3 more",
+    ]
+    server.reply = _edges([_edge("src/a.c", 5, "main", "run")], ["run"], registrations=found)
+    code, out, err = _run(capsys, "callers", "run")
+    assert (code, out) == (0, "src/a.c:5  main\n")
+    assert err.splitlines() == ["also registered, so it can be called indirectly:", *listed]
+
+
+def test_a_checkout_names_the_files_whose_lines_moved(wired, capsys, checkout) -> None:
+    head = _head(checkout)
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(head)]}
+    line = "src/main.py:12  main\n"
+    assert _here(capsys, "callers", "parse") == (0, line, "")
+    (checkout / "src" / "main.py").write_text("two\n")
+    moved = (
+        f"the lines for src/main.py are from the indexed commit {head[:10]}; this checkout has "
+        "another version\n"
+    )
+    assert _here(capsys, "callers", "parse") == (0, line, moved)
+    # A changed file the list does not name; one without calls is not among them.
+    (checkout / "src" / "table.py").write_text("two\n")
+    (checkout / "README.md").write_text("two\n")
+    unread = (
+        "calls in 1 file changed since the indexed commit may be missing or listed at an old "
+        "line: src/table.py\n"
+    )
+    assert _here(capsys, "callers", "parse") == (0, line, moved + unread)
+    # The bytes of --json are the server's answer; what the checkout says is beside them.
+    answer = json.dumps(CALLED, indent=2) + "\n"
+    assert _here(capsys, "callers", "parse", "--json") == (0, answer, moved + unread)
+    # The other lookups name the files they print alone.
+    server.reply = _symbols(PARSE)
+    assert _here(capsys, "def", "parse")[2] == ""
+
+
+def test_a_checkout_names_the_changed_file_of_the_line_typed(wired, capsys, checkout) -> None:
+    head = _head(checkout)
+    (checkout / "src" / "parser.py").write_text("two\n")
+    server = wired(_symbols())
+    server.repos = {"repos": [_row(head)]}
+    moved = (
+        f"the lines for src/parser.py are from the indexed commit {head[:10]}; this checkout "
+        "has another version\n"
+    )
+    none = "no definition at that line in the index\n"
+    # `./src/parser.py` is no file from `src`: the server reads it from the root.
+    for typed in ("parser.py:44", "./src/parser.py:44"):
+        assert _here(capsys, "def", typed) == (4, "", moved + none)
+    # The callers of the function the indexed commit has at that line.
+    server.reply = CALLED
+    assert _here(capsys, "callers", "parser.py:44") == (0, "src/main.py:12  main\n", moved)
+    server.reply = (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "not found"}})
+    refusal = "loom lookup: [RESOURCE_NOT_FOUND] not found\n"
+    assert _here(capsys, "callers", "parser.py:44") == (4, "", moved + refusal)
+    # The comparison lists no file git does not track: the line about calls names it.
+    (checkout / "src" / "parser.py").write_text("one\n")
+    (checkout / "src" / "new.py").write_text("one\n")
+    unread = (
+        "calls in 1 file changed since the indexed commit may be missing or listed at an old "
+        "line: src/new.py\n"
+    )
+    assert _here(capsys, "callers", "new.py:3") == (4, "", unread + refusal)
+
+
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_the_answer_is_printed_before_git_compares_the_checkout(
+    wired, capsys, checkout, monkeypatch, options
+) -> None:
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(_head(checkout))]}
+    printed: list[str] = []
+
+    def differing(*_: object) -> list[str]:
+        printed.append(capsys.readouterr().out)
+        return []
+
+    monkeypatch.setattr(_checkout, "differing", differing)
+    assert _here(capsys, "callers", "parse", *options) == (0, "", "")
+    answer = json.dumps(CALLED, indent=2) if options else "src/main.py:12  main"
+    assert printed == [answer + "\n"]
+
+
+def test_callers_with_no_line_name_the_changed_source_files(wired, capsys, checkout) -> None:
+    server = wired(_edges([], ["Parser::parse"]))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    for n in range(8):
+        (checkout / f"new{n}.py").write_text("one\n")
+    unread = (
+        "calls in 8 files changed since the indexed commit may be missing or listed at an old "
+        "line: new0.py, new1.py, new2.py, new3.py, new4.py, new5.py and 2 more\n"
+    )
+    none = "no caller recorded in the index\n"
+    assert _here(capsys, "callers", "parse") == (4, "", unread + none)
+    # An ambiguous name is not walked: there is no list a call could be missing from.
+    server.reply = _edges([], [], ambiguous=True, candidates=["A::parse", "B::parse"])
+    assert "changed since" not in _here(capsys, "callers", "parse")[2]
+
+
+@pytest.mark.parametrize("head", ["", "f" * 40, "--output=x"])
+def test_a_commit_the_checkout_lacks_is_not_compared(wired, capsys, checkout, head) -> None:
+    (checkout / "src" / "main.py").write_text("two\n")
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(head)]}
+    assert _here(capsys, "callers", "parse") == (0, "src/main.py:12  main\n", "")
+    assert not (checkout / "x").exists()

@@ -68,15 +68,15 @@ not mined for memories.
   turns are skipped. If the file moved in between, pass the same
   `--thread-id` both times.
 
-| Exit | Meaning                                                                                                                                                                       |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | ingested (or the dry run parsed)                                                                                                                                              |
-| 2    | usage, a missing namespace or CLI, or the command's refusal of a run it finds no token for: the script takes no `--token`, so sign in with `loom login` or set `LOOM_API_KEY` |
-| 3    | the file is missing or unreadable                                                                                                                                             |
-| 4    | unsupported format, over the size limit, or a malformed transcript                                                                                                            |
-| 5    | no turns parsed                                                                                                                                                               |
-| 6, 7 | an HTTP error or a network error from the server at some turn                                                                                                                 |
-| 1    | the server stopped answering part-way, or a stored `loom login` session could not give a token                                                                                |
+| Exit | Meaning                                                                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0    | ingested (or the dry run parsed)                                                                                                                                                                                                     |
+| 2    | usage, a missing namespace or CLI, a `.env` the CLI cannot load (`✗ cannot load <file>`), or the command's refusal of a run it finds no token for: the script takes no `--token`, so sign in with `loom login` or set `LOOM_API_KEY` |
+| 3    | the file is missing or unreadable                                                                                                                                                                                                    |
+| 4    | unsupported format, over the size limit, or a malformed transcript                                                                                                                                                                   |
+| 5    | no turns parsed                                                                                                                                                                                                                      |
+| 6, 7 | an HTTP error or a network error from the server at some turn                                                                                                                                                                        |
+| 1    | the server stopped answering part-way, or a stored `loom login` session could not give a token                                                                                                                                       |
 
 ## Test
 

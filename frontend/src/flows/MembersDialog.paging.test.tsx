@@ -53,7 +53,16 @@ const grant = (subject: string) => ({
 beforeEach(() => {
   vi.mocked(api.listGrants).mockReset();
   confirm.mockClear();
-  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["ADMIN"] } });
+  useStore.setState({
+    whoami: {
+      authenticated: true,
+      subject: "alice",
+      org: "acme",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    },
+  });
 });
 
 /** Pages that never end: the reader stops at its limit. */

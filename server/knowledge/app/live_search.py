@@ -20,6 +20,7 @@ from server.auth import reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.auth.reader_identity import live_accounts_subject, signed_in_subject
 from server.auth.session_protection import protected_for
 from server.clients._checked_access import CheckedAccess
 from server.core import request_tail, request_work
@@ -226,9 +227,16 @@ def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
     return replace(leg, state=state, reason=reason, rows=0, bytes=0, items=(), locators=())
 
 
-def _hit_bytes(hits: Sequence[live_provider_search.LiveProviderHit]) -> int:
-    """The bytes a leg counts for `hits`: their titles and texts."""
-    return sum(len(hit.title) + len(hit.content) for hit in hits)
+def _hit_bytes(items: Iterable[LiveItem]) -> int:
+    """The bytes a leg counts for `items`: their titles and texts."""
+    return sum(len(item.title) + len(item.content) for item in items)
+
+
+def served_prefix(leg: LegResult, n: int) -> LegResult:
+    """`leg` serving only its first `n` hits, counting them and their bytes: the leg the
+    hit budget, or a reply cut of the answer's live list, leaves."""
+    items = leg.items[:n]
+    return replace(leg, rows=n, bytes=_hit_bytes(items), items=items, locators=leg.locators[:n])
 
 
 @dataclass
@@ -257,10 +265,12 @@ def _expired(deadline: float) -> bool:
 def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
     """Why this request gets no live search: `not_served` when the deployment, the token
     or the request cannot carry one (a connected account reads as one person, never for
-    an audience), `not_declared` when only the client's session protection declaration
-    is missing, '' when nothing refuses."""
+    an audience, and only for a token that names one: a sign-in session, or a personal
+    agent token with `live_accounts`), `not_declared` when only the client's session
+    protection declaration is missing, '' when nothing refuses."""
     if (
         auth is None
+        or not (signed_in_subject(auth) or live_accounts_subject(auth))
         or reach.narrowed()
         or auth.org != org
         or not settings.auth_actually_required()
@@ -277,7 +287,9 @@ def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
 
 
 def _skip(source: KnowledgeSource, subject: str) -> str:
-    """Why the caller's live search leaves `source` out; '' for one it searches."""
+    """Why the caller's live search leaves `source` out; '' for one it searches. A source
+    its admin paused (`paused`) starts no live read, and a request that names it reads
+    it `unavailable` (`_classify`)."""
     if not source.active or source.credential_mode != "connected":
         return "inactive"
     if source.owner_subject != subject:
@@ -287,6 +299,8 @@ def _skip(source: KnowledgeSource, subject: str) -> str:
         or (source.kind == "linear" and live_provider_search.linear_projects(source))
     ):
         return "kind"
+    if source.paused:
+        return "paused"
     return ""
 
 
@@ -347,6 +361,7 @@ def _connected_runner(
                 source.namespace,
                 source.name,
                 deadline=deadline,
+                live_read=True,
                 expected_source_id=source.source_id,
             )
         except ValidationError:  # the account or its standing, not the provider
@@ -370,11 +385,8 @@ def _connected_runner(
             raise LegFailure("unavailable", None, breaker=False) from None
         hits = tuple(page.hits[: ask.top_k])
         parts[leg.id] = Contribution(authority, hits, ask.named, leg.id, principal=ctx.principal)
-        return EngineAnswer(
-            items=tuple(_item(source, hit) for hit in hits),
-            bytes=_hit_bytes(hits),
-            unplaceable=page.unplaceable,
-        )
+        items = tuple(_item(source, hit) for hit in hits)
+        return EngineAnswer(items=items, bytes=_hit_bytes(items), unplaceable=page.unplaceable)
 
     return run
 
@@ -445,10 +457,7 @@ def _fill(
             if take:
                 kept.append(replace(part, hits=take))
             if take or not named:
-                n = len(take)
-                r = replace(
-                    r, rows=n, bytes=_hit_bytes(take), items=r.items[:n], locators=r.locators[:n]
-                )
+                r = served_prefix(r, len(take))
             else:
                 r = _unserved(r, "cut_off", "hits")
         legs.append(r)
@@ -497,7 +506,7 @@ async def search(
     with private_work():
         try:
             async with asyncio.timeout_at(deadline):
-                actual_org, subject = await connected_accounts.own_subject(auth)
+                actual_org, subject = await connected_accounts.reading_subject(auth)
                 if actual_org != org:
                     return None
                 sources = await source_store.connected_sources(org, subject)
@@ -529,7 +538,7 @@ async def search(
 async def _own_sources(auth: AuthInfo, org: str) -> tuple[str, list[KnowledgeSource]] | None:
     """The caller's canonical subject and connected registrations, once the session is
     admitted; None for a subject of another org."""
-    actual_org, subject = await connected_accounts.own_subject(auth)
+    actual_org, subject = await connected_accounts.reading_subject(auth)
     if actual_org != org:
         return None
     sources = await source_store.connected_sources(org, subject)
@@ -586,10 +595,13 @@ async def _classify(
 ) -> list[tuple[int, KnowledgeSource]]:
     """Settle every name the caller's search leaves out, before any provider is asked,
     and return the rest with their positions, in the request's order. A name in a
-    namespace the request does not read is `not_found`, as a name no source has."""
+    namespace the request does not read is `not_found`, as a name no source has. The
+    names that are not among the caller's connected registrations are looked up in one
+    read, however many a source filter selected."""
     subject, sources = own
     mine = {(source.namespace, source.name): source for source in sources}
     asked: list[tuple[int, KnowledgeSource]] = []
+    unlisted: list[tuple[int, tuple[str, str]]] = []
     for at, (written, name) in enumerate(named.names):
         try:
             namespace = personal_namespace(auth, auth.org, written)
@@ -600,32 +612,47 @@ async def _classify(
             continue
         source = mine.get((namespace, name))
         if source is None:
-            status, reason = await _unlisted(auth.org, namespace, name, subject, deadline)
-            named.settle(at, status, reason=reason)
+            unlisted.append((at, (namespace, name)))
             continue
         reason = _skip(source, subject)
         if not reason and len(asked) >= settings.knowledge_live_search_max_sources:
             reason = "limit"
-        if reason:
+        if reason == "paused":
+            named.settle(at, "unavailable")
+        elif reason:
             named.settle(at, "skipped", reason=reason)
         else:
             asked.append((at, source))
+    outcomes = await _unlisted(auth.org, [key for _, key in unlisted], subject, deadline)
+    for (at, _), (status, reason) in zip(unlisted, outcomes, strict=True):
+        named.settle(at, status, reason=reason)
     return asked
 
 
 async def _unlisted(
-    org: str, namespace: str, name: str, subject: str, deadline: float
-) -> tuple[str, str]:
-    """The status and reason of a name that is not among the caller's connected
-    registrations, in a namespace the request reads: no active source is `not_found`,
-    another person's connection is skipped with `owner`, any other source with `kind`."""
+    org: str, names: list[tuple[str, str]], subject: str, deadline: float
+) -> list[tuple[str, str]]:
+    """The status and reason of each `(namespace, name)` of `names`, none among the
+    caller's connected registrations and each in a namespace the request reads, from one
+    read of the active sources of those names in their namespaces, without secrets: no
+    active source is `not_found`, another person's connection is skipped with `owner`,
+    any other source with `kind`."""
+    if not names:
+        return []
     try:
-        source = await source_store.get_source(org, namespace, name)
-    except Exception:  # noqa: BLE001 — a failed point read exposes no detail and stops no other name
+        active = await source_store.selectable_sources_in(
+            org, sorted({ns for ns, _ in names}), names=sorted({name for _, name in names})
+        )
+    except Exception:  # noqa: BLE001 — a failed registry read exposes no detail and stops none of the caller's own sources
         if _expired(deadline):
             raise TimeoutError from None
         degradations.partial("knowledge", "live_results_dropped")
-        return "unavailable", ""
+        return [("unavailable", "")] * len(names)
+    found = {(source.namespace, source.name): source for source in active}
+    return [_unlisted_outcome(found.get(key), subject) for key in names]
+
+
+def _unlisted_outcome(source: KnowledgeSource | None, subject: str) -> tuple[str, str]:
     if source is None:
         return "not_found", ""
     if is_worker_source(source) or source.credential_mode != "connected":

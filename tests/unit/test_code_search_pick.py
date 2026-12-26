@@ -157,7 +157,7 @@ def test_a_budget_shorter_than_a_model_call_skips_the_pick() -> None:
         ):
             plan = cs_rerank._rerank_plan("builtin:pick", units, {}, prose=True, issue=True)
             ranked, ordered = asyncio.run(
-                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result)
+                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result, org="o")
             )
         assert len(ordered) == len(model.calls)
         return ranked, result
@@ -193,7 +193,7 @@ def test_a_query_that_is_not_a_bug_report_is_not_picked() -> None:
 def test_an_llm_free_read_is_not_picked() -> None:
     plain = _search(_picks(), rerank_endpoint="")
     model = _picks(2, 1)
-    with patch.object(cs_rerank, "reads_llm_free", lambda: True):
+    with patch.object(cs_rerank, "no_llm_call", lambda: True):
         result = _search(model, rerank_endpoint="builtin:pick")
     assert model.calls == [] and _same_answer(result, plain)
 
@@ -345,6 +345,7 @@ def _handle(
     monkeypatch.setattr(memo, "put", lambda *a, **k: puts.append(a))
     monkeypatch.setattr(handler, "CodeRepo", lambda: ChunkRepo())
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "embedding_coverage_note", no_coverage_note)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     if literal_cut:

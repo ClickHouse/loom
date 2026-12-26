@@ -61,7 +61,7 @@ async def test_every_classified_operation_refuses_undeclared_clients(
     monkeypatch.setattr(mirror_latch, "ensure", ensure)
     with request_declaration({"headers": []}):
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(operation, None)
+            await gates.session_content(operation, None, {})
     assert ensure.await_count == int(local_on)
 
 
@@ -94,10 +94,10 @@ async def test_durable_state_and_local_switch_have_one_constant_refusal(
     with request_declaration({"headers": headers}):
         may_admit = (declared and not (switch and unavailable)) or allowed
         if may_admit:
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         else:
             with pytest.raises(SessionProtectionRequiredError) as caught:
-                await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+                await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
             assert classified(caught.value.to_detail(), caught.value.status_code) == {
                 "code": "SESSION_PROTECTION_REQUIRED",
                 "message": "This operation requires a client that protects session content",
@@ -124,7 +124,7 @@ async def test_an_unreadable_proof_is_a_retryable_503(monkeypatch, mirror_latch_
         with monkeypatch.context() as unread, request_declaration({"headers": []}):
             unread.setattr(world, "query_one", AsyncMock(side_effect=error))
             with pytest.raises(BackendUnavailableError) as caught:
-                await gates.session_content(op, None)
+                await gates.session_content(op, None, {})
         refusal = caught.value
         assert refusal.status_code == 503
         assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
@@ -138,7 +138,7 @@ async def test_an_unreadable_proof_is_a_retryable_503(monkeypatch, mirror_latch_
     world.enabled = True
     with request_declaration({"headers": []}):
         with pytest.raises(SessionProtectionRequiredError) as constant:
-            await gates.session_content(op, None)
+            await gates.session_content(op, None, {})
     assert classified(constant.value.to_detail(), constant.value.status_code) == {
         "code": "SESSION_PROTECTION_REQUIRED",
         "message": "This operation requires a client that protects session content",
@@ -162,6 +162,13 @@ def _behind_a_pool(world, monkeypatch, slots):
     monkeypatch.setattr(world, "execute", partial(pooled, world.execute))
 
 
+async def _first_writes(op):
+    """What the gate answers each of twenty undeclared calls of `op` sent together."""
+    with request_declaration({"headers": []}):
+        calls = [gates.session_content(op, None, {}) for _ in range(20)]
+        return await asyncio.gather(*calls, return_exceptions=True)
+
+
 async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, mirror_latch_world):
     """Fails when a first write that met a full pool is answered 409 or admitted, or when
     the same write is still refused once the pool has a slot."""
@@ -174,14 +181,9 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
     _behind_a_pool(world, monkeypatch, slots)
     op = OPERATIONS_BY_NAME["memory.set_from_messages"]
 
-    async def first_writes():
-        with request_declaration({"headers": []}):
-            calls = [gates.session_content(op, None) for _ in range(20)]
-            return await asyncio.gather(*calls, return_exceptions=True)
-
     for _ in range(held):
         await slots.acquire()
-    refused = await first_writes()
+    refused = await _first_writes(op)
     assert [type(answer) for answer in refused] == [BackendUnavailableError] * 20
     assert all(classified(answer.to_detail(), 503) == UNREADABLE for answer in refused)
     # No statement reached the store, so nothing was read, written or left behind.
@@ -189,7 +191,7 @@ async def test_a_saturated_pool_refuses_retryably_and_admits_after(monkeypatch, 
 
     for _ in range(held):
         slots.release()
-    assert await first_writes() == [None] * 20
+    assert await _first_writes(op) == [None] * 20
     # The twenty waited together: one proof answered them all.
     assert world.counts["barrier"] == 1 and not world.leases
 
@@ -217,7 +219,7 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
     op = OPERATIONS_BY_NAME["memory.set_from_messages"]
     with request_declaration({"headers": []}):
         with pytest.raises(BackendUnavailableError) as caught:
-            await gates.session_content(op, None)
+            await gates.session_content(op, None, {})
         refusal = caught.value
         assert refusal.status_code == 503 and refusal.headers() == {"Retry-After": "5"}
         assert classified(refusal.to_detail(), refusal.status_code) == UNREADABLE
@@ -228,32 +230,70 @@ async def test_a_store_short_of_shared_memory_refuses_retryably_and_admits_nothi
         assert not world.enabled and not world.leases
 
         short = False
-        assert await gates.session_content(op, None) is None
+        assert await gates.session_content(op, None, {}) is None
     assert world.counts["barrier"] == 1 and not world.leases
 
 
-async def test_a_connection_lost_mid_proof_keeps_the_constant_refusal(
+async def test_a_connection_lost_mid_proof_refuses_retryably_and_admits_after(
     monkeypatch, mirror_latch_world
 ):
-    """Fails when a connection failure turns retryable: the store may have answered, so the
-    proof refuses as a set latch does."""
+    """Fails when a proof whose connection was refused or dropped is answered the 409 a
+    client does not resend, or admitted; or when the same call is still refused once the
+    store answers. Inside the proof's coordination session the failure is the driver's
+    `OperationalError`: the client reconnects for no statement there."""
     world = mirror_latch_world
     execute = world.execute
+    down = True
 
     async def dropped(sql, params=None):
-        if sql.startswith("INSERT INTO loom._migration_lock"):
+        if down and sql.startswith("INSERT INTO loom._migration_lock"):
             world.route("barrier")
             raise OperationalError("Network Error: private peer detail")
         return await execute(sql, params)
 
     monkeypatch.setattr(world, "execute", dropped)
     op = OPERATIONS_BY_NAME["memory.set_from_messages"]
-    with request_declaration({"headers": []}):
-        calls = [gates.session_content(op, None) for _ in range(20)]
-        refused = await asyncio.gather(*calls, return_exceptions=True)
-    assert [type(answer) for answer in refused] == [SessionProtectionRequiredError] * 20
+    refused = await _first_writes(op)
+    assert [type(answer) for answer in refused] == [BackendUnavailableError] * 20
+    assert all(classified(answer.to_detail(), 503) == UNREADABLE for answer in refused)
+    assert all(answer.headers() == {"Retry-After": "5"} for answer in refused)
+    assert all(answer.__cause__ is None and answer.__suppress_context__ for answer in refused)
     # One proof for the twenty, and the one more each was due, which they shared too.
-    assert world.counts["barrier"] == 2 and not world.leases
+    # Neither decided, so nothing is kept, and each released the key it may have written.
+    assert world.counts["barrier"] == 2 and world.counts["release"] == 2
+    assert not world.enabled and not world.leases
+
+    down = False
+    assert await _first_writes(op) == [None] * 20
+    assert world.counts["barrier"] == 3 and not world.leases
+
+
+async def test_a_stored_mirror_read_answers_an_undeclared_client_flagged_while_latched(
+    monkeypatch,
+):
+    """Fails when, while mirrored sources are on, the transport gate refuses an undeclared
+    client's `knowledge.get`, which is no session-content op, or admits its
+    `knowledge.search`, which is one; or when the marked `knowledge.get` answer goes out
+    without `mirrored: true` first."""
+    from server.core import request_work
+    from server.settings import settings
+    from server.transport import arg_check
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_latch, "enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(mirror_latch, "ensure", AsyncMock())
+    get = OPERATIONS_BY_NAME["knowledge.get"]
+    with request_declaration({"headers": []}):
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(OPERATIONS_BY_NAME["knowledge.search"], None, {})
+        await gates.session_content(get, None, {})
+        answer = get.output_model(found=True, source_uri="gdrive:doc", content="private")
+        with request_work.bind(request_work.RequestWork()):
+            # The mirror leg marks the request it reads a mirror for.
+            assert request_work.mark_mirrored()
+            body = arg_check.response_body(get, {}, answer)
+    assert next(iter(body)) == "mirrored" and body["mirrored"] is True
+    assert body["content"] == "private"
 
 
 async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
@@ -263,7 +303,7 @@ async def test_an_ordinary_op_never_reads_or_repairs_privacy_state(monkeypatch):
     enabled, ensure = AsyncMock(), AsyncMock()
     monkeypatch.setattr(mirror_latch, "enabled", enabled)
     monkeypatch.setattr(mirror_latch, "ensure", ensure)
-    await gates.session_content(OPERATIONS_BY_NAME["memory.get"], None)
+    await gates.session_content(OPERATIONS_BY_NAME["memory.get"], None, {})
     enabled.assert_not_awaited()
     ensure.assert_not_awaited()
 
@@ -282,22 +322,43 @@ async def test_admission_reads_the_latch_once_a_window(monkeypatch, kept_clock, 
     monkeypatch.setattr(world, "entering", entering)
     with request_declaration({"headers": []}):
         for _ in range(3):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.calls == ["head", "barrier", "ordered", "release", "tail"]
         # The proof took one second; its window counts from its request's arrival at 1000.
         assert kept_clock.monotonic() == 1001
         # Another process sets the latch: this one admits until 1005, and then reads it.
         world.enabled = True
         kept_clock.advance(3.5)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         kept_clock.advance(0.5)
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["head"] == 2
         # The set latch answers from that proof.
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
     assert world.counts["head"] == 2 and not world.leases
+
+
+async def test_the_process_that_sets_the_latch_refuses_at_once(
+    monkeypatch, kept_clock, mirror_latch_world
+):
+    """Fails when the process whose turn set the latch, to make a mirror, admits an
+    undeclared session-content call from the absence it kept before the write: it would
+    serve that client for up to 5 s beside the mirror it makes."""
+    from server.settings import settings
+
+    world = mirror_latch_world
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    op = OPERATIONS_BY_NAME["conversation.create"]
+    with request_declaration({"headers": []}):
+        await gates.session_content(op, None, {})
+        await mirror_latch.ensure()
+        heads = world.counts["head"]
+        with pytest.raises(SessionProtectionRequiredError):
+            await gates.session_content(op, None, {})
+    # Answered from the set the write confirmed, inside the absence's window.
+    assert world.counts["head"] == heads and kept_clock.monotonic() == 1000
 
 
 async def test_a_refused_proof_is_never_kept(kept_clock, mirror_latch_world):
@@ -307,16 +368,16 @@ async def test_a_refused_proof_is_never_kept(kept_clock, mirror_latch_world):
     world.fault = "wrong_engine"
     with request_declaration({"headers": []}):
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         # The proof that distrusted the engines, and the one more the request was due.
         assert world.calls == ["head", "head"] and not world.kept_answers
         world.fault = ""
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["barrier"] == 1
         # An analyst identity or an open coordination session is refused as before.
         world.coordination_refused = lambda: True
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
     assert world.counts["head"] == 3 and not world.leases
 
 
@@ -339,16 +400,16 @@ async def test_a_stalled_proof_delays_only_the_requests_it_was_started_for(
     monkeypatch.setattr(world, "query_one", held_head)
     with request_declaration({"headers": []}):
         first = asyncio.create_task(
-            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         )
         await holding.wait()
         kept_clock.advance(0.5)
         # Nothing is decided yet: this request runs a proof of its own.
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["head"] == 1 and not first.done()
         kept_clock.advance(0.5)
         # The answer that proof decided is kept.
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["head"] == 1
         released.set()
         await first
@@ -468,16 +529,16 @@ async def test_an_absence_replaces_a_set_whose_window_has_closed(kept_clock, mir
     world.enabled = True
     with request_declaration({"headers": []}):
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.kept_answers == {"enabled": (1000, "set")}
         # The mirror-erase command deletes the latch, and every backend has seen it.
         world.enabled = False
         world.visible = dict.fromkeys(world.visible, False)
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.kept_answers == {"enabled": (1005, "absent")}
         kept_clock.advance(0.5)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
     assert world.counts["head"] == 2 and not world.leases
 
 
@@ -497,7 +558,7 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
     monkeypatch.setattr(leader, "read_holder", AsyncMock())
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
         for _ in range(3):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["set"] == 1
         # The beat writes whatever is kept, and its `set` from 1003 is kept from there.
         kept_clock.advance(3)
@@ -505,13 +566,13 @@ async def test_a_switch_on_process_writes_the_latch_once_a_window_and_on_every_b
         await boot.refresh_instance_state(world)
         assert world.enabled and world.counts["set"] == 2
         kept_clock.advance(4.5)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["set"] == 2
         kept_clock.advance(0.5)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["set"] == 3
         kept_clock.advance(4.5)
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
     assert world.counts["set"] == 3 and not world.leases
 
 
@@ -537,16 +598,16 @@ async def test_requests_that_arrive_together_after_an_expiry_share_one_proof(
     monkeypatch.setattr(world, "query_one", held_head)
     headers = [(b"x-loom-session-protection", b"v1")] if switch else []
     with request_declaration({"headers": headers}):
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
         refresh = asyncio.create_task(
-            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         )
         await reading.wait()
         kept_clock.advance(4.5)
         later = [
             asyncio.create_task(
-                gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+                gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
             )
             for _ in range(6)
         ]
@@ -565,7 +626,7 @@ async def test_cancellation_during_durable_repair_is_not_an_admission(monkeypatc
     monkeypatch.setattr(mirror_latch, "ensure", ensure)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
         with pytest.raises(asyncio.CancelledError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
 
 
 # What a body carries that an undeclared request must leave nowhere.
@@ -602,9 +663,9 @@ async def test_http_protection_runs_after_the_early_charge_before_body_checks_or
         phases.append("charged")
         return charge(*args)
 
-    async def protected(op, auth):
+    async def protected(op, auth, arguments):
         phases.append("protection")
-        await protection(op, auth)
+        await protection(op, auth, arguments)
 
     def checks(*args):
         phases.append("checks")
@@ -749,14 +810,14 @@ async def test_unit_store_seam_runs_real_absence_proofs_and_observes_later_enabl
 ):
     world = mirror_latch_world
     with request_declaration({"headers": []}):
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
-        await gates.session_content(OPERATIONS_BY_NAME["run.begin"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["run.begin"], None, {})
         assert world.counts["barrier"] == 2 and not world.leases
         world.enabled = True  # The existing backend view still reports absence.
         kept_clock.advance(mirror_latch.KEPT_SECONDS)
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
         assert world.counts["barrier"] == 3 and not world.leases
 
 
@@ -830,7 +891,7 @@ async def test_declared_switch_on_client_reasserts_the_real_latch_before_admissi
 
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
-        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["conversation.create"], None, {})
     assert mirror_latch_world.enabled and mirror_latch_world.counts["set"] == 1
 
 
@@ -856,6 +917,54 @@ async def test_first_on_startup_and_existing_beat_reassert_durable_state(
     await boot.refresh_instance_state(world)
     assert world.enabled and world.counts["set"] == 2
     read_holder.assert_awaited_once_with(world)
+
+
+@pytest.mark.parametrize("live", [True, False])
+async def test_a_boot_with_the_switch_off_sets_the_latch_while_a_mirror_is_live(
+    monkeypatch, mirror_latch_world, live
+):
+    """A mirror made by a build that set no latch at its creation is protected from the
+    next boot on; the beat reads no mirror."""
+    from server import boot
+    from server.knowledge.store import mirrors
+    from server.settings import settings
+
+    world = mirror_latch_world
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    registered = AsyncMock(return_value=live)
+    monkeypatch.setattr(mirrors, "any_registered", registered)
+    await boot.require_session_protection(world)
+    registered.assert_awaited_once_with(ch=world)
+    assert world.enabled is live and world.counts["set"] == int(live)
+    monkeypatch.setattr("server.workers.leader.read_holder", AsyncMock())
+    monkeypatch.setattr("server.insights.app.sql_surface_pg.refresh", AsyncMock())
+    await boot.refresh_instance_state(world)
+    registered.assert_awaited_once()
+    assert world.counts["set"] == int(live)
+
+
+async def test_a_boot_under_postgres_reads_the_mirror_registry_and_no_document(
+    monkeypatch, mirror_latch_world
+):
+    """Fails when a boot with the switch off scans the documents' namespaces for a
+    mirror's name: under the Postgres authority it reads the registry's row alone, and
+    the documents a restore left are the reconcile's to find."""
+    from server import boot
+    from server.core import pg
+    from server.knowledge.store import pg_knowledge_mirrors
+    from server.settings import settings
+
+    world = mirror_latch_world
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    registry = AsyncMock(return_value=False)
+    monkeypatch.setattr(pg_knowledge_mirrors, "any_live", registry)
+    documents = AsyncMock(side_effect=AssertionError("a boot read the documents"))
+    monkeypatch.setattr(world, "query_one", documents)
+    await boot.require_session_protection(world)
+    registry.assert_awaited_once_with()
+    documents.assert_not_awaited()
+    assert not world.enabled and not world.pg_calls
 
 
 async def test_first_on_startup_failure_cannot_advance_to_the_instance_read(

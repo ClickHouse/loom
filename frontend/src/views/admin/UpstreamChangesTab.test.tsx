@@ -1,10 +1,12 @@
 // The Review queue's Upstream changes tab: its groups and steps, the settle actions a role
-// may use, a settle's answer and the re-list after it.
+// may use, a settle's answer and the re-list after it, and its second list, the memories that
+// name something a replaced decision was about.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemoryById, type MemoryById, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import { restoreRow, setAside, type SetAsideResult } from "../../api/kinds";
+import { listNamesReplaced, type NamesReplacedEntry, type NamesReplacedPage } from "../../api/namesReplaced";
 import {
   linkEdge,
   listUpstreamChanges,
@@ -25,6 +27,7 @@ import { UpstreamChangesPanel } from "./UpstreamChangesTab";
 
 vi.mock("../../api/upstream", () => ({ listUpstreamChanges: vi.fn(), linkEdge: vi.fn(), countDependents: vi.fn() }));
 vi.mock("../../api/kinds", () => ({ setAside: vi.fn(), restoreRow: vi.fn() }));
+vi.mock("../../api/namesReplaced", () => ({ listNamesReplaced: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
@@ -166,6 +169,35 @@ const hypothesisRow = (value: unknown): MemoryById => ({
   pinned: false,
   created_at: null,
 });
+/** A memory that names what `decision`, replaced since, was about. */
+const naming = (key: string, decision = "decisions/store"): NamesReplacedEntry => ({
+  kind: "names_replaced",
+  target_key: key,
+  ref: `m-${key}`,
+  agent: "a",
+  user_id: "ana",
+  session_id: "s-1",
+  replaced: {
+    name: "REDIS_URL",
+    about: "Redis",
+    change: "replaced",
+    changed_at: "2026-12-12T14:05:00Z",
+    namespace: "team",
+    memory_key: decision,
+    memory_id: `id-${decision}`,
+    agent: "planner",
+    user_id: "-",
+    session_id: "-",
+    text: "",
+  },
+});
+const page = (entries: NamesReplacedEntry[], over: Partial<NamesReplacedPage> = {}): NamesReplacedPage => ({
+  entries,
+  cut: false,
+  unknownKind: false,
+  failed: null,
+  ...over,
+});
 const asideName = (row: string) => U.rowNames.setAsideToo(row, "hyp/ledger-latency");
 
 // A decision set aside for its premise, which holds again: the change names the writer of
@@ -197,7 +229,8 @@ beforeEach(() => {
   vi.mocked(getMemoryById).mockReset().mockResolvedValue(hypothesisRow("Ledger p99 stays under 50 ms"));
   vi.mocked(setAside).mockReset();
   vi.mocked(restoreRow).mockReset();
-  vi.mocked(listUpstreamChanges).mockReset();
+  vi.mocked(listUpstreamChanges).mockReset().mockResolvedValue(list([]));
+  vi.mocked(listNamesReplaced).mockReset().mockResolvedValue(page([]));
   vi.mocked(linkEdge).mockReset();
   vi.mocked(confirmAction).mockClear();
   inspect.mockClear();
@@ -810,5 +843,118 @@ describe("the Upstream changes tab", () => {
     seed("viewer");
     render(<UpstreamChangesPanel />);
     expect(await screen.findByText(U.UNKNOWN_KIND)).toBeInTheDocument();
+  });
+});
+
+describe("the memories that name something from a replaced decision", () => {
+  // The key is a button, which the accessible name sets off with a space.
+  const heading = (name: string) => screen.findByRole("heading", { name: (said) => said.replace(" ;", ";") === name });
+  const TAIL = "what a replaced or set-aside decision was about";
+
+  it("groups them by decision under the upstreams, each row opening its memory", async () => {
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
+    vi.mocked(listNamesReplaced).mockResolvedValue(
+      page([naming("setup/tests"), naming("setup/ci"), naming("runbook", "decisions/queue")]),
+    );
+    seed("viewer");
+    const { container } = render(<UpstreamChangesPanel />);
+    const group = await heading(`decisions/store; 2 memories name ${TAIL}`);
+    expect(await heading(`decisions/queue; 1 memory names ${TAIL}`)).toBeInTheDocument();
+    expect(
+      (await heading("assumption/pg was revised on 12 Dec by bob; 2 memories rest on it")).compareDocumentPosition(
+        group,
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText(/^These only name something/)).toHaveTextContent(/press Still true\.$/);
+    expect(screen.getByText("setup/tests").closest("li")).toHaveTextContent(
+      "setup/testsa for ananames REDIS_URL; a decision about Redis was replaced on 12 DecOpen",
+    );
+    expect(await axeViolations(container)).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open setup/tests" }));
+    expect(inspect).toHaveBeenLastCalledWith("setup/tests", { agent: "a", userId: "ana", sessionId: "s-1" });
+    await userEvent.click(screen.getByRole("button", { name: "decisions/store" }));
+    expect(inspect).toHaveBeenLastCalledWith("decisions/store", { agent: "planner", userId: "-", sessionId: "-" });
+  });
+
+  it("says at least when the list is cut, and that a cut read found none", async () => {
+    vi.mocked(listNamesReplaced).mockResolvedValueOnce(page([naming("setup/tests")], { cut: true }));
+    seed("viewer");
+    const { unmount } = render(<UpstreamChangesPanel />);
+    expect(await heading(`decisions/store; at least 1 memory names ${TAIL}`)).toBeInTheDocument();
+    unmount();
+
+    vi.mocked(listNamesReplaced).mockResolvedValueOnce(page([], { cut: true }));
+    render(<UpstreamChangesPanel />);
+    expect(await screen.findByText(U.NAMES_CUT_SHORT)).toBeInTheDocument();
+    expect(screen.queryByText(U.EMPTY)).toBeNull();
+  });
+
+  // Fails if one list's failure takes the other away, or reads as an empty list.
+  it.each([
+    ["a failed read", () => Promise.reject(new Error("down"))],
+    ["a kind left unread", () => Promise.resolve(page([], { failed: "unavailable" }))],
+  ])("keeps the upstreams on %s of this list, which Retry reads again", async (_, answer) => {
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
+    vi.mocked(listNamesReplaced).mockImplementationOnce(answer);
+    seed("viewer");
+    render(<UpstreamChangesPanel />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Couldn't load ${U.NAMES_THINGS}`);
+    expect(await screen.findByText("decisions/db")).toBeInTheDocument();
+    vi.mocked(listNamesReplaced).mockResolvedValue(page([naming("setup/tests")]));
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("setup/tests")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows while the upstreams failed, and says alone that a server does not know it", async () => {
+    vi.mocked(listUpstreamChanges).mockRejectedValue(new Error("down"));
+    vi.mocked(listNamesReplaced).mockResolvedValueOnce(page([naming("setup/tests")]));
+    seed("viewer");
+    const { unmount } = render(<UpstreamChangesPanel />);
+    expect(await screen.findByText("setup/tests")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Couldn't load ${U.THINGS}`);
+    unmount();
+
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
+    vi.mocked(listNamesReplaced).mockResolvedValueOnce(page([], { unknownKind: true }));
+    render(<UpstreamChangesPanel />);
+    expect(await screen.findByText(U.UNKNOWN_KIND)).toBeInTheDocument();
+    expect(await screen.findByText("decisions/db")).toBeInTheDocument();
+  });
+
+  it("is left out while one upstream shows alone", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=upstream&upstream=assumption%2Fpg");
+    vi.mocked(listNamesReplaced).mockResolvedValue(page([naming("setup/tests")]));
+    seed("viewer");
+    render(<UpstreamChangesPanel />);
+    expect(await screen.findByText(U.EMPTY_ONE)).toBeInTheDocument();
+    expect(listNamesReplaced).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: U.BACK_TO_ALL }));
+    expect(await screen.findByText("setup/tests")).toBeInTheDocument();
+  });
+
+  // Fails if the focus is lost once the drawer closes over a row that left the list.
+  it("gives the focus to the next row, then the heading, then the empty line as rows leave", async () => {
+    const all = [naming("setup/ci"), naming("setup/tests"), naming("runbook", "decisions/queue")];
+    vi.mocked(listNamesReplaced).mockResolvedValue(page(all));
+    seed("writer");
+    render(<UpstreamChangesPanel />);
+    /** Opens the row at `key`, settles it in the drawer, which then closes. */
+    const settle = async (key: string, left: NamesReplacedEntry[]) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Open ${key}` }));
+      vi.mocked(listNamesReplaced).mockResolvedValue(page(left));
+      act(() => useStore.setState((s) => ({ inspectedMemoryKey: key, memoriesVersion: s.memoriesVersion + 1 })));
+      await waitFor(() => expect(screen.queryByText(key)).toBeNull());
+      expect(document.body).toHaveFocus();
+      act(() => useStore.setState({ inspectedMemoryKey: null }));
+    };
+    await settle("setup/ci", [all[1], all[2]]);
+    expect(screen.getByRole("button", { name: "Open setup/tests" })).toHaveFocus();
+    await settle("setup/tests", [all[2]]);
+    expect(await heading(`decisions/queue; 1 memory names ${TAIL}`)).toHaveFocus();
+    await settle("runbook", []);
+    expect(screen.getAllByText(U.EMPTY)).toHaveLength(1);
+    expect(screen.getByText(U.EMPTY)).toHaveFocus();
   });
 });

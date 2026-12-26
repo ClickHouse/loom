@@ -4,7 +4,9 @@ document source or a repository document set, with its item descriptions and tag
 tags reach and of the state it keeps per card owner (`catalog_tags`); and
 `loom.knowledge_source_stats`, the items, copy counts and clocks the catalogue shows of
 each source, one generation per refresh (`catalog_stats`), and the last probe of a card's
-examples with the fields its source's last complete listing provided (`catalog_probe`).
+examples with the fields its source's last complete listing provided (`catalog_probe`);
+and `loom.knowledge_catalog_index`, each card's line and its vector, which the `catalog`
+search section ranks (`catalog_section`).
 
 A source's card is keyed by its name and the source id it was written for, so a source
 re-added under the same name starts with a card of its own; a repository set's by
@@ -22,18 +24,29 @@ from datetime import date, datetime
 from typing import Any, Literal, TypedDict, cast
 
 from server.core import ch_params
-from server.core.datetimes import utc_now
-from server.core.naming import not_reserved_sql
+from server.core.ch import decision_reads
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.hashing import sha256_text
+from server.core.naming import MIRROR_PREFIX, not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
-from server.knowledge.domain.catalog_card import CHANNEL_ITEM
+from server.knowledge.domain import card_tags
+from server.knowledge.domain.catalog_card import (
+    CHANNEL_ITEM,
+    COST_WINDOW_DAYS,
+    INDEX_INCOMPLETE,
+    INDEX_MARKER_TYPE,
+    TEAM_ITEM,
+)
+from server.knowledge.domain.linear_address import ADDRESS_PREFIX as TRACKER_PREFIX
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 from server.knowledge.domain.source_fields import (
     AUTHOR_KEY,
     CATALOG_TAGS_KEY,
     CREATED_KEY,
     ITEM_TYPE_KEY,
+    SOURCE_CONTAINER,
 )
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources
@@ -51,6 +64,15 @@ CARD_DEFAULTS: dict[str, Any] = {
     "examples": "[]",
     "archived_on": None,
     "preferred_sources": [],
+    # The contract an admin set, each canonical JSON (`contract_choice.columns_of`).
+    "mode_choices": "{}",
+    "lag_bounds": "{}",
+    "terms_override": "",
+    # flag or withhold: what a native source's reads do past its deletion bound.
+    "deletion_lag_action": "flag",
+    "owner_webhook": "",
+    "derived": False,
+    "mail": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -73,16 +95,21 @@ STATE_TABLE = "loom.code_index_state"
 # not a setting: rows of one deployment-wide card read, a card per repository set
 # (`repository_cards`) or per source card with examples (`cards_with_examples`)
 CARDS_FLEET_READ = 100_000
-# `catalog_card.item_key_of` over `source_uri`: `channel:<id>` of a chat address that
-# names a channel, else ''.
+# `catalog_card.item_key_of` over `source_uri` and `source_container`: `channel:<id>` of
+# a chat address that names a channel, `team:<id>` of a tracker issue whose metadata names
+# its team, else ''.
 _CHANNEL_SQL = f"splitByChar('/', substring(source_uri, {len(CHAT_PREFIX) + 1}))[2]"
+_TRACKER_KIND_SQL = f"splitByChar('/', substring(source_uri, {len(TRACKER_PREFIX) + 1}))[2]"
+_CONTAINER_SQL = f"JSONExtractString(metadata, '{SOURCE_CONTAINER}')"
 ITEM_KEY_SQL = (
-    f"if(startsWith(source_uri, '{CHAT_PREFIX}') AND {_CHANNEL_SQL} != '',"
-    f" concat('{CHANNEL_ITEM}', {_CHANNEL_SQL}), '')"
+    f"multiIf(startsWith(source_uri, '{CHAT_PREFIX}') AND {_CHANNEL_SQL} != '',"
+    f" concat('{CHANNEL_ITEM}', {_CHANNEL_SQL}),"
+    f" startsWith(source_uri, '{TRACKER_PREFIX}') AND {_TRACKER_KIND_SQL} = 'issue'"
+    f" AND {_CONTAINER_SQL} != '', concat('{TEAM_ITEM}', {_CONTAINER_SQL}), '')"
 )
 # The metadata a copy's managed tags are computed from: its stamp and these facts, read
 # in one parse of each row's metadata, as a named tuple the driver answers by name.
-_FACTS = (CREATED_KEY, AUTHOR_KEY, ITEM_TYPE_KEY)
+_FACTS = (CREATED_KEY, AUTHOR_KEY, ITEM_TYPE_KEY, SOURCE_CONTAINER)
 _FACTS_TYPE = f"Tuple({CATALOG_TAGS_KEY} Array(String), {', '.join(f'{k} String' for k in _FACTS)})"
 
 
@@ -107,6 +134,13 @@ class CardRow(TypedDict):
     examples: str
     archived_on: date | None
     preferred_sources: list[str]
+    mode_choices: str
+    lag_bounds: str
+    terms_override: str
+    deletion_lag_action: str
+    owner_webhook: str
+    derived: bool
+    mail: str
 
 
 def card_row(
@@ -191,6 +225,43 @@ async def read_cards(
     }
 
 
+async def owner_webhooks(
+    org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], str]:
+    """{(namespace, card_key, source_id): owner webhook id} of the cards among `keys` that
+    name one, read across the org's namespaces."""
+    rows = await _select(
+        ("namespace", "card_key", "source_id", "owner_webhook"),
+        "org = {org:String} AND (namespace, card_key, source_id) "
+        "IN {keys:Array(Tuple(String, String, String))} AND owner_webhook != ''",
+        {"org": org},
+        keys,
+        ch,
+    )
+    return {
+        (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): str(r["owner_webhook"])
+        for r in rows
+    }
+
+
+async def read_mail(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """{(card_key, source_id): its `mail` column} of the cards among `keys` that name a mail
+    source's fields: what a claim, a commit and a list read to decide a mail source's
+    mailboxes. A decision read."""
+    with decision_reads():
+        rows = await _select(
+            ("card_key", "source_id", "mail"),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))} AND mail != ''",
+            {"org": org, "ns": namespace},
+            keys,
+            ch,
+        )
+    return {(str(r["card_key"]), str(r["source_id"])): str(r["mail"]) for r in rows}
+
+
 async def read_card_tags(
     keys: Sequence[tuple[str, str, str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str, str, str], dict[str, Any]]:
@@ -234,26 +305,104 @@ async def read_shown_cards(
     return {(str(r["card_key"]), str(r["source_id"])): dict(r) for r in rows}
 
 
-async def card_lifecycles(
-    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+async def _source_cards(
+    org: str,
+    namespaces: Sequence[str],
+    columns: Sequence[str],
+    *,
+    where: Sequence[str] = (),
+    params: Mapping[str, Any] | None = None,
+    limit: int,
+    ch: _CHClient | None,
 ) -> list[dict[str, Any]]:
-    """namespace, card_key, source_id, archived_on, preferred_sources and authority of at
-    most `limit` source cards of `namespaces`, a repository set's (keyed with no source
-    id) aside: what a read labels its hits with and grades them by. Every card, archived
-    or not, since each holds a grade."""
+    """`columns` of at most `limit` source cards of `namespaces` that `where` picks, bound
+    in `params`, a repository set's (keyed with no source id) aside: one statement for
+    each list of names a parameter carries, until `limit` rows are read."""
     client = ch or _default_client()
+    picked = " AND ".join(
+        ("org = {org:String}", "namespace IN {ns:Array(String)}", "source_id != ''", *where)
+    )
     rows: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(namespaces))):
         rows += await client.query_all(
-            "SELECT namespace, card_key, source_id, archived_on, preferred_sources, authority "
-            f"FROM {TABLE_CARDS} FINAL "
-            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND source_id != '' "
-            "LIMIT {limit:UInt32}",
-            params={"org": org, "ns": part, "limit": limit - len(rows)},
+            f"SELECT {', '.join(columns)} FROM {TABLE_CARDS} FINAL "
+            f"WHERE {picked} LIMIT {{limit:UInt32}}",
+            params={**(params or {}), "org": org, "ns": part, "limit": limit - len(rows)},
         )
         if len(rows) >= limit:
             break
     return rows
+
+
+async def card_lifecycles(
+    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """namespace, card_key, source_id, archived_on, preferred_sources and authority of at
+    most `limit` source cards of `namespaces`, a repository set's aside: what a read
+    labels its hits with and grades them by. Every card, archived or not, since each
+    holds a grade."""
+    return await _source_cards(
+        org,
+        namespaces,
+        ("namespace", "card_key", "source_id", "archived_on", "preferred_sources", "authority"),
+        limit=limit,
+        ch=ch,
+    )
+
+
+async def withholding_cards(
+    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, source name, source id) of at most `limit` source cards of
+    `namespaces` whose deletion action is not `flag`, a repository set's aside: the
+    sources whose documents a read leaves out past their deletion bound, before their
+    registrations are checked (`copy_freshness`). A read on the key's prefix that answers
+    no row in most namespaces."""
+    rows = await _source_cards(
+        org,
+        namespaces,
+        ("namespace", "card_key", "source_id"),
+        where=("deletion_lag_action != {flag:String}",),
+        params={"flag": "flag"},
+        limit=limit,
+        ch=ch,
+    )
+    return [(str(r["namespace"]), str(r["card_key"]), str(r["source_id"])) for r in rows]
+
+
+async def _card_value(
+    org: str, namespace: str, card_key: str, source_id: str, column: str, ch: _CHClient | None
+) -> Any:
+    """`column` of the card of `card_key` written for the source `source_id` in
+    `namespace`; None when there is no such card."""
+    rows = await _select(
+        (column,),
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
+        {"org": org, "ns": namespace},
+        [(card_key, source_id)],
+        ch,
+    )
+    return rows[0][column] if rows else None
+
+
+async def card_authority(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The stored grade of the card of `card_key` written for the source `source_id` in
+    `namespace`; None when there is no such card."""
+    grade = await _card_value(org, namespace, card_key, source_id, "authority", ch)
+    return None if grade is None else str(grade)
+
+
+async def card_derived(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the card of `card_key` written for `source_id` says its source's documents
+    are produced from Loom reads; False for no card. A decision read: the flag decides
+    whether an entry that declares nothing is refused or labelled as from outside Loom."""
+    with decision_reads():
+        return bool(await _card_value(org, namespace, card_key, source_id, "derived", ch))
 
 
 async def card_next_version(
@@ -411,7 +560,15 @@ TABLE_STATS = "loom.knowledge_source_stats"
 STATS_MIGRATION = 301  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
 STATS_SOURCES_READ_MAX = 100_000  # not a setting: an org's sources one per-source read returns
-StatKind = Literal["item", "count", "clocks", "probe", "fields"]
+# A namespace's document sets are rows of no source (`source_id` ''): `sets` names the
+# generation of its `pushed` and `repo_set` rows that stands (`catalog_sets`). A
+# `contract` row holds whether a worker source's qualification lost a word
+# (`catalog_stats.write_contracts`). `advice` is a source's mode advice, one row a
+# generation (`mode_advice`).
+StatKind = Literal[
+    "item", "count", "clocks", "probe", "fields", "sets", "pushed", "repo_set", "contract", "advice"
+]
+SETS_SOURCE = ""  # the source id of a namespace's document set rows
 # Every column a stats row is written with but STAT_IDENTITY and the version (the column's
 # DEFAULT), with the value of a row that does not set it.
 STAT_DEFAULTS: dict[str, Any] = {
@@ -487,6 +644,7 @@ class ShownStat(TypedDict):
     item_private: bool
     follow_state: str
     confirmation: str
+    pending_since: datetime | None
     listing_state: str
     content_state: str
     content_at: datetime | None
@@ -663,31 +821,140 @@ def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], Cl
     }
 
 
+# A read pinned to the rows a first page read: those written at or before its time.
+_AT_OR_BEFORE = " AND computed_at <= {at:DateTime64(3, 'UTC')}"
+
+
+def _pinned(where: str, params: dict[str, Any], at_or_before: datetime | None) -> str:
+    if at_or_before is None:
+        return where
+    params["at"] = at_or_before
+    return where + _AT_OR_BEFORE
+
+
 async def newest_clocks_of(
     org: str,
     namespaces: Sequence[str],
     source_ids: Sequence[str],
     *,
+    at_or_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], Clocked]:
     """{(namespace, source id): newest clocks row} of `source_ids` in `namespaces`, which
-    says when each source was last refreshed and which item and count generations stand.
-    No FINAL: a generation has one clocks row (`_newest_sql`)."""
+    says when each source was last refreshed and which item and count generations stand;
+    the newest written `at_or_before` when given, so later pages of one catalogue read the
+    generations its first page read. No FINAL: a generation has one clocks row
+    (`_newest_sql`)."""
     if not namespaces or not source_ids:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        _newest_sql(
-            "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
-            " AND source_id IN {ids:Array(String)}"
-        ),
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "ids": sorted(set(source_ids)),
+        "limit": len(set(namespaces)) * len(set(source_ids)),
+    }
+    where = _pinned(
+        "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id IN {ids:Array(String)}",
+        params,
+        at_or_before,
+    )
+    rows = await (ch or _default_client()).query_all(_newest_sql(where), params=params)
+    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def newest_sets(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    at_or_before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, Clocked]:
+    """{namespace: newest `sets` row} of `namespaces`, which says when its document sets
+    were last read and which generation of their rows stands; the newest written
+    `at_or_before` when given. No FINAL, as `newest_clocks_of`."""
+    if not namespaces:
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "none": SETS_SOURCE,
+        "limit": len(set(namespaces)),
+    }
+    where = _pinned(
+        "kind = 'sets' AND org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id = {none:String}",
+        params,
+        at_or_before,
+    )
+    rows = await (ch or _default_client()).query_all(_newest_sql(where), params=params)
+    return {key[1]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def pushed_sets(
+    org: str,
+    namespace: str,
+    *,
+    reserved: str,
+    actors: Sequence[str],
+    top: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The `top` tags with the most live documents of `namespace` that every reader of it
+    may read (no access list, no user, no removal entry) and none of `actors` wrote, each
+    with its count and newest date: the sets pushed to the namespace. A tag `reserved`
+    matches (a prefix Loom writes) is none. FINAL: the tags of the newest versions. The
+    counts are kept once per namespace and served to each of its readers, so a document a
+    removal may hide from one of them is counted for none."""
+    return await (ch or _default_client()).query_all(
+        "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(x -> NOT match(x, {reserved:String}), tags) AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
+        " AND actor NOT IN {actors:Array(String)} AND access_json = '' AND user_id = '-'"
+        " AND empty(reach_removed)"
+        " GROUP BY t ORDER BY documents DESC, newest_at DESC, t LIMIT {top:UInt32}",
         params={
             "org": org,
-            "nss": sorted(set(namespaces)),
-            "ids": sorted(set(source_ids)),
-            "limit": len(set(namespaces)) * len(set(source_ids)),
+            "ns": namespace,
+            "reserved": reserved,
+            "actors": sorted(set(actors)),
+            "top": int(top),
         },
     )
-    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def repo_sets(
+    org: str,
+    namespace: str,
+    *,
+    root: str,
+    actor: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """At most `limit` repository document sets of `namespace`, by their `repo:<id>` tag:
+    the live documents at addresses under `root` that `actor` wrote and every reader of
+    the namespace may read, counted with their newest date. FINAL, and kept for every
+    reader, as `pushed_sets`."""
+    return await (ch or _default_client()).query_all(
+        "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(x -> startsWith(x, {tag:String}), tags) AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND startsWith(source_uri, {root:String}) AND superseded_at IS NULL"
+        " AND actor = {actor:String} AND access_json = '' AND user_id = '-'"
+        " AND empty(reach_removed)"
+        " GROUP BY t ORDER BY documents DESC, t LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "tag": card_tags.REPO_PREFIX,
+            "root": root,
+            "actor": actor,
+            "limit": int(limit),
+        },
+    )
 
 
 async def newest_clocks(
@@ -711,7 +978,10 @@ async def newest_clocks(
 
 
 async def write_stats(rows: Sequence[StatRow], *, ch: _CHClient | None = None) -> None:
-    """One insert of one generation: every row of one source and one `computed_at`."""
+    """One insert of `rows`: a generation, every row of one source and one `computed_at`;
+    the `contract` rows of many sources one pass writes (`catalog_stats.write_contracts`),
+    each its own source's newest; or the one row of each source of a namespace whose
+    generation is a row (`advice`), of one `computed_at`."""
     if rows:
         await (ch or _default_client()).insert(TABLE_STATS, [dict(r) for r in rows])
 
@@ -767,6 +1037,46 @@ async def newest_probes(
     return _clocked(rows)
 
 
+async def newest_contracts(
+    orgs: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], Clocked]:
+    """{(org, namespace, source id): newest contract row} of every source of `orgs` that
+    has one, within the table's TTL. A contract row is in its source's own namespace, a
+    mirrored source's too: it holds capability words, nothing of a mirror. One statement,
+    bounded as `newest_clocks`."""
+    wanted = sorted(set(orgs))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        _newest_sql(
+            "kind = 'contract' AND org IN {orgs:Array(String)} AND namespace = home_namespace"
+        ),
+        params={"orgs": wanted, "limit": STATS_SOURCES_READ_MAX * len(wanted)},
+    )
+    return _clocked(rows)
+
+
+async def advised_at(
+    orgs: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], datetime]:
+    """{(org, namespace, source id): when its newest advice generation was computed} of
+    every source of `orgs` advised within the table's TTL. The key's columns alone: no
+    body is read."""
+    wanted = sorted(set(orgs))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, source_id, max(computed_at) AS computed_at"
+        f" FROM {TABLE_STATS} WHERE kind = 'advice' AND org IN {{orgs:Array(String)}}"
+        " AND namespace = home_namespace GROUP BY org, namespace, source_id"
+        " LIMIT {limit:UInt64}",
+        params={"orgs": wanted, "limit": STATS_SOURCES_READ_MAX * len(wanted)},
+    )
+    return {
+        (str(r["org"]), str(r["namespace"]), str(r["source_id"])): r["computed_at"] for r in rows
+    }
+
+
 async def cards_with_examples(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str], str]:
     """{(org, namespace, source id): stored examples} of every source card of the
     deployment that holds examples, at most CARDS_FLEET_READ: the cards the catalogue
@@ -804,8 +1114,10 @@ async def copy_fields(
     return [str(r["prefix"]) for r in rows]
 
 
+# Whether a contract row's body says a qualification run lost a word: `requalify` set.
+REQUALIFY_SET_SQL = "JSONExtractRaw(body, 'requalify') NOT IN ('', 'null')"
 # The reasons a source breaks its contract, each read by one arm of `contract_incidents`.
-CONTRACT_REASONS = ("deletion_lag", "card_probe_failing")
+CONTRACT_REASONS = ("deletion_lag", "card_probe_failing", "requalify_failed")
 
 
 async def contract_incidents(
@@ -821,13 +1133,16 @@ async def contract_incidents(
     namespace whose newest clocks row says it raises the deletion incident by now (its
     `deletion_incident_at`, judged at read), the deletion bound in seconds the detail; and
     `card_probe_failing`, a source whose newest probe row flags its card, that row's body
-    the detail. `scope` is a WHERE fragment on `namespace` with its `scope_params`
+    the detail; and `requalify_failed`, a worker source whose newest contract row says a
+    qualification run lost a word, the words the detail, comma-separated. `scope` is a
+    WHERE fragment on `namespace` with its `scope_params`
     (`collection_clause`), Loom's text, never a caller's. Whether each source is still
     active is the caller's to read, which cuts the rows to its own bound once the
     inactive ones are left out."""
     where = f"org = {{org:String}} AND namespace = home_namespace AND {not_reserved_sql()}{scope}"
     clocks = _newest_where(f"kind = 'clocks' AND {where}")
     probes = _newest_where(f"kind = 'probe' AND {where}")
+    contracts = _newest_where(f"kind = 'contract' AND {where}")
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, source_name, reason, detail, computed_at FROM ("
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
@@ -838,9 +1153,437 @@ async def contract_incidents(
         " UNION ALL "
         "SELECT namespace, source_id, source_name, 'card_probe_failing' AS reason,"
         f" body AS detail, computed_at FROM {TABLE_STATS} WHERE {probes}"
-        " AND JSONExtractBool(body, 'failing'))"
+        " AND JSONExtractBool(body, 'failing')"
+        " UNION ALL "
+        "SELECT namespace, source_id, source_name, 'requalify_failed' AS reason,"
+        " arrayStringConcat(JSONExtract(body, 'requalify', 'words', 'Array(String)'), ', ')"
+        f" AS detail, computed_at FROM {TABLE_STATS} WHERE {contracts}"
+        f" AND {REQUALIFY_SET_SQL})"
         " ORDER BY computed_at DESC, namespace, source_name, reason"
         " LIMIT 1 BY namespace, source_id, reason LIMIT {n:UInt32}",
         params={**scope_params, "org": org, "n": STATS_SOURCES_READ_MAX},
     )
     return [dict(r) for r in rows]
+
+
+# ---- the spend of a source: the ledger rows its turns (worker rows, a mirror's among them)
+# and its own operations (`knowledge.source.*`, such as its worker's puts) book to it
+# (`args['source_id']`)
+
+# Read first, on the narrow columns, so the args map is decoded for those rows alone.
+_BOOKED_SQL = (
+    "(kind = 'worker' OR startsWith(operation, 'knowledge.source.')) AND upstream_cost_usd > 0"
+)
+# A row's embedding share: its embedding models' entries of `cost_by_model`; a row with no
+# entry (no model call, or a build that did not write them) is embedding when it made no
+# model call. The rest of a row's spend is its model calls', which extraction makes.
+_EMBEDDING_USD_SQL = (
+    "if(empty(cost_by_model), if(llm_calls = 0, toFloat64(upstream_cost_usd), 0),"
+    " arraySum(e -> if(tupleElement(e, 'kind') = 'embedding',"
+    " toFloat64(tupleElement(e, 'cost')), 0), cost_by_model))"
+)
+# Spend in dollars of each source: (embedding, extraction).
+SourceCosts = dict[str, tuple[float, float]]
+
+
+async def _costs(
+    table: str,
+    scope: str,
+    params: Mapping[str, Any],
+    source_ids: Sequence[str],
+    ch: _CHClient | None,
+    days: int = COST_WINDOW_DAYS,
+) -> SourceCosts:
+    wanted = sorted(set(source_ids))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT args['source_id'] AS source_id,"
+        f" sum({_EMBEDDING_USD_SQL}) AS embedding_usd,"
+        " greatest(sum(toFloat64(upstream_cost_usd)) - embedding_usd, 0) AS extraction_usd"
+        f" FROM {table} PREWHERE {_BOOKED_SQL}"
+        f" WHERE org = {{org:String}} AND {scope}"
+        " AND ts >= now64(3) - toIntervalDay({days:UInt16})"
+        " AND args['source_id'] IN {ids:Array(String)}"
+        " GROUP BY source_id LIMIT {n:UInt32}",
+        params={**params, "days": days, "ids": wanted, "n": len(wanted)},
+    )
+    return {
+        str(r["source_id"]): (float(r["embedding_usd"]), float(r["extraction_usd"])) for r in rows
+    }
+
+
+async def source_costs(
+    org: str,
+    namespace: str,
+    source_ids: Sequence[str],
+    *,
+    days: int = COST_WINDOW_DAYS,
+    ch: _CHClient | None = None,
+) -> SourceCosts:
+    """{source id: (embedding, extraction) dollars} of `source_ids` over the last `days`,
+    from the rows of `namespace`, the sources' own; a source with no spend is absent. A
+    mirrored source's mirror rows are `mirror_costs_of`'s. The ledger's sort key `(org,
+    namespace, agent, ts)` holds no source, so the read scans up to every row of the
+    namespace in the window's monthly partitions, narrow columns first: its cost follows
+    the namespace's traffic, not the number of sources asked for."""
+    return await _costs(
+        "loom.agent_events",
+        "namespace = {ns:String}",
+        {"org": org, "ns": namespace},
+        source_ids,
+        ch,
+        days,
+    )
+
+
+async def mirror_costs_of(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> SourceCosts:
+    """`source_costs` of the org's mirror rows in loom.agent_events_private: the spend of
+    mirrored sources' copies, which shows to platform admins alone. The `source_id` filter
+    leaves out the table's marked requests, whose args carry no source id; the mirror
+    prefix bounds the read to the mirror namespaces' range of the sort key."""
+    return await _costs(
+        "loom.agent_events_private",
+        "startsWith(namespace, {mirror:String})",
+        {"org": org, "mirror": MIRROR_PREFIX},
+        source_ids,
+        ch,
+    )
+
+
+TABLE_INDEX = "loom.knowledge_catalog_index"
+INDEX_MIGRATION = 330  # the migration that creates the catalogue index
+INDEX_READ_MAX = 100_000  # not a setting: index rows of one namespace one read returns
+INDEXED_NAMESPACES_MAX = 100_000  # not a setting: namespaces one read of the indexed ones returns
+
+
+class IndexRow(TypedDict):
+    """One row of the catalogue index: a card's line and its vector, or a tombstone
+    (`removed`, no line and no vector) of a card no longer indexed."""
+
+    org: str
+    namespace: str
+    card_type: str
+    card_key: str
+    name: str
+    agent: str
+    user_id: str
+    session_id: str
+    source_id: str
+    item_key: str
+    line: str
+    line_sha256: str
+    model: str
+    embedding: list[float]
+    removed: bool
+    written_at: datetime
+
+
+# Every column an index row is written with; the version is the column's DEFAULT.
+INDEX_COLUMNS = tuple(IndexRow.__annotations__)
+
+
+def index_row(
+    org: str,
+    namespace: str,
+    *,
+    card_type: str,
+    card_key: str,
+    name: str,
+    source_id: str = "",
+    item_key: str = "",
+    line: str = "",
+    model: str = "",
+    embedding: Sequence[float] = (),
+    removed: bool = False,
+) -> IndexRow:
+    """The one row builder of the index table. The identity tuple's last three are '-':
+    a line built from a source's configuration is no one's."""
+    return {
+        "org": org,
+        "namespace": namespace,
+        "card_type": card_type,
+        "card_key": card_key,
+        "name": name,
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "source_id": source_id,
+        "item_key": item_key,
+        "line": line,
+        "line_sha256": sha256_text(line) if line else "",
+        "model": model,
+        "embedding": list(embedding),
+        "removed": removed,
+        "written_at": utc_now(),
+    }
+
+
+def index_marker(org: str, namespace: str, *, at: datetime, complete: bool) -> IndexRow:
+    """The namespace's marker row as a refresh writes it: written at `at`, the time the
+    refresh started, and named INDEX_INCOMPLETE unless the refresh is `complete`. A marker
+    row stands for no card and has no card name, so its `name` holds the refresh's state."""
+    row = index_row(
+        org,
+        namespace,
+        card_type=INDEX_MARKER_TYPE,
+        card_key="",
+        name="" if complete else INDEX_INCOMPLETE,
+        removed=True,
+    )
+    row["written_at"] = at
+    return row
+
+
+@dataclass(frozen=True, slots=True)
+class IndexMarker:
+    """A namespace's marker as the index lane reads it: when its last refresh started, and
+    whether that refresh finished."""
+
+    at: datetime
+    complete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class IndexEntry:
+    """What a refresh reads of a stored index row: no line text and no vector."""
+
+    card_type: str
+    card_key: str
+    name: str
+    source_id: str
+    item_key: str
+    line_sha256: str
+    model: str
+    dim: int
+    removed: bool
+    written_at: datetime
+
+
+async def read_index(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[dict[tuple[str, str], IndexEntry], bool]:
+    """{(card_type, card_key): its newest row} of the namespace's index, tombstones
+    included, at most INDEX_READ_MAX rows, and whether it holds the namespace's marker
+    row, which the map leaves out: no reader takes the marker as a card."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT card_type, card_key, name, source_id, item_key, line_sha256, model,"
+        f" length(embedding) AS dim, removed, written_at FROM {TABLE_INDEX} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "n": INDEX_READ_MAX},
+    )
+    entries = {
+        (str(r["card_type"]), str(r["card_key"])): IndexEntry(
+            card_type=str(r["card_type"]),
+            card_key=str(r["card_key"]),
+            name=str(r["name"]),
+            source_id=str(r["source_id"]),
+            item_key=str(r["item_key"]),
+            line_sha256=str(r["line_sha256"]),
+            model=str(r["model"]),
+            dim=int(r["dim"]),
+            removed=bool(r["removed"]),
+            written_at=as_aware_utc(r["written_at"]),
+        )
+        for r in rows
+    }
+    return entries, entries.pop((INDEX_MARKER_TYPE, ""), None) is not None
+
+
+async def live_lines(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{namespace: its live lines} of those of `namespaces` that hold one, read on the
+    table's key prefix: a tombstone and the marker are no live line."""
+    if not namespaces:
+        return {}
+    names = sorted(set(namespaces))
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, count() AS lines FROM {TABLE_INDEX} FINAL"
+        " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
+        " GROUP BY namespace LIMIT {n:UInt32}",
+        params={"org": org, "ns": names, "n": len(names)},
+    )
+    return {str(r["namespace"]): int(r["lines"]) for r in rows}
+
+
+async def indexed_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], IndexMarker]:
+    """{(org, namespace): its marker} of every namespace the index holds a marker row of,
+    at most INDEXED_NAMESPACES_MAX: those a refresh still has to purge once their sources
+    went. Each marker is its row's newest version. The read takes the card type of every
+    row, and its other columns of every granule that holds a marker row, since the key
+    starts with the org and namespace. Every refresh that leaves a row writes the marker,
+    so a namespace with rows and no marker is one whose marker write failed, found again
+    through its sources."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, argMax(written_at, version) AS at,"
+        f" argMax(name, version) AS state FROM {TABLE_INDEX}"
+        " WHERE card_type = {marker:String} GROUP BY org, namespace LIMIT {n:UInt32}",
+        params={"marker": INDEX_MARKER_TYPE, "n": INDEXED_NAMESPACES_MAX},
+    )
+    return {
+        (str(r["org"]), str(r["namespace"])): IndexMarker(
+            at=as_aware_utc(r["at"]), complete=str(r["state"]) != INDEX_INCOMPLETE
+        )
+        for r in rows
+    }
+
+
+async def write_index(rows: Sequence[IndexRow], *, ch: _CHClient | None = None) -> None:
+    """Rows built by `index_row`. The caller holds the namespace's index lease."""
+    if rows:
+        await (ch or _default_client()).insert(TABLE_INDEX, [dict(r) for r in rows])
+
+
+async def vectors_by_line(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    dim: int,
+    shas: Sequence[str],
+    ch: _CHClient | None = None,
+) -> dict[str, list[float]]:
+    """{line sha256: a stored vector} of the namespace's lines among `shas` that `model`
+    embedded at `dim`: the same text needs no second embed. No FINAL: any version of a
+    line holds the vector of its text."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT line_sha256, any(embedding) AS vector FROM "
+        f"{TABLE_INDEX} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND model = {model:String} AND line_sha256 IN {shas:Array(String)}"
+        " AND length(embedding) = {dim:UInt32} GROUP BY line_sha256 LIMIT {n:UInt32}",
+        {
+            "org": org,
+            "ns": namespace,
+            "model": model,
+            "dim": dim,
+            "shas": sorted(set(shas)),
+            "n": len(set(shas)),
+        },
+        "shas",
+    )
+    return {str(r["line_sha256"]): list(r["vector"]) for r in rows}
+
+
+# The columns the section ranks, of every candidate row.
+_CANDIDATE = "namespace, card_type, card_key, name, source_id, item_key"
+# A line named exactly: the whole query is its name or key, or one of the query's words is
+# a source card's. An item's name, such as a channel's, is often a plain word ("general"),
+# so a word of a longer query names no item.
+_EXACT = (
+    "(lowerUTF8(name) = {whole:String} OR lowerUTF8(card_key) = {whole:String}"
+    " OR (card_type = 'source' AND (lowerUTF8(name) IN {words:Array(String)}"
+    " OR lowerUTF8(card_key) IN {words:Array(String)})))"
+)
+_LEXICAL = "arrayCount(t -> positionCaseInsensitiveUTF8(line, t) > 0, {terms:Array(String)})"
+# A search narrowed to the lines of some sources: a source's own line and its items' carry
+# its id.
+_SOURCES = " AND source_id IN {sources:Array(String)}"
+
+
+def _source_params(sources: Sequence[str] | None) -> dict[str, Any]:
+    return {} if sources is None else {"sources": list(sources)}
+
+
+async def search_index(
+    org: str,
+    namespaces: Sequence[str],
+    query_vector: Sequence[float],
+    *,
+    whole: str,
+    words: Sequence[str],
+    terms: Sequence[str],
+    model: str,
+    floor: float,
+    cap: int,
+    sources: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The candidates of a query whose vector is known, at most `cap`: each live line
+    named exactly (by the `whole` query, or a source's card by one of its `words`,
+    whatever model embedded it), or that `model` embedded with a cosine similarity of at
+    least `floor` to `query_vector`; with `sources`, only the lines of those source ids.
+    Each with `similarity` (0 for a line of another model or width), `lexical` (how many
+    of `terms` it holds) and `exact`. FINAL and `NOT removed` together, so a tombstone
+    hides its card. The `floor` and `exact` filters sit in an outer query, so no filter
+    reads an alias its own SELECT defines (`tests/unit/test_sql_alias_shadow.py`)."""
+    dim = len(query_vector)
+    return await (ch or _default_client()).query_all(
+        f"SELECT {_CANDIDATE}, similarity, lexical, exact FROM (SELECT {_CANDIDATE},"
+        " if(model = {model:String} AND length(embedding) = {dim:UInt32},"
+        " 1 - cosineDistance(arrayResize(embedding, {dim:UInt32}), {q:Array(Float32)}), 0)"
+        f" AS similarity, {_LEXICAL} AS lexical, {_EXACT} AS exact"
+        f" FROM {TABLE_INDEX} FINAL"
+        " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
+        f"{_SOURCES if sources is not None else ''}"
+        ") WHERE exact OR similarity >= {floor:Float64}"
+        " ORDER BY exact DESC, similarity DESC, lexical DESC, namespace, card_type, card_key"
+        " LIMIT {cap:UInt32}",
+        params={
+            "org": org,
+            "ns": sorted(set(namespaces)),
+            "q": query_vector,
+            "dim": dim,
+            "model": model,
+            "whole": whole,
+            "words": list(words),
+            "terms": list(terms),
+            "floor": floor,
+            "cap": cap,
+        }
+        | _source_params(sources),
+    )
+
+
+async def search_exact(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    whole: str,
+    words: Sequence[str],
+    terms: Sequence[str],
+    cap: int,
+    sources: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live lines named exactly (as `search_index` names them), at most `cap`, for a
+    query whose vector could not be had: no vector is bound and none is compared. With
+    `sources`, only the lines of those source ids."""
+    return await (ch or _default_client()).query_all(
+        f"SELECT {_CANDIDATE}, {_LEXICAL} AS lexical FROM {TABLE_INDEX} FINAL"
+        " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
+        f"{_SOURCES if sources is not None else ''} AND {_EXACT}"
+        " ORDER BY lexical DESC, namespace, card_type, card_key LIMIT {cap:UInt32}",
+        params={
+            "org": org,
+            "ns": sorted(set(namespaces)),
+            "whole": whole,
+            "words": list(words),
+            "terms": list(terms),
+            "cap": cap,
+        }
+        | _source_params(sources),
+    )
+
+
+async def purge_index_tombstones(
+    org: str,
+    namespace: str,
+    keys: Sequence[tuple[str, str]],
+    *,
+    cutoff: datetime,
+    ch: _CHClient | None = None,
+) -> None:
+    """Every version of the tombstoned `keys` written before `cutoff`. A line written
+    for one of them since is at or after the cutoff and stays. The caller runs it under
+    the `knowledge.catalog_index_purge` path (`governance_journal.not_journalled`)."""
+    if keys:
+        await (ch or _default_client()).execute(
+            f"DELETE FROM {TABLE_INDEX} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND (card_type, card_key) IN {keys:Array(Tuple(String, String))}"
+            " AND written_at < {cutoff:DateTime64(3, 'UTC')}",
+            params={"org": org, "ns": namespace, "keys": list(keys), "cutoff": cutoff},
+        )

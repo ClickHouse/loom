@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Remove the scope's policy.
 
-`POST /v1/extraction_policy.clear` · MCP `loom_extraction_policy_clear` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/extraction_policy.clear` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -41,6 +41,9 @@ The scope's policy and the one its extractions run under: the org's admin reads 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope` | `Literal['org', 'namespace']` | required | `org` reads the org's own policy; `namespace` reads `namespace`'s. |
 | `namespace` | `str` | `''` | The namespace whose policy to read; ignored for scope `org`. |
@@ -61,7 +64,7 @@ The scope's policy and the one its extractions run under: the org's admin reads 
 
 Set the scope's policy, replacing the one it held.
 
-`POST /v1/extraction_policy.set` · MCP `loom_extraction_policy_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/extraction_policy.set` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

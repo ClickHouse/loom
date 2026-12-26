@@ -54,6 +54,8 @@ def _row(key: str = "k1") -> dict[str, Any]:
         "value": "User works with Alice at ClickHouse on the staging cluster.",
         "version": 1,
         "content_sha256": "",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 
@@ -69,7 +71,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         return dict.fromkeys(pairs, False)
 
     monkeypatch.setattr(ee, "namespaces_over_cap", _under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     ee._parse_fail_streaks.clear()
     return repo
 

@@ -6,7 +6,7 @@ import { inRowOrControl } from "./ui/TipTarget";
 import { Tip } from "./ui/Tooltip";
 
 /**
- * Which agent wrote a memory: Click UI's neutral Badge, as "Recalled by" draws the agents
+ * Which agent wrote a memory: Click UI's neutral Badge, as "Served to" draws the agents
  * that read it. At most 180 px with an ellipsis (styles.css `.agent-badge`); a cut name is
  * whole in a tooltip. In a list row or inside a control the badge takes no tab stop and
  * the tooltip opens on hover: the row passes `quiet`, else it is measured after mount

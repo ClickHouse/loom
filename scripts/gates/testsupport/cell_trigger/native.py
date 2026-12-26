@@ -84,7 +84,7 @@ PG_FIELDS = (
             "content_sha256",
         )
     )
-    + ("head",)
+    + ("head", "content_key")
     + tuple(
         "r_" + k
         for k in (
@@ -258,6 +258,8 @@ async def ch_census(ch, context):
 
 
 def pg_page_sql():
+    from server.memory.domain.sealed_memory import key_sql
+
     c = (
         "org",
         "namespace",
@@ -291,6 +293,7 @@ def pg_page_sql():
     fields = (
         [f"c.{k} AS c_{k}" for k in c]
         + [f"(c.row||jsonb_build_object({typed('c')}))::text AS head"]
+        + [f"{key_sql('c')} AS content_key"]
         + [f"r.{k} AS r_{k}" for k in r]
         + [
             f"((r.payload->'row')||jsonb_build_object({typed('r')}))::text AS revision",
@@ -482,6 +485,8 @@ class _ProofProgress:
 
 
 async def verify_pages(conn, ch, context, workload, codec, native_hash, *, progress=None):
+    from server.memory.domain.sealed_memory import open_row
+
     db = database(context["databases"]["ch_schema"])
     seen_seq = set()
     seen_hash = set()
@@ -529,8 +534,10 @@ async def verify_pages(conn, ch, context, workload, codec, native_hash, *, progr
             stored = heads[item["memory_id"]]
             head = json_object(stored["head"])
             revision = json_object(stored["revision"])
-            row = codec.row(head, origin="pg", comparison=True)
-            other = codec.row(revision, origin="pg", comparison=True)
+            key = stored["content_key"]
+            need(key is not None, "stored memory content key")
+            row = codec.row(open_row(head, key), origin="pg", comparison=True)
+            other = codec.row(open_row(revision, key), origin="pg", comparison=True)
             equal(row, other)
             audit = codec.audit(json_object(stored["audit"]), origin="pg")
             native = dict(audit, ts=datetime.datetime.fromisoformat(audit["ts"]))
@@ -2134,6 +2141,7 @@ class Fixture:
             self_signup="off",
             mcp_auth_mode="required",
             jwt_secret=secrets.token_hex(32),
+            sealing_secret=secrets.token_hex(32),
             scim_token="",
             cell="",
             cell_probe_port=p["probe"],

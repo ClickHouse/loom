@@ -94,8 +94,9 @@ def check_size(
 
 # Who sends an input that is cut to the embedder's limit rather than refused past it.
 # "span" is a search's sentence window of a stored chunk, which a chunk stored under another
-# embedder or window setting can pass. A document window fits by construction: never cut.
-CutPath = Literal["query", "memory", "code", "tracker", "conversation", "span"]
+# embedder or window setting can pass; "catalog" a catalogue index line, bounded in
+# characters, not in the embedder's tokens. A document window fits by construction: never cut.
+CutPath = Literal["query", "memory", "code", "tracker", "conversation", "span", "catalog"]
 
 
 def input_token_limit(embedder: object) -> int | None:

@@ -1,7 +1,8 @@
 """Payloads one indexed commit fixes (a diagram, a scope bundle or its count, a rename
 plan, the paths changed since a base commit), cached at two levels: the caller's own
 process cache, then `loom.code_commit_cache`, which every replica reads. The key and the
-commit fix the answer, so an entry is never stale; only space bounds it.
+commit fix the answer, so an entry is never stale; only space bounds it. For an entry
+another Loom instance indexes the key holds the shipment it applied last too.
 
 Each kind's process cache is the caller's module-level `TtlCache` named
 `code.commit.<kind>` (listed in `CACHE_NAMES`), conventionally 900 s, 256 entries and
@@ -53,7 +54,12 @@ class CommitCache:
     namespace's entry never serves another."""
 
     def __init__(
-        self, kind: str, *, version: int, l1: TtlCache[tuple[str, str, str, str], str]
+        self,
+        kind: str,
+        *,
+        version: int,
+        l1: TtlCache[tuple[str, str, str, str], str],
+        from_index: bool = True,
     ) -> None:
         if not _KIND.fullmatch(kind):
             raise ValueError(f"commit cache kind {kind!r} is not [a-z][a-z0-9_]{{0,31}}")
@@ -64,6 +70,9 @@ class CommitCache:
         self.kind = kind
         self.version = version
         self._l1 = l1
+        # whether payloads are built from index rows; one from git history alone keys no
+        # shipment
+        self.from_index = from_index
 
     def key(self, parts: Mapping[str, Any]) -> str:
         """`commit:<kind>:v<version>:<digest of parts>`; a new version is a new key. A part
@@ -73,12 +82,23 @@ class CommitCache:
         digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
         return f"commit:{self.kind}:v{self.version}:{digest}"
 
+    async def _entry(self, org: str, ns: str, parts: Mapping[str, Any], commit: str) -> _Entry:
+        """The entry of `parts` at `commit`, with the shipment applied last for an entry
+        another Loom instance indexes: a snapshot of the head's own commit keeps the head."""
+        from server.code.app import shipments
+
+        if self.from_index and shipments.external(org, ns):
+            rnd = await shipments.begin(CodeRepo(), org, [ns])
+            if rnd is not None:
+                parts = {**parts, "shipment": rnd.watch(ns).applied}
+        return (org, ns, self.key(parts), commit)
+
     async def get(
         self, org: str, ns: str, parts: Mapping[str, Any], *, commit: str
     ) -> dict[str, Any] | None:
         """The payload stored for `parts` at `commit` (a full sha), a fresh object on every
         call; None on a miss, a failed read or a malformed commit."""
-        entry = (org, ns, self.key(parts), commit)
+        entry = await self._entry(org, ns, parts, commit)
         if (text := self._l1.get(entry)) is None:
             text = await self._read(entry)
         return None if text is None else _payload(text)
@@ -104,7 +124,7 @@ class CommitCache:
     ) -> None:
         """Store `payload` for `parts` at `commit` in both levels; a payload over
         `code_search_memo_max_payload_bytes` stays in the process cache only."""
-        entry = (org, ns, self.key(parts), commit)
+        entry = await self._entry(org, ns, parts, commit)
         text = canonical_json(payload)
         if self._keep(entry, text):
             await self._write(entry, text)
@@ -148,7 +168,7 @@ class CommitCache:
         when it noted no degradation and called no `degradations.unkeepable()` (as a build
         whose graph stamp moved does), each caller's response lists its notes, and its
         table write runs in the background."""
-        entry = (org, ns, self.key(parts), commit)
+        entry = await self._entry(org, ns, parts, commit)
         built = False
         if (text := self._l1.get(entry)) is None:
             text, built = await self._join(entry, build)

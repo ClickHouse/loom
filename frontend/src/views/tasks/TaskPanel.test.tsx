@@ -591,8 +591,8 @@ describe("TaskPanel", () => {
     window.history.replaceState(null, "", "/tasks?inbox=private-bot");
     mount("blocked", reminder());
     const panel = await screen.findByRole("complementary", { name: "Task detail" });
-    expect(within(panel).queryByRole("link", { name: /Open Stewardship/ })).toBeNull();
-    await userEvent.click(await within(panel).findByRole("button", { name: "Open Stewardship" }));
+    expect(within(panel).queryByRole("link", { name: /Open Owners & review dates/ })).toBeNull();
+    await userEvent.click(await within(panel).findByRole("button", { name: "Open Owners & review dates" }));
     expect(useStore.getState().view).toBe("admin:review_queue");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
     cleanup();
@@ -600,11 +600,11 @@ describe("TaskPanel", () => {
     const url = "https://loom.example/admin/review_queue?namespace=support&tab=stewardship";
     mount("blocked", reminder({ ...REMINDER_BRIEF, namespace: "support", url }));
     const other = await screen.findByRole("complementary", { name: "Task detail" });
-    expect(await within(other).findByRole("link", { name: /^Open Stewardship of support/ })).toHaveAttribute(
+    expect(await within(other).findByRole("link", { name: /^Open Owners & review dates of support/ })).toHaveAttribute(
       "href",
       url,
     );
-    expect(within(other).queryByRole("button", { name: "Open Stewardship" })).toBeNull();
+    expect(within(other).queryByRole("button", { name: "Open Owners & review dates" })).toBeNull();
     cleanup();
 
     // An address that is not absolute is no link: the namespace is named.
@@ -614,8 +614,8 @@ describe("TaskPanel", () => {
     );
     const named = await screen.findByRole("complementary", { name: "Task detail" });
     expect(await within(named).findByText("The items are in support.")).toBeInTheDocument();
-    expect(within(named).queryByRole("link", { name: /Open Stewardship/ })).toBeNull();
-    expect(within(named).queryByRole("button", { name: "Open Stewardship" })).toBeNull();
+    expect(within(named).queryByRole("link", { name: /Open Owners & review dates/ })).toBeNull();
+    expect(within(named).queryByRole("button", { name: "Open Owners & review dates" })).toBeNull();
   });
 
   // The brief of a namespace with sources whose copies are withheld: a count and the epoch
@@ -631,6 +631,29 @@ describe("TaskPanel", () => {
     const posted = within(panel).getByRole("heading", { name: "When posted" }).closest(".tq-sec");
     return must(posted, "When posted section") as HTMLElement;
   };
+
+  // Fails when a flag is drawn as a count row or by its key, leaves its place between the
+  // counts and the sources sentence, or a reminder holding only a flag says it names no count.
+  it("a flag reads as one sentence under the counts", async () => {
+    // A flag is said in words between the counts and the sources, never as a count row.
+    mount("blocked", reminder(withSources({ findings_not_stored: 1, schema_checks_failing: 2, sources_withheld: 1 })));
+    const flagged = await postedSection();
+    expect(
+      [...flagged.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]).slice(-1),
+    ).toEqual([["Schema checks failed or out of date", "2"]]);
+    expect([...flagged.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
+      "Daily findings are no longer stored.",
+      "1 source has withheld copies. Open Sources",
+    ]);
+    cleanup();
+
+    // A flag alone is not "no count".
+    mount("blocked", reminder({ ...REMINDER_BRIEF, stewardship: {}, waiting: { findings_not_stored: 1 } }));
+    const flag = await postedSection();
+    expect(flag).toHaveTextContent(/not refreshed\.Daily findings are no longer stored\.$/);
+    expect(within(flag).queryByText("The reminder names no count.")).toBeNull();
+    cleanup();
+  });
 
   // Fails when the deletion time is a count row, the sentence or its link is missing, one
   // source reads in the plural, or a brief without the keys draws a sentence.

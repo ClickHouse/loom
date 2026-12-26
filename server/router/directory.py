@@ -679,10 +679,10 @@ FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 
 
 # The suffix a cell's prefix takes for each root it writes under, as `object_store.roots()`
-# builds them (none for the originals, then the compiler-tier upload parts and the context
-# offloads), kept here so the router imports neither the object store nor the ClickHouse
-# client it pulls in; a unit test holds the two equal.
-_ROOT_SUFFIXES = ("", "-scip", "-offloads")
+# builds them (none for the originals, then the compiler-tier upload parts, the context
+# offloads and the governance journal), kept here so the router imports neither the object
+# store nor the ClickHouse client it pulls in; a unit test holds the two equal.
+_ROOT_SUFFIXES = ("", "-scip", "-offloads", "-governance-journal")
 
 
 def _overlaps(prefix: str, other: str) -> bool:
@@ -944,7 +944,8 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
         )
         for other in others:
             if _overlaps(reg.bucket_prefix, str(other["bucket_prefix"])):
-                suffixes = " and ".join(f"`{suffix}`" for suffix in _ROOT_SUFFIXES[1:])
+                *rest, last = (f"`{suffix}`" for suffix in _ROOT_SUFFIXES[1:])
+                suffixes = f"{', '.join(rest)} and {last}"
                 raise OperatorRefused(
                     f"bucket {reg.bucket!r} prefix {reg.bucket_prefix!r} shares objects "
                     f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r}), each "

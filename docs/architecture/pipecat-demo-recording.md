@@ -44,10 +44,13 @@ inspected prefix; it does not establish a startup cause.
 
 ## Renderer dependencies
 
-The hosted job installs `imageio-ffmpeg==0.6.0` and `Pillow==13.0.0` into an
-isolated target using wheel hashes from `dev/pipecat_demo/renderer-requirements.txt`.
-These wheels target Linux x86-64 and CPython 3.12. The recorder checks package
-versions and verifies the packaged FFmpeg executable's exact hash before use.
+The hosted job installs the `imageio-ffmpeg==0.6.0` wheel and builds Pillow from
+the same source revision as the server lockfile. The renderer runs in an isolated
+target on Linux x86-64 with CPython 3.12. The build requires FreeType for the
+frame labels, plus JPEG and zlib headers. `dev/pipecat_demo/renderer-requirements.txt`
+pins the wheel and source archive by hash. `renderer-build-constraints.txt` pins
+the Python build tools by hash. The recorder checks package versions and
+verifies the packaged FFmpeg executable's exact hash before use.
 It resolves that resource directly: no wrapper probes, executable overrides,
 system fallback or runtime download select an encoder.
 

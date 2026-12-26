@@ -61,8 +61,6 @@ def _head_row(namespace: str = "n", deleted_at: datetime | None = None) -> dict[
         "deleted_at": deleted_at,
         "head_status": "active",
         "redacted": 0,
-        "reach_removed": [],
-        "label_set_id": 0,
     }
 
 

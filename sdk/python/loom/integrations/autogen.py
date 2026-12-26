@@ -107,6 +107,7 @@ class LoomMemory(Memory):
                 text,
                 tags=self._tags or None,
                 user_id=self._user_id,
+                wait_for_verdict=True,  # a query right after the add finds the memory
             )
 
     async def query(
@@ -130,8 +131,8 @@ class LoomMemory(Memory):
                 user_id=self._user_id,
                 # Read the namespace this memory writes to, whatever the deployment's default.
                 namespace_scope="this",
-                # Unpinned, a large top_k serves excerpts (above 15 by default)
-                # and drops each hit's explanation.
+                # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                # search defaults, and from a server a release behind too.
                 bodies="full",
                 explain=False,
             )

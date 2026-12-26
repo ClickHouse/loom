@@ -1,18 +1,28 @@
-"""`order: "recent"` on `knowledge.search`: what a search ordered by date may not ask
-for, and the key its hits are ordered by. Pure: no I/O.
+"""The order of a document search: which order a request is served in, what a search
+ordered by date serves of the options it was sent, and the key its hits are ordered by.
+Pure: no I/O.
+
+A search ordered by date reads by words alone, newest first, so it serves `search_mode`
+as lexical, with no reranker and no span narrowing, and names each clamp in `applied`.
+A word is any run of letters or digits (`recent_words`). Without a word in its query it
+lists what a literal or a filter names (`LISTING_FILTERS`), and with none of them it is
+refused, naming `knowledge.list`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal, Protocol
 
+from server.core.bm25 import MIN_TERM_LEN, query_tokens
 from server.core.errors import (
     GlossaryNeedsLexicalError,
     GlossaryOrderRecentError,
     OrderRecentNeedsAWordError,
-    OrderRecentNeedsLexicalError,
-    OrderRecentNoRerankError,
 )
+from server.core.read_envelope import Applied, RerankLeg, rerank_leg
 
 # The `source` of a hit ordered by date. Its `distance` is no cosine, so it is not the
 # `knowledge` marker the retrieval-quality metrics read a similarity from.
@@ -20,31 +30,134 @@ UNSCORED_SOURCE = "knowledge_recent"
 # The largest `doc_version` its `UInt64` column holds.
 LAST_VERSION = 2**64 - 1
 
+Order = Literal["relevance", "recent"]
 
-def check_recent(
-    *, search_mode: str, rerank: str, narrow_spans: bool, tokens: list[str], contains: str | None
-) -> None:
-    """Refuse what a search ordered by date cannot serve, each message naming the fix
-    first. `rerank` of "" and "none" name no reranker, and `tokens` are the query's
-    words as the lexical leg matches them. A request that names a literal (`contains`)
-    needs no word: the literal says which documents to list."""
+# The filters that say which documents a search with no word in its query lists.
+# `facet_counts` counts and filters nothing, and `namespaces`, `sections`, `lifecycle`,
+# `tags_every` and the document filters (`formats`, `block_types`, `source_classes`,
+# `session_ids`, `date`) narrow what another filter names: none of them lists alone.
+_FILTERS = (
+    "sources",
+    "kinds",
+    "uri_prefix",
+    "tags",
+    "since",
+    "until",
+    "facets",
+    "linked_to",
+    "not_linked",
+)
+# The request fields that let such a search list: an exact string or one of the filters.
+LISTING_FILTERS: tuple[str, ...] = ("contains", *_FILTERS)
+# The op that reads documents by date with none of them.
+LIST_OP = "knowledge.list"
+NEEDS_A_WORD = (
+    "Put a word in the query, send contains for an exact string, or name a filter: "
+    f"{', '.join(_FILTERS[:-1])} or {_FILTERS[-1]}. To read documents by date without any "
+    "of these, use knowledge.list."
+)
+
+
+class Listing(Protocol):
+    """The fields of a search request that `LISTING_FILTERS` names."""
+
+    @property
+    def contains(self) -> str | None: ...
+    @property
+    def sources(self) -> Sequence[str]: ...
+    @property
+    def kinds(self) -> Sequence[str]: ...
+    @property
+    def uri_prefix(self) -> Sequence[str]: ...
+    @property
+    def tags(self) -> Sequence[str]: ...
+    @property
+    def since(self) -> datetime | None: ...
+    @property
+    def until(self) -> datetime | None: ...
+    @property
+    def facets(self) -> Mapping[str, object] | None: ...
+    @property
+    def linked_to(self) -> object | None: ...
+    @property
+    def not_linked(self) -> object | None: ...
+
+
+def recent_words(query: str) -> list[str]:
+    """The words of `query` a search ordered by date matches, any one of them: those of
+    `MIN_TERM_LEN` bytes or more, as the lexical leg's, or, when it holds none, its
+    shorter ones, so a query such as `UI` is matched and not read as one with no word."""
+    return query_tokens(query, min_len=MIN_TERM_LEN) or query_tokens(query, min_len=1)
+
+
+def listing_filters(request: Listing) -> tuple[str, ...]:
+    """The `LISTING_FILTERS` `request` sets, in that order. A blank `contains` is already
+    None (the request models drop it), and an empty `facets` filters nothing."""
+    return tuple(
+        name for name in LISTING_FILTERS if getattr(request, name) not in (None, [], (), {})
+    )
+
+
+def needs_a_word() -> OrderRecentNeedsAWordError:
+    """The one refusal both search ops raise for a listing with nothing to list by. Its
+    `admits` and its message read `LISTING_FILTERS`, so a filter added there is admitted
+    and named with no other change."""
+    return OrderRecentNeedsAWordError(NEEDS_A_WORD, list_op=LIST_OP, admits=list(LISTING_FILTERS))
+
+
+def order_for(
+    *, tokens: Sequence[str], filters: Sequence[str], requested: Order | None
+) -> tuple[Order, Applied | None]:
+    """`search.query`'s order: with a word in the query, the one sent, else relevance; with
+    none, recent under a filter (`filters`, the `LISTING_FILTERS` set), named in `applied`
+    unless the request sent recent; with neither, refused."""
+    if tokens:
+        return requested or "relevance", None
+    if not filters:
+        raise needs_a_word()
+    if requested == "recent":
+        return "recent", None
+    return "recent", Applied(field="order", requested=requested, served="recent", reason="no_query")
+
+
+def check_recent(*, tokens: Sequence[str], filters: Sequence[str]) -> None:
+    """Refuse a search ordered by date with no word in its query and no filter: it
+    would name no document to list."""
+    if not tokens and not filters:
+        raise needs_a_word()
+
+
+@dataclass(frozen=True)
+class RecentClamp:
+    """What a search ordered by date serves of the options it was sent: `search_mode`
+    lexical and no `narrow_spans`, each clamp in `applied`, and the reranker it skipped
+    (`rerank`, None when none would have applied)."""
+
+    applied: tuple[Applied, ...]
+    rerank: RerankLeg | None
+
+
+def clamp_recent(
+    *, search_mode: str, endpoint: str, rerank_sent: str, narrow_spans: bool
+) -> RecentClamp:
+    """The clamps of a search ordered by date sent `search_mode` (sent or defaulted),
+    `rerank_sent` (the request's `rerank`, "" for none), `narrow_spans`, and whose
+    reranker would have been `endpoint` ("" for none: the request's, else the
+    deployment's default). `search_mode` is named whenever the served lexical differs
+    from it, `rerank` when the request named a reranker, and `narrow_spans` when it was
+    sent true."""
+    applied: list[Applied] = []
+    reason = "order_recent"
     if search_mode != "lexical":
-        raise OrderRecentNeedsLexicalError(
-            'Set search_mode to "lexical" to order by date. ClickHouse pushes the top-k '
-            "into the vector scan only when the distance is the one sort key."
+        applied.append(
+            Applied(field="search_mode", requested=search_mode, served="lexical", reason=reason)
         )
-    if rerank not in ("", "none") or narrow_spans:
-        raise OrderRecentNoRerankError(
-            'Leave out rerank and narrow_spans to order by date, or send order "relevance". '
-            "A reranker reorders the page, and span narrowing embeds the query, which a "
-            "search ordered by date does not."
-        )
-    if not tokens and not contains:
-        raise OrderRecentNeedsAWordError(
-            "Put a word to match in the query, send contains for an exact string, or use "
-            "knowledge.list with since and until to read documents by date without "
-            "either."
-        )
+    if rerank_sent not in ("", "none"):
+        applied.append(Applied(field="rerank", requested=rerank_sent, served="none", reason=reason))
+    if narrow_spans:
+        applied.append(Applied(field="narrow_spans", requested=True, served=False, reason=reason))
+    skipped = rerank_leg(endpoint, "skipped", reason) if endpoint else None
+    return RecentClamp(tuple(applied), skipped)
 
 
 def check_glossary(*, search_mode: str, order: str) -> None:
@@ -63,6 +176,23 @@ def check_glossary(*, search_mode: str, order: str) -> None:
             "passages after the ordinary hits, and a search ordered by date would no "
             "longer be in date order."
         )
+
+
+class Ranked(Protocol):
+    """The fields of a hit a search ranked by relevance orders by."""
+
+    @property
+    def matched_by(self) -> Sequence[str]: ...
+    @property
+    def score(self) -> float: ...
+    @property
+    def similarity(self) -> float: ...
+
+
+def relevance_key(hit: Ranked) -> tuple[bool, float, float]:
+    """The key a search ranked by relevance orders its hits by, largest first: the
+    literal matches first, then the score, then the similarity."""
+    return ("literal" in hit.matched_by, hit.score, hit.similarity)
 
 
 def newest_first(
@@ -88,9 +218,21 @@ def copy_position(
 
 __all__ = [
     "LAST_VERSION",
+    "LISTING_FILTERS",
+    "LIST_OP",
     "UNSCORED_SOURCE",
+    "Listing",
+    "Order",
+    "Ranked",
+    "RecentClamp",
     "check_glossary",
     "check_recent",
+    "clamp_recent",
     "copy_position",
+    "listing_filters",
+    "needs_a_word",
     "newest_first",
+    "order_for",
+    "recent_words",
+    "relevance_key",
 ]

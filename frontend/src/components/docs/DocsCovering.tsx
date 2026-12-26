@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -17,6 +17,7 @@ import { Alert } from "../ui/Alert";
 import { Chip } from "../ui/Chip";
 import { ExternalLink } from "../ui/ExternalLink";
 import { LoadingSkeleton } from "../ui/Loading";
+import { withCode } from "../ui/withCode";
 import { DraftFromCode } from "./DraftFromCode";
 
 export type CoveringQuery = { path: string } | { symbol: string };
@@ -26,19 +27,6 @@ type Read =
   | { status: "not_supported" }
   | { status: "failed"; line: string }
   | { status: "done"; answer: KnowledgeCovering };
-
-/** A template's `code` spans as code, the rest as text. */
-function withCode(text: string): ReactNode[] {
-  return text.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono">
-        {part}
-      </code>
-    ) : (
-      part
-    ),
-  );
-}
 
 function anchorPhrase(row: CoveringRow): string {
   const a = row.anchor;

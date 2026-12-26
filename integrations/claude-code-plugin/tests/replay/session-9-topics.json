@@ -1,0 +1,56 @@
+[
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "The product search does not find accents in names: fix the analyzer in src/search/analyzer.py."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Next: the email template preview shows no plain text part for order emails."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Unrelated: an image upload with a HEIC photo is refused, and the worker never resizes it."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Next, the rate limiter counts API calls by address and not by the partner key."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Switch to the feature flags: a flag for one account reaches the servers too late."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Unrelated: the audit log shows the customer as the actor of a support login."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Next: push notifications arrive at night, outside the time zone of the customer."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Move on to the translation files: plural forms are wrong in two languages."
+    }
+  },
+  {
+    "event": "UserPromptSubmit",
+    "fields": {
+      "prompt": "Unrelated: the scheduled cleanup job overlaps the nightly report job."
+    }
+  }
+]

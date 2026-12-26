@@ -4,9 +4,9 @@ This guide runs the chat app on its first chat platform: creating the platform a
 giving the chat app its credentials, installing it on Kubernetes, serving its consent
 callback, choosing whom it answers, where and how much, checking what it posts, reading
 its readiness and alerts, and answering an erasure request. The chat app answers direct
-messages and mentions with Loom's assistant, acting for the person who asked. How it works is in the
-[chat app architecture](../architecture/chat-app.md); every configuration key is in its
-[README](../../chat_app/README.md).
+messages and mentions with Loom's assistant, acting for the person who asked. How it
+works is in the [chat app architecture](../architecture/chat-app.md); every
+configuration key is in its [README](../../chat_app/README.md).
 
 ## Loom
 
@@ -42,12 +42,12 @@ error line naming the check.
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
    uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
    `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
-   `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct messages (`message.im`), mentions of
-   the app (`app_mention`) and a person stopping the app's session
-   (`agent_session_stopped`), turns on interactivity for the Stop button, and turns on
-   socket mode, so the chat app opens an outbound connection, and the button's clicks
-   come over it: the app takes no inbound traffic from the platform. An installed app gets a scope the manifest
-   adds only once it is installed again.
+   `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
+   messages (`message.im`), mentions of the app (`app_mention`) and a person stopping
+   the app's session (`agent_session_stopped`), turns on interactivity for the Stop
+   button, and turns on socket mode, so the chat app opens an outbound connection, and
+   the button's clicks come over it: the app takes no inbound traffic from the platform.
+   An installed app gets a scope the manifest adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -59,9 +59,11 @@ When an upgrade changes the manifest, install the app again from the new manifes
 before you deploy the new build. A build whose scopes the installed app lacks refuses
 every question it cannot check: without `im:read`, every direct message reads "I
 couldn't check this conversation; please try again.", and each failed lookup logs a
-`conversation_lookup_failed` warning whose `error` is `missing_scope`. The earlier build
-runs on the wider install unchanged, since it only acknowledges the events it does not
-handle.
+`conversation_lookup_failed` warning whose `error` is `missing_scope`. Without another
+scope, such as `channels:history` or `groups:history`, readiness fails
+`missing_scope:<scope>` and every question, a mention in a channel included, gets the
+unavailable note. The earlier build runs on the wider install unchanged, since it only
+acknowledges the events it does not handle.
 
 ## Credentials
 
@@ -234,7 +236,7 @@ the app refuses, telling the asker privately:
 | "You don't have access to any source I answer from yet; ask for access." | Loom says they hold no grant of their own (`required_grant`)           |
 | "I answer in direct messages."                                           | a direct conversation of several people                                |
 | "I don't answer in conversations shared with other organisations."       | a conversation shared with, or pending to, another organisation        |
-| "I couldn't check this conversation; please try again."                  | the platform did not answer the conversation's lookup, or its members' |
+| "I couldn't check this conversation; please try again."                  | a lookup of the conversation or its members failed, or it has too many |
 
 The sentences a person cannot act on alone end with "For help: `<pointer>`.".
 
@@ -283,19 +285,52 @@ audience:
   always answered that way.
 - A group `audience.workspace` or `audience.private` names should hold every full member
   of the workspace. One replica counts the members outside it every
-  `audience.group_check_s` (an hour by default); while anyone is outside, or before the
-  first count, a private channel answers the asker alone and a public one reads under
-  `everyone`, unless `audience.public_while_incomplete: keep`.
+  `audience.group_check_s` (an hour by default); while anyone is outside, before the
+  first count, or once the last count is two periods old with no count running, or one
+  failed since, a private channel answers the asker alone and a public one reads under
+  `everyone`. `audience.public_while_incomplete: keep` reads a public channel under the
+  group even then, which widens what its answers may cite to the group's reach. A count
+  makes one membership check every 3 seconds after its first 20, 9 to 18 for each
+  person outside, so a large workspace takes minutes to count and leaves the turns most
+  of the bot's checks.
 - `identity.owner_contact`, the platform user id of the app's owner, is required once an
   audience names a group. The owner gets a direct message, once per cause, for a public
-  channel in the map, for a group with members outside it, and for Loom refusing
-  answers as misconfigured.
+  channel in the map, for a group with members outside it, for a group whose latest
+  count failed, with the reason (`group_not_registered` names a bot not registered for
+  it, `count_overdue` a group with no count succeeding for two periods and none
+  running), and for Loom refusing answers as misconfigured.
 
-The app refuses `audience.map` entries that are not groups (`audience_map_not_group`)
-and a conversation listed twice (`audience_map_duplicate`) at load. When Loom leaves out
-sources the asker may read because the audience may not, the asker alone reads "Some
-sources you can read were left out because not everyone here can read them. Ask me in
-a direct message to include them.".
+The app reads a conversation's members on a mention in a public channel, a mapped one,
+or any private one when `audience.private` names an audience, and reads at most 20,000
+of them: a question in a larger conversation gets "I couldn't check this conversation;
+please try again." and logs `members_lookup_failed` with `too_many_members`, or
+`membership_check_failed` in a mapped private channel. A person's guest, deactivated and
+email flags come from the workspace's directory, which each replica reads every
+`audience.group_check_s` and serves for up to two periods. It reads a directory of at
+most 200,000 people: past that the read logs `directory_read_failed` with
+`too_many_people` and is tried again a period later, no group is ever counted, and the
+groups' answers narrow as for a group with someone outside; a read that lists no one
+logs it with `no_people` and is tried again a minute later. The `slack` adapter reads
+1,000 people a call, and the platform allows that call about 20 times a minute for the
+app in a workspace, shared by every replica: 200,000 people take one replica's read 10
+minutes, so keep `audience.group_check_s` above that times the replicas. While no directory
+serves (past that bound, before a replica's first read lands, or after two periods of
+failed reads), a question looks up at most 32 members one by one, once it waited up to
+30 seconds for a read in flight: a question in a larger conversation whose members are
+read gets "I couldn't check this conversation; please try again." and logs
+`members_lookup_failed`, or `membership_check_failed` in a mapped private channel, with
+`directory_unread`, since each lookup spends the platform
+budget every asker's own check needs. A listed automation asking where the answer would
+go to the asker alone gets no answer: a bot cannot be sent a direct message, and the
+turn settles `skipped` with the reason `automation_restricted`.
+
+The app refuses at load an audience that names a person, `user:<person>`
+(`audience_names_person`), since every member of the conversation reads the answer,
+`audience.map` entries that are not groups (`audience_map_not_group`), a conversation
+listed twice (`audience_map_duplicate`) and `@me` in `loom.namespaces`
+(`personal_namespace`). When Loom leaves out sources the asker may read because
+the audience may not, the asker alone reads "Some sources you can read were left out
+because not everyone here can read them. Ask me in a direct message to include them.".
 
 ## How much it answers
 
@@ -452,11 +487,16 @@ stopped. The checks read Loom acting for `identity.canary_subject`, by default
 `canary@chat-app.invalid`, a subject no person holds; a canary in one of
 `identity.email_domains` is refused with `canary_is_person`.
 
-A pass also carries warnings, which leave the replica ready: `audience_workspace_public`,
-`audience_map_public` with the public channel's id, and `audience_group_incomplete` with
-the group and how many full members are outside it (`50+` past 50).
+A pass also carries warnings, which leave the replica ready:
+`audience_workspace_public`, `audience_map_public` with the public channel's id, and
+`audience_group_incomplete` with the group and how many full members are outside it
+(`50+` past 50), or `unchecked` when its latest count failed, such as for a bot not
+registered for the group, or none succeeded for two periods and none runs. A failed
+count's reason is in its `group_check_failed` log line and the owner's alert; the last
+count is used until it is two periods old.
 `loom_chat_app_readiness_warnings{warning}` reads 1 for each, and
-`loom_chat_app_audience_group_outside_members{group}` the count.
+`loom_chat_app_audience_group_outside_members{group}` the count the answers use: 1 while
+the group is unchecked, as they then count it.
 
 ## Alerts
 
@@ -472,8 +512,9 @@ Alert too on `loom.chat_app.misconfigured_turns{reason}`. It counts each turn Lo
 as misconfigured, such as a token Loom will not let act for a person, or a person Loom
 cannot resolve. The asker's note says the team has been told; this counter is how the
 team is told. With `identity.owner_contact` set, the owner also gets a direct message
-the first time each reason comes since an answer was posted. Alert too on any `grant_check_failed` error line: Loom refused the app's
-own setup, and every mapped person is refused. Its reason names why:
+the first time each reason comes since an answer was posted. Alert too on any
+`grant_check_failed` error line: Loom refused the app's own setup, and every mapped
+person is refused. Its reason names why:
 `not_trusted_caller` (Loom does not list the app's subject as a trusted caller),
 `whoami_refused` (Loom refuses the acting-for header from the app's token, such as a
 strict caller's delegated token), `not_authenticated` (Loom refuses the app's token),

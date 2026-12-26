@@ -18,7 +18,7 @@ from loom_chat_app.adapters.base import (
 )
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
-from loom_chat_app.store.base import Store, Turn, turn_id
+from loom_chat_app.store.base import Store, Turn, posted_item, turn_id
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -26,9 +26,9 @@ TTL = 30
 QUESTION = "When are deploys frozen?"
 
 
-async def put(store: Store, platform: MemoryPlatform, key: str = "m1") -> str:
+async def put(store: Store, platform: MemoryPlatform, key: str = "m1", kind: str = "direct") -> str:
     """Ask on the platform and store the turn, as intake does; the turn id."""
-    event = ask(platform, key, text=QUESTION)
+    event = ask(platform, key, text=QUESTION, kind=kind)
     await intake.take(event, store, platform, lambda: None)
     return turn_id(event.platform, event.workspace, event.conversation, event.key)
 
@@ -216,6 +216,34 @@ async def test_a_resumed_direct_turn_finds_its_answer_while_the_lookup_fails(
     done = await turn(store, tid)
     assert (done.state, done.reason) == ("posted", "found_post")
     assert [p.payload.entry for p in platform.posts] == ["answer"]
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_a_resumed_channel_turn_settles_from_its_record_while_the_lookup_fails(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    recorded: bool,
+) -> None:
+    # Without the conversation's kind no channel thread is read, but the turn's record of
+    # its posts tells whether an earlier attempt posted the answer.
+    runner = make_runner()
+    tid = await put(store, platform, kind="mention")
+    earlier = await posted_earlier(platform, tid, "answer", "answer", "run-0")
+    if recorded:
+        item = posted_item(earlier.conversation, earlier.key, earlier.kind, "answer")
+        await store.add_posted(tid, item)
+    platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    await runner.run_turn(await picked_again(store, backend, tid))
+    done = await turn(store, tid)
+    if recorded:
+        assert (done.state, done.reason) == ("posted", "found_post")
+        assert [p.payload.entry for p in platform.posts] == ["answer"]
+    else:
+        assert (done.state, done.reason) == ("failed", "conversation_lookup")
     assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 

@@ -85,9 +85,9 @@ describe("the rail reads as groups", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it("Recall, Copy rules, Namespaces in your org and Graph are not rail destinations but stay resolvable views", () => {
+  it("Clean up, Recall, Copy rules, Namespaces in your org and Graph are not rail destinations but stay resolvable views", () => {
     const rail = MAIN.map((m) => m.id);
-    for (const v of ["recall", "copy-rules", "browse", "graph"] as const) {
+    for (const v of ["clean-up", "recall", "copy-rules", "browse", "graph"] as const) {
       expect(rail, v).not.toContain(v);
       expect(ALL_VIEWS, v).toContain(v);
     }
@@ -320,12 +320,18 @@ describe("operator entries", () => {
       "admin:orgs",
       "admin:settings",
       "admin:transfers",
+      "admin:deployment",
     ]);
     expect(operatorItems(who(["admin"]))).toEqual([]);
   });
   it("leave out Orgs with auth off, where the server refuses the org ops", () => {
     const off = { authenticated: false } as never;
-    expect(operatorItems(off).map((i) => i.id)).toEqual(["admin:users", "admin:settings", "admin:transfers"]);
+    expect(operatorItems(off).map((i) => i.id)).toEqual([
+      "admin:users",
+      "admin:settings",
+      "admin:transfers",
+      "admin:deployment",
+    ]);
     expect(isDrawerView("admin:orgs")).toBe(true);
   });
   it("file Deployment settings under Deployment, for every org", () => {

@@ -20,8 +20,15 @@ from server.code.app.anchor_reads import MirrorLimits, RepoReads, Turnover
 from server.code.domain.anchor import Definition
 from server.code.domain.anchor_rows import FileRead, FollowRow, Former, Move
 from server.code.domain.declaration import fingerprint_version
+from server.knowledge.app.anchor_pass import AnchorPassResult
+from server.knowledge.app.anchor_subject import DocumentAnchors
+from server.knowledge.domain import marks
+from server.knowledge.domain.marks import Mark
 from tests.unit.clock_fake import ManualClock
 from tests.unit.git_repo import git
+from tests.unit.test_anchor_subject import DOC
+from tests.unit.test_anchor_subject import _row as _document_row
+from tests.unit.test_anchor_subject import world as world  # the document stores
 
 CNS = "code-a"
 NAMESPACE = "test_anchors"
@@ -139,13 +146,16 @@ class _Repo:
         cfg = SimpleNamespace(git_dir=str(root / ".git"))
         monkeypatch.setattr(memory_links, "repo_for_namespace", lambda org, ns: cfg)
 
-    def commit(self, files: dict[str, str]) -> str:
-        """Write `files`, commit them, and return the commit."""
+    def commit(self, files: dict[str, str | None], *, author: str = "t") -> str:
+        """Write `files`, delete those of no text, commit them, and return the commit."""
         for name, text in files.items():
+            if text is None:
+                (self.root / name).unlink()
+                continue
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
         git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "c")
+        git(self.root, "-c", f"user.name={author}", "commit", "-q", "-m", "c")
         return git(self.root, "rev-parse", "HEAD").strip()
 
 
@@ -256,6 +266,77 @@ async def test_an_edit_reads_changed_with_the_head_as_changed_since(
     assert (now["changed_since"], now["checked_commit"]) == (c1, c1)
 
 
+async def _document_mark(world: Any, base: str, head: str, **anchors: str) -> Mark:
+    """The code mark one pass over `base..head` opens on a document's section whose anchors
+    are `anchors`: a definition's name -> its file at `base`."""
+    rows = []
+    for name, path in anchors.items():
+        anchor = await _anchor(base, path, name)
+        followed = {k: v for k, v in anchor.items() if k not in ("org", "version")}
+        rows.append(_document_row(**followed, anchor_key=name))
+    subject = _Anchors(*rows)
+    await _follow(subject, base, head)
+    org, repo_id = rows[0]["org"], rows[0]["repo_id"]
+    documents = DocumentAnchors(org, CNS, _files(), AnchorPassResult(), head=head, repo_id=repo_id)
+    world["stored"][DOC] = rows
+    await documents.write_moves(org, CNS, subject.written, head)
+    (mark,) = [t.after for t in world["waves"][0].marks.transitions]
+    return mark
+
+
+@pytest.mark.asyncio
+async def test_document_notes_name_the_same_commit(monkeypatch, tmp_path, state, world) -> None:
+    """A pass over two commits, the first of which edits the code: the document's note
+    names it as the link does, not the last commit on the file."""
+    repo = _Repo(tmp_path, monkeypatch)
+    c0 = repo.commit({"src/billing.py": _ROWS})
+    c1 = repo.commit({"src/billing.py": _ROWS_EDITED})
+    c2 = repo.commit({"src/billing.py": _ROWS_EDITED + "\n\n" + _KEEP})
+    mark = await _document_mark(world, c0, c2, fetch_rows="src/billing.py")
+    (part,) = mark.parts
+    assert (part["first_commit"], part["latest_commit"]) == (c1, c1)
+    assert marks.confirm_conflict(mark, c1) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_confirm_at_the_first_of_two_changes_of_one_pass_is_refused(
+    monkeypatch, tmp_path, state, world
+) -> None:
+    """Code changed twice in one pass, then its file elsewhere: the part spans both
+    changes, and only the reader of the second may confirm. The mark spans its parts: the
+    first commit of one, though the other changed last before it."""
+    repo = _Repo(tmp_path, monkeypatch)
+    keep_edited = _KEEP.replace("return 0", "return 1")
+    again = _ROWS.replace("sorted(out)", "sorted(out)[1:]")
+    c0 = repo.commit({"src/billing.py": _ROWS, "src/keep.py": _KEEP})
+    c1 = repo.commit({"src/billing.py": _ROWS_EDITED}, author="ada")
+    c2 = repo.commit({"src/keep.py": keep_edited}, author="bob")
+    c3 = repo.commit({"src/billing.py": again}, author="cyd")
+    head = repo.commit({"src/billing.py": again + "\n\n" + _KEEP})
+    mark = await _document_mark(world, c0, head, fetch_rows="src/billing.py", keep="src/keep.py")
+    spans = {p["key"]: (p["first_commit"], p["latest_commit"]) for p in mark.parts}
+    assert spans == {"fetch_rows": (c1, c3), "keep": (c2, c2)}
+    assert (mark.first_commit, mark.latest_commit, mark.latest_commit_author) == (c1, c3, "cyd")
+    assert [marks.confirm_conflict(mark, seen) for seen in (c1, c2, c3)] == [c3, c3, ""]
+
+
+@pytest.mark.asyncio
+async def test_a_part_whose_file_was_renamed_then_deleted_has_its_commits_author_and_place(
+    monkeypatch, tmp_path, state, world
+) -> None:
+    """The removal is on neither the path the anchor has nor one it had: it is looked up
+    all the same, so it sorts before the later change of another part."""
+    repo = _Repo(tmp_path, monkeypatch)
+    c0 = repo.commit({"src/a.py": _ROWS, "src/keep.py": _KEEP})
+    repo.commit({"src/a.py": None, "src/b.py": _ROWS}, author="ada")
+    c2 = repo.commit({"src/b.py": None}, author="bob")
+    c3 = repo.commit({"src/keep.py": _KEEP.replace("return 0", "return 1")}, author="cyd")
+    mark = await _document_mark(world, c0, c3, fetch_rows="src/a.py", keep="src/keep.py")
+    told = [(p["key"], p["state"], p["latest_commit"], p["latest_author"]) for p in mark.parts]
+    assert told == [("fetch_rows", "missing", c2, "bob"), ("keep", "changed", c3, "cyd")]
+    assert (mark.first_commit, mark.latest_commit, mark.latest_commit_author) == (c2, c3, "cyd")
+
+
 @pytest.mark.asyncio
 async def test_a_removed_definition_reads_missing_and_keeps_its_checked_commit(
     monkeypatch, tmp_path, state
@@ -283,6 +364,52 @@ async def test_cursors_are_written_under_the_subjects_namespace(state) -> None:
         ("", NAMESPACE, f"unparsed/o/{CNS}"),
     ]
     assert state.values["", NAMESPACE, f"seen/o/{CNS}"] == '{"after": ["k"]}'
+    resume = anchor_follow.unparsed_after_cursor(NAMESPACE, "o", CNS)
+    assert resume.name == f"unparsed_after/o/{CNS}"
+
+
+# the cursors a repository keeps under a subject's namespace, by their key's prefix
+_CURSORS = {
+    "recheck/": anchor_follow.progress_cursor,
+    "unparsed/": anchor_follow.unparsed_cursor,
+    "unparsed_after/": anchor_follow.unparsed_after_cursor,
+}
+# code namespace names that hold the separator, the escape character or what an escape
+# looks like
+_NAMES = ["team/x", "50%", "a%2Fb", "a%25b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cns", _NAMES)
+async def test_a_plain_orgs_cursor_keys_join_its_names_as_they_are(state, cns: str) -> None:
+    """Fails when the key of an org whose name holds no `/` or `%` is not the two names
+    joined as they are, whatever the code namespace's name holds: the cursor a
+    deployment holds under that key would start again."""
+    for prefix, build in _CURSORS.items():
+        assert build(NAMESPACE, "o", cns).name == f"{prefix}o/{cns}"
+    subject = _Anchors()
+    subject.next_page = ("k",)
+    await anchor_follow.catch_up(subject, "o", cns, "h1", _files(), _Result(), batch=10)
+    assert sorted(k for _, _, k in state.values) == [f"seen/o/{cns}", f"unparsed/o/{cns}"]
+
+
+@pytest.mark.asyncio
+async def test_two_repositories_whose_names_join_to_one_string_keep_their_own_cursors(
+    state,
+) -> None:
+    """Fails when a cursor's key does not name one repository: each of two repositories
+    whose names join to one string resumes from its own cursor."""
+    pairs = [("a/b", "c"), ("a", "b/c")]
+    for prefix, build in _CURSORS.items():
+        names = [build(NAMESPACE, org, cns).name for org, cns in pairs]
+        assert names == [f"{prefix}a%2Fb/c", f"{prefix}a/b/c"]
+    files, result = _files(), _Result()
+    for (org, cns), page in zip(pairs, ("k1", "k2"), strict=True):
+        subject = _Anchors()
+        subject.next_page = (page,)
+        await anchor_follow.catch_up(subject, org, cns, "h1", files, result, batch=10)
+    seen = {k: v for (_, _, k), v in state.values.items() if k.startswith("seen/")}
+    assert seen == {"seen/a%2Fb/c": '{"after": ["k1"]}', "seen/a/b/c": '{"after": ["k2"]}'}
 
 
 @pytest.mark.asyncio

@@ -50,7 +50,7 @@ _CHUNKS = (
 
 @pytest.fixture
 async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    async with own_database() as target:
+    async with own_database(steps_passed=True) as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_cursors, "_done", set())

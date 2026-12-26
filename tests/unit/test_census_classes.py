@@ -1,0 +1,75 @@
+"""server/operations/content.py `CENSUS`: every op that answers content has a census
+class, which decides the per-item content a call is served, and its input takes
+`include_per_item` unless it renders a block."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.core.per_item_scope import FIELD, CensusClass, Items, RequestFacts, Rows, resolve
+from server.operations.content import CENSUS, census_class
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+
+
+def test_every_op_that_answers_content_has_a_class() -> None:
+    unclassified = sorted(
+        op.name for op in ALL_OPERATIONS if op.returns_content and census_class(op) is None
+    )
+    assert unclassified == []
+
+
+def test_the_census_names_registered_ops_only() -> None:
+    assert sorted(set(CENSUS) - set(OPERATIONS_BY_NAME)) == []
+
+
+def test_the_named_classes() -> None:
+    by_class = {cls: sorted(n for n, c in CENSUS.items() if c is cls) for cls in CensusClass}
+    assert by_class[CensusClass.BULK] == [
+        "memory.bulk_get",
+        "memory.export_evidence",
+        "memory.keys",
+        "memory.list",
+        "namespace.snapshot",
+    ]
+    assert by_class[CensusClass.RECALL] == ["context.pack", "memory.for_file", "session.brief_get"]
+    assert by_class[CensusClass.RENDERED] == ["decision.pr_block", "memory.instructions_plan"]
+    assert {"memory.changes", "task.counts", "decision.precedents", "memory.history"} <= set(
+        by_class[CensusClass.READ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "items", "rows", "counts"),
+    [
+        ("memory.list", Items.NONE, Rows.OWN, True),
+        ("context.pack", Items.NONE, Rows.NONE, True),
+        ("knowledge.search", Items.ADMITTED, Rows.ADMITTED, False),
+        ("decision.pr_block", Items.NONE, Rows.NONE, False),
+        # No class, no content: what it reads to check a write's target it reads as a read.
+        ("memory.delete", Items.ADMITTED, Rows.ADMITTED, False),
+    ],
+)
+def test_an_ops_class_decides_what_a_call_that_does_not_ask_is_served(
+    name: str, items: Items, rows: Rows, counts: bool
+) -> None:
+    """An MCP call that sends no `include_per_item` resolves from its op's class alone."""
+    op = OPERATIONS_BY_NAME[name]
+    scope = resolve(op.census_class, None, RequestFacts(op=name, transport="mcp"))
+    assert (scope.items, scope.rows, scope.counts) == (items, rows, counts)
+
+
+def test_the_field_is_on_every_classified_input_but_a_rendered_ones() -> None:
+    takes = {
+        op.name
+        for op in ALL_OPERATIONS
+        if op.input_model is not None and FIELD in op.input_model.model_fields
+    }
+    wanted = {name for name, cls in CENSUS.items() if cls is not CensusClass.RENDERED}
+    assert sorted(takes - wanted) == [] and sorted(wanted - takes) == []
+
+
+def test_the_field_lists_after_each_ops_own_in_its_schema() -> None:
+    """The SDKs list an input's fields in its schema's order, the op's own first."""
+    for op in ALL_OPERATIONS:
+        if op.input_model is not None and FIELD in op.input_model.model_fields:
+            assert list(op.input_model.model_json_schema()["properties"])[-1] == FIELD, op.name

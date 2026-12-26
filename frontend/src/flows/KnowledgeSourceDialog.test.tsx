@@ -24,12 +24,15 @@ import { listTimeTitle } from "../lib/format";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import {
+  ATTENDEES_ONLY_TEXT,
   notRemovedForGoodMessage,
+  PRIVACY_WORDS,
   REMOVAL_WORDS,
   sourceAddBody,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceSyncNowResult,
+  type KnowledgeSourceTranscription,
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
@@ -107,6 +110,16 @@ async function fill() {
   fireEvent.change(screen.getByLabelText(/^Service account key/), { target: { value: KEY } });
 }
 
+/** A page store's source, which is mined unless its switch is turned off. */
+async function fillPages() {
+  fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("textbox", { name: /^Pages/ }));
+  await user.paste(`https://www.notion.so/team/Home-${PAGE}`);
+  fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: SECRET } });
+}
+
 /** A shared-credential source's rule, as the server states it on a dry run. */
 const SHARED_RULE: AccessRule = {
   reader_policy: "collection_wide",
@@ -134,6 +147,23 @@ const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
     repo_key: `github.com/acme/${name}`,
     ...over,
   }) as CodeRepoSummary;
+
+/** A Drive source's projection past its quota: 30 hours a 28-day window, an hour a day. */
+const TRANSCRIPTION: KnowledgeSourceTranscription = {
+  audio_hours_per_window: 30,
+  window_days: 28,
+  daily_quota_hours: 1,
+  fits: false,
+  files_counted: 30,
+  estimated: false,
+  cut: false,
+  backfill_hours: 30,
+  backfill_days: null,
+  backfill_days_at_quota: 30,
+  cost_usd_per_window: null,
+  backfill_cost_usd: null,
+  route: "local",
+};
 
 /** The dialog after an add an older server stored without a field: Close only, no success
  *  toast, no line offers a retry or shows a wire name, and `onAdded` was told the add is
@@ -191,6 +221,30 @@ describe("AddSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  // Fails when the check of a source with audio or video hides what transcribing it would
+  // take, or shows a quota the window passes as anything but a warning.
+  it("shows what transcribing the source's media would take on its check", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      transcription: dryRun ? TRANSCRIPTION : null,
+    }));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(/lists 12 documents/)).toBeInTheDocument();
+    const window = "About 30.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.";
+    expect(screen.getByText(window).tagName).toBe("P");
+    expect(screen.getByText(window).closest("[data-testid='click-alert']")).toBeNull();
+    expect(
+      screen.getByText("First sync: about 30.0 h of audio, about 30 days at the daily quota."),
+    ).toBeInTheDocument();
+    const warning = screen.getByText(/^That is more than the daily quota transcribes in 28 days/);
+    expect(warning).toHaveTextContent("copies expire before");
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it("a repository card keeps its fixed destination and title", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
@@ -212,18 +266,150 @@ describe("AddSourceDialog", () => {
     expect(vi.mocked(addKnowledgeSource).mock.calls.map(([id]) => id)).toEqual([NS]);
   });
 
-  it("unticking and ticking a file kind again leaves the checked form, so Add stays on", async () => {
+  it("file types retyped in another order leave the checked form, so Add stays on", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
     await fill();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     const add = screen.getByRole("button", { name: "Add source" });
-    const docs = screen.getByRole("checkbox", { name: "Documents" });
-    fireEvent.click(docs);
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    fireEvent.change(field, { target: { value: "*.gdoc, *.gslides, *.pdf" } });
     expect(add).toBeDisabled();
-    fireEvent.click(docs);
+    fireEvent.change(field, { target: { value: "PPTX .pdf *.GSLIDES *.gdoc" } });
     expect(add).toBeEnabled();
+  });
+
+  // Fails when a pattern the form refuses, which adds no key to the body the check read,
+  // leaves Add on beside the field's error.
+  it.each([
+    "*.gdoc, *.gslides, *.pdf, *.pptx, *.zip",
+    "*.gdoc, *.gslides, *.pdf, *.pptx *",
+    "*.gdoc; *.gslides; *.pdf; *.pptx; report.pdf",
+  ])("a passed check does not leave Add on once the file types read %s", async (typed) => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeEnabled();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    fireEvent.change(field, { target: { value: typed } });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(vi.mocked(addKnowledgeSource)).toHaveBeenCalledTimes(1);
+    // Taking the refused pattern out gives the checked form back.
+    fireEvent.change(field, { target: { value: "*.gdoc, *.gslides, *.pdf, *.pptx" } });
+    expect(add).toBeEnabled();
+  });
+
+  it("names a file type Loom can't read under the field, and keeps Check off until it is gone", async () => {
+    renderAdd();
+    await fill();
+    const check = screen.getByRole("button", { name: "Check" });
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    expect(check).toBeEnabled();
+    expect(field).not.toHaveAttribute("aria-invalid");
+
+    fireEvent.change(field, { target: { value: "*.pdf, *.zip" } });
+    const supported =
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3 or *.mp4.";
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(
+      `Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
+    );
+    expect(check).toBeDisabled();
+    // The list under the form names the refusal once, without the types the field lists.
+    expect(within(screen.getByRole("list", { name: "Before checking" })).getByRole("listitem")).toHaveTextContent(
+      /^Loom can't read \.zip files from Drive\.$/,
+    );
+
+    fireEvent.change(field, { target: { value: "**/*.pdf" } });
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining(
+        `**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. ${supported}`,
+      ),
+    );
+    expect(check).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "" } });
+    expect(field).toHaveAccessibleDescription(expect.stringMatching(/Name at least one file type\.$/));
+    expect(check).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "*.markdown .HTM" } });
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(check).toBeEnabled();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when one audio extension turns on the transcription of every audio file in the
+  // folders with nothing under the field to say so.
+  it("says under the field that an audio extension transcribes every audio file", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const notice = /^Every audio file is pulled, whatever its extension, and transcribed/;
+    expect(screen.queryByText(notice)).toBeNull();
+    fireEvent.change(field, { target: { value: "*.pdf, *.wav" } });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("Every audio file is pulled"));
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  it("a type's chip adds its pattern, and Use the default file types puts them back", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    // The types the field names already are off.
+    expect(chips.getByRole("button", { name: "Add *.gdoc" })).toBeDisabled();
+    expect(chips.getByRole("button", { name: "Add *.gsheet" })).toBeEnabled();
+
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(chips.getByRole("button", { name: "Add *.gsheet" }));
+    expect(field).toHaveValue("*.pdf, *.gsheet");
+    expect(chips.getByRole("button", { name: "Add *.gsheet" })).toBeDisabled();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.md" }));
+    expect(field).toHaveValue("*.pdf, *.gsheet, *.md");
+
+    // The check sends the keys the patterns name, in the server's order.
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[0]?.[1] as SourceForm;
+    expect(sourceAddBody("o", "code-x", sent, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ["pdf", "sheets", "md"] },
+    });
+
+    // An empty field shows an example, not the defaults it would seem to hold.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(field).toHaveAttribute("placeholder", "*.pdf, *.gdoc");
+    // The action that puts the defaults back is no chip: it adds no type.
+    expect(chips.queryByRole("button", { name: /default/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use the default file types" }));
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  // Fails when a chip pressed from the keyboard, which turns off with its pattern added,
+  // drops the focus to the page.
+  it("a chip pressed from the keyboard hands the focus to the field it added to", async () => {
+    const user = userEvent.setup();
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const chip = within(screen.getByRole("group", { name: "Add a file type" })).getByRole("button", {
+      name: "Add *.csv",
+    });
+    chip.focus();
+    await user.keyboard("{Enter}");
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx, *.csv");
+    expect(chip).toBeDisabled();
+    expect(document.activeElement).toBe(field);
   });
 
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
@@ -376,6 +562,60 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByLabelText("Repository its documents describe")).toBeNull();
   });
 
+  // Fails when a tier of the source's own is not sent, the reason field shows before the
+  // deployment's tier is known, a tier refusal shows the server's words in place of the
+  // alert composed from its tiers, or the check sent again leaves the reason out.
+  it("asks for an override reason once a refused check names the deployment's tier", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, f, dryRun) => {
+      if (f.tier === "staging" && !f.tierReason.trim())
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "the server's own words",
+          detail: { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" },
+        });
+      return addResult(dryRun);
+    });
+    renderAdd();
+    await fill();
+    const select = await screen.findByLabelText("Environment tier");
+    expect(select).toHaveTextContent("This deployment's tier");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("tier");
+    await pickTier("Staging");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(
+      await screen.findByText(
+        "This source's tier is staging and this deployment's tier is production. Choose tier production, or record why it belongs here.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/the server's own words/)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/^Override reason/), { target: { value: "kept for a drill" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
+    expect(sentBody(2)).toMatchObject({ tier: "staging", tier_override_reason: "kept for a drill", dry_run: true });
+  });
+
+  // Fails when a check's answer, which names the deployment's tier, leaves the reason field
+  // hidden for a tier that differs from it, or shows it for the deployment's own tier.
+  it("shows the reason field for a tier other than the one a check named", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      tier_check: { state: "inherited", tier: "production", deployment_tier: "production" },
+    }));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    await pickTier("Development");
+    expect(screen.getByLabelText(/^Override reason/)).toBeInTheDocument();
+    await pickTier("Production");
+    expect(screen.queryByLabelText(/^Override reason/)).toBeNull();
+  });
+
   it("says the source was added without the repository, as a warning with Close", async () => {
     vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api")]);
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
@@ -404,7 +644,7 @@ describe("AddSourceDialog", () => {
       ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
     }));
     const onAdded = renderAdd();
-    await fill();
+    await fillPages();
     fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
@@ -431,7 +671,20 @@ describe("AddSourceDialog", () => {
   it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
+    // A Drive source is rolling, which is never mined: its switch is off and fixed.
     await fill();
+    const drive = screen.getByRole("switch", { name: MINING });
+    expect(drive).not.toBeChecked();
+    expect(drive).toBeDisabled();
+    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    cleanup();
+    vi.mocked(addKnowledgeSource).mockClear();
+
+    renderAdd();
+    await fillPages();
     const mining = screen.getByRole("switch", { name: MINING });
     expect(mining).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
@@ -454,7 +707,7 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
     cleanup();
 
-    const shared = { ...EDITED, credential_mode: "shared", access: "namespace", mine_decisions: true };
+    const shared = { ...EDITED, kind: "notion", credential_mode: "shared", access: "namespace", mine_decisions: true };
     vi.mocked(updateKnowledgeSource).mockResolvedValue({
       ...addResult(false),
       items: [],
@@ -609,6 +862,13 @@ const EDITED: KnowledgeSource = {
 };
 
 /** The request body the dialog's `n`th add call sends. */
+/** Picks `label` in the add form's environment tier select. */
+async function pickTier(label: string) {
+  await userEvent.click(screen.getByLabelText("Environment tier"));
+  const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+  await userEvent.click(within(options).getByText(label));
+}
+
 function sentBody(n: number) {
   const call = vi.mocked(addKnowledgeSource).mock.calls[n];
   if (!call) throw new Error(`no add call ${n}`);
@@ -640,7 +900,7 @@ describe("AddSourceDialog's kinds", () => {
     const kinds = within(screen.getByRole("radiogroup", { name: "Kind" }))
       .getAllByRole("radio")
       .map((r) => r.getAttribute("aria-label"));
-    expect(kinds).toEqual(["Google Drive", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
+    expect(kinds).toEqual(["Google Drive", "GitHub issues", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
     expect(screen.getByRole("radio", { name: "Google Drive" })).toHaveAttribute("aria-checked", "true");
   });
 
@@ -653,7 +913,7 @@ describe("AddSourceDialog's kinds", () => {
     const key = screen.getByLabelText(/^Read-only API key/);
     expect(key).toHaveAttribute("type", "password");
     fireEvent.change(key, { target: { value: SECRET } });
-    await checkAndAdd(/The key reads the projects: roadmap lists 12 documents/);
+    await checkAndAdd(/The credential reads the projects: roadmap lists 12 documents/);
     expect(sentBody(0)).toEqual({
       org: "o",
       namespace: "code-x",
@@ -672,7 +932,7 @@ describe("AddSourceDialog's kinds", () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
-    await typeInto(/^Pages/, `https://pages.example/team/Home-${PAGE}`);
+    await typeInto(/^Pages/, `https://www.notion.so/team/Home-${PAGE}`);
     await typeInto(/^Databases/, DATABASE);
     const token = screen.getByLabelText(/^Integration token/);
     expect(token).toHaveAttribute("type", "password");
@@ -713,6 +973,77 @@ describe("AddSourceDialog's kinds", () => {
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  async function choose(label: string, option: string) {
+    await userEvent.click(await screen.findByLabelText(label));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(option));
+  }
+
+  // Fails when an account is checked before its audience is chosen, when only attendees
+  // keeps the recording links or the retention fields on or shows another sentence, or
+  // when Add goes on before the notice is ticked or without the statement in config.
+  it("adds a whole account for its attendees once the notice was given", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    expect(screen.queryByRole("textbox", { name: /^Meetings/ })).toBeNull();
+    expect(screen.getByText("Choose who reads the copies.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+    await choose("Who reads the copies", "Only attendees");
+    expect(screen.getByText(ATTENDEES_ONLY_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Recording links" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically })).toBeDisabled();
+    const notice = "Meetings recorded or transcribed in the meeting store by everyone in the account are copied.";
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      kind: "recording",
+      notice,
+      probe: { documents: 12, more: false, sample: [], users: 9000, users_estimated: true },
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(/reads the meetings of about 9000 people/)).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "I gave this notice to the people whose meetings it reads" }));
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({
+      config: { scope: "account", audience: "participants", participants_notified: true },
+      dry_run: false,
+    });
+    expect(sentBody(1)).not.toHaveProperty("recording_links");
+    expect(sentBody(0)).not.toHaveProperty(["config", "participants_notified"]);
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when choosing everyone in the namespace turns recording links back on or drops
+  // a retention the person set, or when only attendees leaves either on.
+  it("keeps the links and retention a person set until only attendees is chosen", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    await choose("Reads", "Whole account");
+    const links = () => screen.getByRole("switch", { name: "Recording links" });
+    const retention = () => screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically });
+    fireEvent.click(links());
+    fireEvent.click(retention());
+    await choose("Who reads the copies", "Everyone in the namespace");
+    expect(links()).not.toBeChecked();
+    expect(retention()).toBeChecked();
+    await choose("Who reads the copies", "Only attendees");
+    expect(links()).toBeDisabled();
+    expect(retention()).toBeDisabled();
+    await choose("Who reads the copies", "Everyone in the namespace");
+    expect(links()).toBeEnabled();
+    expect(links()).not.toBeChecked();
+    expect(retention()).toBeEnabled();
+    expect(retention()).not.toBeChecked();
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {
@@ -875,7 +1206,7 @@ describe("AddSourceDialog's kinds", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Google Drive" }));
     expect(screen.getByText(/including Meet notes and transcripts saved as documents/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
-    expect(screen.getByRole("checkbox", { name: "Documents" })).toBeChecked();
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
     await fill();
     await checkAndAdd(/The key reads the folders: design-docs lists 12 documents/);
     expect(sentBody(0)).toMatchObject({
@@ -1028,6 +1359,66 @@ describe("CheckSourceDialog", () => {
     expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     await waitFor(() => expect(checkKnowledgeSource).toHaveBeenCalledTimes(2));
+  });
+
+  // Fails when a source read by scope reads as if one person's newest month were all it
+  // reads, or loses the people it reads.
+  it("words a recording source read by scope as the people it reads, then one person's month", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "team-calls",
+      reachable: true,
+      documents: 4,
+      more: false,
+      sample: ["Weekly sync", "Planning"],
+      users: 3,
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="team-calls" />);
+    expect(await screen.findByText("Reachable: it reads the meetings of 3 people.")).toBeInTheDocument();
+    expect(screen.getByText("In the newest month of the first of them: 4 documents.")).toBeInTheDocument();
+    const sample = screen.getByRole("list", { name: "Sample documents" });
+    expect(sample).toHaveTextContent("Weekly sync");
+    expect(sample).toHaveTextContent("Planning");
+    expect(screen.queryByText(/it lists 4 documents/)).toBeNull();
+  });
+
+  it("shows a source's transcription projection after what it found", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      reachable: true,
+      documents: 40,
+      more: false,
+      sample: ["Storage design"],
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+      transcription: { ...TRANSCRIPTION, route: "none" },
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
+    expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
+    // No transcriber: the one warning in place of the hours.
+    const warning = screen.getByText(/^No transcriber serves audio or video on this deployment/);
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.queryByText(/of audio to transcribe/)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("says when a source's transcription projection could not be read", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      reachable: true,
+      documents: 40,
+      more: false,
+      sample: ["Storage design"],
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+      transcription: null,
+      transcription_unread: true,
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
+    expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
+    expect(screen.getByText(/^The audio and video this source transcribes could not be counted/)).toBeInTheDocument();
+    expect(screen.queryByText(/of audio to transcribe/)).toBeNull();
   });
 
   it("says why an unreachable source failed", async () => {
@@ -1346,7 +1737,14 @@ describe("RetireSourceDialog", () => {
     const before = useStore.getState().whoami;
     onTestFinished(() => useStore.setState({ whoami: before }));
     useStore.setState({
-      whoami: { authenticated: true, subject: "ana@example.com", org: "acme", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "ana@example.com",
+        org: "acme",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
     });
     vi.mocked(removeKnowledgeSource)
       .mockRejectedValueOnce(

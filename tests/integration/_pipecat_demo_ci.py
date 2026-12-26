@@ -64,7 +64,7 @@ async def test_pipecat_text_example_recalls_and_stores_the_real_turn(
     async with Agent(
         org, namespace, app, base_url=control_plane_url, api_key=admin, auto_run=False
     ) as setup:
-        await setup.namespaces.register(owner_email="pipecat-demo@example.test")
+        await setup.namespaces.register(owner_email="pipecat-demo-setup")
         await setup.memory.set("seat", "I prefer aisle seats.", user_id=user)
     scope = {"org": org, "namespace": namespace, "agent": app, "user": user}
     sql = (

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
 
+from scripts.codegen.op_reach_census import _sdk_index
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.session_content_senders import collect, javascript_sites, python_sites
 
@@ -91,6 +93,19 @@ def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception
         or entry.get("category") not in categories
     )
     assert not bad, f"Entries in the JSON's sites without a reason or a category in {categories}"
+
+
+def test_edited_files_go_only_to_ops_that_take_them_as_session_content():
+    note = (ROOT / "integrations/claude-code-plugin/lib/code-note.mjs").read_text()
+    declared = re.search(r"SENT_OPS = new Set\(\[(.*?)\]\)", note, re.DOTALL)
+    assert declared
+    ops = [OPERATIONS_BY_NAME[name] for name in re.findall(r'"(.+?)"', declared[1])]
+    assert ops
+    fields = {"working_files", "working_deleted"}
+    assert [op.name for op in ops if not fields <= op.input_model.model_fields.keys()] == []
+    assert [
+        op.name for op in ops if not (op.session_content or fields <= op.session_content_fields)
+    ] == []
 
 
 def test_independent_delivery_roots_are_present_in_the_actual_census():
@@ -251,3 +266,26 @@ def test_a_deleted_pinned_file_reads_as_changed(tmp_path):
     pins = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
     path.unlink()
     assert _changed_sources(tmp_path, pins) == {path.name}
+
+
+def test_a_client_method_that_sends_a_route_by_its_name_posts_that_op(tmp_path):
+    """Fails when the SDK index loses a send whose route a module binds to a name, in the
+    method's own module or in one it imports the name from: the sends of that method
+    leave the census."""
+    sdk = tmp_path / "sdk/python/loom"
+    sdk.mkdir(parents=True)
+    (sdk / "_routes.py").write_text('DOWNLOAD_ROUTE = "/v1/knowledge.download"\n')
+    (sdk / "files.py").write_text(
+        "from loom._routes import DOWNLOAD_ROUTE\n"
+        'PLAN: Final = "/v1/compliance.export"\n'
+        "class Files:\n"
+        "    async def download(self, uri):\n"
+        '        return await self.transport.request("GET", DOWNLOAD_ROUTE, params={"uri": uri})\n'
+        "    async def plan(self, body):\n"
+        "        return await self.transport.post(PLAN, body)\n"
+    )
+    assert _sdk_index(tmp_path)[0]["Files"] == {
+        "download": {"knowledge.download"},
+        "plan": {"compliance.export"},
+    }
+    assert _sdk_index(ROOT)[0]["KnowledgeClient"]["download"] == {"knowledge.download"}

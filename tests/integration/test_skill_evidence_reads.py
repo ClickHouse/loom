@@ -156,17 +156,16 @@ async def test_usage_marks_a_blocked_draft_for_a_writer_and_for_nobody_else(
     the report of a writer of the skill's namespace lacks the code or its sentence once
     the memory is deleted, has it before, or if a viewer of both namespaces is answered
     the code, the sentence or a word of the draft."""
+    # The evidence is independent of the skill and must predate reads of it.
+    memory_id = await bench.memory()
     first = await bench.save([])
     assert (await bench.publish(first)).status_code == 200
-    memory_id = await bench.memory()
-    await bench.ok(
-        bench.author,
-        "skill.save",
-        namespace=bench.home,
+    draft = await bench.save(
+        [bench.memory_entry(memory_id)],
         files=folder(bench.name, "A second cut."),
         expected_revision=1,
-        evidence=[bench.memory_entry(memory_id)],
     )
+    assert draft["revision"] == 2
     viewer = _call(bench, control_plane_url, "sa:viewer", [bench.home, bench.cited], "viewer")
 
     [before] = (await _usage(bench, bench.author))["skills"]

@@ -16,9 +16,10 @@ from pydantic import Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
 
 
-class OrgSetModelCallsInput(AudienceInput):
+class OrgSetModelCallsInput(PerItemInput, AudienceInput):
     org: str
     # False switches the org's model calls off; true switches them back on.
     enabled: bool
@@ -29,7 +30,7 @@ class OrgSetModelCallsInput(AudienceInput):
     locked: bool | None = None
 
 
-class OrgModelCallsInput(AudienceInput):
+class OrgModelCallsInput(PerItemInput, AudienceInput):
     org: str
 
 

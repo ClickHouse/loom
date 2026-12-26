@@ -31,6 +31,7 @@ from server.knowledge.app.archive_parts import (
     MemberTooLarge,
     locate_parts,
     open_archive,
+    parse_bound,
 )
 from server.knowledge.domain import slack_archive
 from server.knowledge.domain.slack import ts_of
@@ -621,8 +622,8 @@ async def test_a_member_past_its_value_bound_is_refused_before_it_is_parsed(
     ids=["empty_objects", "distinct_keys", "wide_strings", "nested_lists", "one_wide_string"],
 )
 def test_a_parse_takes_at_most_the_stated_bound(raw: bytes) -> None:
-    """Pins the bound stated beside `MEMBER_MAX_BYTES`: up to 8 times a member's bytes
-    for its text, decoded and in its strings, and about 110 bytes a JSON value."""
+    """Pins `parse_bound`: `PARSE_BYTE_FACTOR` times a member's bytes for its text, decoded
+    and in its strings, and `PARSE_VALUE_BYTES` a JSON value."""
     tracemalloc.start()
     try:
         parsed = json.loads(raw)
@@ -630,7 +631,7 @@ def test_a_parse_takes_at_most_the_stated_bound(raw: bytes) -> None:
     finally:
         tracemalloc.stop()
     assert parsed
-    assert peak <= 8 * len(raw) + 110 * json_values(raw) + 4096  # and the parser's own few KiB
+    assert peak <= parse_bound(raw) + 4096  # and the parser's own few KiB
 
 
 class _Inflating:

@@ -99,7 +99,9 @@ def _keys(out: dict[str, Any]) -> list[str]:
 
 async def _set(client: httpx.AsyncClient, me: dict[str, str], key: str, text: str) -> int:
     body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
-    r = await _post(client, "memory.set", {**body, "memory_key": key, "value": text})
+    # Waits for its search document, which the search that follows reads.
+    body |= {"memory_key": key, "value": text, "wait_for_verdict": True}
+    r = await _post(client, "memory.set", body)
     assert r.status_code == 200, r.text
     return int(r.json()["version"])
 
@@ -524,7 +526,7 @@ async def test_user_dash_reads_every_users_keys_as_todays_search_does(client, me
         ("somebody", "u1", "the Osaka warehouse closes at six on Fridays"),
     ):
         body = {**scope, "memory_key": key, "value": text} | ({"user_id": user} if user else {})
-        r = await _post(client, "memory.set", body)
+        r = await _post(client, "memory.set", body | {"wait_for_verdict": True})
         assert r.status_code == 200, r.text
         written[key] = int(r.json()["version"])
     k = _just_after(max(written.values()))
@@ -580,6 +582,24 @@ async def test_unified_search_reads_the_addressed_namespace_only(
     assert out["coverage"]["namespace"] == me["namespace"]
 
 
+async def test_unified_search_in_lexical_mode_serves_the_memory_its_words_found_then(
+    client, me, ch_client
+) -> None:
+    """search.query at another time in `lexical` mode ranks no vector: each memory hit is
+    found by its words at similarity 0, which the precision floor does not judge, so the
+    hit is served."""
+    now = _now()
+    _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
+    r = await _call(
+        client, me, "search.query", "Osaka office", known_as_of=now - _h(2), search_mode="lexical"
+    )
+    assert r.status_code == 200, r.text
+    hits = r.json()["memory"]["results"]
+    assert [(h["memory_key"], h["matched_on"], h["similarity"]) for h in hits] == [
+        ("k", "words", 0.0)
+    ]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -615,21 +635,34 @@ async def test_search_trace_refuses_time_fields(client, me, field: str) -> None:
     assert r.json()["detail"]["code"] == "PAST_TIME_UNSUPPORTED"
 
 
-async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch_client) -> None:
-    """search.query with a time field returns memory hits and shared copies alone and
-    names every other kind it returns today at level `none`."""
+@pytest.mark.parametrize("field", ["known_as_of", "as_of"])
+async def test_unified_search_reads_memory_and_documents_then_and_names_the_rest(
+    client, me, ch_client, field: str
+) -> None:
+    """search.query with a time field returns memory hits and shared copies, and at a
+    record time the namespace's documents then; it names every other kind it returns
+    today at level `none`, and documents too under `as_of`, which they hold no time
+    for."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
-    r = await _call(client, me, "search.query", "Osaka office", known_as_of=now - _h(2))
+    r = await _call(client, me, "search.query", "Osaka office", **{field: now - _h(2)})
     assert r.status_code == 200, r.text
     out = r.json()
     assert [h["memory_key"] for h in out["memory"]["results"]] == ["k"]
-    assert "coverage" not in out["memory"]
+    assert "coverage" not in out["memory"] and "coverage" not in out["knowledge"]
     kinds = {k["kind"]: (k["level"], k["reason"]) for k in out["coverage"]["kinds"]}
-    assert kinds.pop("memory") == ("exact", None)
-    assert kinds.pop("shared") == ("exact", None)
-    left_out = ("documents", "conversations", "tracker")
+    memory, shared = kinds.pop("memory"), kinds.pop("shared")
+    left_out = ["conversations", "tracker"]
+    if field == "known_as_of":
+        assert memory == shared == ("exact", None)
+        assert kinds.pop("documents")[0] != "none"
+    else:
+        left_out.append("documents")
     assert kinds == {kind: ("none", NOT_SEARCHED) for kind in left_out}
+    legs = {leg["leg"]: leg for leg in out["coverage"]["legs"]}
+    assert legs["knowledge"]["state"] == ("searched" if field == "known_as_of" else "skipped")
+    for name in ("profile", "conversations"):
+        assert (legs[name]["state"], legs[name]["reason"]) == ("skipped", "not_at_record_time")
     for section in ("knowledge", "conversations", "tracker"):
         assert out.get(section, {}).get("results", []) == [], section
 
@@ -784,9 +817,7 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
         q = _q(execution_planes=["fact"])
         await vector_search(q, ch=ch)
         today = next(
-            (sql, params)
-            for sql, params in ch.query_all_calls
-            if "FROM loom.memory_embeddings AS e FINAL" in sql
+            (sql, params) for sql, params in ch.query_all_calls if "{internal_limit:UInt32}" in sql
         )
         sql, params = store.vector_leg(
             _as_of(),
@@ -1052,7 +1083,6 @@ async def test_search_settle_window_lists_pending(client, me, ch_client) -> None
     assert recent["coverage"]["complete"] is False
 
 
-@pytest.mark.lite_zero_server_uuid
 async def test_two_servers_same_hits(client, me, ch_client) -> None:
     """Two server processes on one store return the same hits for one settled record
     time: a search at another time keeps nothing in a process."""

@@ -1,7 +1,8 @@
 """Callers that ask for a key while its task runs share that task's answer, and one that
 stops waiting does not cancel the task the others share (`server.core.single_flight`). A
 caller that asks for a task younger than its `max_age_s` starts its own when the running
-one is older, and the callers after it join that one."""
+one is older, and the callers after it join that one. A task is as old as its start, or
+as the earlier reading its starter dated it at."""
 
 from __future__ import annotations
 
@@ -102,3 +103,77 @@ def test_a_task_too_old_to_join_runs_on_beside_the_new_one() -> None:
         assert flights.running("k") is None
 
     asyncio.run(run())
+
+
+def _gated(
+    calls: list[str], gate: asyncio.Event, name: str
+) -> Callable[[], Coroutine[Any, Any, str]]:
+    async def make() -> str:
+        calls.append(name)
+        await gate.wait()
+        return name
+
+    return make
+
+
+def test_a_waiting_caller_joins_a_task_only_while_it_is_younger_than_max_age() -> None:
+    """`run` takes the caller's `max_age_s` as `start` does: a caller waits for the
+    running task while it is younger than that, and one that asks later waits for a task
+    of its own."""
+    clock = ManualClock(t=100.0)
+    flights: SingleFlight[str, str] = SingleFlight(clock)
+    calls: list[str] = []
+
+    async def run() -> list[str]:
+        gate = asyncio.Event()
+
+        async def asking(name: str) -> asyncio.Future[str]:
+            call = asyncio.ensure_future(flights.run("k", _gated(calls, gate, name), max_age_s=6))
+            for _ in range(3):  # its task has started before the clock moves again
+                await asyncio.sleep(0)
+            return call
+
+        first = await asking("old")
+        clock.advance(5)
+        inside = await asking("new")
+        assert calls == ["old"]
+        clock.advance(1)
+        late = await asking("new")
+        assert calls == ["old", "new"]
+        gate.set()
+        return [await call for call in (first, inside, late)]
+
+    assert asyncio.run(run()) == ["old", "old", "new"]
+
+
+def test_a_task_dated_by_its_starter_is_as_old_as_that_reading() -> None:
+    """A starter that made a read before the task names the clock reading it took before
+    that read (`began`), and the task is as old as that reading: a caller that accepts 6 s
+    joins a task started 4 s ago and dated 2 s before its start only until that date is
+    6 s old."""
+    clock = ManualClock(t=100.0)
+    flights: SingleFlight[str, str] = SingleFlight(clock)
+    calls: list[str] = []
+
+    async def run() -> list[str]:
+        gate = asyncio.Event()
+
+        async def asking(name: str, began: float | None = None) -> asyncio.Future[str]:
+            call = asyncio.ensure_future(
+                flights.run("k", _gated(calls, gate, name), max_age_s=6, began=began)
+            )
+            for _ in range(3):  # its task has started before the clock moves again
+                await asyncio.sleep(0)
+            return call
+
+        first = await asking("old", began=98.0)
+        clock.advance(3)
+        inside = await asking("new")
+        assert calls == ["old"]
+        clock.advance(1)  # 4 s after its start, 6 s after its date
+        late = await asking("new")
+        assert calls == ["old", "new"]
+        gate.set()
+        return [await call for call in (first, inside, late)]
+
+    assert asyncio.run(run()) == ["old", "old", "new"]

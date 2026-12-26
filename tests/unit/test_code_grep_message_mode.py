@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+import server.auth.authz as authz
+from server.code.app import grep as grep_app
 from server.code.app import message_grep as mg
+from server.code.domain import search_scope
+from server.core.caller_regex import compile_caller_regex
 from server.core.errors import ValidationError
 from server.core.ttl_cache import clear_all
 from server.settings import settings
@@ -399,6 +404,7 @@ def _grep(repo: _Repo, **kw):
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(grep, "schedule_code_trace", new=lambda **k: None),
         ):
             return await grep.handle_code_grep(CodeGrepInput(org="o", namespace="n", **kw))
@@ -505,6 +511,78 @@ def test_files_mode_falls_back_the_same_way() -> None:
     assert [f["path"] for f in out.files] == ["src/a.cpp"] and out.note == mg.REGEX_FALLBACK_NOTE
 
 
+@pytest.mark.parametrize("regex", [True, False])
+def test_a_presence_grep_compiles_its_pattern_once_for_every_namespace(
+    monkeypatch: pytest.MonkeyPatch, regex: bool
+) -> None:
+    """Presence runs the files mode once for each namespace, and that mode searches no
+    line with the compiled pattern. It takes RE2's kept verdict, so a `regex` pattern, and
+    a literal read again as a regex, is compiled once for the call."""
+    compiled: list[str] = []
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    async def readable(org: str, ns: str, role: Any = None, *, hides_answer: bool = True) -> bool:
+        return True
+
+    for module in (search_scope, grep_app, mg):
+        monkeypatch.setattr(module, "compile_caller_regex", counted)
+    monkeypatch.setattr(authz, "row_in_scope", readable)
+    # A pattern no other test's verdict holds.
+    pattern = rf"isAlias_{uuid.uuid4().hex}|ALIAS"
+    repo = _Repo(literal=[], regex=[LINE_CHUNK])
+    out = _grep(repo, pattern=pattern, regex=regex, mode="presence", namespaces=["a", "b", "c"])
+    assert [(row["namespace"], row["verdict"]) for row in out.presence] == [
+        (ns, "present") for ns in ("n", "a", "b", "c")
+    ]
+    assert repo.calls.count(("files", True)) == 4
+    assert compiled == [pattern]
+
+
+def test_a_continuation_compiles_no_program_and_its_rerun_compiles_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page served from the pool searches no line, so it takes RE2's kept verdict: one
+    compile while the verdict is not held, none after. A continuation whose pool row is
+    gone runs the grep again, and the program is compiled there, once."""
+    from server.code.app import search_cursor
+
+    compiled: list[str] = []
+    pool: dict[str, Any] = {}
+
+    def counted(pattern: str, **options: Any) -> Any:
+        compiled.append(pattern)
+        return compile_caller_regex(pattern, **options)
+
+    async def read_pool(*_: Any) -> dict[str, Any] | None:
+        return {"payload": json.loads(json.dumps(pool))} if pool else None
+
+    for module in (search_scope, grep_app, mg):
+        monkeypatch.setattr(module, "compile_caller_regex", counted)
+    monkeypatch.setattr(grep_app, "_read_pool_settling", read_pool)
+    monkeypatch.setattr(search_cursor, "enabled", lambda: True)
+    monkeypatch.setattr(search_cursor, "put_pool", lambda *args, **_: pool.update(args[3]))
+    # A pattern no other test's verdict holds.
+    pattern = rf"isAlias_{uuid.uuid4().hex}|ALIAS|return"
+    asked = {"pattern": pattern, "regex": True, "include_body": False, "limit": 1}
+    repo = _Repo(literal=[], regex=[LINE_CHUNK])
+    first = _grep(repo, **asked)
+    assert [m["line"] for m in first.matches] == [11] and first.next_cursor
+    assert compiled == [pattern]  # the program the lines are searched with
+    page = _grep(repo, cursor=first.next_cursor, **asked)
+    assert [m["line"] for m in page.matches] == [12]
+    assert compiled == [pattern] * 2  # the verdict, which the first call did not ask
+    again = _grep(repo, cursor=first.next_cursor, **asked)
+    assert again.matches == page.matches and compiled == [pattern] * 2
+    pool.clear()
+    rerun = _grep(repo, cursor=first.next_cursor, **asked)
+    assert [m["line"] for m in rerun.matches] == [12]
+    assert compiled == [pattern] * 3  # the grep run again: its program, the verdict is held
+    assert repo.calls == [("chunks", True), ("chunks", True)]
+
+
 def test_message_mode_returns_verdict_template_code_and_ranked_statements() -> None:
     repo = _Repo(literal=[], regex=[], message=SOURCE, admitted=2)
     out = _grep(
@@ -554,6 +632,7 @@ def _files(repo: _Repo, **kw):
         with (
             patch.object(files, "CodeRepo", return_value=repo),
             patch.object(files, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(files, "schedule_code_trace", new=lambda **k: None),
         ):
             return await files.handle_code_files(CodeFilesInput(org="o", namespace="n", **kw))

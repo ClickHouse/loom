@@ -223,7 +223,7 @@ def prepare(monkeypatch, transport):
     return world
 
 
-def assert_row(world, transport, *, success=False, joined=False):
+def assert_row(world, transport, *, joined=False):
     assert len(world.rows) == 1 and world.client.insert.await_count == 1
     assert world.queued == world.held == []
     row = world.rows[0]
@@ -238,8 +238,8 @@ def assert_row(world, transport, *, success=False, joined=False):
     assert row["subject"] == "verified-reader" and row["run_id"] == "explicit-run"
     assert row["operation"] == "memory.get" and row["transport"] == transport
     assert row["request_id"] and row["latency_ms"] >= 0
-    assert row["success"] is success
-    assert row["error_code"] == ("" if success else "REQUEST_INTERRUPTED")
+    assert row["success"] is False
+    assert row["error_code"] == "REQUEST_INTERRUPTED"
     assert row["upstream_cost_usd"] == world.accumulator.cost_usd == (0.375 if joined else 0.125)
     assert (
         row["embedding_tokens"],
@@ -251,5 +251,4 @@ def assert_row(world, transport, *, success=False, joined=False):
     # `cost_by_model` carries its costs as the Decimals the driver writes.
     said = json.dumps(row, default=str)
     assert "private query nonce" not in said and "private answer nonce" not in said
-    if not success:
-        assert "error" not in row["args"] and "error_class" not in row["args"]
+    assert "error" not in row["args"] and "error_class" not in row["args"]

@@ -8,8 +8,8 @@
       "max_result_rows": "2",
       "max_result_bytes": "67108864",
       "result_overflow_mode": "throw",
-      "param_at": "0.000",
-      "param_id": "",
+      "param_at": "1767571203.000",
+      "param_id": "doc-3",
       "param_id_bytes": "2048",
       "param_page_rows": "2",
       "param_item": "space"
@@ -21,6 +21,6 @@
     "headers": {
       "content-type": "application/json"
     },
-    "body": "{\"meta\":[],\"data\":[{\"id\":\"doc-1\",\"at\":\"1767571201000\"},{\"id\":\"doc-2\",\"at\":\"1767571202000\"}],\"rows\":2}"
+    "body": "{\"meta\":[],\"data\":[],\"rows\":0}"
   }
 }

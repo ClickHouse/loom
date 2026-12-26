@@ -14,13 +14,14 @@ from server.code.domain.draft_doc import DraftTargetKind
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 # Why a tree call stopped before its bound: a drafts cap; '' none.
 Stopped = Literal["", "author_drafts_max", "namespace_drafts_max"]
 
 
-class CodeDraftDocInput(_KeepsNamedNamespace, AudienceInput):
+class CodeDraftDocInput(_KeepsNamedNamespace, PerItemInput, AudienceInput):
     """Draft a cited document of a directory, a file or a tree of modules."""
 
     org: str = Field(
@@ -150,7 +151,7 @@ class CodeDraftDocOutput(AudienceEcho):
 DraftTargetState = Literal["none", "waiting", "unknown"]
 
 
-class CodeDraftTargetsInput(ReplyChars, AudienceInput):
+class CodeDraftTargetsInput(ReplyResume, PerItemInput, AudienceInput):
     """The scopes Explore offers to draft for the file a person views."""
 
     org: str = Field(

@@ -19,7 +19,8 @@ import json
 import logging
 import os
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,7 +29,8 @@ import loom_source_worker
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.loom_client import ToolCallerLoom
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.page_step import PageStep
+from loom_source_worker.sync import OBSERVATIONS_PER_COMMIT, SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import (
     Listed,
@@ -39,8 +41,11 @@ from loom_source_worker.sync_types import (
     SyncDocument,
     ToolResult,
 )
+from turn_fakes import closed
 
 _OPS = "knowledge.source.worker."
+# The passes in a row a server lets a turn keep its cursor.
+HOLD_PASSES = 3
 _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
 # What starts the tags a copy carries as its source's: the server refuses a put with one.
 _RESERVED = ("source:", "source-id:", "source-kind:")
@@ -56,30 +61,41 @@ _NO_COUNTS = dict.fromkeys(
         "over_budget",
         "absent",
         "access_missing",
+        "acl_stale",
         "withheld_n1",
+        "links_invalid",
+        "facets_invalid",
+        "links_capped",
+        "facets_dropped",
+        "queued",
+        "no_extractor",
+        "object_missing",
+        "object_mismatch",
+        "object_refused",
+        "object_outside",
+        "extraction_failed",
+        "objects_audio",
+        "objects_video",
+        "objects_document",
     ),
     0,
 )
 
 
-def _closed(schema: Any) -> Any:
-    """`schema` with every object closed, so a field the op does not declare is refused."""
-    if isinstance(schema, list):
-        return [_closed(item) for item in schema]
-    if not isinstance(schema, dict):
-        return schema
-    closed = {key: _closed(value) for key, value in schema.items()}
-    if "properties" in schema:
-        closed["additionalProperties"] = False
-    return closed
-
-
-_INPUT = {name: jsonschema.Draft202012Validator(_closed(op["input"])) for name, op in _WIRE.items()}
+_INPUT = {name: jsonschema.Draft202012Validator(closed(op["input"])) for name, op in _WIRE.items()}
 _OUTPUT = {name: jsonschema.Draft202012Validator(op["output"]) for name, op in _WIRE.items()}
 
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _before(at: str, floor: str | None) -> bool:
+    """Whether a time `at` is before the claim's `floor`; a time that does not read is not."""
+    try:
+        return bool(at and floor) and datetime.fromisoformat(at) < datetime.fromisoformat(floor)
+    except ValueError:
+        return False
 
 
 def _ok(answer: dict[str, Any]) -> ToolResult:
@@ -168,14 +184,38 @@ class _Server:
         self.features: list[str] | None = None
         self.access: str | None = None
         self.lag_bound_s: int | None = None
+        # Whether put_batch is served: a build before it answers the op as unknown.
+        self.serves_batches = True
+        # Asked for each batch before it runs, with its entries: a refusal of the whole
+        # call to answer in its place, or None.
+        self.batch_refusal: Callable[[list[dict[str, Any]]], ToolResult | None] | None = None
+        # Asked for each batch entry before the put it stands for: a result to answer in
+        # its place, or None. It is given the entry and the batch.
+        self.entry_result: Callable[[dict[str, Any], list[dict[str, Any]]], Any] | None = None
+        # The claim's page step fields; empty leaves them out, as a build before them does.
+        self.page_step: dict[str, Any] = {}
+        # The turn's `proven` words and `cursor_hold_left`: None leaves each out, as a
+        # build before them does. The last commit of a turn that says `held` on the
+        # checkpoint it started from spends one pass, and a commit that moves the
+        # checkpoint gives all of them back.
+        self.proven: list[str] | None = None
+        self.hold_left: int | None = None
+        # The turn's `item_floor`: None leaves it out, as a build before it does. A put
+        # before it stores nothing unless the source holds a copy at its id, or at the
+        # listed id it names as `moved_from`.
+        self.item_floor: str | None = None
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
         self.checkpoint = ""
         self.claim = ""
         self.claims = self.seq = 0
-        # Every op the server was sent with its arguments, and the commits it recorded.
+        # Every op the server was sent with its arguments and its idempotency key, the
+        # commits it recorded, and the answer kept for each key, which a call sent again
+        # with it gets in place of a run.
         self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.keys: list[str | None] = []
+        self.replies: dict[str, ToolResult] = {}
         self.commits: list[dict[str, Any]] = []
         # Answers an op gives instead of running, first in first out.
         self.scripted: dict[str, list[ToolResult]] = {}
@@ -206,6 +246,19 @@ class _Server:
     def sent(self, op: str) -> list[dict[str, Any]]:
         return [arguments for name, arguments in self.requests if name == op]
 
+    def keyed(self, op: str) -> list[str | None]:
+        """The idempotency key of each `op` request, in order."""
+        return [key for (name, _), key in zip(self.requests, self.keys, strict=True) if name == op]
+
+    def uploaded(self) -> list[str]:
+        """The document id of each upload sent, by put or in a batch, in order."""
+        return [
+            sent["document_id"]
+            for name, arguments in self.requests
+            for sent in (arguments.get("entries", []) if name == "put_batch" else [arguments])
+            if name in ("put", "put_batch")
+        ]
+
     def observed(self) -> list[tuple[str, str]]:
         return [
             (seen["document_id"], seen["kind"])
@@ -215,7 +268,8 @@ class _Server:
 
     async def call_tool(self, request: dict[str, Any]) -> ToolResult:
         assert set(request) == {"op", "arguments"}
-        name, arguments = request["op"], request["arguments"]
+        name, arguments = request["op"], dict(request["arguments"])
+        key = arguments.pop("_idempotency_key", None)
         async with self.gate:
             if self.unreachable:
                 raise ReaderError("upstream_unavailable")
@@ -225,6 +279,9 @@ class _Server:
             assert arguments["org"] == "acme"
             op = name.removeprefix(_OPS)
             self.requests.append((op, arguments))
+            self.keys.append(key)
+            if key is not None and key in self.replies:
+                return self.replies[key]
             if op == "commit":
                 # A commit carries the next seq of its turn, whether or not it lands; one
                 # sent again after a wait is the same request.
@@ -238,6 +295,8 @@ class _Server:
                 _OUTPUT[name].validate(answer.structured)
                 if self.lean:
                     answer = _ok(_lean(answer.structured, top=True))
+                if key is not None:
+                    self.replies[key] = answer
             if self.seam is not None:
                 self.seam(op, arguments)
             return answer
@@ -270,6 +329,13 @@ class _Server:
             source["access"] = self.access
         if self.lag_bound_s is not None:
             source["permission_lag_bound_s"] = self.lag_bound_s
+        source.update(self.page_step)
+        if self.proven is not None:
+            source["proven"] = list(self.proven)
+        if self.hold_left is not None:
+            source["cursor_hold_left"] = self.hold_left
+        if self.item_floor is not None:
+            source["item_floor"] = self.item_floor
         answer = {
             "status": "claimed",
             "claim": self.claim,
@@ -303,7 +369,9 @@ class _Server:
         ]
         return _ok({"items": items, "next": page[-1][0] if len(rest) > len(page) else ""})
 
-    def _put(self, arguments: dict[str, Any]) -> ToolResult:
+    def _put(self, arguments: dict[str, Any], *, whole: bool = False) -> ToolResult:
+        """A put's answer. With `whole`, a batch entry's: a batch never rewrites a copy's
+        row alone, so a list read again at the copy's revision writes it whole."""
         if self._lost(arguments):
             return _refused("CLAIM_LOST")
         text = arguments["payload"]
@@ -323,7 +391,21 @@ class _Server:
         if listed is None and self.access == "mirrored":
             return _ok({"status": "access_missing", "reason": "absent"})
         checked_at = listed["checked_at"] if listed is not None else ""
-        if key in self.excluded or (held is not None and held["searchable"] and same):
+        kept_out = (
+            held is None
+            and arguments.get("moved_from", "") not in self.copies
+            and _before(arguments["modified_at"], self.item_floor)
+        )
+        if (
+            key in self.excluded
+            or kept_out
+            or (
+                held is not None
+                and held["searchable"]
+                and same
+                and not (whole and listed is not None)
+            )
+        ):
             if held is not None and listed is not None:
                 held["checked_at"] = checked_at  # the list is written to the copy alone
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
@@ -338,6 +420,34 @@ class _Server:
         self.copies[key]["mime_type"] = arguments["mime_type"]
         self.writes[key, revision] += 1
         return _ok({"status": "stored", "source_uri": "source://" + key})
+
+    def _put_batch(self, arguments: dict[str, Any]) -> ToolResult:
+        """Each entry as `_put` answers it, or as `entry_result` does, in order, up to the
+        first that fails: those after it are not attempted."""
+        if not self.serves_batches:
+            return _refused("UNKNOWN_OP")
+        if self._lost(arguments):
+            return _refused("CLAIM_LOST")
+        entries = arguments["entries"]
+        scope = {key: value for key, value in arguments.items() if key != "entries"}
+        assert len({entry["document_id"] for entry in entries}) == len(entries)
+        refused = self.batch_refusal(entries) if self.batch_refusal else None
+        if refused is not None:
+            return refused
+        results: list[dict[str, Any]] = []
+        for entry in entries:
+            if results and results[-1]["status"] in ("failed", "not_attempted"):
+                results.append({"status": "not_attempted"})
+                continue
+            result = self.entry_result(entry, entries) if self.entry_result else None
+            if result is None:
+                put = self._put({**scope, **entry}, whole=True)
+                code = put.structured.get("code")
+                result = (
+                    {"status": "failed", "error_code": code} if put.is_error else put.structured
+                )
+            results.append(result)
+        return _ok({"results": results})
 
     def _commit(self, arguments: dict[str, Any]) -> ToolResult:
         if self._lost(arguments):
@@ -357,6 +467,11 @@ class _Server:
             self.held = arguments["counts"]["absent"]
             seen = [one for one in seen if one["kind"] != "absent"]
         retired = sum(self.copies.pop(one["document_id"], None) is not None for one in seen)
+        if self.hold_left is not None:
+            if arguments["checkpoint"] != self.checkpoint:
+                self.hold_left = HOLD_PASSES
+            if arguments["done"] and arguments.get("held"):
+                self.hold_left = max(0, self.hold_left - 1)
         self.checkpoint = arguments["checkpoint"]
         self.commits.append(arguments)
         if arguments["done"]:
@@ -373,6 +488,9 @@ class _Upstream:
     over. Only a call that starts the listing reads it whole."""
 
     budgeted = True
+    # Whether a document a complete listing left out is gone; False for a table whose
+    # rows mark their own deletion.
+    absence_retires = True
 
     def __init__(self, documents: dict[str, str], *, page_size: int = 2) -> None:
         self.documents = dict(documents)
@@ -388,6 +506,8 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
+        # The time a document is listed as last changed at; '' for one not named.
+        self.modified: dict[str, str] = {}
         # The tags and the access list a document is fetched with, and what every
         # fetched text is.
         self.tags: dict[str, tuple[str, ...]] = {}
@@ -406,6 +526,8 @@ class _Upstream:
         # What a fetch costs on the clock.
         self.clock: _Clock | None = None
         self.fetch_s = 0.0
+        # The documents each page says the listing names, when it says.
+        self.estimate: int | None = None
 
     def revision(self, document_id: str) -> str:
         text = self.documents[document_id].encode(errors="backslashreplace")
@@ -428,12 +550,19 @@ class _Upstream:
             start += len(chunk)
             last = start >= len(ids)
             items = [
-                Listed(key, self.revision(key) if self.revisions else "", "", "Title of " + key, "")
+                Listed(
+                    key,
+                    self.revision(key) if self.revisions else "",
+                    self.modified.get(key, ""),
+                    "Title of " + key,
+                    "",
+                )
                 for key in chunk
             ]
             gone = self.listed_gone if start <= self.page_size else []
             pages += 1
-            yield Page(items, gone, str(start), self.complete and last and whole, not last)
+            complete = self.complete and last and whole
+            yield Page(items, gone, str(start), complete, not last, total_estimate=self.estimate)
             if last or pages == self.pages_per_call:
                 return
 
@@ -484,6 +613,12 @@ class _Backend:
     def qualification_plan(self, binding: SyncBinding) -> None:
         return None
 
+    def declared_contract(self, binding: SyncBinding) -> None:
+        return None
+
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
+
 
 async def _turn(
     server: _Server,
@@ -503,6 +638,7 @@ async def _turn(
         digests=["d" * 64],
         limits=limits or SyncLimits(),
         now=clock or _Clock(),
+        sleep=server.sleep,
         wall=wall or _Clock(),
     )
 
@@ -515,6 +651,52 @@ def _no_unavailable_line_yet(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _four() -> _Upstream:
     return _Upstream({"a": "text a", "b": "text b, edited", "c": "text c", "d": "text d"})
+
+
+async def test_each_commit_says_how_far_the_listing_came() -> None:
+    """Fails when a commit counts a page its checkpoint does not carry, or one whose commit
+    failed, or leaves out the rows a page reports removed, drops the upstream's estimate,
+    or the turn's report counts pages as documents."""
+    upstream, server = _four(), _Server()
+    upstream.estimate = 4
+
+    report = await _turn(server, upstream)
+
+    assert report.listing == "complete" and "pages" not in report.counts
+    assert [
+        (c["checkpoint"], c["counts"]["pages"], c["counts"]["passed"], c["total_estimate"])
+        for c in server.commits
+    ] == [("2", 1, 2, 4), ("4", 2, 4, 4), ("4", 2, 4, 4)]
+    # A reader that estimates nothing sends no estimate.
+    server = _Server()
+    await _turn(server, _four())
+    assert all("total_estimate" not in c for c in server.commits)
+    # The rows a page reports removed count as passed, and its page and rows count only
+    # from the commit that carries its checkpoint: the first of its removals goes alone.
+    upstream, server = _four(), _Server()
+    upstream.listed_gone = [f"gone-{n:02d}" for n in range(OBSERVATIONS_PER_COMMIT + 2)]
+    for gone in upstream.listed_gone:
+        server.hold(gone, "r-1", "text " + gone)
+    await _turn(server, upstream)
+    assert [
+        (c["checkpoint"], len(c["observations"]), c["counts"]["pages"], c["counts"]["passed"])
+        for c in server.commits
+    ] == [
+        ("", OBSERVATIONS_PER_COMMIT, 0, 0),
+        ("2", 2, 1, OBSERVATIONS_PER_COMMIT + 4),
+        ("4", 0, 2, OBSERVATIONS_PER_COMMIT + 6),
+        ("4", 0, 2, OBSERVATIONS_PER_COMMIT + 6),
+    ]
+    # A page whose commit failed is listed again by the next turn: the last commit, which
+    # keeps the cursor before it, counts neither the page nor its rows.
+    upstream, server = _four(), _Server()
+    server.scripted["commit"] = [_refused("VALIDATION_FAILED")]
+    report = await _turn(server, upstream)
+    assert report.error == "internal"
+    assert [
+        (c["checkpoint"], c["counts"]["pages"], c["counts"]["passed"], c["done"])
+        for c in server.sent("commit")
+    ] == [("2", 1, 2, False), ("", 0, 0, True)]
 
 
 @pytest.mark.parametrize("lean", [True, False])
@@ -556,7 +738,11 @@ async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) 
         (2, "4", False),
         (3, "4", True),
     ]
-    assert server.commits[-1]["listing"] == "complete" and server.commits[-1]["counts"] == counts
+    assert server.commits[-1]["listing"] == "complete" and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 2,
+        "passed": 4,
+    }
     assert {key: copy["revision"] for key, copy in server.copies.items()} == {
         key: upstream.revision(key) for key in upstream.documents
     }
@@ -577,6 +763,63 @@ async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) 
             items=("space",),
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "step"),
+    [
+        ({"page_size_floor": 5, "page_retries": 3}, PageStep(5, 3)),
+        ({"page_size_floor": 100, "page_retries": 0}, PageStep(100, 0)),
+        ({}, PageStep()),
+        ({"page_size_floor": 5}, PageStep()),
+    ],
+)
+async def test_the_reader_is_bound_to_the_page_step_the_claim_names(
+    fields: dict[str, Any], step: PageStep
+) -> None:
+    """Fails when the claim's page step does not reach the binding the reader is bound
+    to, or a claim without it fails the turn instead of asking no failing page again."""
+    server = _Server()
+    server.page_step = fields
+    backend = _Backend(_four())
+    report = await _turn(server, backend)
+    assert report.outcome == "done"
+    assert [binding.page_step for binding in backend.bindings] == [step]
+
+
+async def test_a_document_before_the_item_floor_with_no_copy_is_not_fetched() -> None:
+    """Fails when the engine fetches or sends a listed document older than the floor the
+    claim named that holds no copy, counts it as anything but kept out, or skips one that
+    holds a copy, one with no time, one at the floor or one whose time does not read."""
+    upstream, server = _four(), _Server()
+    upstream.documents["e"] = "text e"
+    upstream.modified = {
+        "a": "2026-01-01T00:59:59+01:00",  # before the floor, no copy
+        "b": "2025-06-01T00:00:00+00:00",  # before the floor, a changed copy
+        "c": "2026-01-01T00:00:00Z",  # at the floor
+        "e": "last tuesday",
+    }
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    server.hold("b", "r-before", "text b")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["b", "c", "d", "e"]
+    assert [put["document_id"] for put in server.sent("put")] == ["b", "c", "d", "e"]
+    assert report.kept_out == 1 and report.counts["listed"] == 5
+    assert report.listing == "complete" and server.observed() == []
+    assert "a" not in server.copies
+
+
+async def test_a_claim_without_an_item_floor_fetches_every_document() -> None:
+    """Fails when a server that names no floor, a build before it, has a document kept
+    out by its listed time."""
+    upstream, server = _four(), _Server()
+    upstream.modified = dict.fromkeys(upstream.documents, "1999-01-01T00:00:00+00:00")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["a", "b", "c", "d"] and report.kept_out == 0
 
 
 async def test_a_listing_without_revisions_fetches_and_uploads_only_what_changed() -> None:
@@ -1028,6 +1271,96 @@ async def test_a_held_retirement_sends_no_further_absent_observation(answers_hel
         assert sorted(server.copies) == ["a", "b", "c", "d"] and report.retired == 90
 
 
+class _Confirming(_Upstream):
+    """`_Upstream` whose complete listing may leave out a document that moved while it
+    ran: `still_held` takes 40 ids a call and answers which of them are in `still`, or
+    raises `held_fails`, each call costing `held_s` on the clock."""
+
+    def __init__(self, documents: dict[str, str]) -> None:
+        super().__init__(documents)
+        self.still: set[str] = set()
+        self.held_fails = ""
+        self.held_asked: list[list[str]] = []
+        self.held_s = 0.0
+
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        for start in range(0, len(document_ids), 40):
+            yield document_ids[start : start + 40]
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        async with self.gate:
+            self.held_asked.append(document_ids)
+            if self.clock is not None:
+                self.clock.t += self.held_s
+            if self.held_fails:
+                raise ReaderError(self.held_fails)
+            return self.still & set(document_ids)
+
+
+async def test_a_copy_the_upstream_still_holds_is_not_reported_absent() -> None:
+    """Fails when a reader whose complete listing may leave out a moved document is not
+    asked about each copy the listing did not name, in its batches in id order, before
+    any is reported absent; when a copy its upstream still holds is reported absent, or
+    one it does not hold is not; when a failed question reports anything absent; or
+    when a reader whose absence retires nothing is asked, so a copy it did not name
+    would read as judged."""
+    upstream, server = _Confirming(_four().documents), _Server()
+    _hold_unlisted(server, 90)
+    upstream.still = {"held-00007", "held-00085"}
+
+    report = await _turn(server, upstream)
+
+    unnamed = [f"held-{n:05d}" for n in range(90)]
+    assert upstream.held_asked == [unnamed[0:40], unnamed[40:80], unnamed[80:90]]
+    kept = sorted(upstream.still)
+    assert sorted(server.observed()) == [(one, "absent") for one in unnamed if one not in kept]
+    assert (report.listing, report.counts["absent"], report.retired) == ("complete", 88, 88)
+    assert sorted(server.copies) == ["a", "b", "c", "d", *kept]
+
+    upstream, server = _Confirming(_four().documents), _Server()
+    _hold_unlisted(server, 3)
+    upstream.held_fails = "upstream_unavailable"
+    report = await _turn(server, upstream)
+    assert (report.error, server.observed(), report.retired) == ("upstream_unavailable", [], 0)
+
+    upstream, server = _Confirming(_four().documents), _Server()
+    upstream.absence_retires, upstream.still = False, {"held-00000"}
+    _hold_unlisted(server, 3)
+    report = await _turn(server, upstream)
+    assert (upstream.held_asked, server.observed(), report.retired) == ([], [], 0)
+    assert not server.commits[-1].get("absence_checked")
+
+
+@pytest.mark.parametrize("answer", ["held", "timeout"])
+async def test_questions_whether_copies_are_still_held_end_at_the_turns_deadline(
+    answer: str,
+) -> None:
+    """Fails when a turn whose time ends between two `still_held` calls, or at a call
+    that times out past the deadline, asks again, fails the turn, ends its listing
+    `partial`, reports a copy absent or retires one, or does not say on its last commit
+    that its absence check was cut: the copies it did not confirm are no evidence of
+    absence. Fails too when a call that times out with time left does not fail the
+    turn."""
+    upstream, server, clock = _Confirming(_four().documents), _Server(), _Clock()
+    _hold_unlisted(server, 41)  # two calls
+    upstream.clock, upstream.held_s = clock, 600.0  # reading stops at 570 s
+    upstream.held_fails = "timeout" if answer == "timeout" else ""
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert [len(asked) for asked in upstream.held_asked] == [40]
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    commit = server.commits[-1]
+    assert commit["done"] and commit["absence_cut"] is True and commit["counts"]["absent"] == 0
+    assert (server.observed(), report.retired, len(server.copies)) == ([], 0, 4 + 41)
+
+    # A call that times out with time left is the upstream's failure.
+    upstream.held_s, upstream.held_fails = 0.0, "timeout"
+    report = await _turn(server, upstream, clock=clock)
+    assert (report.listing, report.error) == ("partial", "timeout")
+    assert server.observed() == [] and "absence_cut" not in server.commits[-1]
+
+
 async def test_a_later_full_turn_reports_what_left_the_listing() -> None:
     upstream, server = _four(), _Server()
     first = await _turn(server, upstream)
@@ -1173,7 +1506,7 @@ async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
     assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
     # A reader that says nothing of its text sends plain text.
     plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
-    sent = sync.upload(plain, with_access=False, with_dates=False)
+    sent = sync.text_put(plain, with_access=False, with_dates=False)
     assert (sent["mime_type"], sent["tags"]) == ("text/plain", [])
 
 
@@ -1221,7 +1554,11 @@ async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:
 
     assert report.outcome == "done" and report.error == "" and report.listing == "complete"
     counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "failed": 1}
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 2,
+        "passed": 4,
+    }
     assert [put["document_id"] for put in server.sent("put")] == ["a", "b", "c", "d"]
     assert sorted(server.copies) == ["a", "c", "d"]
     assert server.copies["c"]["tags"] == ["label:tides"]
@@ -1323,6 +1660,9 @@ _ENDS_THE_TURN = (
 
 @pytest.mark.parametrize("code", [*_ENDS_THE_TURN, "protocol", "too_large", "denied"])
 async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str) -> None:
+    """Fails when a fetch's code that concerns one document, or one the next pass may
+    not meet, ends the turn or is counted without its reason, or when any other code
+    does not end it."""
     upstream, server = _four(), _Server()
     upstream.fails = {"b": code}
 
@@ -1330,7 +1670,7 @@ async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str)
 
     last = server.commits[-1]
     assert report.outcome == "done" and last["done"]
-    if code in _ENDS_THE_TURN:
+    if code in _ENDS_THE_TURN and code not in sync.TRANSIENT:
         assert upstream.fetched == ["a", "b"]
         assert (report.error, report.listing) == (code, "partial")
         assert (last["error"], last["listing"], last["checkpoint"]) == (code, "partial", "")
@@ -1340,11 +1680,14 @@ async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str)
         assert (report.error, report.listing) == ("", "complete")
         counted = "too_large" if code == "too_large" else "failed"
         assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 3, counted: 1}
+        reasons = {} if code == "too_large" else {code: 1}
+        assert report.failed_reasons == reasons == last.get("failed_reasons", {})
 
 
 @pytest.mark.parametrize(
     ("raised", "committed"),
-    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")] + [("denied", "protocol")],
+    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")]
+    + [("denied", "protocol"), ("too_large", "protocol")],
 )
 async def test_a_refused_binding_or_a_failed_listing_is_the_turns_error(
     raised: str, committed: str
@@ -1377,6 +1720,20 @@ async def test_a_binding_that_no_longer_holds_stops_the_turn_before_a_put() -> N
 
     assert server.sent("put") == [] and upstream.fetched == ["a"]
     assert report.error == "reconnect_required" and server.commits[-1]["done"]
+
+
+async def test_a_reader_that_does_not_say_whether_absence_retires_stops_before_the_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reader without `absence_retires` is found out only once the turn
+    listed and put: the worker would stop after redoing that work at every restart."""
+    upstream, server = _four(), _Server()
+    monkeypatch.delattr(_Upstream, "absence_retires")
+
+    with pytest.raises(AttributeError):
+        await _turn(server, upstream)
+
+    assert upstream.started == [] and [name for name, _ in server.requests] == ["claim"]
 
 
 async def test_over_cap_and_over_budget_are_counts_and_never_a_turn_error() -> None:
@@ -1505,6 +1862,66 @@ async def test_a_claim_that_fails_is_logged_once_a_day_by_its_code(
         await _turn(server, upstream, clock=clock)
     assert lines()[2:] == ["source claim failed: code=AUTH_INVALID"]
     assert server.sent("stored") == [] and upstream.started == []
+
+
+async def test_a_turn_a_refusal_ends_names_its_code_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server = _four(), _Server()
+    server.scripted["put"] = [_refused("MODEL_ENDPOINT_INSECURE", message="plain HTTP at a host")]
+
+    report = await _turn(server, upstream)
+
+    # The source's status says only `internal`: the log names the code, never the text.
+    assert (report.outcome, report.error) == ("done", "internal")
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+    assert [line for line in lines if line.startswith("source turn failed")] == [
+        "source turn failed: source='team/wiki' code=MODEL_ENDPOINT_INSECURE"
+    ]
+    assert not any("plain HTTP" in line or "secret-claim" in line for line in lines)
+
+
+async def test_a_turn_whose_last_commit_loom_refuses_names_its_code_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server = _four(), _Server()
+    # The two pages' commits land; the last commit does not.
+    server.scripted["commit"] = [
+        _ok({"status": "ok"}),
+        _ok({"status": "ok"}),
+        _refused("BACKEND_UNAVAILABLE", message="the store is down"),
+    ]
+
+    report = await _turn(server, upstream)
+
+    # No status in Loom records such a turn: the log names the code, never the text.
+    assert report.outcome == "stopped"
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+    assert [line for line in lines if " code=" in line] == [
+        "source turn not committed: source='team/wiki' code=BACKEND_UNAVAILABLE"
+    ]
+    assert not any("the store is down" in line or "secret-claim" in line for line in lines)
+
+
+async def test_a_claim_answer_the_engine_does_not_read_is_logged_once_a_day(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server, clock = _four(), _Server(), _Clock()
+
+    # The lease is taken and no turn runs: without a line nothing says why nothing syncs.
+    for at, logged in ((0.0, 1), (60.0, 1), (86_400.0, 2)):
+        clock.t = at
+        server.scripted["claim"] = [
+            _ok({"status": "claimed", "claim": "w1.1.c", "turn_ends_in_s": 600})
+        ]
+        report = await _turn(server, upstream, clock=clock)
+        assert report == TurnReport("stopped")
+        lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+        assert lines == ["source claim failed: code=UNREADABLE"] * logged
+    assert upstream.started == []
 
 
 async def test_the_engine_is_quiet_against_a_server_without_the_ops(
@@ -1853,7 +2270,11 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
         "over_cap_moved": 1,
         "absent": 1,
     }
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 2,
+        "passed": 4,
+    }
     assert (report.listing, report.error) == ("complete", "")
 
     report = await _turn(server, upstream)
@@ -1863,6 +2284,101 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     assert (report.counts["uploaded"], report.counts["over_cap"]) == (1, 2)
     assert report.counts["over_cap_moved"] == 1
     assert upstream.located == ["later", "old", "old"] and report.listing == "complete"
+
+
+async def test_a_document_the_floor_keeps_out_keeps_the_copy_it_moved_to() -> None:
+    """Fails when a full listing reports absent the copy at the id a listed document
+    moved to while the claim's floor kept that document out: the turn sends it no put, so
+    the copy it lives at would be retired. Fails too when such a document is fetched."""
+    upstream = _Reporting({"fresh": "text fresh", "old": "text moved"})
+    upstream.moved = {"old": "new"}
+    upstream.modified = {"old": "2025-06-01T00:00:00+00:00"}
+    server = _Server()
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    server.hold("new", "r-1", "text moved")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["fresh"] and upstream.located == ["old"]
+    assert server.observed() == [] and sorted(server.copies) == ["fresh", "new"]
+    assert (report.kept_out, report.listing) == (1, "complete")
+
+
+async def test_a_held_document_that_moved_before_the_floor_is_stored_where_it_moved() -> None:
+    """Fails when a document held at its listed id that moved to an id with no copy, its
+    time before the claim's floor, is not sent there naming the listed id, or keeps its
+    listed copy once stored: the server stores nothing before the window of a document it
+    holds nowhere, so the listed copy would stay stale and be fetched again every turn.
+    Fails too when a moved document the source holds nowhere is sent, or the put of one
+    not moved names a listed id."""
+    upstream = _Reporting({"old": "text moved", "other": "text other", "same": "text same"})
+    upstream.moved = {"old": "new", "other": "elsewhere"}
+    server = _Server()
+    server.item_floor = "2026-06-01T00:00:00.000Z"  # after the time every fetch answers
+    server.hold("old", "r-before", "text before the move")
+    server.hold("same", "r-before", "text same before")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["old", "other", "same"]
+    sent = [(put["document_id"], put.get("moved_from")) for put in server.sent("put")]
+    assert sent == [("new", "old"), ("same", None)]
+    assert server.observed() == [("old", "gone")] and sorted(server.copies) == ["new", "same"]
+    assert (report.kept_out, report.listing) == (1, "complete")
+
+
+async def test_a_copy_gone_upstream_is_absent_with_no_question_about_kept_out_documents() -> None:
+    """Fails when a full listing asks where each document the floor kept out lives while
+    the only copy it does not name is one the upstream reports gone: over a large source
+    every full turn would spend its time on those questions, cut its absence check and
+    never report the removed page's copy. Fails too when that copy is not reported
+    absent, or a copy the upstream may still have is not looked for among them."""
+    old = {f"old-{n:03d}": f"text {n}" for n in range(120)}
+    upstream = _Reporting({"fresh": "text fresh", **old})
+    upstream.page_size = 50
+    upstream.modified = dict.fromkeys(old, "2025-06-01T00:00:00+00:00")
+    upstream.gone = {"removed"}
+    server = _Server()
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    server.hold("removed", "r-1", "text of a removed page")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["fresh"] and upstream.asked == ["removed"]
+    assert upstream.located == [] and server.observed() == [("removed", "absent")]
+    assert (report.kept_out, report.listing) == (120, "complete")
+    assert "absence_cut" not in server.commits[-1]
+
+    # A copy the upstream does not report gone may be where a kept-out document moved.
+    upstream.gone, upstream.moved = set(), {"old-007": "moved"}
+    server.hold("moved", "r-2", "text 7")
+    await _turn(server, upstream)
+    assert upstream.asked[1:] == ["moved"]
+    assert upstream.located == [f"old-{n:03d}" for n in range(8)]
+    assert ("moved", "absent") not in server.observed()
+
+
+async def test_copies_gone_upstream_beside_one_kept_out_document_cost_one_question() -> None:
+    """Fails when a full listing asks whether each copy it does not name is gone while
+    fewer documents were kept out than copies left unnamed: a site that removed many
+    pages would spend every full turn on those questions, cut its absence check and
+    never report their copies. Fails too when those copies are not reported absent."""
+    upstream = _Reporting({"fresh": "text fresh", "old": "text old"})
+    upstream.modified = {"old": "2025-06-01T00:00:00+00:00"}
+    removed = [f"removed-{n:03d}" for n in range(50)]
+    upstream.gone = set(removed)
+    server = _Server()
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    for held in removed:
+        server.hold(held, "r-1", "text of a removed page")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["fresh"] and upstream.asked == []
+    assert upstream.located == ["old"]
+    assert server.observed() == [(held, "absent") for held in removed]
+    assert (report.kept_out, report.listing) == (1, "complete")
+    assert "absence_cut" not in server.commits[-1]
 
 
 async def test_a_document_over_budget_found_at_a_copy_counts_only_over_budget() -> None:
@@ -1980,9 +2496,10 @@ async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial_after_a_com
     """Fails when a fetch the turn's deadline cut after a commit of the turn landed
     fails the turn, so the source would wait out a back-off instead of going on from
     its cursor, or when the page it was on is committed past. Fails too when a turn
-    whose first request hangs until the deadline, with nothing committed, or a fetch
-    that timed out with time left, ends without `timeout`: a request that never answers
-    would be cut on every turn, due again at once with no back-off and no progress."""
+    whose first request hangs until the deadline, with nothing committed, ends without
+    `timeout`: a request that never answers would be cut on every turn, due again at
+    once with no back-off and no progress. A fetch that timed out with time left costs
+    its document alone, counted under `timeout`."""
     upstream, server, clock = _Upstream({key: "text " + key for key in "abcd"}), _Server(), _Clock()
     server.turn_ends_in_s = 100  # reading stops 30 s before that
     upstream.clock, upstream.fetch_s = clock, 20.0
@@ -2002,7 +2519,8 @@ async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial_after_a_com
 
     upstream.fetch_s = 0.0
     failed = await _turn(server, upstream, clock=clock)
-    assert (failed.listing, failed.error) == ("partial", "timeout")
+    assert (failed.listing, failed.error, failed.counts["failed"]) == ("complete", "", 1)
+    assert failed.failed_reasons == {"timeout": 1} and server.checkpoint == "4"
 
 
 async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:
@@ -2036,7 +2554,11 @@ async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> Non
 
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
     counts = {**_NO_COUNTS, "listed": 2, "over_cap": 2, "over_cap_moved": 1}
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts and server.commits[-1]["counts"] == {
+        **counts,
+        "pages": 1,
+        "passed": 2,
+    }
     assert server.observed() == [] and sorted(server.copies) == ["old"]
 
 

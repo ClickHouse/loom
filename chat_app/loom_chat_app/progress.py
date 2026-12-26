@@ -225,7 +225,9 @@ class Progress:
             self._shown[tid] = _Shown(posted, text=vars["label"])
             if turn.delivery == "asker" and posted.conversation != turn.dm_conversation:
                 # Where a resumed turn looks for the answer before it was posted.
-                await self._store.set_delivery(tid, "asker", dm_conversation=posted.conversation)
+                await self._store.set_delivery(
+                    tid, self._runner.holder, "asker", dm_conversation=posted.conversation
+                )
             return
         # Another caller recorded its own first: keep exactly one.
         try:

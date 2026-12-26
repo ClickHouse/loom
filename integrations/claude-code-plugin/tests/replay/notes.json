@@ -1,0 +1,362 @@
+[
+  {
+    "key": "billing/cents",
+    "text": "The billing export rounds each line to whole cents with the decimal helper in src/billing/money.py: a float sum drops cents on large invoices. The total is the sum of the rounded lines, never a rounded sum, because the finance importer adds the lines up again and refuses a file whose total is one cent off. The CSV and the PDF both go through the helper. Change the rounding only together with tests/billing/test_money.py, which holds the cases that finance signed.",
+    "by": "ann",
+    "date": "2026-10-06"
+  },
+  {
+    "key": "billing/columns",
+    "text": "The finance importer reads the CSV columns by position, so the header and the order of the billing export never change. A new column goes last, and finance hears of it a month ahead, since the importer skips a column that it does not know. The fixture tests/billing/columns.csv is a copy of a file that finance accepted: compare the export with it before a release, byte for byte, and keep the trailing separator of each line, which the importer counts.",
+    "by": "bo",
+    "date": "2026-09-14"
+  },
+  {
+    "key": "billing/refunds",
+    "text": "A refund line keeps its negative amount in the billing export; the importer turns it into a credit note. An invoice that is refunded in full keeps its lines too, each with the opposite sign, and has a total of zero.",
+    "by": "ann",
+    "date": "2026-10-21"
+  },
+  {
+    "key": "billing/month",
+    "text": "The month is closed on its first working day, and the export job runs the night after.",
+    "by": "cleo",
+    "date": "2026-08-30"
+  },
+  {
+    "key": "billing/encoding",
+    "text": "Finance opens the billing CSV in a spreadsheet, so the export starts with a byte order mark and has a semicolon between two columns. Without the mark the currency signs on large invoices are broken, and nobody sees that before the month is closed. The writer in src/billing/export.py adds the mark once: a file that is appended to in parts must not get a second one, which the importer reads as a part of the first invoice number.",
+    "by": "bo",
+    "date": "2026-07-18"
+  },
+  {
+    "key": "auth/refresh",
+    "text": "The refresh token lives in an HTTP-only cookie; the browser never stores a session token in local storage. The access token stays in memory and is gone with the tab, so a new tab asks for one with the cookie.",
+    "by": "dana",
+    "date": "2026-09-02"
+  },
+  {
+    "key": "auth/tabs",
+    "text": "Two tabs that refresh the session token at once sign the user out: the first refresh spends the token, so the second is refused. A tab takes the lock session-refresh, and the others wait for the broadcast of the new token. Do not retry a refused refresh: the server revokes the whole login session after the second try.",
+    "by": "dana",
+    "date": "2026-10-11"
+  },
+  {
+    "key": "auth/lifetime",
+    "text": "An access token lives ten minutes and a refresh token thirty days; support asked for both numbers.",
+    "by": "eli",
+    "date": "2026-06-25"
+  },
+  {
+    "key": "auth/logout",
+    "text": "Signing out revokes the refresh token on the server before the cookie goes. The other tabs hear of it over the same channel and drop their access token.",
+    "by": "dana",
+    "date": "2026-09-03"
+  },
+  {
+    "key": "auth/clock",
+    "text": "The login session check allows a minute of clock skew between the browser and the server.",
+    "by": "eli",
+    "date": "2026-08-12"
+  },
+  {
+    "key": "deploy/probe",
+    "text": "The canary deploy rolls back when the readiness probe answers before the cache is warm: keep the probe delay at 40 seconds. The cache takes about 30 seconds on staging and less in production. A longer delay than 60 seconds passes the deadline of the deploy, which rolls back as well.",
+    "by": "ann",
+    "date": "2026-10-28"
+  },
+  {
+    "key": "deploy/window",
+    "text": "No deploy on a Friday after 14:00; the staging deploy is open all week.",
+    "by": "cleo",
+    "date": "2026-05-19"
+  },
+  {
+    "key": "deploy/channel",
+    "text": "The deploy check needs RELEASE_CHANNEL: export RELEASE_CHANNEL=canary before make deploy-check. The pipeline sets it from the branch; a shell of your own has no value for it.",
+    "by": "bo",
+    "date": "2026-10-30"
+  },
+  {
+    "key": "deploy/chart",
+    "text": "Chart values for staging are in deploy/chart/values.yaml; production has a file of its own.",
+    "by": "ann",
+    "date": "2026-07-07"
+  },
+  {
+    "key": "deploy/rollback",
+    "text": "A rollback keeps the last three releases, so an older one is deployed again from its tag.",
+    "by": "cleo",
+    "date": "2026-08-01"
+  },
+  {
+    "key": "search/analyzer",
+    "text": "The product search folds accents and plurals in the analyzer; a change of it needs a full index rebuild.",
+    "by": "eli",
+    "date": "2026-09-22"
+  },
+  {
+    "key": "search/ranking",
+    "text": "Search ranking puts products in stock first, then sorts by text match.",
+    "by": "ann",
+    "date": "2026-06-03"
+  },
+  {
+    "key": "search/rebuild",
+    "text": "A rebuild of the search index takes twenty minutes and swaps an alias at the end.",
+    "by": "eli",
+    "date": "2026-09-23"
+  },
+  {
+    "key": "search/synonyms",
+    "text": "Synonyms for the product search come from a sheet the shop team keeps.",
+    "by": "bo",
+    "date": "2026-04-16"
+  },
+  {
+    "key": "search/limits",
+    "text": "The search page asks for at most 48 products.",
+    "by": "ann",
+    "date": "2026-05-05"
+  },
+  {
+    "key": "email/layout",
+    "text": "Email templates use tables for layout, since one desktop client drops flex boxes.",
+    "by": "cleo",
+    "date": "2026-03-12"
+  },
+  {
+    "key": "email/preview",
+    "text": "Every email template has a preview at /dev/mail with sample order data.",
+    "by": "cleo",
+    "date": "2026-03-13"
+  },
+  {
+    "key": "email/sender",
+    "text": "Order emails go out from orders@, marketing emails from news@, so one block does not stop the other.",
+    "by": "bo",
+    "date": "2026-04-02"
+  },
+  {
+    "key": "email/plain",
+    "text": "An email template without a plain text part is marked as spam more often.",
+    "by": "cleo",
+    "date": "2026-03-20"
+  },
+  {
+    "key": "email/language",
+    "text": "The email language follows the order, not the account.",
+    "by": "eli",
+    "date": "2026-07-29"
+  },
+  {
+    "key": "images/sizes",
+    "text": "An image upload is resized to three widths in a worker, never in the request.",
+    "by": "bo",
+    "date": "2026-08-08"
+  },
+  {
+    "key": "images/formats",
+    "text": "The upload accepts JPEG, PNG and WebP images; a HEIC photo is converted first.",
+    "by": "bo",
+    "date": "2026-08-09"
+  },
+  {
+    "key": "images/metadata",
+    "text": "Uploaded images lose their location metadata before they are stored.",
+    "by": "dana",
+    "date": "2026-08-11"
+  },
+  {
+    "key": "images/limit",
+    "text": "An image upload over 12 MB is refused with a message that names the limit.",
+    "by": "ann",
+    "date": "2026-08-15"
+  },
+  {
+    "key": "images/names",
+    "text": "Image file names are content hashes, so a cache never has to be cleared.",
+    "by": "bo",
+    "date": "2026-08-10"
+  },
+  {
+    "key": "limits/keys",
+    "text": "The rate limiter counts by API key, and by address only for calls without a key.",
+    "by": "eli",
+    "date": "2026-06-14"
+  },
+  {
+    "key": "limits/burst",
+    "text": "The rate limiter allows a burst of 20 calls, then 5 a second.",
+    "by": "eli",
+    "date": "2026-06-15"
+  },
+  {
+    "key": "limits/header",
+    "text": "A limited API call answers 429 with a Retry-After header in seconds.",
+    "by": "dana",
+    "date": "2026-06-16"
+  },
+  {
+    "key": "limits/partners",
+    "text": "Partner keys have a rate limit of their own in the admin panel.",
+    "by": "ann",
+    "date": "2026-07-01"
+  },
+  {
+    "key": "limits/store",
+    "text": "The rate limiter keeps its counters in memory of one process, so two replicas allow twice the calls.",
+    "by": "eli",
+    "date": "2026-06-20"
+  },
+  {
+    "key": "flags/default",
+    "text": "A new feature flag is off by default and has an owner and an end date.",
+    "by": "cleo",
+    "date": "2026-05-11"
+  },
+  {
+    "key": "flags/cleanup",
+    "text": "A feature flag that is on for everybody for a month is removed with its old branch of the code.",
+    "by": "cleo",
+    "date": "2026-05-12"
+  },
+  {
+    "key": "flags/targets",
+    "text": "Feature flags target an account, never a single user, so a team sees one version.",
+    "by": "bo",
+    "date": "2026-05-20"
+  },
+  {
+    "key": "flags/cache",
+    "text": "A flag change reaches every server within thirty seconds.",
+    "by": "dana",
+    "date": "2026-05-23"
+  },
+  {
+    "key": "flags/tests",
+    "text": "Tests turn feature flags on through the fixture, never through the environment.",
+    "by": "ann",
+    "date": "2026-06-02"
+  },
+  {
+    "key": "audit/fields",
+    "text": "The audit log records who, what and when, and never the old value of a personal field.",
+    "by": "dana",
+    "date": "2026-04-22"
+  },
+  {
+    "key": "audit/retention",
+    "text": "Audit log entries are kept for two years, by contract.",
+    "by": "cleo",
+    "date": "2026-04-23"
+  },
+  {
+    "key": "audit/export",
+    "text": "An audit log export is a JSON file for each day.",
+    "by": "bo",
+    "date": "2026-04-30"
+  },
+  {
+    "key": "audit/actor",
+    "text": "A support login shows as the support person in the audit log, not as the customer.",
+    "by": "dana",
+    "date": "2026-05-02"
+  },
+  {
+    "key": "audit/order",
+    "text": "The audit log is ordered by the server's time, not by the client's.",
+    "by": "eli",
+    "date": "2026-05-03"
+  },
+  {
+    "key": "push/tokens",
+    "text": "A push notification to a removed app returns 410: delete that device token.",
+    "by": "eli",
+    "date": "2026-07-10"
+  },
+  {
+    "key": "push/quiet",
+    "text": "Push notifications wait from 22:00 to 08:00 in the customer's time zone.",
+    "by": "ann",
+    "date": "2026-07-12"
+  },
+  {
+    "key": "push/badge",
+    "text": "The app badge counts unread orders, not unread push notifications.",
+    "by": "bo",
+    "date": "2026-07-14"
+  },
+  {
+    "key": "push/groups",
+    "text": "Push notifications of one order replace each other on the phone.",
+    "by": "ann",
+    "date": "2026-07-15"
+  },
+  {
+    "key": "push/sandbox",
+    "text": "The staging app sends push notifications through the vendor's sandbox.",
+    "by": "eli",
+    "date": "2026-07-16"
+  },
+  {
+    "key": "translations/keys",
+    "text": "Translation keys are named by page and purpose, never by their English text.",
+    "by": "cleo",
+    "date": "2026-02-17"
+  },
+  {
+    "key": "translations/plurals",
+    "text": "Plural forms go through the message format: never join a number and a translated word.",
+    "by": "cleo",
+    "date": "2026-02-18"
+  },
+  {
+    "key": "translations/missing",
+    "text": "A missing translation falls back to English and is counted on the dashboard.",
+    "by": "dana",
+    "date": "2026-02-24"
+  },
+  {
+    "key": "translations/review",
+    "text": "A native speaker reviews each translation file before a release.",
+    "by": "bo",
+    "date": "2026-03-01"
+  },
+  {
+    "key": "translations/dates",
+    "text": "Dates in a translated page follow the reader's region, not the language.",
+    "by": "ann",
+    "date": "2026-03-03"
+  },
+  {
+    "key": "jobs/locks",
+    "text": "A scheduled job takes a lock with a timeout, so a dead worker does not hold it.",
+    "by": "eli",
+    "date": "2026-01-19"
+  },
+  {
+    "key": "jobs/retries",
+    "text": "Scheduled jobs retry three times with a growing delay, then wait for a person.",
+    "by": "dana",
+    "date": "2026-01-20"
+  },
+  {
+    "key": "jobs/overlap",
+    "text": "The nightly cleanup job may not overlap the report job: both read the whole orders table.",
+    "by": "ann",
+    "date": "2026-01-27"
+  },
+  {
+    "key": "jobs/clock",
+    "text": "Job schedules are in UTC, so the summer time change moves no job.",
+    "by": "eli",
+    "date": "2026-02-02"
+  },
+  {
+    "key": "jobs/history",
+    "text": "The job page keeps the last thirty runs of each scheduled job.",
+    "by": "bo",
+    "date": "2026-02-05"
+  }
+]

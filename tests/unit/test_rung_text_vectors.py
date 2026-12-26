@@ -1,5 +1,5 @@
-"""`catalog_card.rung_text`, the one printed rung, against the vectors every client holds
-to (`sdk/testdata/rung_text_vectors.json`)."""
+"""`catalog_card.rung_text`, the one printed rung, and the SDK CLI's copy of it, against
+the vectors every client holds to (`sdk/testdata/rung_text_vectors.json`)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 import pytest
+from loom import cli_catalog
 
 from server.knowledge.api.models_catalog import RungView
 from server.knowledge.domain import modes
@@ -22,6 +23,7 @@ VECTORS: list[dict[str, Any]] = json.loads(
 def test_a_rung_prints_its_vector_text_from_the_wire_and_the_domain(row: dict[str, Any]) -> None:
     assert rung_text(RungView(**row["rung"])) == row["text"]
     assert rung_text(modes.Rung(**row["rung"])) == row["text"]
+    assert cli_catalog.rung_text(row["rung"]) == row["text"]
 
 
 def test_every_rung_on_the_ladder_has_a_vector() -> None:
@@ -33,3 +35,4 @@ def test_every_rung_on_the_ladder_has_a_vector() -> None:
 def test_a_bounded_rung_without_its_bound_prints_its_name() -> None:
     assert rung_text(modes.Rung("cache")) == "cache"
     assert rung_text(modes.Rung("rolling")) == "rolling"
+    assert cli_catalog.rung_text({"name": "cache", "ttl_s": None}) == "cache"

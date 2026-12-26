@@ -102,7 +102,7 @@ async def test_a_source_range_left_unavailable_says_why(
         return {}
 
     monkeypatch.setattr(read, "CodeRepo", Repo)
-    monkeypatch.setattr(read, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(read, "schedule_code_trace", lambda **row: None)
     out = await read.handle_code_read(
         CodeReadInput(org=ORG, namespace=NS, ranges=["src/a.py:1-2", "src/gone.py:1"])

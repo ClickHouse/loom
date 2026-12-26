@@ -1,0 +1,133 @@
+{
+  "about": "Each case is an answer's scope (its searched entries and coverage legs) and the exact lines an abstention lists for it. Every client that shows an abstention gives these lines. The words are the coverage vocabulary's (server/core/read_envelope.py), so a word change there changes the lines that use it. Each wrap-up case is whether an answer wrapped up and the calls it did not check, and the exact line every client shows under that answer: each distinct label once, in the order the calls came, and no line for an answer that did not wrap up.",
+  "cases": [
+    {
+      "id": "parity",
+      "scope": {
+        "searched": ["Wiki", "all sources"],
+        "coverage": [
+          {"leg": "memory", "state": "searched", "reason": ""},
+          {"leg": "live:tickets", "state": "rate_limited", "reason": ""},
+          {"leg": "knowledge", "state": "skipped", "reason": ""}
+        ]
+      },
+      "lines": {
+        "searched": "Searched: Wiki; all sources",
+        "not_searched": ["Not searched: live source tickets (rate limited)", "Not searched: documents (skipped)"]
+      }
+    },
+    {
+      "id": "a skip the request narrowed is not listed",
+      "scope": {
+        "searched": ["all sources"],
+        "coverage": [
+          {"leg": "conversations", "state": "skipped", "reason": "identity"},
+          {"leg": "tracker", "state": "skipped", "reason": "filtered_out"}
+        ]
+      },
+      "lines": {"searched": "Searched: all sources", "not_searched": []}
+    },
+    {
+      "id": "a search's sources and filters read as sent",
+      "scope": {
+        "searched": ["Drive, Wiki (kind pdf; tag finance)", "all sources"],
+        "coverage": []
+      },
+      "lines": {"searched": "Searched: Drive, Wiki (kind pdf; tag finance); all sources", "not_searched": []}
+    },
+    {
+      "id": "a leg withheld from the audience is not listed",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "knowledge", "state": "skipped", "reason": "audience"}]
+      },
+      "lines": {"searched": null, "not_searched": []}
+    },
+    {
+      "id": "a leg with the reason label, which the server gives only a withheld count, is not listed",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "memory", "state": "cut_off", "reason": "label"}]
+      },
+      "lines": {"searched": null, "not_searched": []}
+    },
+    {
+      "id": "a partial leg counts as searched",
+      "scope": {
+        "searched": ["Wiki"],
+        "coverage": [{"leg": "knowledge", "state": "partial", "reason": "deadline"}]
+      },
+      "lines": {"searched": "Searched: Wiki", "not_searched": []}
+    },
+    {
+      "id": "a skip over the namespace limit is listed with its reason",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "knowledge", "state": "skipped", "reason": "fanout_limit"}]
+      },
+      "lines": {"searched": null, "not_searched": ["Not searched: documents (skipped: too many namespaces)"]}
+    },
+    {
+      "id": "a cut-off leg is listed with its reason",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "conversations", "state": "cut_off", "reason": "deadline"}]
+      },
+      "lines": {"searched": null, "not_searched": ["Not searched: conversations (cut off: ran out of time)"]}
+    },
+    {
+      "id": "an error code adds no words",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "memory", "state": "unavailable", "reason": "BACKEND_UNAVAILABLE"}]
+      },
+      "lines": {"searched": null, "not_searched": ["Not searched: memory (unavailable)"]}
+    },
+    {
+      "id": "an unknown leg and state read as sent, with no parenthesis",
+      "scope": {
+        "searched": [],
+        "coverage": [{"leg": "ledger", "state": "paused", "reason": ""}]
+      },
+      "lines": {"searched": null, "not_searched": ["Not searched: ledger"]}
+    },
+    {
+      "id": "an empty scope lists nothing",
+      "scope": {"searched": [], "coverage": []},
+      "lines": {"searched": null, "not_searched": []}
+    }
+  ],
+  "wrap_up_cases": [
+    {
+      "id": "the calls it did not check are named in order",
+      "wrapped_up": true,
+      "not_checked": [
+        {"op": "search.query", "label": "Searching Wiki"},
+        {"op": "knowledge.get", "label": "Reading a document"}
+      ],
+      "line": "I stopped early; not checked: Searching Wiki; Reading a document."
+    },
+    {
+      "id": "a label two calls share is named once",
+      "wrapped_up": true,
+      "not_checked": [
+        {"op": "knowledge.search", "label": "Searching documents"},
+        {"op": "memory.search", "label": "Searching memories"},
+        {"op": "knowledge.search", "label": "Searching documents"}
+      ],
+      "line": "I stopped early; not checked: Searching documents; Searching memories."
+    },
+    {
+      "id": "no call refused after the wrap-up",
+      "wrapped_up": true,
+      "not_checked": [],
+      "line": "I stopped early."
+    },
+    {
+      "id": "an answer that did not wrap up has no line",
+      "wrapped_up": false,
+      "not_checked": [{"op": "search.query", "label": "Searching Wiki"}],
+      "line": null
+    }
+  ]
+}

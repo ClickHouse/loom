@@ -1,0 +1,19 @@
+{
+  "name": "query-collection",
+  "arguments": {
+    "data": {
+      "collection_id": "scope-0001",
+      "edited_on_or_after": "2026-03-02T12:59:04Z",
+      "page_size": 2
+    }
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"results\": [{\"id\": \"doc-0002\", \"title\": \"Page 2\", \"url\": \"https://docs.example.test/doc-0002\", \"last_edited_time\": \"2026-03-02T13:00:05.000Z\"}, {\"id\": \"doc-0004\", \"title\": \"Page 4\", \"url\": \"https://docs.example.test/doc-0004\", \"last_edited_time\": \"2026-03-02T13:00:04.000Z\"}], \"has_more\": false, \"next_cursor\": null}"
+      }
+    ],
+    "isError": false
+  }
+}

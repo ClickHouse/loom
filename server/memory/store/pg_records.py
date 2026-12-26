@@ -25,8 +25,6 @@ from uuid import UUID
 
 from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
-from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store.rows import next_version
@@ -36,8 +34,6 @@ KIND = "record.publish"
 RECORDS = "loom.memory_records"
 FIELDS = "loom.memory_record_fields"
 CONFLICTS = "loom.memory_record_conflicts"
-# The writer of the decision records the extractor mines (agent, user_id, session_id).
-_EXTRACTOR = (EXTRACTOR_AGENT, "-", "-")
 
 # A float that is not finite, which jsonb refuses as a number, and a time, which jsonb has
 # no type for: each as text in an object under its tag, so any column decodes alone.
@@ -47,6 +43,13 @@ _TIME = "$loom_time"
 # entry, with the columns that pair it with the rest of its row.
 _PRIOR_HALF = ("prior_value", "prior_memory_id")
 _PAIRED_BY = ("incoming_record_id", "field_name")
+# A record row's and a conflict row's class ride beside the rows of their entry, one a row
+# in its order (`record_classes`, `conflict_classes`), not in the rows: a publisher joins
+# many jobs' rows in one insert, which refuses rows of different columns, and a build that
+# predates the column decodes rows without it. A row with no class beside it decodes with
+# the one it holds (an older build's restamp row), else ''.
+_CLASS = "source_class"
+_ENTRY_CLASSES = {"records": "record_classes", "conflicts": "conflict_classes"}
 
 
 class Head(NamedTuple):
@@ -104,7 +107,7 @@ def encode_payload(
             entries[rid] = {}
             by_user = memories.setdefault(str(row["namespace"]), {})
             by_user.setdefault(str(row["user_id"]), {})[rid] = entries[rid]
-        entries[rid].setdefault("records", []).append(_encoded(row))
+        _put_classed(entries[rid], "records", row)
     for row in fields:
         _entry(entries, row["record_id"], "field").setdefault("fields", []).append(_encoded(row))
     for row in conflicts:
@@ -112,9 +115,26 @@ def encode_payload(
         prior = {col: row[col] for col in (*_PAIRED_BY, *_PRIOR_HALF)}
         incoming = _entry(entries, row["incoming_record_id"], "conflict")
         held = _entry(entries, row["prior_record_id"], "conflict")
-        incoming.setdefault("conflicts", []).append(_encoded(rest))
+        _put_classed(incoming, "conflicts", rest)
         held.setdefault("priors", []).append(_encoded(prior))
     return {"memories": memories}
+
+
+def _put_classed(entry: dict[str, Any], key: str, row: Mapping[str, Any]) -> None:
+    """`row` under the entry's `key` without its class, which goes in its place beside."""
+    entry.setdefault(key, []).append(_encoded({c: v for c, v in row.items() if c != _CLASS}))
+    entry.setdefault(_ENTRY_CLASSES[key], []).append(str(row.get(_CLASS) or ""))
+
+
+def _classed(entry: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    """The rows under the entry's `key`, decoded, each with its class: the one beside it,
+    else the one a row of an older build's restamp holds (its rows are `SELECT *`), else
+    ''."""
+    classes = entry.get(_ENTRY_CLASSES[key], ())
+    rows = [_decoded(r) for r in entry.get(key, ())]
+    for i, row in enumerate(rows):
+        row[_CLASS] = classes[i] if i < len(classes) else str(row.get(_CLASS) or "")
+    return rows
 
 
 def _entry(entries: dict[str, dict[str, Any]], record_id: Any, kind: str) -> dict[str, Any]:
@@ -136,9 +156,9 @@ def decode_payload(
     for by_user in payload.get("memories", {}).values():
         for by_id in by_user.values():
             for entry in by_id.values():
-                records += [_decoded(r) for r in entry.get("records", ())]
+                records += _classed(entry, "records")
                 fields += [_decoded(r) for r in entry.get("fields", ())]
-                halves += [_decoded(r) for r in entry.get("conflicts", ())]
+                halves += _classed(entry, "conflicts")
                 for prior in map(_decoded, entry.get("priors", ())):
                     priors[(str(prior["incoming_record_id"]), str(prior["field_name"]))] = prior
     conflicts = []
@@ -188,29 +208,38 @@ def _storable_only(values: Iterable[str]) -> list[str]:
     return [v for v in values if not pg.unstorable(v)]
 
 
+def _schema_arm(column: str, schemas: Sequence[str] | None, args: list[Any]) -> str:
+    """The condition keeping `schemas`, bound as the next of `args`; '' for every schema
+    (None)."""
+    if schemas is None:
+        return ""
+    args.append(list(schemas))
+    return f" AND {column} = ANY(${len(args)}::text[])"
+
+
 async def writer_heads(
     org: str,
     namespace: str,
     keys: Sequence[str],
-    schemas: Sequence[str],
+    schemas: Sequence[str] | None,
     writer: tuple[str, str, str],
 ) -> list[Head]:
-    """The heads of `keys` under `schemas` that `writer` (agent, user_id, session_id)
-    wrote. A value Postgres cannot store finds none, as no row holds it."""
-    keys, schemas = _storable_only(keys), _storable_only(schemas)
-    if not keys or not schemas or not _storable(org, namespace, list(writer)):
+    """The heads of `keys` under `schemas` (None: any schema) that `writer` (agent,
+    user_id, session_id) wrote. A value Postgres cannot store finds none, as no row holds
+    it."""
+    keys = _storable_only(keys)
+    if schemas is not None:
+        schemas = _storable_only(schemas)
+    if not keys or schemas == [] or not _storable(org, namespace, list(writer)):
         return []
+    args: list[Any] = [org, namespace, keys, *writer]
     rows = await pg.fetch(
         "SELECT schema_name, memory_key, record_id::text AS record_id, "
         "memory_id::text AS memory_id, version, record_json FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 "
-        "AND schema_name = ANY($3::text[]) AND memory_key = ANY($4::text[]) "
-        "AND identity_agent = $5 AND user_id = $6 AND session_id = $7",
-        org,
-        namespace,
-        schemas,
-        keys,
-        *writer,
+        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
+        "AND identity_agent = $4 AND user_id = $5 AND session_id = $6"
+        + _schema_arm("schema_name", schemas, args),
+        *args,
     )
     return [Head(**r) for r in rows]
 
@@ -219,34 +248,31 @@ async def pending_records(
     org: str,
     namespace: str,
     keys: Sequence[str],
-    schemas: Sequence[str],
+    schemas: Sequence[str] | None,
     writer: tuple[str, str, str],
 ) -> list[dict[str, Any]]:
-    """The `memory_records` rows of `keys` under `schemas` that `writer` wrote and that the
-    namespace's ready and running `record.publish` jobs still owe ClickHouse, decoded: a
-    record whose send failed is in no ClickHouse table yet. Read through the namespace's
-    jobs (`jobs_by_namespace`); a finished job's rows have landed or were cancelled."""
-    keys, schemas = _storable_only(keys), _storable_only(schemas)
-    if not keys or not schemas or not _storable(org, namespace, list(writer)):
+    """The `memory_records` rows of `keys` under `schemas` (None: any schema) that `writer`
+    wrote and that the namespace's ready and running `record.publish` jobs still owe
+    ClickHouse, decoded: a record whose send failed is in no ClickHouse table yet. Read
+    through the namespace's jobs (`jobs_by_namespace`); a finished job's rows have landed or
+    were cancelled."""
+    keys = _storable_only(keys)
+    if schemas is not None:
+        schemas = _storable_only(schemas)
+    if not keys or schemas == [] or not _storable(org, namespace, list(writer)):
         return []
     agent, user_id, session_id = writer
+    args: list[Any] = [org, namespace, KIND, keys, user_id, agent, session_id]
     rows = await pg.fetch(
         "SELECT r.value AS row FROM loom.jobs j, "
-        "jsonb_each(j.payload #> ARRAY['memories', $2::text, $6::text]) AS e, "
+        "jsonb_each(j.payload #> ARRAY['memories', $2::text, $5::text]) AS e, "
         "jsonb_array_elements(e.value->'records') AS r "
         "WHERE j.org = $1 AND j.namespace = $2 AND j.kind = $3 "
         "AND j.state IN ('ready', 'running') "
-        "AND r.value->>'schema_name' = ANY($4::text[]) "
-        "AND r.value->>'memory_key' = ANY($5::text[]) "
-        "AND r.value->>'identity_agent' = $7 AND r.value->>'session_id' = $8",
-        org,
-        namespace,
-        KIND,
-        schemas,
-        keys,
-        user_id,
-        agent,
-        session_id,
+        "AND r.value->>'memory_key' = ANY($4::text[]) "
+        "AND r.value->>'identity_agent' = $6 AND r.value->>'session_id' = $7"
+        + _schema_arm("r.value->>'schema_name'", schemas, args),
+        *args,
     )
     return [_decoded(r["row"]) for r in rows]
 
@@ -278,41 +304,70 @@ async def purge_records(
     await pg.wait_out(leases)
 
 
-async def decision_record_ids(org: str, namespace: str, keys: Sequence[str]) -> dict[str, set[str]]:
-    """The record ids of the extractor's decision heads of `keys` and of its decision
-    rows of `keys` the namespace's pending `record.publish` jobs carry, by key."""
+async def record_ids_of(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    writer: tuple[str, str, str],
+    schemas: Sequence[str] | None,
+) -> dict[str, set[str]]:
+    """The record ids of `writer`'s heads of `keys` under `schemas` (None: any schema) and
+    of its rows of `keys` the namespace's pending `record.publish` jobs carry, by key."""
     out: dict[str, set[str]] = {}
-    for head in await writer_heads(org, namespace, keys, [SCHEMA_NAME], _EXTRACTOR):
+    for head in await writer_heads(org, namespace, keys, schemas, writer):
         out.setdefault(head.memory_key, set()).add(head.record_id)
-    for row in await pending_records(org, namespace, keys, [SCHEMA_NAME], _EXTRACTOR):
+    for row in await pending_records(org, namespace, keys, schemas, writer):
         out.setdefault(str(row["memory_key"]), set()).add(str(row["record_id"]))
     return out
 
 
-async def purge_decision_heads(
-    org: str, namespace: str, keys: Sequence[str], record_ids: Iterable[str]
+async def purge_writer_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    record_ids: Iterable[str],
+    *,
+    writer: tuple[str, str, str],
+    schemas: Sequence[str] | None,
 ) -> dict[str, set[str]]:
-    """The decision purge's Postgres step for the extractor's decisions of `keys`, inside
-    its fence: under each key's record lock, every extractor head of the keys deleted
-    (their field rows with them), and `record_ids` and the deleted heads' ids scrubbed from
-    every job that carries them, in one transaction; then the wait for those jobs' runs.
-    Answers the deleted heads' record ids by key."""
+    """The decision purge's Postgres step for `writer`'s rows of `keys`, inside its fence:
+    under each key's record lock, every head of the keys `writer` wrote under `schemas`
+    deleted (their field rows with them), and `record_ids` and the deleted heads' ids
+    scrubbed from every job that carries them, in one transaction; then the wait for those
+    jobs' runs. With `schemas` None the transaction reads the schemas the writer's heads
+    of the keys hold first; a head committed under another one since is the residue
+    check's. Answers the deleted heads' record ids by key."""
     keys = _storable_only(keys)
-    if not keys or not _storable(org, namespace):
+    if not keys or not _storable(org, namespace, list(writer)):
         return {}
     # Its own session, with no statement timeout: a group locks and scrubs up to
     # `GROUP_KEYS` keys' rows, where a redaction's `purge_records` has one key's.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        await lock_keys(conn, org, namespace, [(SCHEMA_NAME, k) for k in keys])
+        if schemas is None:
+            held = await conn.fetch(
+                "SELECT DISTINCT schema_name, memory_key FROM loom.records "
+                "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
+                "AND identity_agent = $4 AND user_id = $5 AND session_id = $6",
+                org,
+                namespace,
+                keys,
+                *writer,
+            )
+            pairs = [(str(r["schema_name"]), str(r["memory_key"])) for r in held]
+        else:
+            pairs = [(s, k) for s in _storable_only(schemas) for k in keys]
+        await lock_keys(conn, org, namespace, pairs)
         gone = await conn.fetch(
-            "DELETE FROM loom.records WHERE org = $1 AND namespace = $2 AND schema_name = $3 "
-            "AND memory_key = ANY($4::text[]) AND identity_agent = $5 AND user_id = $6 "
-            "AND session_id = $7 RETURNING memory_key, record_id::text AS rid",
+            "DELETE FROM loom.records WHERE org = $1 AND namespace = $2 "
+            "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[])) "
+            "AND identity_agent = $5 AND user_id = $6 AND session_id = $7 "
+            "RETURNING memory_key, record_id::text AS rid",
             org,
             namespace,
-            SCHEMA_NAME,
-            keys,
-            *_EXTRACTOR,
+            [s for s, _ in pairs],
+            [k for _, k in pairs],
+            *writer,
         )
         ids = {UUID(r) for r in record_ids} | {UUID(g["rid"]) for g in gone}
         leases = await jobs.scrub_memories(conn, org, [(namespace, i) for i in sorted(ids)])
@@ -323,11 +378,17 @@ async def purge_decision_heads(
     return out
 
 
-async def decision_heads(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
-    """Of `keys`, those with an extractor decision head: the purge's residue in Postgres."""
-    return {
-        h.memory_key for h in await writer_heads(org, namespace, keys, [SCHEMA_NAME], _EXTRACTOR)
-    }
+async def writer_head_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    writer: tuple[str, str, str],
+    schemas: Sequence[str] | None,
+) -> set[str]:
+    """Of `keys`, those with a head `writer` wrote under `schemas` (None: any schema): the
+    purge's residue in Postgres."""
+    return {h.memory_key for h in await writer_heads(org, namespace, keys, schemas, writer)}
 
 
 # ---------------------------------------------------------------- heads and their rows
@@ -337,7 +398,8 @@ async def decision_heads(org: str, namespace: str, keys: Sequence[str]) -> set[s
 # whoever wrote it (`records_one_a_key`, schemas/pg_migrations/130_record_writer_heads.sql).
 PER_WRITER = frozenset(KINDS[kind].schema for kind in NON_DECISION_KINDS)
 
-# A head's columns, as a write binds them and a read selects them.
+# A head's columns, as a write binds them and a read selects them; `source_class` is ''
+# on a head a build before schemas/pg_migrations/164_record_source_class.sql wrote.
 _HEAD = (
     "org",
     "namespace",
@@ -355,6 +417,7 @@ _HEAD = (
     "created_at",
     "updated_at",
     "version",
+    "source_class",
 )
 _IDS = frozenset({"record_id", "schema_id", "memory_id", "evidence_id"})
 _HEAD_TIMES = ("valid_at", "valid_to", "created_at", "updated_at")
@@ -422,7 +485,7 @@ async def _served(org: str, namespace: str, args: list[Any]) -> str:
     scope = await label_scope.scope(org, [namespace])
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, args, alias="m")
+    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
     return " AND NOT " + _WRITER_HIDDEN.format(admits=admits)
 
 
@@ -653,7 +716,7 @@ async def restamp_heads(
                     namespace,
                     UUID(rid),
                     entry[namespace][str(row["user_id"])][rid],
-                    drop=("conflicts", "priors") if scrub else (),
+                    drop=("conflicts", "conflict_classes", "priors") if scrub else (),
                 )
     return HeadRestamp(frozenset(left), leases)
 
@@ -772,35 +835,24 @@ async def head(
     return None if row is None else _times(row)
 
 
-async def heads_of_key(
-    org: str,
-    namespaces: Sequence[str],
-    schema_name: str,
-    memory_key: str,
-    *,
-    writer: tuple[str, str, str] | None = None,
-) -> list[dict[str, Any]]:
-    """The key's newest head under each of `namespaces` (a target and its derived shadow),
-    only `writer`'s when it is given: its namespace, record id, memory id, JSON, write time
-    and version. A Postgres head holds no label column, so a shadow head reads as one no
-    label set admits."""
-    names = [n for n in namespaces if _storable(org, n, schema_name, memory_key, *(writer or ()))]
-    if not names:
+async def key_heads(org: str, keys: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    """The newest head of each (namespace, schema_name, memory_key) of `keys`, across
+    namespaces: its record id, writer, JSON and the class it stores (`source_class`, ''
+    for a head an older build wrote). A key with none, or one Postgres cannot store, is
+    absent."""
+    wanted = sorted({k for k in keys if not pg.unstorable(list(k))})
+    if not wanted or not _storable(org):
         return []
-    mine = _OF_WRITER if writer is not None else ""
     rows = await pg.fetch(
-        "SELECT DISTINCT ON (namespace) namespace, record_id::text AS rid, memory_id::text AS mid,"
-        " record_json, created_at, version FROM loom.records"
-        " WHERE org = $1 AND namespace = ANY($2::text[]) AND schema_name = $3"
-        f" AND memory_key = $4{mine}"
-        " ORDER BY namespace, version DESC",
+        "SELECT DISTINCT ON (namespace, schema_name, memory_key) namespace, schema_name, "
+        "memory_key, record_id::text AS rid, identity_agent, user_id, session_id, record_json, "
+        "source_class FROM loom.records WHERE org = $1 AND (namespace, schema_name, memory_key) "
+        "IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])) "
+        "ORDER BY namespace, schema_name, memory_key, version DESC",
         org,
-        names,
-        schema_name,
-        memory_key,
-        *(writer or ()),
+        *([k[i] for k in wanted] for i in range(3)),
     )
-    return [_times(r) for r in rows]
+    return [dict(r) for r in rows]
 
 
 async def writer_records(
@@ -894,8 +946,8 @@ async def heads_by_ids(
         return [], {}
     rows = await pg.fetch(
         "SELECT record_id::text AS rid, memory_key, memory_id::text AS mid, record_json, "
-        "valid_at, valid_to, updated_at, version::text AS version FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
+        "valid_at, valid_to, updated_at, version::text AS version, source_class "
+        "FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
         "ORDER BY updated_at DESC",
         org,
         namespace,

@@ -27,6 +27,7 @@ import sys
 from collections.abc import Iterator
 from typing import Any
 
+from server.clients._http import SPAN_URL
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
 from server.core.naming import org_or_sentinel
@@ -336,18 +337,20 @@ def _attach_log_handler(resource: Any, log_exporter: Any) -> None:
     try:
         import logging as stdlogging
 
-        from opentelemetry._logs import set_logger_provider
-        from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+        from opentelemetry.instrumentation.logging.handler import LoggingHandler
+        from opentelemetry.logs import set_logger_provider
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
         set_logger_provider(logger_provider)
 
-        # Attach LoggingHandler to the root logger so everything is captured.
         from server.core.diagnostics import public_log
 
-        handler = LoggingHandler(level=stdlogging.INFO, logger_provider=logger_provider)
+        handler = LoggingHandler(
+            level=stdlogging.INFO, logger_provider=logger_provider, log_code_attributes=True
+        )
         handler.addFilter(public_log)
         stdlogging.getLogger().addHandler(handler)
         _logger_provider = logger_provider
@@ -376,9 +379,34 @@ def _instrument_http(app: Any | None, exporter_mode: str, endpoint: str) -> None
     try:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
-        HTTPXClientInstrumentor().instrument()
+        # BaseInstrumentor.__new__ has no type annotations.
+        instrumentor = HTTPXClientInstrumentor()  # type: ignore[no-untyped-call]
+        instrumentor.instrument(request_hook=_span_url, async_request_hook=_async_span_url)
     except Exception as e:  # noqa: BLE001 — httpx spans are optional
         log.warning("HTTPXClientInstrumentor failed: %s", e)
+
+
+# The attributes an httpx client span holds its URL in, under the old and the stable HTTP
+# conventions.
+_URL_ATTRIBUTES = ("http.url", "url.full")
+
+
+def _span_url(span: Any, request: Any) -> None:
+    """An httpx request hook: a request that names the URL its span records (the
+    `SPAN_URL` extension, for a path that names a person or a query that carries a page
+    token) has that URL in its client span in place of the one sent."""
+    shown = (request.extensions or {}).get(SPAN_URL)
+    if not shown or not span.is_recording():
+        return
+    held = getattr(span, "attributes", None) or {}
+    for key in _URL_ATTRIBUTES:
+        if key in held:
+            span.set_attribute(key, shown)
+
+
+async def _async_span_url(span: Any, request: Any) -> None:
+    """`_span_url` for an async client's requests."""
+    _span_url(span, request)
 
 
 def metrics_on() -> bool:
@@ -533,11 +561,13 @@ def traced(name: str, **attrs: Any) -> Any:
         with traced("ch.insert.memory", table="loom.memory"):
             await ch.insert(...)
 
-    A no-op when OTel is disabled or no parent span is recording —
-    returns a context manager that does nothing. Never raises.
+    The block's wall is also charged to the running step's or request's `span_ms`
+    (`request_work.timed`), which loom.write_trace reads. The span is a no-op when OTel is
+    disabled or no parent span is recording. Never raises.
     """
     import contextlib
 
+    from server.core import request_work
     from server.core.diagnostics import codes_only
 
     if codes_only():
@@ -550,7 +580,7 @@ def traced(name: str, **attrs: Any) -> Any:
 
         @contextlib.contextmanager
         def _cm() -> Iterator[trace.Span]:
-            with tracer.start_as_current_span(name) as span:
+            with request_work.timed(name), tracer.start_as_current_span(name) as span:
                 try:
                     for k, v in attrs.items():
                         if v is not None:
@@ -790,6 +820,19 @@ def set_search_attributes(
         pass
 
 
+def set_session_attributes(*, results: int, truncated: bool = False) -> None:
+    """Put the size of a session read's answer (`session.receipt`, `session.list`) on the
+    active span. Counts alone: a memory key or a recall's cause can name a file."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        span.set_attribute("loom.session.results", results)
+        span.set_attribute("loom.session.truncated", truncated)
+    except Exception:  # noqa: BLE001 — span attrs must never fail a read
+        pass
+
+
 __all__ = [
     "init_otel",
     "init_request_instruments",
@@ -797,6 +840,7 @@ __all__ = [
     "langfuse_processor_status",
     "set_loom_attributes",
     "set_search_attributes",
+    "set_session_attributes",
     "shutdown",
     "traced",
     "worker_pass_span",

@@ -22,8 +22,8 @@ from typing import Any, Literal
 
 import httpx
 import pytest
-from loom_source_worker.host import LOOM_REF, HostLimits, RunSummary, run_once
-from loom_source_worker.host_backend import READER
+from loom_source_worker.host import LOOM_REF, HostLimits, HostState, RunSummary, run_once
+from loom_source_worker.host_backend import READER, HostBackend
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.sync import ACCESS_LISTS
 from loom_source_worker.sync_binding import SyncBinding
@@ -39,7 +39,7 @@ from loom_source_worker.sync_types import (
 )
 
 from tests.integration._eventually import within_cache_life
-from tests.integration._resources import unique_org
+from tests.integration._resources import require_mirrored_sources, unique_org
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
 from tests.integration.test_source_worker_turn_ch import HOME, HOST, WORKER, _post, _shown
@@ -61,10 +61,16 @@ _NO_COUNTS = dict.fromkeys(
         "over_budget",
         "absent",
         "access_missing",
+        "acl_stale",
         "withheld_n1",
+        "links_invalid",
+        "facets_invalid",
+        "links_capped",
+        "facets_dropped",
     ),
     0,
 )
+PUT, PUT_BATCH = "knowledge.source.worker.put", "knowledge.source.worker.put_batch"
 # The fixtures list four documents: one reads whole, one is cut short and two have no
 # fetch among the fixtures.
 _FIRST = {**_NO_COUNTS, "listed": 4, "uploaded": 1, "too_large": 1, "failed": 2}
@@ -77,10 +83,14 @@ class _Host:
     def __init__(self, base: str, org: str, token: str, mappings: Path) -> None:
         self._base, self._org, self._token, self._mappings = base, org, token, mappings
         self.allowed = frozenset({REF})
-        # The Loom ops the worker sent, by name.
+        # The Loom ops the worker sent, by name, and the document each upload carried, by
+        # put or in a batch.
         self.ops: list[str] = []
+        self.uploads: list[str] = []
         # The calls made on the upstream connection: `list_tools`, and each tool called.
         self.upstream: list[str] = []
+        # What the host's job keeps from one run to the next.
+        self.state = HostState()
         entries = json.loads((_FIXTURES / "tools.json").read_text())
         self._tools = [
             ToolDefinition(
@@ -121,6 +131,11 @@ class _Host:
         names in a JSON-RPC error is answered as an error result, as the worker's client
         expects; any other failure is the channel's."""
         self.ops.append(arguments["op"])
+        sent = arguments["arguments"]
+        if arguments["op"] == PUT_BATCH:
+            self.uploads += [entry["document_id"] for entry in sent["entries"]]
+        elif arguments["op"] == PUT:
+            self.uploads.append(sent["document_id"])
         call = {
             "jsonrpc": "2.0",
             "id": len(self.ops),
@@ -155,10 +170,12 @@ class _Host:
                 org=self._org,
                 home_namespace=HOME,
                 limits=HostLimits(request_bytes=1_000_000),
+                state=self.state,
             )
 
     def puts(self) -> int:
-        return self.ops.count("knowledge.source.worker.put")
+        """The documents the worker uploaded, by put or in a batch."""
+        return len(self.uploads)
 
 
 def _assigned(
@@ -175,7 +192,8 @@ def _assigned(
     """A fresh org whose agent has its home, and one source an administrator assigned to
     it with `access` on the mapping the host holds: the org, the administrator's token,
     the source's id and the agent's `host`. A mirrored source lists every document each
-    turn, so it is assigned without `changed_since`."""
+    turn, so it is assigned without `changed_since`; it skips on a server that takes no
+    new mirrored source."""
     org = worker_source_org(unique_org(label))
     ch_client.insert(
         "loom.namespaces",
@@ -191,6 +209,8 @@ def _assigned(
     mappings.mkdir()
     (mappings / "docs.json").write_bytes(_MAPPING)
     administrator = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    if access == "mirrored":
+        require_mirrored_sources(base, administrator)
     made = _post(
         base,
         administrator,
@@ -441,6 +461,7 @@ class _Permissioned:
     fetched, by document."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self) -> None:
         self.lists: dict[str, SyncAccess] = {}
@@ -472,19 +493,18 @@ class _Permissioned:
         return "unknown"
 
 
-class _PermissionedBackend:
-    """The backend `run_once` builds, binding each source of the host's home namespace
-    to `reader`."""
+class _PermissionedBackend(HostBackend):
+    """The host backend `run_once` builds, binding each source of the host's home
+    namespace to `reader` in place of the mapped reader. Every other member is the host
+    backend's, run on the host's mapping and connections."""
 
-    def __init__(self, reader: _Permissioned, *_: Any, home_namespace: str, **__: Any) -> None:
-        self._reader, self._home = reader, home_namespace
+    def __init__(self, reader: SourceReader, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._reader = reader
 
     async def bind(self, binding: SyncBinding) -> SourceReader:
-        assert binding.namespace == self._home
+        assert binding.namespace == self._home_namespace
         return self._reader
-
-    async def still_bound(self, binding: SyncBinding) -> bool:
-        return True
 
 
 def _permissioned(monkeypatch: pytest.MonkeyPatch) -> _Permissioned:
@@ -520,7 +540,7 @@ def _live_copies(ch_client: Any, org: str) -> list[tuple[str, str, str]]:
     return [(row[0], row[1], row[2]) for row in rows]
 
 
-def _committed_counts(ch_client: Any, org: str) -> dict[str, int]:
+def _committed_counts(ch_client: Any, org: str) -> dict[str, Any]:
     """The counts the source's last commit carried, as its state row holds them."""
     (row,) = ch_client.query(
         "SELECT detail FROM loom.code_index_state FINAL "
@@ -560,11 +580,11 @@ async def test_a_server_without_lists_gets_no_permissioned_copy(
     counts = {**_NO_COUNTS, "listed": 2, "uploaded": 1, "withheld_n1": 1}
     assert turn.counts == counts and host.puts() == 1
     assert [copy[:2] for copy in _live_copies(ch_client, org)] == [(HOME, _copy(source_id, "open"))]
-    # The server holds every count it declares; a reader without a field profile did
-    # none of its work.
+    # The server holds every count it declares: a reader without a field profile did
+    # none of its work, and the relation registry refused none of its links.
     profiled = ("fields_dropped", "redactions_domain", "redactions_mask", "redactions_drop")
     zero = dict.fromkeys((*profiled, "profile_refused"), 0)
-    assert _committed_counts(ch_client, org) == {**counts, **zero}
+    assert _committed_counts(ch_client, org) == {**counts, **zero, "links_refused": {}}
 
 
 @pytest.mark.asyncio
@@ -610,3 +630,99 @@ async def test_a_mirrored_host_turn_stores_the_list_in_the_mirror(
         "owner": "",
         "unread": False,
     }
+
+
+class _Twenty:
+    """A reader that lists twenty documents on one page and fetches each."""
+
+    budgeted = True
+    absence_retires = True
+    ids = [f"page-{n:02d}" for n in range(20)]
+
+    async def list_since(
+        self, checkpoint: str | None, *, full: bool, deadline: float
+    ) -> AsyncIterator[Page]:
+        yield Page([Listed(key, "r1", "", key, "") for key in self.ids], [], "end", True)
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        return SyncDocument(
+            id=document_id,
+            title=f"Runbook {document_id}",
+            text=f"# Runbook {document_id}\n\nBefore a release, {QUERY}.",
+            link="",
+            revision="r1",
+            modified_at="",
+        )
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        return "unknown"
+
+
+class _BatchlessServer(_Host):
+    """The host of a server whose claim answers list no `put_batch`: a build before the
+    op, or what a worker before it reads of any claim."""
+
+    async def _loom(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        result = await super()._loom(tool, arguments)
+        answer = result.structured
+        if arguments["op"] == "knowledge.source.worker.claim" and isinstance(answer, dict):
+            features = [one for one in answer.get("server_features", []) if one != "put_batch"]
+            result = ToolResult({**answer, "server_features": features}, [], result.is_error)
+        return result
+
+
+class _OlderReplica(_Host):
+    """The host of a server whose claims list `put_batch` while a replica of the build
+    before it answers each put_batch, as the op tool answers an op it does not serve."""
+
+    async def _loom(self, tool: str, arguments: dict[str, Any]) -> ToolResult:
+        if arguments["op"] == PUT_BATCH:
+            self.ops.append(PUT_BATCH)
+            return ToolResult({"code": "UNKNOWN_OP", "error": "unknown op"}, [], True)
+        return await super()._loom(tool, arguments)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "batches", "puts"),
+    [(_Host, 2, 0), (_BatchlessServer, 0, 20), (_OlderReplica, 1, 20)],
+    ids=["batches", "no-feature", "older-replica"],
+)
+async def test_worker_version_skew(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: type[_Host],
+    batches: int,
+    puts: int,
+) -> None:
+    """Fails when a worker does not store the twenty documents of a turn: in two batches
+    against a server that serves put_batch, the first new document's answered before the
+    rest are fetched, by put against one whose claim lists no `put_batch`, as one before
+    the op answers or a worker before it reads, and by put after a replica of the build
+    before answers its batch as an op it does not serve."""
+    monkeypatch.setattr(
+        "loom_source_worker.host.HostBackend", partial(_PermissionedBackend, _Twenty())
+    )
+    org, _, source_id, worker = _assigned(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        tmp_path,
+        f"host-skew-{host.__name__.strip('_').lower()}",
+        host=host,
+    )
+
+    (turn,) = (await worker.run()).turns
+
+    assert (turn.outcome, turn.listing, turn.error) == ("done", "complete", "")
+    assert turn.counts == {**_NO_COUNTS, "listed": 20, "uploaded": 20}
+    assert (worker.ops.count(PUT_BATCH), worker.ops.count(PUT)) == (batches, puts)
+    stored = sorted(_copy(source_id, key) for key in _Twenty.ids)
+    assert [copy[:2] for copy in _live_copies(ch_client, org)] == [(HOME, uri) for uri in stored]

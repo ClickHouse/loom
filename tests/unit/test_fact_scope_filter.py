@@ -16,10 +16,12 @@ from server.memory.app import serve_line
 from server.memory.app.search.guidance import attach_stage
 from server.memory.domain import fact_scope
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
 from server.observability import degradations
 from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
@@ -30,6 +32,7 @@ OWNER = "human:dana@example.com"
 PERSON = fact_scope.person_tag("o", OWNER)
 SAM = fact_scope.person_tag("o", "human:sam")
 LINE = ServeLine(lineage="s-abc", repo=REPO, branch="feat/x", person=PERSON[7:])
+HERE = (f"repo:{REPO}",)  # the repositories the request names
 BRANCH_TAGS = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
 
 
@@ -58,8 +61,9 @@ def _keys(hits: list[Any]) -> list[str]:
 
 @pytest.fixture
 def on_line(monkeypatch: pytest.MonkeyPatch) -> ServeLine:
-    """The request names `LINE`: its headers and its session owner."""
+    """The request names `LINE` and `HERE`: its headers and its session owner."""
     set_request_repo(f"repo:{REPO}")
+    set_request_repos(HERE[0])
     set_request_lineage("S-ABC")
     set_request_branch("feat/x")
     monkeypatch.setattr(serve_line, "session_owner", lambda: OWNER)
@@ -78,28 +82,33 @@ async def test_startup_listing_sql_has_line(
 ) -> None:
     ch = RecordingCH(strict=False)
     ident = memory_repo.Identity(org="o", namespace="ns", agent="*")
-    await memory_repo.list_by_namespace(ident, scope=WHOLE_NAMESPACE, line=on_line, ch=ch)
+    await memory_repo.list_by_namespace(
+        ident, scope=WHOLE_NAMESPACE, line=on_line, repo_tags=HERE, ch=ch
+    )
     await memory_repo.list_by_namespace(ident, scope=WHOLE_NAMESPACE, ch=ch)
     on, off = ch.calls
     assert fact_scope.in_line_sql() in on.sql
     assert fact_scope.in_line_params(on_line).items() <= on.params.items()
+    assert fact_scope.SAME_REPOSITORY_SQL in on.sql and on.params["repo_tags"] == [*HERE]
     assert fact_scope.in_line_sql() not in off.sql
+    assert fact_scope.SAME_REPOSITORY_SQL not in off.sql
 
-    # Both listings of a startup pack, the pins and the recent rows, carry the line.
+    # Both listings of a startup pack, the pins and the recent rows, carry the line and the
+    # request's repositories.
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
 
     lines: list[Any] = []
 
     async def listing(ident: Any, **kw: Any) -> list[Any]:
-        lines.append(kw.get("line"))
+        lines.append((kw.get("line"), kw.get("repo_tags")))
         return []
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", listing)
     await handle_context_pack(
         ContextPackInput(org="o", namespace="ns", agent="a", mode="startup", top_k=5)
     )
-    assert len(lines) >= 2 and set(lines) == {on_line}
+    assert len(lines) >= 2 and set(lines) == {(on_line, HERE)}
 
 
 def test_pack_drops_out_of_line_hits_and_cuts_to_top_k() -> None:
@@ -112,7 +121,7 @@ def test_pack_drops_out_of_line_hits_and_cuts_to_top_k() -> None:
         _hit("own_branch", BRANCH_TAGS),
     ]
     taken = [_hit("taken_other", ["scope:person", "person:ffffffffffffffff"]), _hit("taken", [])]
-    kept, kept_taken = serve_line.pack_hits(found, taken, LINE, top_k=3)
+    kept, kept_taken = serve_line.pack_hits(found, taken, LINE, repo_tags=(), top_k=3)
     assert _keys(kept) == ["everywhere1", "own_session", "everywhere2"]
     assert _keys(kept_taken) == ["taken"]
 
@@ -159,11 +168,36 @@ async def test_task_pack_serves_top_k_facts_beside_a_computed_row(
     out = await handle_context_pack(
         ContextPackInput(org="o", namespace="ns", agent="a", query="how many", top_k=5)
     )
-    assert asked == [10]  # top_k and the room for the hits a pack drops
+    assert asked == [15]  # top_k and the room for the hits a pack drops
     assert [key for _, key in out._served_rows] == [
         "derived_aggregate",
         *(f"fact_{i}" for i in range(5)),
     ]
+
+
+def test_pack_drops_undecided_hits_and_another_repositorys() -> None:
+    """The statements left out another repository's rows by their search copy's tags; the
+    pack judges each hit again on its head's, and an undecided hit gives its place to the
+    next one."""
+    here, there = HERE[0], "repo:ffffffffff"
+    undecided = _hit("undecided", [])
+    undecided.stage = "undecided"
+    retagged = _hit("retagged", [here])
+    attach_stage(retagged, {"tags": [there]})
+    found = [
+        undecided,
+        retagged,
+        _hit("fork", [there, here]),
+        _hit("untagged", ["topic"]),
+        _hit("next", [here]),
+    ]
+    taken = [_hit("taken_there", [there]), _hit("taken", [])]
+    kept, kept_taken = serve_line.pack_hits(list(found), list(taken), LINE, repo_tags=HERE, top_k=2)
+    assert _keys(kept) == ["fork", "untagged"] and _keys(kept_taken) == ["taken"]
+    # A request that names no repository is served every repository's.
+    kept, kept_taken = serve_line.pack_hits(found, taken, LINE, repo_tags=(), top_k=5)
+    assert _keys(kept) == ["retagged", "fork", "untagged", "next"]
+    assert _keys(kept_taken) == ["taken_there", "taken"]
 
 
 def test_pack_judges_a_hit_on_its_head_tags() -> None:
@@ -178,7 +212,9 @@ def test_pack_judges_a_hit_on_its_head_tags() -> None:
     head_only = _hit("head_only", None, "s-abc")
     attach_stage(head_only, {"tags": ["scope:session"]})
     with degradations.unit():
-        kept, _ = serve_line.pack_hits([restored, applied, head_only], [], LINE, top_k=5)
+        kept, _ = serve_line.pack_hits(
+            [restored, applied, head_only], [], LINE, repo_tags=(), top_k=5
+        )
         assert degradations.current() == []
     assert _keys(kept) == ["applied", "head_only"]
 
@@ -200,6 +236,8 @@ async def test_stack_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: Serv
     for read in reads:
         assert fact_scope.in_line_sql() in read.sql
         assert fact_scope.in_line_params(on_line).items() <= read.params.items()
+        assert fact_scope.SAME_REPOSITORY_SQL in read.sql
+        assert read.params["repo_tags"] == [*HERE]
 
 
 async def test_for_file_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: ServeLine) -> None:
@@ -464,8 +502,9 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """procedure.match called with a pack's or the stack's line leaves out a procedure kept
-    for another session, or for a branch that merged since it was written, judged on the
-    row read for its body; called alone it matches every one."""
+    for another session or for a branch that merged since it was written, one nobody
+    decided and one whose key's newest row is another repository's, judged on the row read
+    for its body; called alone it matches every one."""
     from dataclasses import replace
     from datetime import datetime
     from types import SimpleNamespace
@@ -478,9 +517,14 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
         "other": _procedure_row("other", "s-other", ["procedure", "scope:session"]),
         "plain": _procedure_row("plain", "-", ["procedure"]),
         "branch": _procedure_row("branch", "-", ["procedure", *BRANCH_TAGS]),
+        "idea": _procedure_row("idea", "-", ["procedure", "decision:proposed"]),
+        "elsewhere": _procedure_row("elsewhere", "-", ["procedure", "repo:ffffffffff"]),
     }
 
-    async def search(_inp: Any) -> Any:
+    searched: list[tuple[str, ...]] = []
+
+    async def search(inp: Any) -> Any:
+        searched.append(inp._repo_tags)
         hits = [SimpleNamespace(namespace="ns", memory_key=k, similarity=0.9) for k in rows]
         return SimpleNamespace(results=hits)
 
@@ -489,25 +533,64 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
-    request = ProcedureMatchInput(org="o", namespace="ns", situation="release")
+    request = ProcedureMatchInput(org="o", namespace="ns", situation="release", top_k=len(rows))
     matched = await handle_procedure_match(request)
-    assert [m.memory_key for m in matched.matches] == ["own", "other", "plain", "branch"]
-    request._serve_line = LINE
+    assert [m.memory_key for m in matched.matches] == list(rows)
+    request._serve_line, request._repo_tags = LINE, HERE
     matched = await handle_procedure_match(request)
+    assert searched == [(), HERE]  # another repository's leave in the search's statements
     assert [m.memory_key for m in matched.matches] == ["own", "plain", "branch"]
     request._serve_line = replace(LINE, branch_merged_at=datetime(2026, 10, 1))
     matched = await handle_procedure_match(request)
     assert [m.memory_key for m in matched.matches] == ["own", "plain"]
 
 
+async def test_a_procedure_left_out_gives_its_place_to_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the best-matched procedures of a pack or the stack leave their place empty
+    because nobody decided them or they are kept for another session. procedure.match itself
+    still answers them."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app.procedure import handle_procedure_match
+
+    ideas = [f"idea_{i}" for i in range(serve_line.UNSETTLED_SLACK)]
+    others = [f"other_{i}" for i in range(serve_line.OUT_OF_LINE_SLACK)]
+    rows = {
+        **{k: _procedure_row(k, "-", ["procedure", "decision:proposed"]) for k in ideas},
+        **{k: _procedure_row(k, "s-other", ["procedure", "scope:session"]) for k in others},
+        "decided": _procedure_row("decided", "-", ["procedure"]),
+        "next": _procedure_row("next", "-", ["procedure"]),
+    }
+
+    async def search(inp: Any) -> Any:
+        hits = [SimpleNamespace(namespace="ns", memory_key=k, similarity=0.9) for k in rows]
+        return SimpleNamespace(results=hits[: inp.top_k])
+
+    async def by_keys(_identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [rows[k] for k in keys]
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
+    request = ProcedureMatchInput(org="o", namespace="ns", situation="release", top_k=1)
+    matched = await handle_procedure_match(request)
+    assert [m.memory_key for m in matched.matches] == ["idea_0"]
+    request._serve_line = LINE
+    matched = await handle_procedure_match(request)
+    assert [m.memory_key for m in matched.matches] == ["decided"]
+
+
 def _lines_asked(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """The line each procedure.match call is made for; every call matches nothing."""
+    """The line and repositories each procedure.match call is made for; every call matches
+    nothing."""
     from server.memory.api.models_procedure import ProcedureMatchOutput
 
     asked: list[Any] = []
 
     async def match(inp: Any) -> ProcedureMatchOutput:
-        asked.append(inp._serve_line)
+        asked.append((inp._serve_line, inp._repo_tags))
         return ProcedureMatchOutput(matches=[])
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", match)
@@ -531,7 +614,7 @@ async def test_pack_procedures_match_on_the_request_line(
             only_sections=["procedures"],
         )
     )
-    assert asked == [on_line]
+    assert asked == [(on_line, HERE)]
 
 
 async def test_stack_procedures_match_on_the_request_line(
@@ -543,7 +626,7 @@ async def test_stack_procedures_match_on_the_request_line(
     asked = _lines_asked(monkeypatch)
     input = MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="release")
     await stack._stack_procedures(input, stack._StackFill(budget=1000))
-    assert asked == [on_line]
+    assert asked == [(on_line, HERE)]
 
 
 def _selected(row: dict[str, Any]) -> Any:
@@ -659,7 +742,7 @@ async def test_point_read_stamps_only_the_hits_own_row(monkeypatch: pytest.Monke
         ("topic",),
     )
     assert work == {"tags_unread": 1}
-    kept, _ = serve_line.pack_hits([own, nameless, same], [], LINE, top_k=5)
+    kept, _ = serve_line.pack_hits([own, nameless, same], [], LINE, repo_tags=(), top_k=5)
     assert _keys(kept) == ["same"]
 
 
@@ -753,9 +836,16 @@ def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
     monkeypatch.setattr(procedure, "record_memory_drop", record)
     rows = [{"memory_key": "other_session", "tags": ["scope:session"], "session_id": "s-other"}]
     serve_line.drop_out_of_line(rows, LINE, op="memory.for_file", surface="for_file")
+    unsettled = [{"tags": ["decision:proposed"]}, {"tags": ["repo:ffffffffff"]}, {"tags": []}]
+    serve_line.drop_unsettled(unsettled, HERE, surface="for_file")
+    assert unsettled == [{"tags": []}]
     other = _procedure_row("other", "s-other", ["procedure", "scope:session"])
-    assert procedure._on_line({("ns", "other"): other}, LINE) == {}
-    assert counted == [("fact_scope", "for_file", 1), ("fact_scope", "procedures", 1)]
+    assert procedure._served({("ns", "other"): other}, PackRule(LINE)) == {}
+    assert counted == [
+        ("fact_scope", "for_file", 1),
+        ("fact_scope", "for_file", 2),
+        ("fact_scope", "procedures", 1),
+    ]
 
 
 @pytest.fixture

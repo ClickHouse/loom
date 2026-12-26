@@ -143,8 +143,10 @@ async def test_the_ranking_statement_names_no_vector_and_no_text() -> None:
     # The row read returns the hit columns, the exact distance and the keys matched.
     kind, sql, params = ch.calls[1]
     assert kind == "rows" and len(ch.calls) == 2
-    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance" in sql
-    assert "arrayIntersect(keys, {query_keys:Array(String)}) AS matched FROM loom.chunks" in sql
+    assert (
+        "arrayIntersect(keys, {query_keys:Array(String)}) AS matched, "
+        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks"
+    ) in sql
     assert params["q"] == [0.1] * 4 and len(params["keys"]) == 3
 
 
@@ -196,6 +198,40 @@ async def test_a_group_past_the_window_is_ordered_by_one_group_statement() -> No
     ) in sql
     assert not re.search(r"\b(content|context)\b", sql)
     assert len(ch.calls[2][2]["keys"]) == 4
+    assert [h.source_uri for h in page.hits] == [_key(i)[1] for i in (0, 399, 398, 397)]
+
+
+@pytest.mark.parametrize("copies", [False, True])
+async def test_the_group_statement_ranks_the_copy_rows_exactly_when_the_scope_reads_them(
+    monkeypatch: pytest.MonkeyPatch, copies: bool
+) -> None:
+    """Fails when the group statement ranks the copy rows of a scope one of whose names
+    holds no complete copy, or the chunks' own vectors once every name holds one
+    (`vector_copy_fill.copies_serve`)."""
+    top = [(_key(0), ("orders", "events"), 0.9)]
+    tied = [(_key(i), ("orders",), 1.0 - i / 1000) for i in range(1, 400)]
+    ch = Chunks([*top, *tied])
+    asked: list[tuple[str, tuple[str, ...], str]] = []
+    grouped: list[bool] = []
+    unread = lexical.keys_tie_group
+
+    async def serve(org: str, namespaces: Any, *, model: str) -> bool:
+        asked.append((org, tuple(namespaces), model))
+        return copies
+
+    async def group(*args: Any, copy: bool, **kw: Any) -> list[dict[str, Any]]:
+        grouped.append(copy)
+        return await unread(*args, **kw)
+
+    async def distances(org: str, model: str, q: Any, keys: Any, *, ch: Any) -> dict[Any, float]:
+        held = {key: d for key, _held, d in [*top, *tied]}
+        return {key: held[key] for key in keys}
+
+    monkeypatch.setattr(lexical_leg.vector_copy_fill, "copies_serve", serve)
+    monkeypatch.setattr(lexical_leg.lexical, "keys_tie_group", group)
+    monkeypatch.setattr(lexical_leg.copy_repo, "distances", distances)
+    page = await lexical_leg.keys_page(_q(top_k=4), ch=ch)
+    assert grouped == [copies] and set(asked) == {("o", ("ns",), "m")}
     assert [h.source_uri for h in page.hits] == [_key(i)[1] for i in (0, 399, 398, 397)]
 
 

@@ -11,6 +11,7 @@ ClickHouse."""
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import inspect
 import re
@@ -25,7 +26,6 @@ from server.auth.gateway import effective_auth
 from server.core import ttl_cache
 from server.insights.app import mentor as m
 from server.insights.app import mentor_rules
-from server.observability import ledger
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_mentor import _call, _told, _transports
@@ -45,8 +45,6 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     yield
     m.reset_cache()
-    # `_told` publishes the code on a context variable that outlives the case.
-    ledger.set_hint_context("")
 
 
 def _entries() -> dict[tuple[str, ...], dict[str, Any]]:
@@ -77,10 +75,15 @@ def test_a_sessions_state_holds_hint_codes_counts_and_digests(transport: str) ->
     """Twelve sets of one key, a set of another and a get that misses: the entry holds
     the two codes told, their number and a count for each key under an eight-byte digest,
     and neither key as a value, as a dict key or in its `repr`."""
-    for _ in range(12):
-        _told(transport, "memory.set", {**_HERE, **_set()}, _STORED, "sb")
-    _told(transport, "memory.set", {**_HERE, **_set(_OTHER)}, _STORED, "sb")
-    _told(transport, "memory.get", {**_HERE, "memory_key": _OTHER}, _MISS, "sb")
+
+    def calls() -> None:
+        for _ in range(12):
+            _told(transport, "memory.set", {**_HERE, **_set()}, _STORED, "sb")
+        _told(transport, "memory.set", {**_HERE, **_set(_OTHER)}, _STORED, "sb")
+        _told(transport, "memory.get", {**_HERE, "memory_key": _OTHER}, _MISS, "sb")
+
+    # In a copy of the context, as a request runs: the code the miss publishes ends with it.
+    contextvars.copy_context().run(calls)
     ((address, entry),) = _entries().items()
     for leaf in (leaf for value in entry.values() for leaf in _leaves(value)):
         if isinstance(leaf, str):
@@ -167,7 +170,9 @@ def test_two_token_subjects_that_send_one_user_id_and_session_id_share_no_entry(
 
     def told(subject: str, op: str, more: dict[str, str], result: dict[str, Any]) -> str | None:
         with _as(subject):
-            hint = _told(transport, op, {**_HERE, **more}, result, "sb")
+            hint = contextvars.copy_context().run(
+                _told, transport, op, {**_HERE, **more}, result, "sb"
+            )
         return hint[0] if hint else None
 
     assert [told(_ALICE, "memory.set", _set(), _STORED) for _ in range(4)] == [None] * 4

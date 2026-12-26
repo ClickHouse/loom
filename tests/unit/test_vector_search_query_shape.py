@@ -40,6 +40,9 @@ _EXPECTED_ORDER_BY = {
     # took. The pool's exact statement carries no codes setting and sorts by the distance
     # and then the row order.
     "server/memory/app/search/sql.py": ["ORDER BY distance ASC\n"],
+    # The clustered candidate read of the coded copy, codes first: an f-string, so its
+    # LIMIT parameter is spelled with doubled braces in the source.
+    "server/knowledge/store/vector_copy.py": ["ORDER BY distance ASC LIMIT {{c:UInt32}}"],
 }
 
 

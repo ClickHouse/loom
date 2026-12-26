@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
@@ -15,6 +16,9 @@ from server.knowledge.app.source_search import Hydrated, discover, hydrate, rech
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.store.source_candidates import ChunkKey, Leg, chunk_key
 
+if TYPE_CHECKING:
+    from server.knowledge.app.search_legs import Fusion
+
 
 @dataclass
 class _Pass:
@@ -23,7 +27,8 @@ class _Pass:
     legs: tuple[Leg, ...]
     fallback: list[ChunkHit]
     top_k: int
-    lexical_weight: float
+    # How its legs fuse (`search_legs.read_fusion`).
+    fusion: Fusion
     # The date of the copy that filled the `recent` leg's pool, where its stream was
     # closed; None when the stream ended, and for any other leg.
     mirrored_through: datetime | None = None
@@ -51,7 +56,7 @@ class _Pass:
             legs=self.legs,
             fallback=self.fallback,
             top_k=self.top_k,
-            lexical_weight=self.lexical_weight,
+            fusion=self.fusion,
             recent_match=self.recent_match,
         )
 
@@ -85,9 +90,10 @@ class SearchPasses:
         legs: tuple[Leg, ...],
         fallback: list[ChunkHit],
         top_k: int,
-        lexical_weight: float = 1.0,
+        fusion: Fusion,
     ) -> None:
-        """Gather a statically selected pass without exposing provisional rankings."""
+        """Gather a statically selected pass without exposing provisional rankings.
+        `fusion` fuses its legs (`search_legs.read_fusion`)."""
         set_query_tag("knowledge.mirror.search_pass")
         mirrored = {}
         filled: dict[Leg, Admitted] = {}
@@ -118,7 +124,7 @@ class SearchPasses:
                 legs=legs,
                 fallback=fallback,
                 top_k=top_k,
-                lexical_weight=lexical_weight,
+                fusion=fusion,
                 mirrored_through=through,
                 recent_match=recent_match(query),
             )

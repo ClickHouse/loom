@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.assistant.domain.quotes import fold, quote_in
+from server.core.quotes import fold, quote_in
 
 
 def test_fold_removes_markup_keeps_a_link_label_collapses_whitespace_and_casefolds() -> None:

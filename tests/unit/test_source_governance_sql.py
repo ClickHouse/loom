@@ -1,10 +1,10 @@
 """The SQL twins of a document's item time and type, run on clickhouse-local: over one
 metadata corpus they answer what `lineage.item_time_of` and `lineage.item_type_of`
-answer in Python, so the retention page selects what the head check and the sync gate
-judge, and a preview counts what the pass removes. The retention page walks its keyset
-oldest first, every eligible address once, and leaves a deferred one out. A preview past
-its row bound refuses rather than plan part of its scope, and counts the items with no
-item time without reading them."""
+answer in Python, a recording copy dated by its creation, so the retention page selects
+what the head check and the sync gate judge, and a preview counts what the pass removes.
+The retention page walks its keyset oldest first, every eligible address once, and
+leaves a deferred one out. A preview past its row bound refuses rather than plan part of
+its scope, and counts the items with no item time without reading them."""
 
 from __future__ import annotations
 
@@ -52,6 +52,30 @@ METADATA: list[dict[str, Any]] = [
     {"source_modified_at": 1762254900},
     {"ingested_format": ""},
     {},
+    # A recording copy dates by its creation (the meeting's start) when that reads, and
+    # every other copy by its modification.
+    {
+        "source_kind": "recording",
+        "source_created_at": "2026-11-04T10:00:00+00:00",
+        "source_modified_at": "2026-11-04T11:15:00+00:00",
+    },
+    {"source_kind": "recording", "source_modified_at": "2026-11-04T11:15:00+00:00"},
+    {
+        "source_kind": "recording",
+        "source_created_at": "not a date",
+        "source_modified_at": "2026-11-04T11:15:00+00:00",
+    },
+    {
+        "source_kind": "recording",
+        "source_created_at": "2100-01-01T00:00:00+00:00",
+        "source_modified_at": "2026-11-04T11:15:00+00:00",
+    },
+    {"source_kind": "recording", "source_created_at": "2026-11-04T10:00:00+00:00"},
+    {
+        "source_kind": "gdrive",
+        "source_created_at": "2026-11-04T10:00:00+00:00",
+        "source_modified_at": "2026-11-04T11:15:00+00:00",
+    },
 ]
 
 

@@ -172,6 +172,8 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "expire_offered_before",
         "count_user_corrections",
         "source_class",
+        "include_per_item",
+        "audience",
     }
 )
 

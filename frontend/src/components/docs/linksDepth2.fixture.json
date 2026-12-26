@@ -1,0 +1,111 @@
+{
+  "found": true,
+  "source_uri": "issues/101.md",
+  "namespace": "pub",
+  "title": "Checkout times out on large carts",
+  "revision": 1,
+  "graph": {
+    "nodes": [
+      {
+        "address": "issues/101.md",
+        "title": "Checkout times out on large carts",
+        "kind": "document",
+        "namespace": "pub",
+        "source_class": "asserted",
+        "state": "live",
+        "hop": 0,
+        "degree": 2
+      },
+      {
+        "address": "changes/12.md",
+        "title": "Raise the checkout timeout",
+        "kind": "document",
+        "namespace": "pub",
+        "source_class": "asserted",
+        "state": "live",
+        "hop": 1,
+        "degree": 1
+      },
+      {
+        "address": "changes/7.md",
+        "title": "Batch cart price lookups",
+        "kind": "document",
+        "namespace": "pub",
+        "source_class": "asserted",
+        "state": "live",
+        "hop": 1,
+        "degree": 3
+      },
+      {
+        "address": "changes/8.md",
+        "title": "Batch cart price lookups for release 2.3",
+        "kind": "document",
+        "namespace": "pub",
+        "source_class": "asserted",
+        "state": "live",
+        "hop": 2
+      },
+      {
+        "address": "changes/9.md",
+        "title": "Batch cart price lookups for release 2.2",
+        "kind": "document",
+        "namespace": "pub",
+        "source_class": "asserted",
+        "state": "live",
+        "hop": 2
+      }
+    ],
+    "edges": [
+      {
+        "from": "changes/12.md",
+        "to": "issues/101.md",
+        "relation": "fixed_by",
+        "direction": "in",
+        "authority": "strong",
+        "basis": "declared",
+        "asserters": ["field:fixes"],
+        "attributes": {},
+        "validity": {},
+        "hop": 1
+      },
+      {
+        "from": "changes/7.md",
+        "to": "issues/101.md",
+        "relation": "fixed_by",
+        "direction": "in",
+        "authority": "strong",
+        "basis": "declared",
+        "asserters": ["field:fixes"],
+        "attributes": {},
+        "validity": {},
+        "hop": 1
+      },
+      {
+        "from": "changes/8.md",
+        "to": "changes/7.md",
+        "relation": "backported_as",
+        "direction": "in",
+        "authority": "strong",
+        "basis": "declared",
+        "asserters": ["field:backport_of"],
+        "attributes": {},
+        "validity": {},
+        "hop": 2
+      },
+      {
+        "from": "changes/9.md",
+        "to": "changes/7.md",
+        "relation": "backported_as",
+        "direction": "in",
+        "authority": "strong",
+        "basis": "declared",
+        "asserters": ["field:backport_of"],
+        "attributes": {},
+        "validity": {},
+        "hop": 2
+      }
+    ],
+    "truncated": false
+  },
+  "applied": []
+}

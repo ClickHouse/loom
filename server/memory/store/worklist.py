@@ -3,10 +3,10 @@ decision, each under its kind, most served key first.
 
 One statement per call. It reads `loom.memory` under FINAL without the value column,
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
-the window (`served.BY_KEY_SQL`) and keeps `lim` rows of each kind after the order, with
+the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the order, with
 the kind's whole count beside every row. Both reads of `loom.memory` take the request's
-whole label condition after FINAL. The rows of the changed-evidence kind are those the
-caller names by id.
+namespace condition (`label_scope`) after the merge. The rows of the changed-evidence kind
+are those the caller names by id.
 """
 
 from __future__ import annotations
@@ -17,13 +17,14 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.ch_params import chunks
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.capture_review import VISIBLE_PROPOSAL_SQL
 from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.domain.trust import STALE_SQL
 from server.memory.domain.worklist import DUPLICATE, EVIDENCE_CHANGED
-from server.memory.store.served import BY_KEY_SQL
+from server.memory.store.served import by_key_sql
 
 # Kind → the predicate over a live `loom.memory` row that puts it in the kind. The names
 # and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`,
@@ -41,34 +42,17 @@ KIND_SQL: dict[str, str] = {
     DUPLICATE: DUPLICATE_SQL,
 }
 
-# The limit binds as `lim`: the oldest supported native client refuses a parameter named
-# `limit`. The id is selected as `id`: an alias named memory_id would shadow the column.
-_RANKED_SQL = """
-    SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
-           w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
-           w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
-           w.source_class AS source_class, w.sensitivity AS sensitivity,
-           w.updated_at AS updated_at,
-           w.verified_by AS verified_by, w.verified_at AS verified_at,
-           ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
-           if(s.served > 0, s.last_at, NULL) AS last_served_at,
-           count() OVER (PARTITION BY w.kind) AS total
-    FROM (
-        SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
-               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
-               arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND /*names*/ AND tombstoned_at IS NULL
-          AND ({waiting}){scope}
-    ) AS w
-    LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
-    ORDER BY served_count DESC, updated_at ASC, w.memory_id ASC
-    LIMIT {lim:UInt32} BY kind
-"""
 
-
-def _statement(scope_sql: str, evidence: Sequence[str] = (), *, own_captures: bool = False) -> str:
-    """The ranking statement. `evidence` names the bound lists of ids that make the
+def _statement(
+    label: LabelScope,
+    params: dict[str, Any],
+    scope_sql: str,
+    evidence: Sequence[str] = (),
+    *,
+    own_captures: bool = False,
+) -> str:
+    """The ranking statement over the rows `label`'s namespace condition keeps, its values
+    bound in `params`. `evidence` names the bound lists of ids that make the
     changed-evidence kind; with none the statement leaves the kind out. `own_captures`
     leaves out the proposals another actor captured, as `memory.proposals` does outside
     the caller's own namespace: the bound `viewer` is the actor whose captures stay."""
@@ -80,13 +64,37 @@ def _statement(scope_sql: str, evidence: Sequence[str] = (), *, own_captures: bo
             f"memory_id IN {{{name}:Array(UUID)}}" for name in evidence
         )
     kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in predicates.items())
-    return (
-        _RANKED_SQL.replace("{kinds}", kinds)
-        # Each predicate in its own parentheses: one may hold an OR of its own.
-        .replace("{waiting}", " OR ".join(f"({predicate})" for predicate in predicates.values()))
-        .replace("{served}", BY_KEY_SQL)
-        .replace("{scope}", scope_sql)
-    )
+    # Each predicate in its own parentheses: one may hold an OR of its own.
+    waiting = " OR ".join(f"({predicate})" for predicate in predicates.values())
+    names = label_scope.namespaces_sql(label, params)
+    served = by_key_sql(label, params, scope_sql)
+    # The limit binds as `lim`: the oldest supported native client refuses a parameter
+    # named `limit`. The id is selected as `id`: an alias named memory_id would shadow the
+    # column.
+    return f"""
+    SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
+           w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
+           w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
+           w.source_class AS source_class, w.sensitivity AS sensitivity,
+           w.updated_at AS updated_at,
+           w.verified_by AS verified_by, w.verified_at AS verified_at,
+           w.confirmed_at AS confirmed_at,
+           ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
+           if(s.served > 0, s.last_at, NULL) AS last_served_at,
+           count() OVER (PARTITION BY w.kind) AS total
+    FROM (
+        SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
+               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
+               confirmed_at,
+               arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
+          AND ({waiting}){scope_sql}
+    ) AS w
+    LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
+    ORDER BY served_count DESC, updated_at ASC, w.memory_id ASC
+    LIMIT {{lim:UInt32}} BY kind
+"""
 
 
 async def ranked(
@@ -110,14 +118,18 @@ async def ranked(
     row. They are bound in lists that each fit one form field. `visible_to` is
     `capture_review.visible_to`: None counts every proposal, else the proposals another
     actor captured are left out and the captures of `visible_to` kept."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "since": since, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "since": since, "lim": int(limit)}
+    label = await label_scope.scope(org, [namespace])
     if visible_to is not None:
         params["viewer"] = visible_to
     evidence = []
     for n, ids in enumerate(chunks(list(evidence_ids or ()))):
         evidence.append(f"evidence_ids_{n}")
         params[evidence[-1]] = ids
-    sql = _statement(scope_and(scope, params), evidence, own_captures=visible_to is not None)
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
-    rows = await (ch or _default_client()).query_all(sql, params=params)
+    rows = await (ch or _default_client()).query_all(
+        _statement(
+            label, params, scope_and(scope, params), evidence, own_captures=visible_to is not None
+        ),
+        params=params,
+    )
     return [{**r, "org": org, "namespace": namespace} for r in rows]

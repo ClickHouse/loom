@@ -9,6 +9,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.2@sha256:069a51314a7bb6031777a9273205fe1b0
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    libjpeg62-turbo-dev \
+    zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
@@ -182,6 +184,7 @@ RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixi
     clang-22 \
     cmake \
     git \
+    libjpeg62-turbo \
     lld-22 \
     llvm-22 \
     ninja-build \
@@ -220,6 +223,14 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
+# The operator tools the server's messages name, so a deployment with only the image has
+# them: the table rebuild an upgrade's refusal names (it reads its target from
+# schemas/migrations), the vector codec rebuild the migration runner's notes on plain
+# vector tables name, with vector_codes_recall.py, which it imports, and the partition
+# materializer the health checks name.
+COPY scripts/__init__.py ./scripts/__init__.py
+COPY scripts/ops/__init__.py scripts/ops/table_rebuild.py scripts/ops/materialize_partitions.py \
+     scripts/ops/vector_codec_rebuild.py scripts/ops/vector_codes_recall.py ./scripts/ops/
 # code.calibrate reads its probe corpus from bench/fixtures
 # (server.core.paths.CODE_CALIBRATION_PROBES): without this COPY the op 422s
 # in-container ("probe corpus missing").
@@ -229,9 +240,9 @@ COPY skills/loom ./skills/loom
 # help.search and help.get read the documentation from here (its Markdown; the
 # screenshots under docs/images/ stay out of the build context, .dockerignore).
 COPY docs ./docs
-# Dev tooling — loom_init.py, loom_ingest.py, verify_audit_chain.py, backup
-# and restore. Migrations run in the server's startup lifespan; these ship for
-# `docker exec` operational tasks (token mint, knowledge ingest, audit verification).
+# Dev tooling — loom_init.py, loom_ingest.py, backup and restore. Migrations run in
+# the server's startup lifespan; these ship for `docker exec` operational tasks
+# (token mint, knowledge ingest).
 COPY dev ./dev
 # Built React/Vite dashboard. Served at / (index.html) and /assets/*.
 # If this layer is missing, dashboard pages return 503 — admin endpoints

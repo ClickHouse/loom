@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- processes take a source worker's original under its turn's claim
+-- (`WORKER_ORIGINALS_MIGRATION` in server/knowledge/domain/worker_originals.py): the claim
+-- mode of POST /v1/knowledge.upload, `payload_kind` `original` and `transcript` on
+-- knowledge.source.worker.put, and the `table` source media jobs they queue. The claim
+-- answer lists `originals`, and the upload route and the put accept them, only once every
+-- live process runs this version or later (`machines.fleet_at`), so no process that would
+-- store an original as text, or fail a job it cannot read, still serves.

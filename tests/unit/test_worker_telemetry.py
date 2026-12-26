@@ -230,31 +230,36 @@ async def test_a_stopped_supervisor_exports_a_zero_streak_and_no_tier_sweep(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A process that lost the lease runs no more passes: its streak would stay at 3
-    while the new holder passes, its last tier sweeps would stay what they were, and its
-    count of unsafe live sources would keep the alert firing."""
+    while the new holder passes, its last tier sweeps and shipped-index backlog would stay
+    what they were, and its counts of unsafe and tier-held live sources would stand for
+    the new holder's, the first keeping the alert firing."""
     from server.workers import supervisor as sv
     from server.workers.registry import WorkerSpec
 
     async def _never() -> None:
         await asyncio.Event().wait()
 
-    unsafe = _Gauge()
+    unsafe, held = _Gauge(), _Gauge()
     monkeypatch.setattr(metrics_gauges, "_worker_failure_streaks", {})
     monkeypatch.setattr(metrics_gauges, "_code_tier_sweeps", {})
     monkeypatch.setattr(metrics, "_live_registrations_unsafe", unsafe)
+    monkeypatch.setattr(metrics, "_live_registrations_tier_held", held)
     spec = WorkerSpec("flaky", 60, _never)
     monkeypatch.setattr(sv, "enabled_workers", lambda: [spec])
     sup = sv.WorkerSupervisor()
     sup.start_all()
     metrics_gauges.set_worker_consecutive_failures("flaky", 3)
     metrics_gauges.set_code_tier_sweep("python", all_s=60.0, active_s=40.0)
+    metrics_gauges.set_code_paths_apply_backlog(3, 1200.0)
     metrics.set_live_registrations_unsafe(2)
+    metrics.set_live_registrations_tier_held(4)
 
     await sup.stop_all(drain_timeout_s=1)
 
     assert metrics_gauges.worker_consecutive_failures() == {"flaky": 0}
     assert metrics_gauges.code_tier_sweeps() == {}
-    assert unsafe.values == [2, 0]
+    assert metrics_gauges._paths_apply_pending(None) == []
+    assert (unsafe.values, held.values) == ([2, 0], [4, 0])
 
 
 def test_consecutive_failures_gauge_reads_the_streaks(monkeypatch: pytest.MonkeyPatch) -> None:

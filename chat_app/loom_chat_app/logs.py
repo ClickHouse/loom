@@ -37,7 +37,8 @@ FIELDS = frozenset(
         "warnings",
         "checks",
         "days",
-        # Audiences and owner alerts: an alert's kind, a warning's detail.
+        # Audiences and owner alerts: an alert's or a background job's kind, a warning's
+        # detail.
         "kind",
         "detail",
         # History: the messages a question sent, how many the app cut and whether the

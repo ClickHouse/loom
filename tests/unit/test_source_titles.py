@@ -47,7 +47,7 @@ def world(monkeypatch):
     async def project(_org, _ns, uri, _version, _revision):
         return dict(rows[uri])
 
-    monkeypatch.setattr(source_listing, "select", AsyncMock(return_value=items))
+    monkeypatch.setattr(source_listing, "select", AsyncMock(return_value=(items, None)))
     monkeypatch.setattr(source_listing, "renew", AsyncMock(side_effect=renew))
     monkeypatch.setattr(source_listing, "finish", AsyncMock(side_effect=finish))
     monkeypatch.setattr(store, "title_projection", AsyncMock(side_effect=project))

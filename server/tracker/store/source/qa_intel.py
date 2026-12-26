@@ -16,6 +16,14 @@ one async clickhouse_connect client (`readonly = 2`,
 breaker (CLOSED / OPEN / HALF_OPEN, the Langfuse score breaker's shape), so a slow
 or absent service costs a request one bounded read and then nothing for the
 cooldown — the caller answers `tracker_unavailable`, not a 500.
+
+A client follows the source map of its process: a read builds the client again when
+the source's address or credential is no longer what the client was built from, and
+a read of the registry drops the slot of a source the map no longer holds. So a
+rotation or a removal one process served reaches every other at its next registry
+refresh (`tracker_sources_refresh_seconds`). A client that is replaced or dropped is
+closed in a task of its own: the close waits for the reads in flight on it, and no
+later read and no source change waits for those.
 """
 
 from __future__ import annotations
@@ -29,6 +37,8 @@ from typing import Any
 from server.core.ch_errors import error_code
 from server.core.hosts import vet_host
 from server.core.remote_ch import connect
+from server.core.secrets_at_rest import SealingUnavailable, root_names
+from server.core.shielded import held
 from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.source_circuit import SourceCircuit
@@ -48,6 +58,8 @@ class QaIntelUnavailable(RuntimeError):
 @dataclass
 class _Slot:
     client: Any | None = None
+    # What `client` was built from (`_built_from`); it holds the password, so no repr.
+    built_from: tuple[Any, ...] = field(default=(), repr=False)
     breaker: SourceCircuit = field(default_factory=SourceCircuit)
     # Held while the client is built: reads that arrive together on a cold
     # slot (a brief's fan-out) share one client instead of each building one
@@ -87,6 +99,15 @@ def socket_timeout_s(session_timeout_s: float) -> int:
     counted on the breaker) and not as a socket error at the same instant
     (which reads as the source being down)."""
     return int(max(float(session_timeout_s), largest_budget_s())) + 5
+
+
+def _session_timeout_s() -> float:
+    return max(0.1, float(settings.tracker_live_timeout_s))
+
+
+def _socket_wait_s() -> int:
+    """The socket timeout a client is built with."""
+    return socket_timeout_s(_session_timeout_s())
 
 
 def _slot(credential: str) -> _Slot:
@@ -142,24 +163,85 @@ async def _pinned_address(credential: str, host: str) -> str:
     return address
 
 
+def _built_from(credential: str) -> tuple[Any, ...]:
+    """Where a source's client connects, who it signs in as and whether its stored
+    password opens in this process, from the source map. A build refuses a password that
+    does not open, so the tuple of a client that was built says it opens."""
+    ep = _sources.endpoint(credential)
+    where = (ep.host, ep.port, ep.secure, ep.database) if ep is not None else ()
+    opens = not (_sources.credential_unopened(credential) or _sources.credential_waits(credential))
+    return (where, _user_password(credential), opens)
+
+
+async def _close(client: Any) -> None:
+    """Close `client`, waiting for the reads in flight on it no longer than the socket
+    timeout a client is built with, which outlasts every read: a close left waiting would
+    keep the process from reporting its held tasks done."""
+    try:
+        async with asyncio.timeout(_socket_wait_s()):
+            await client.close()
+    except TimeoutError:
+        log.warning("qa_intel: a client's close was given up at its socket timeout")
+    except Exception:  # noqa: BLE001 — a failed close still drops the client
+        pass
+
+
+def _close_apart(credential: str, client: Any | None) -> None:
+    """Close a client no read is given any more, in a task held until it is done. The
+    close waits for the reads in flight on it, each inside its own budget: awaited by a
+    read it would be cut at that read's deadline, which ends those reads as failures of
+    the source, and awaited by a source change it would count against the change's
+    claim."""
+    if client is not None:
+        held(_close(client), name=f"tracker client close {credential}")
+
+
 async def _get_client(credential: str) -> Any:
+    """The source's client, built again when the map holds another address or credential
+    than the one it was built from. The stale client leaves the slot before the build, so
+    no later read is given a client of a credential the map no longer holds, whatever the
+    build answers. A client built while its source left the map, or while the source's
+    address or credential changed again, is closed and the read is refused: the next
+    read builds from the map as it then is."""
     slot = _slot(credential)
-    if slot.client is not None:
+    if slot.client is not None and slot.built_from == _built_from(credential):
         return slot.client
     async with slot.building:
-        if slot.client is None:
-            slot.client = await _build_client(credential)
-    return slot.client
+        if slot.client is None or slot.built_from != _built_from(credential):
+            stale, slot.client, slot.built_from = slot.client, None, ()
+            _close_apart(credential, stale)
+            # The build reads the map before its first await, so both read one map.
+            built_from = _built_from(credential)
+            client = await _build_client(credential)
+            if _slots.get(credential) is not slot:
+                _close_apart(credential, client)
+                raise QaIntelUnavailable(f"unknown tracker credential {credential!r}")
+            if _built_from(credential) != built_from:
+                _close_apart(credential, client)
+                raise QaIntelUnavailable(
+                    f"qa_intel[{credential}] changed while its client was built"
+                )
+            slot.client, slot.built_from = client, built_from
+        return slot.client
 
 
 async def _build_client(credential: str) -> Any:
     if not _sources.credential_configured(credential):
         raise QaIntelUnavailable(f"tracker credential {credential!r} is not configured")
+    if _sources.credential_unopened(credential):
+        # No sign-in with an empty password: the source would count each read as a failed
+        # one, and its answer would name the wrong cause.
+        raise QaIntelUnavailable(
+            f"qa_intel[{credential}] the stored password does not open with {root_names()}"
+        )
+    if _sources.credential_waits(credential):
+        # A login with the empty password would fail at the source and count on its breaker.
+        raise SealingUnavailable()
     user, password = _user_password(credential)
     ep = _sources.endpoint(credential)
     if ep is None:
         raise QaIntelUnavailable(f"unknown tracker credential {credential!r}")
-    timeout_s = max(0.1, float(settings.tracker_live_timeout_s))
+    timeout_s = _session_timeout_s()
     return await connect(
         ep.host,
         address=await _pinned_address(credential, ep.host),
@@ -170,7 +252,7 @@ async def _build_client(credential: str) -> Any:
         password=password,
         # A registry row's key holds its org: `org/name` reads as `org.name` in a query log
         client_name=f"loom-tracker-live-{credential.replace('/', '.')}",
-        send_receive_timeout=socket_timeout_s(timeout_s),
+        send_receive_timeout=_socket_wait_s(),
         query_settings={"max_execution_time": timeout_s},
     )
 
@@ -196,7 +278,8 @@ async def query_rows(
     query_settings: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Rows as dicts through `credential`. Raises QaIntelUnavailable when the
-    breaker is open or the credential is unconfigured; records the outcome
+    breaker is open or the credential is unconfigured, and SealingUnavailable (503)
+    while its stored password waits for the key manager; records the outcome
     on the breaker. `query_settings` are per-statement settings sent beside
     the ceiling (the client already runs every statement under `readonly = 2`,
     which `remoteSecure`-backed views such as `checks` need; readers that
@@ -217,8 +300,8 @@ async def query_rows(
             settings_for_query["max_execution_time"] = max(0.1, float(max_execution_s))
         res = await client.query(sql, parameters=params or {}, settings=settings_for_query)
         rows = [dict(zip(res.column_names, r, strict=True)) for r in res.result_rows]
-    except QaIntelUnavailable:
-        raise
+    except (QaIntelUnavailable, SealingUnavailable):
+        raise  # the source was not asked: nothing to count on its breaker
     except Exception as e:
         # an upstream quota refusal (code 201) is the source rationing this
         # shape, not the service failing: the read is unavailable, the
@@ -376,27 +459,22 @@ async def probe() -> dict[str, Any]:
     return out
 
 
-async def forget(credential: str) -> None:
-    """Drop a source's client so the next read reconnects with the current
-    credential (rotation); the breaker is kept."""
-    slot = _slots.get(credential)
-    if slot is None or slot.client is None:
-        return
-    try:
-        await slot.client.close()
-    except Exception:  # noqa: BLE001 — a failed close still drops the client
-        pass
-    slot.client = None
+def close_removed() -> None:
+    """Drop the slot of every source the map no longer holds, breaker included (a source
+    registered later under the key is another service), and close its client."""
+    kept = _sources.endpoints()
+    for credential in [c for c in _slots if c not in kept and c not in CREDENTIALS]:
+        slot = _slots.pop(credential)
+        # Emptied: a read that waited on the slot's lock is given no client from it.
+        client, slot.client, slot.built_from = slot.client, None, ()
+        _close_apart(credential, client)
 
 
 async def close() -> None:
     for slot in _slots.values():
-        if slot.client is not None:
-            try:
-                await slot.client.close()
-            except Exception:  # noqa: BLE001 — shutdown closes every other client
-                pass
-            slot.client = None
+        client, slot.client = slot.client, None
+        if client is not None:
+            await _close(client)
 
 
 __all__ = [
@@ -407,9 +485,9 @@ __all__ = [
     "circuit_record",
     "circuit_status",
     "close",
+    "close_removed",
     "configured",
     "credentials",
-    "forget",
     "is_budget_timeout",
     "is_quota_error",
     "is_result_cap_error",

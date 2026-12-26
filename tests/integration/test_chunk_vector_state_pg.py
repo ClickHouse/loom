@@ -8,11 +8,11 @@ NULL; a layered write that loses a fill start another writer stamped; a version 
 not newer than the held row's or not a whole millisecond; two resets that lock their rows
 in different orders and deadlock; a read whose rows or ages differ from ClickHouse's on
 the same rows; a purge window whose close differs from the one ClickHouse's statement
-writes; a build-slot read that walks the postings rows; a detail holding a NUL or a
-lone surrogate that Postgres refuses or reads back changed; a boot copy of the
-ClickHouse table that copies a row twice, loses its version or its detail, or fails on a
-name Postgres cannot store; and a build whose chunk keys hold a NUL that never reaches
-`ready`.
+writes; a build-slot read that walks the postings rows; a state read that loses the
+model or the total a row's detail holds; a detail holding a NUL or a lone surrogate that
+Postgres refuses or reads back changed; a boot copy of the ClickHouse table that copies
+a row twice, loses its version or its detail, or fails on a name Postgres cannot store;
+and a build whose chunk keys hold a NUL that never reaches `ready`.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import pytest
 from server.core import mode_steps, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
-from server.core.vectors.index import budget, pg_state
+from server.core.vectors.index import budget, methods, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.scopes import Unfinished
@@ -520,8 +520,8 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, None),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["a", "e"]),
             await index_state.read_fill_wait(DOCUMENT_INDEX, org, ["f"]),
-            await steps_memory.chunk_terms_fill_wait_seconds(org, None),
-            await steps_memory.chunk_terms_fill_wait_seconds(org, ["t"]),
+            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, None),
+            await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, org, ["t"]),
         ]
     limit = vi.FILL_TIME_LIMIT_SECONDS
     pg_waits = [
@@ -631,8 +631,14 @@ async def test_the_build_slot_reads_walk_no_postings_row(dsn: str) -> None:
     ):
         plan = "\n".join(r[0] for r in await pg.fetch(f"EXPLAIN {statement}", *args))
         assert "chunk_vector_state_build" in plan, plan
+    await pg.execute(
+        _PG_ROW, org, "a", methods.COPY_SLOT, vi.READY, {"model": "m", "total": 12}, at
+    )
     state = await pg_state.read_state(org)
-    assert len(state) == 1003 and set(state[0]) == {"namespace", "slot", "value", "reason"}
+    assert len(state) == 1004
+    assert set(state[0]) == {"namespace", "slot", "value", "reason", "model", "total"}
+    [copy] = [r for r in state if r["slot"] == methods.COPY_SLOT]
+    assert (copy["model"], copy["total"]) == ("m", 12)
 
 
 async def test_a_chunk_key_postgres_cannot_store_is_kept_exactly(dsn: str, ch: Any) -> None:

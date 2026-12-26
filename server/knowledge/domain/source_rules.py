@@ -29,7 +29,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from server.core.errors import BadConfigError
-from server.knowledge.domain import kinds, slack
+from server.knowledge.domain import kinds, recording_scope, slack
 from server.knowledge.domain.discussion import ItemMeta, normalize_name, speaker_key
 from server.knowledge.domain.kinds.base import Stage
 from server.knowledge.domain.source_controls import DISCUSSION_TYPES, kind_not_ready, utc_instant
@@ -118,7 +118,7 @@ _FIELD = {
 # preview's `source_rules._judge_parts`).
 PART_KINDS = frozenset({"participant", "title_contains", "author", "thread"})
 _IDENTIFIERS = {"email": "email", "slack_user_id": "slack_id", "speaker_name": "name"}
-_MEETING_ID_RE = re.compile(r"\d{9,12}")  # the recording config's own rule (RECORDING_ID_RE)
+_MEETING_ID_RE = recording_scope.ID_RE["zoom"]  # the recording config's own rule
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TS_RE = re.compile(r"\d{10}\.\d{6}")  # a Slack ts, the typed {channel_id, thread_ts} form
 _CHANNEL_RE = re.compile(r"C[A-Z0-9]{6,20}")  # public channels only, as parse_link refuses D…, G…

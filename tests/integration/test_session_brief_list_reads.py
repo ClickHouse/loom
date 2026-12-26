@@ -214,14 +214,11 @@ def test_the_prefix_is_a_primary_key_range(ch_client: Any) -> None:
     from server.memory.store import session_briefs as repo
 
     params: dict[str, Any] = {"org": unique_org("brief-list-plan"), "lim": LIMIT}
-    label = label_scope.LabelScope((NS,))
-    sql = repo._listing_sql(
-        repo.ListFilters(owner_prefix="", key_prefixes=("work/",)),
-        WHOLE_NAMESPACE,
+    filters = repo.ListFilters(owner_prefix="", key_prefixes=("work/",))
+    sql = label_scope.fill(
+        repo._listing_sql(filters, WHOLE_NAMESPACE, params, NS),
+        label_scope.LabelScope((NS,)),
         params,
-        namespace=NS,
-        names=label_scope.namespaces_sql(label, params, alias="h"),
-        keyed=label_scope.key_sql(label, params),
     )
     explained = ch_client.query(f"EXPLAIN indexes = 1 {sql}", parameters=params)
     plan = [str(row[0]) for row in explained.result_rows]

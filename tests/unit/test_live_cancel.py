@@ -17,7 +17,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.clients import upstream_draw
 from server.core.logging_config import request_id_var
-from server.live.app import broker
+from server.live.app import broker, registrations
 from server.live.app.engines import clickhouse
 from server.live.domain.model import Estimate, Leg, LegContext, LegResult, SourceRow
 from server.observability import metrics
@@ -36,6 +36,8 @@ REG = clickhouse_registration()
 OP = ch_operation()
 HEADER = list(OP.columns)
 REPLICAS = ["r1.example.com", "r2.example.com"]
+# The pin itself, which `serve` replaces with one that admits every host.
+_PIN = registrations.pin
 QID = "loom_req-1_0a1b2c3d_2_0_run"
 NOTHING_TO_KILL = DatabaseError(
     "Code: 785. DB::Exception: There is no query to kill. (NOTHING_TO_KILL) (version 26.12.2.9)"
@@ -112,6 +114,26 @@ async def test_a_statement_the_pinned_host_does_not_list_is_killed_on_every_repl
     clients = _clients("r2")
     assert await _cancel(_hosts(monkeypatch, **clients)) is True
     assert [c.kills() for c in clients.values()] == [[QID], [QID], [QID]]
+
+
+async def test_a_plain_sources_kill_goes_only_to_the_hosts_that_resolve_to_loopback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each host of a source is pinned by itself: a kill goes to the pinned host and to
+    the replica that resolve to loopback, and no client is built for the replica that
+    resolves to another vetted address."""
+    clients = _clients("r2")
+    row = replace(_hosts(monkeypatch, **clients), secure=False)
+    addresses = {"ch.example.com": "127.0.0.1", REPLICAS[0]: "::1", REPLICAS[1]: "203.0.113.8"}
+
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return "", (addresses[host],)
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    monkeypatch.setattr(registrations, "pin", _PIN)
+    assert await _cancel(row) is False
+    assert [c.kills() for c in clients.values()] == [[QID], [QID], []]
+    assert not clients["r2"].running[QID].is_set()
 
 
 async def test_nothing_to_kill_anywhere_is_unconfirmed_and_quiet(
@@ -312,7 +334,9 @@ async def test_a_leg_the_broker_cuts_kills_its_statement_after_answering(
     monkeypatch.setattr(clickhouse, "create_deferred_task", lambda coro, **_: deferred.append(coro))
     row = source_row(REG)
     sent = clickhouse.statement_settings(row, _ctx(), time.monotonic() + 30, "run", op=OP.id)
-    task = asyncio.create_task(clickhouse._run(row, _ctx(), _leg(), OP, sent))
+    task = asyncio.create_task(
+        clickhouse._run(row, _ctx(), _leg(), clickhouse.statement_of(OP), OP, sent)
+    )
     await client.started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

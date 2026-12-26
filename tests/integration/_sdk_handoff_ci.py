@@ -40,7 +40,7 @@ async def test_handoff_example_uses_distinct_authenticated_principals(
         api_key=planner_token,
         auto_run=False,
     ) as planner:
-        await planner.namespaces.register(owner_email="handoff@example.test")
+        await planner.namespaces.register(owner_email="handoff-planner")
 
     for name, value in {
         "LOOM_BASE_URL": control_plane_url,

@@ -45,6 +45,16 @@ READY = State(0.0, (), (), ("handbook",))
 RETURN_URL = "https://chat.example.com/delegation/callback"
 
 
+class Clock:
+    """A clock a test sets, for the code that reads seconds: `now`, 1000 unless given."""
+
+    def __init__(self, now: float = 1000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
 class ManualClock:
     """The wall clock plus an offset a test moves forward."""
 
@@ -219,6 +229,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         identity: dict[str, Any] | None = None,
         limits: dict[str, Any] | None = None,
         audience: dict[str, Any] | None = None,
+        loom: dict[str, Any] | None = None,
         threads: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
@@ -229,6 +240,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                     "org": "acme",
                     "namespace": "handbook",
                     "token_file": str(token),
+                    **(loom or {}),
                 },
                 "platform": {"adapter": "testing"},
                 "store": {"embedded_file": str(tmp_path / "turns.db"), **store},
@@ -309,16 +321,24 @@ def make_runner(
         limits: dict[str, Any] | None = None,
         readiness: Callable[[], State] = lambda: READY,
         audience: dict[str, Any] | None = None,
+        loom: dict[str, Any] | None = None,
         clock: Callable[[], datetime] = lambda: T0,
         threads: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
         """A runner on the test's store, platform and fake Loom; its clock reads `T0`,
         before any question a test asks, so no answer is late unless a test says."""
+        cfg = make_config(
+            ui=ui,
+            identity=identity,
+            limits=limits,
+            audience=audience,
+            loom=loom,
+            threads=threads,
+            **store,
+        )
         return Runner(
-            make_config(
-                ui=ui, identity=identity, limits=limits, audience=audience, threads=threads, **store
-            ),
+            cfg,
             backend.store,
             platform,
             loom_client,

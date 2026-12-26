@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field, model_validator
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyResume
 
 
 class UserCorrectionEvent(BaseModel):
@@ -48,6 +50,11 @@ class UserCorrectionEvent(BaseModel):
     # The offer the event counts toward: corrections in one repository that name the same
     # stated memory, else the same contradicted memory, else the same subject, share it.
     offer_id: str
+    # `imported` or `external` when the capture it was found in declared its turns copied
+    # from outside Loom (an event whose class is unknown counts as `imported`); '' for any
+    # other. Over MCP the claim, instruction and excerpt of such an event are fenced as
+    # data.
+    source_class: str = ""
 
 
 # An offer's id: `uc_` and the 16 hex of its group.
@@ -82,9 +89,13 @@ class UserCorrectionOffer(BaseModel):
     # When the caller last reopened it with `memory.user_corrections.undecline`; null when
     # never.
     reopened_at: datetime | None = None
+    # The newest correction's `source_class`, as on its event: over MCP the claim and
+    # instruction of a copied offer are fenced as data, and an accept writes the
+    # instruction with that class.
+    source_class: str = ""
 
 
-class UserCorrectionsListInput(ReplyChars, AudienceInput):
+class UserCorrectionsListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the user corrections session captures recorded in a namespace, with the
     namespace's totals. A reader sees their own; an admin may ask for every author's; a
     token narrowed below the namespace reads the totals only."""
@@ -202,7 +213,7 @@ class UserCorrectionsUndeclineInput(BaseModel):
     org: str
     namespace: str
     # The declined offer's subject or its offer id.
-    subject: str = Field(min_length=3, max_length=80)
+    subject: Annotated[str, LEDGER_WITHHELD] = Field(min_length=3, max_length=80)
 
 
 class UserCorrectionsUndeclineOutput(BaseModel):

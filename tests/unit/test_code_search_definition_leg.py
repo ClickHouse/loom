@@ -1958,6 +1958,46 @@ def _search(repo: _Repo, query: str, *, top_k: int = 5, **kw: Any) -> Any:
         )
 
 
+def test_active_paths_change_the_served_window_without_extra_reads() -> None:
+    repo = _Repo()
+    query = "how does quota enforcement work"
+    plain = _search(repo, query)
+    focused = _search(repo, query, focus_paths=["src/b.cpp"])
+    assert repo.calls == []
+    assert focused.retrieval_confidence == plain.retrieval_confidence
+    assert [u.unit_id for u in plain.units] == ["a", "c", "b"]
+    assert [u.unit_id for u in focused.units] == ["a", "b", "c"]
+    assert {u.unit_id: u.score for u in focused.units} == {u.unit_id: u.score for u in plain.units}
+    assert focused.retrieval_work["focus_swaps"] == 1
+
+
+def test_visible_lines_change_the_served_window_once() -> None:
+    from server.code.api.models_search import CodeDeliveredRange
+
+    class Verified(_Repo):
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return "a" * 40
+
+        async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+            self.calls.extend(paths)
+            return {
+                "src/c.cpp": dict(indexed_commit="a" * 40, blob_sha="b" * 40, loc=5, index_error="")
+            }
+
+    repo = Verified()
+    query = "how does quota enforcement work"
+    hint = CodeDeliveredRange(
+        path="src/c.cpp", start_line=1, end_line=5, commit="a" * 40, blob_sha="b" * 40
+    )
+    seen = _search(repo, query, top_k=2, delivered_ranges=[hint])
+    assert [u.unit_id for u in seen.units] == ["a", "b"]
+    assert seen.retrieval_work["overlap_swaps"] == 1
+    reset = _search(repo, query, top_k=2)
+    assert [u.unit_id for u in reset.units] == ["a", "c"]
+    _search(repo, query, report="recheck the quota", delivered_ranges=[hint])
+    assert repo.calls == ["src/c.cpp"]
+
+
 def test_a_query_of_plain_words_adds_no_reads() -> None:
     repo = _Repo()
     res = _search(repo, "how does quota enforcement work")
@@ -2132,7 +2172,7 @@ def test_a_definition_near_the_askers_work_is_still_served_second() -> None:
 
 def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first() -> None:
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     with patch("server.code.app.search.rerank._rerank_units", reversed_head):
         plain = _search(_Repo(), "how does quota enforcement work", rerank_endpoint="builtin:x")
@@ -2147,7 +2187,7 @@ def test_a_reranker_orders_the_other_units_and_the_definition_follows_its_first(
 def test_a_definition_the_reranker_read_is_still_served_after_its_first_unit() -> None:
     async def model_order(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
         by_id = {u.unit_id: u for u in units}
-        return [by_id[cid] for cid in "cab"], True
+        return [by_id[cid] for cid in "cab"], len(units)
 
     # b defines load_quota and a content leg found it: the reranker read it and put it
     # last, and it is served after the reranker's first unit, level with it
@@ -2203,7 +2243,7 @@ def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None
             ]
 
     async def reversed_head(endpoint: str, query: str, units: list[CodeUnit], **k: Any) -> Any:
-        return list(reversed(units)), True
+        return list(reversed(units)), len(units)
 
     # c is in the asker's directory and within a near-tie of b: the tie-break runs on
     # the fused order, where c is already ahead of b, and not on the reranker's

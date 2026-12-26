@@ -21,9 +21,10 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
+from server.operations.arguments import PerItemInput
 
 
-class CuratorStatusInput(AudienceInput):
+class CuratorStatusInput(PerItemInput, AudienceInput):
     """Report what in a namespace needs a person and what its sessions start with.
     The proposal queue, the facts that need a second look, the startup budget and the
     facts to pin or unpin, whether the curator's scheduled pass runs there and what it
@@ -553,8 +554,9 @@ class CuratorDraft(BaseModel):
     # The address and the revision of the shared document the draft cites.
     source_uri: str = ""
     revision: int = 0
-    # Who wrote the cited revision, the class of its content and when it was written,
-    # in UTC to the millisecond; "" and null unless the check compared that revision's
+    # Who wrote the cited revision, the class its content is read by (`imported` for a
+    # document that stores none or one Loom does not know) and when it was written, in
+    # UTC to the millisecond; "" and null unless the check compared that revision's
     # text. A later revision that holds the same text is compared too, and its writer
     # is not served here.
     source_actor: str = ""
@@ -601,11 +603,11 @@ class CuratorQuestionCount(BaseModel):
     # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
-    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
-    # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
-    # `report_closed` for a report that was no longer open when its draft was to be
-    # stored.
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict`, `write_refused` or
+    # `rolling_source`, which hold until the passages change; `model_error`, `timeout`,
+    # `over_cap`, `time_bound`, `store_busy` or `draft_cap`, after which the next pass
+    # takes it up again; `report_closed` for a report that was no longer open when its
+    # draft was to be stored.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -710,7 +712,7 @@ class CuratorStatusOutput(AudienceEcho):
     proposals: CuratorProposals | None = None
     # Accepted facts with an open `incorrect` or `outdated` report, most open reports
     # first, then those with a harm report, most reports first, then those that runs
-    # graded `fail` relied on, most failed runs first. A conflicted fact is left to the
+    # graded `fail` used, most failed runs first. A conflicted fact is left to the
     # conflicts list. `reports` counts the namespace's open reports by kind and lists
     # the reported documents.
     flagged: CuratorFlagged | None = None

@@ -1,7 +1,5 @@
-"""With `code_repos_shared_gid` naming the group that owns the code repos root, what
-Loom creates there is writable by that group and closed to other users, so the host
-operator and the containers (uid 999) can each fetch into and check out what the other
-made. Unset, mirrors and checkouts stay the owner's alone."""
+"""The configured group can write mirrors and checkouts and read their lock files.
+Without a shared group, all three stay the owner's alone."""
 
 from __future__ import annotations
 
@@ -79,7 +77,7 @@ def _not_shared(root: Path) -> list[str]:
 
 @pytest.mark.parametrize(
     ("mode", "matching_group", "expected"),
-    [(0o700, False, 0o600), (0o700, True, 0o660), (0o2700, False, 0o660)],
+    [(0o700, False, 0o600), (0o700, True, 0o640), (0o2700, False, 0o640)],
 )
 def test_lock_mode_shares_only_when_the_lock_inherits_the_configured_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int, matching_group: bool, expected: int
@@ -121,7 +119,7 @@ def test_a_new_checkout_and_what_git_writes_in_it_are_group_writable(
 
 
 @pytest.mark.asyncio
-async def test_a_cloned_mirror_and_its_lock_file_are_group_writable(
+async def test_the_group_can_write_a_cloned_mirror_and_only_read_its_lock(
     tmp_path: Path, under_repo_umask: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A real clone from a local remote, run as a repository job (sandboxed where the
@@ -139,7 +137,7 @@ async def test_a_cloned_mirror_and_its_lock_file_are_group_writable(
     assert stat.S_IMODE(git_dir.stat().st_mode) == 0o2770
     assert _not_shared(git_dir) == []
     lock = root / "mirror.git.clone-lock"
-    assert stat.S_IMODE(lock.stat().st_mode) == 0o660
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o640
 
 
 @pytest.mark.parametrize("shared", [True, False], ids=["shared", "unset"])
@@ -373,21 +371,62 @@ def test_restriction_removes_other_access_even_when_the_owner_cannot_read(
 
 
 @pytest.mark.asyncio
-async def test_a_polled_lock_file_is_group_writable_with_a_shared_gid(
+async def test_a_polled_lock_is_read_only_for_the_shared_group(
     tmp_path: Path, under_repo_umask: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.code.app.index.mirror_locks import lock_file
+    from server.code.app.index.mirror_locks import lock_file, try_lock
 
     _share(monkeypatch, tmp_path)
 
     lock = tmp_path / "r.git.fetch-lock"
     fd = await lock_file(str(lock))
+    try:
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o640
+        assert try_lock(str(lock)) is None
+    finally:
+        os.close(fd)
+
+    # Give the owner only the permissions the shared group has.
+    lock.chmod(0o440)
+    fd = try_lock(str(lock))
+    assert fd is not None
     os.close(fd)
-    assert stat.S_IMODE(lock.stat().st_mode) == 0o660
 
 
-@pytest.mark.parametrize(("shared", "mode"), [(True, 0o660), (False, 0o600)])
-def test_try_lock_is_group_writable_only_in_a_directory_of_the_shared_group(
+def test_a_directory_cannot_serve_as_a_shared_spool_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli.code_ship import Spool
+
+    _share(monkeypatch, tmp_path)
+    (tmp_path / "lock").mkdir()
+    with pytest.raises(IsADirectoryError):
+        Spool(tmp_path).lock()
+
+
+def test_the_shared_group_can_lock_a_spool_without_write_access_to_its_lock(
+    tmp_path: Path, under_repo_umask: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli.code_ship import Spool
+
+    _share(monkeypatch, tmp_path)
+    spool = Spool(tmp_path)
+    fd = spool.lock()
+    assert fd is not None
+    os.close(fd)
+    lock = tmp_path / "lock"
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o640
+    lock.chmod(0o440)
+    fd = spool.lock()
+    assert fd is not None
+    try:
+        assert spool.lock() is None
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize(("shared", "mode"), [(True, 0o640), (False, 0o600)])
+def test_try_lock_shares_read_access_only_in_a_directory_of_the_shared_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, under_repo_umask: None, shared: bool, mode: int
 ) -> None:
     """A lock in a directory of another group (a team's setgid directory) gives that

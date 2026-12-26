@@ -1,5 +1,6 @@
 """`embeddings.live_vectors` and `published_vectors`, a semantic admission's gap measure,
-against the production `loom.memory_embeddings` on clickhouse-local."""
+and `vector_models`, memory.get's `embedding_models`, against the production
+`loom.memory_embeddings` on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ def _row(
     deleted: bool = False,
     sha: str = "",
     dim: int = 3072,
+    scope: str = "private",
 ) -> str:
     """A published document's row; `dim` 0 makes it the stub that queues the key for the
     embedding worker."""
@@ -34,7 +36,7 @@ def _row(
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, content_excerpt, embedding_model, version, "
         "embedding_dim, embedding, memory_key_embedding, tombstoned_at, content_sha256) VALUES "
-        f"('o', 'n', 'a', 'u1', '-', '{key}', 'fact', 'private', 'x', '{model}', {version}, "
+        f"('o', 'n', 'a', 'u1', '-', '{key}', 'fact', '{scope}', 'x', '{model}', {version}, "
         f"{dim}, arrayWithConstant(3072, toBFloat16({value})), "
         f"arrayWithConstant(3072, toBFloat16(0)), {'now()' if deleted else 'NULL'}, '{sha}')"
     )
@@ -139,3 +141,32 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
         set(),
         set(),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_keys_vector_models_are_those_holding_a_vector_of_its_text() -> None:
+    """Fails when memory.get's `embedding_models` names a model whose vector is not of the
+    row's text, or leaves out one whose vector search serves: each model counts by the
+    key's newest live row of it, with a vector and the text's hash or none (a row stored
+    before hashes, which search serves too), in the key's own scope."""
+    from server.memory.store import embeddings
+
+    a, b = "a" * 64, "b" * 64
+    ch = _LocalCH(
+        _row("k1", "m2", 1, sha=a),
+        _row("k1", "m1", 1, sha=a),
+        _row("k1", "m3", 1, sha=b),  # a vector of another text
+        _row("k1", "m4", 0, sha=a, dim=0),  # a stub waiting for its vector
+        _row("k1", "m5", 1, sha=a, deleted=True),
+        _row("k1", "m6", 1, sha=a),
+        _row("k1", "m6", 0, sha=a, dim=0, version=2),  # its newest row is a stub
+        _row("k1", "m7", 1, sha=a, scope="shared"),  # a promoted copy's
+        _row("k2", "m8", 1, sha=a),  # another key's
+        _row("k1", "m9", 1),  # stored before hashes
+    )
+    ident = ("a", "u1", "-", "k1")
+    got = await embeddings.vector_models("o", "n", ident, a, ch=ch)  # type: ignore[arg-type]
+    assert got == ["m1", "m2", "m9"]
+    assert await embeddings.vector_models("o", "n", ident, b, ch=ch) == ["m3", "m9"]  # type: ignore[arg-type]
+    assert await embeddings.vector_models("o", "n", ident, "", ch=ch) == []  # type: ignore[arg-type]

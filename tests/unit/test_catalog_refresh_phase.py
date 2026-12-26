@@ -100,11 +100,7 @@ class _Phase:
             return []
 
         async def refresh(
-            src: KnowledgeSource,
-            *,
-            now: datetime,
-            counted: Any = None,
-            read_counts: bool = True,
+            src: KnowledgeSource, *, counted: Any = None, read_counts: bool = True
         ) -> Any:
             self.events.append(f"refresh:{src.name}")
             self.read_counts.append(read_counts)

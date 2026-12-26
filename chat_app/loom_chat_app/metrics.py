@@ -85,8 +85,7 @@ LOOM_DUPLICATES = counter("loom.chat_app.loom_duplicates", ("reason",))
 # how the team is told.
 MISCONFIGURED_TURNS = counter("loom.chat_app.misconfigured_turns", ("reason",))
 # Turns refused for their conversation, their person or a limit, by the app before it
-# asked Loom or by Loom for the person, by reason. A question outside a direct
-# conversation counts only in `answers`.
+# asked Loom or by Loom for the person, by reason.
 REFUSALS = counter("loom.chat_app.refusals", ("reason",))
 # Turns Loom had no room for that went back to wait, by Loom's reason.
 REQUEUED = counter("loom.chat_app.requeued", ("reason",))
@@ -111,7 +110,8 @@ READINESS_FAILURES = counter("loom.chat_app.readiness_failures", ("check",))
 TOKEN_DAYS_LEFT = gauge("loom.chat_app.token_days_left", unit="d")
 # 1 for each readiness warning active at the last pass, 0 for each cleared one.
 READINESS_WARNINGS = gauge("loom.chat_app.readiness_warnings", ("warning",), unit="{warning}")
-# Full workspace members outside each group an audience names, at the last count read.
+# Full workspace members outside each group an audience names, as the answers count them:
+# 1 while the group is unchecked.
 AUDIENCE_GROUP_OUTSIDE = gauge(
     "loom.chat_app.audience_group_outside_members", ("group",), unit="{person}"
 )

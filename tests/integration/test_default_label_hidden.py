@@ -1,73 +1,215 @@
-"""A namespace with a default label reads as missing to a caller who does not read the
-namespace the label names, its writer's own token included, until the setting is cleared:
-the gate refuses it in the words of a namespace the caller's claims do not name
-(docs/architecture/labels.md#default-label).
+"""A namespace with a default label reads as missing to a caller who does not read every
+namespace the label names, until the setting is cleared
+(docs/architecture/labels.md#reading-a-labelled-namespace). A writer whose token names it
+and not the label's namespace is refused it on memory.get, memory.search, memory.list,
+knowledge.search and knowledge.get in the words of a name its claim does not cover: the
+answer it gets for a name that does not exist. memory.get_by_id answers its row as an id
+that never existed; namespace.list_mine and a search across the writer's namespaces leave
+it out. An org admin and a platform admin read the label's namespace by their org-wide
+reach, so they hold the label and are served it. With auth off every caller reads every
+namespace, so there it stays served.
 
-Writes the label setting straight to ClickHouse, past the op's dry run. A server process
-adopts it within one grant cache TTL. Skips without LOOM_BASE_URL and LOOM_CH_HOST, and
-with auth off, where every caller reads every namespace.
+The setting is written in this process (`namespace_labels.put_settings`, which moves the
+org's watermark), past the op's dry run. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
+from dataclasses import dataclass, replace
 from typing import Any
 
+import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
+from server.auth import namespace_labels
+from tests.integration import _in_process
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration.test_copy_rules_stored import ok, post
 
-# One grant cache TTL (`grant_cache_ttl_seconds`) and a read.
-_ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
+# The reads probed, each with the body that names one namespace.
+_READS = ("memory.get", "memory.search", "memory.list", "knowledge.search", "knowledge.get")
+_KEY = "note"
+_URI = "kb://note.md"
 
 
-def _label(ch_client: Any, org: str, namespace: str, default_label: list[str]) -> None:
-    ch_client.insert(
-        "loom.namespace_label_settings",
-        [[org, namespace, default_label, "it-suite"]],
-        column_names=["org", "namespace", "default_label", "set_by"],
+@dataclass(frozen=True)
+class _Seed:
+    org: str
+    hidden: str
+    absent: str
+    visible: str
+    word: str
+    memory_id: str
+
+
+def _call(base: str, token: str | None, op: str, body: dict[str, Any]) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with httpx.Client(base_url=base, timeout=60.0) as c:
+        return c.post(f"/v1/{op}", json=body, headers=headers)
+
+
+def _ok(base: str, token: str | None, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    r = _call(base, token, op, body)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    return dict(r.json())
+
+
+def _signs_in(base: str) -> bool:
+    """Whether the server refuses a call that carries no bearer."""
+    return _call(base, None, "namespace.list_mine", {}).status_code == 401
+
+
+def _body(seed: _Seed, op: str, namespace: str) -> dict[str, Any]:
+    where = {"org": seed.org, "namespace": namespace}
+    return {
+        "memory.get": {**where, "agent": "a", "memory_key": _KEY},
+        "memory.search": {**where, "agent": "a", "query": seed.word},
+        "memory.list": {**where, "agent": "a"},
+        "knowledge.search": {**where, "query": seed.word},
+        "knowledge.get": {**where, "source_uri": _URI},
+    }[op]
+
+
+def _seed(base: str, token: str | None, org: str) -> _Seed:
+    """A memory and a document in the hidden namespace, each naming a fresh word."""
+    tag = uuid.uuid4().hex[:8]
+    word = f"quillon{tag}"
+    seed = _Seed(org, f"hidden-{tag}", f"absent-{tag}", f"open-{tag}", word, "")
+    where = {"org": org, "namespace": seed.hidden}
+    written = _ok(
+        base,
+        token,
+        "memory.set",
+        {**where, "agent": "a", "memory_key": _KEY, "value": f"The {word} plan stays here."},
     )
+    _ok(base, token, "knowledge.add", {**where, "source_uri": _URI, "content": f"The {word} plan."})
+    return replace(seed, memory_id=str(written["memory_id"]))
+
+
+def _label(org: str, namespace: str, default_label: list[str]) -> None:
+    """Write the namespace's default label, then wait until every server process has
+    heard of it (the watermark the write moved)."""
+
+    async def put() -> None:
+        settings = namespace_labels.with_settings(
+            namespace_labels.NamespaceLabelFacts(), default_label=default_label
+        )
+        await namespace_labels.put_settings(org, namespace, settings, set_by="it-suite")
+
+    _in_process.run(put)
+    acl_change_adopted()
+
+
+def _same_refusal(hidden: httpx.Response, absent: httpx.Response, seed: _Seed) -> None:
+    """`hidden` answers as `absent` does, with the names swapped."""
+    assert hidden.status_code == absent.status_code, (hidden.text[:300], absent.text[:300])
+    assert seed.word not in hidden.text, hidden.text[:300]
+    if hidden.status_code != 403:
+        return
+    got, want = hidden.json()["detail"], absent.json()["detail"]
+    assert got["code"] == want["code"] == "AUTH_INSUFFICIENT", hidden.text[:300]
+    assert got["message"].replace(seed.hidden, seed.absent) == want["message"], hidden.text[:300]
+
+
+def _missing_by_id(base: str, token: str | None, seed: _Seed) -> None:
+    """The hidden row's id answers as an id that never existed."""
+    held = _call(base, token, "memory.get_by_id", {"org": seed.org, "memory_id": seed.memory_id})
+    never = _call(
+        base, token, "memory.get_by_id", {"org": seed.org, "memory_id": str(uuid.uuid4())}
+    )
+    assert held.status_code == never.status_code, (held.text[:300], never.text[:300])
+    assert seed.word not in held.text, held.text[:300]
+    if held.status_code == 200:
+        assert held.json()["found"] is False and never.json()["found"] is False
+
+
+def _listed(base: str, token: str, seed: _Seed) -> set[str]:
+    out = _ok(base, token, "namespace.list_mine", {"org": seed.org})
+    return {r["namespace"] for r in out["rows"]} | {
+        e["namespace"] for e in out["completes_registration"]
+    }
+
+
+def _searched_across(base: str, token: str, seed: _Seed) -> str:
+    """A memory search from the open namespace across every namespace the token reads."""
+    body = {**_body(seed, "memory.search", seed.visible), "namespace_scope": "all_mine"}
+    r = _call(base, token, "memory.search", body)
+    assert r.status_code == 200, r.text[:300]
+    return r.text
 
 
 @pytest.mark.slow
-def test_a_namespace_with_a_default_label_reads_as_missing_until_cleared(
+def test_a_namespace_with_a_default_label_is_refused_until_cleared(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
-    org, tag = unique_org("default-label"), uuid.uuid4().hex[:6]
-    hidden, absent = f"hidden-{tag}", f"absent-{tag}"
-    writer = mint_test_token(org=org, namespaces=[hidden], roles=["writer"])
-    key = {"org": org, "namespace": hidden, "agent": "a", "memory_key": "note"}
-    ok(control_plane_url, writer, "memory.set", {**key, "value": "kept"})
-    assert ok(control_plane_url, writer, "memory.get", key)["found"] is True
+    base = control_plane_url
+    if not _signs_in(base):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    org = unique_org("default-label")
+    seeder = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="seeder")
+    seed = _seed(base, seeder, org)
+    writer = mint_test_token(
+        org=org, namespaces=[seed.hidden, seed.visible], roles=["writer"], subject="writer"
+    )
+    org_admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="boss", is_service_account=False
+    )
+    operator = mint_test_token(
+        org="*", namespaces=["*"], roles=["platform_admin"], subject="operator"
+    )
+    # An org admin and a platform admin read `k`, the namespace the label names, by their
+    # org-wide reach: they hold the label.
+    holders = {"org admin": org_admin, "platform admin": operator}
+    # Each caller reads it before the setting, and the writer finds it in its lists.
+    for who, token in {"writer": writer, **holders}.items():
+        got = _ok(base, token, "memory.get", _body(seed, "memory.get", seed.hidden))
+        assert got["found"] is True, who
+    assert seed.hidden in _listed(base, writer, seed)
+    wait_until(
+        lambda: seed.word in _searched_across(base, writer, seed),
+        max_wait=60,
+        interval=1.0,
+        description="the hidden memory in a search across the writer's namespaces",
+    )
 
-    # With auth on, a namespace the token's claim does not name is the missing one to match.
-    missing = post(control_plane_url, writer, "memory.get", {**key, "namespace": absent})
-    if missing.status_code != 403:
-        pytest.skip("with auth off every caller reads every namespace")
-    want = missing.json()["detail"]
-
-    def refused() -> bool:
-        r = post(control_plane_url, writer, "memory.get", key)
-        if r.status_code != 403:
-            return False
-        got = r.json()["detail"]
-        assert got["code"] == "AUTH_INSUFFICIENT", r.text[:300]
-        assert got["message"].replace(hidden, absent) == want["message"], r.text[:300]
-        return True
-
-    _label(ch_client, org, hidden, [f"team-{tag}"])
-    wait_until(refused, max_wait=_ADOPTED_S, description="the labelled namespace refused")
-    write = post(control_plane_url, writer, "memory.set", {**key, "value": "refused"})
+    _label(org, seed.hidden, ["k"])
+    # The writer's answer for a name its claim does not cover is the one to match.
+    for op in _READS:
+        hidden = _call(base, writer, op, _body(seed, op, seed.hidden))
+        absent = _call(base, writer, op, _body(seed, op, seed.absent))
+        try:
+            _same_refusal(hidden, absent, seed)
+        except AssertionError as e:
+            raise AssertionError(f"writer, {op}: {e}") from e
+    _missing_by_id(base, writer, seed)
+    write = _call(
+        base, writer, "memory.set", {**_body(seed, "memory.get", seed.hidden), "value": "x"}
+    )
     assert write.status_code == 403, write.text[:300]
+    assert seed.hidden not in _listed(base, writer, seed)
+    assert seed.word not in _searched_across(base, writer, seed)
+    for who, token in holders.items():
+        got = _ok(base, token, "memory.get", _body(seed, "memory.get", seed.hidden))
+        assert got["found"] is True, who
 
-    _label(ch_client, org, hidden, [])
+    _label(org, seed.hidden, [])
+    got = _ok(base, writer, "memory.get", _body(seed, "memory.get", seed.hidden))
+    assert got["found"] is True and seed.word in str(got["value"])
+    assert seed.hidden in _listed(base, writer, seed)
 
-    def visible() -> bool:
-        r = post(control_plane_url, writer, "memory.get", key)
-        return r.status_code == 200 and r.json()["found"] is True
 
-    wait_until(visible, max_wait=_ADOPTED_S, description="the cleared namespace read again")
-    assert ok(control_plane_url, writer, "memory.get", key)["value"] == "kept"
+@pytest.mark.slow
+def test_with_auth_off_the_namespace_stays_served(control_plane_url: str, ch_client: Any) -> None:
+    base = control_plane_url
+    if _signs_in(base):
+        pytest.skip("needs a server that does not require sign-in")
+    org = unique_org("default-label-open")
+    seed = _seed(base, None, org)
+    _label(org, seed.hidden, ["k"])
+    for op in _READS:
+        r = _call(base, None, op, _body(seed, op, seed.hidden))
+        assert r.status_code == 200, f"{op}: {r.text[:300]}"
+    got = _ok(base, None, "memory.get", _body(seed, "memory.get", seed.hidden))
+    assert got["found"] is True and seed.word in str(got["value"])
+    _label(org, seed.hidden, [])

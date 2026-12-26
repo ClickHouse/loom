@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,168 +16,33 @@ import pytest
 
 from server.core.evidence import SyncedFrom
 from server.knowledge.api.models_knowledge import (
-    KnowledgeSearchInput,
-    KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import hit_documents, hit_marks, synced_from
-from server.knowledge.app import knowledge_search as app
-from server.knowledge.app.search import ChunkHit
-from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app import synced_from
 from server.knowledge.domain import kinds
-from server.knowledge.domain.mcp_identity import resource_digest, resource_uri
-from server.knowledge.domain.sources import KINDS, REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
-from server.knowledge.store.documents import PageDocument
+from server.knowledge.domain.mcp_identity import resource_uri
+from server.knowledge.domain.sources import KINDS, REPO_DOCUMENTS_ACTOR
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 from server.observability import degradations
-
-ORG = "acme"
-SOURCE_ID = "00000000-0000-0000-0000-00000000000a"
-WORKER = "sa:fleet:scout"
-LINK = "https://pages.example.com/page-1"
-VERIFIED = "2031-02-03T04:05:06+00:00"
-WRITTEN = datetime(2031, 2, 1, 9, 0, 0)
-
-
-def _address(document_id: str) -> str:
-    return f"source-doc:{SOURCE_ID}:{document_id}"
-
-
-def _row(
-    namespace: str,
-    uri: str,
-    title: str,
-    metadata: dict[str, Any],
-    actor: str = SYNC_WORKER_ACTOR,
-) -> PageDocument:
-    """A live document as the page's read answers it: `actor`'s row (the sync's by
-    default), its link and date the text `metadata` holds under their keys ('' for none
-    or another type)."""
-
-    def held(key: str) -> str:
-        return metadata[key] if isinstance(metadata.get(key), str) else ""
-
-    return {
-        "namespace": namespace,
-        "source_uri": uri,
-        "title": title,
-        "source_link": held("source_link"),
-        "source_modified_at": held("source_modified_at"),
-        "actor": actor,
-        "metadata": json.dumps(metadata),
-        "version": 1,
-        "content_sha256": "c" * 64,
-        "tags": [],
-        "format": "text",
-        "source_class": "imported",
-        "protected_by": "",
-        "revision": 1,
-        "hidden_json": "",
-        "hidden_visible": (),
-    }
-
-
-def _copy(namespace: str, document_id: str, **metadata: Any) -> PageDocument:
-    """The row the store reads for a worker's upload of the host's `document_id`."""
-    return _row(
-        namespace,
-        _address(document_id),
-        f"Page {document_id}",
-        {
-            "source_kind": "mcp",
-            "source_reader": "pages",
-            "source_name": "notes",
-            "source_revision": "r1",
-            "source_document_id": document_id,
-            "source_link": LINK,
-            "source_worker_subject": WORKER,
-            "ingested_from": document_id,
-            "ingested_format": "markdown",
-        }
-        | metadata,
-    )
-
-
-def _state(**detail: Any) -> dict[str, str]:
-    return {"state_value": "", "detail": json.dumps(detail)}
-
-
-class _Store:
-    """The reads, recorded: the documents at the asked addresses, each namespace's sync
-    states, and the live sources' ids by `(namespace, name)`."""
-
-    def __init__(
-        self,
-        copies: list[PageDocument],
-        states: dict[str, dict[str, dict[str, str]]],
-        sources: dict[tuple[str, str], str] | None = None,
-    ) -> None:
-        self.copies, self.states, self.sources = copies, states, sources or {}
-        self.document_reads: list[tuple[str, list[tuple[str, str]]]] = []
-        self.state_reads: list[tuple[str, str, list[str]]] = []
-        self.source_reads: list[list[str]] = []
-
-    async def live_sources(self, org: str, namespaces: list[str]) -> dict[tuple[str, str], str]:
-        self.source_reads.append(sorted(namespaces))
-        return {k: v for k, v in self.sources.items() if k[0] in namespaces}
-
-    async def page_documents(
-        self, org: str, addresses: list[tuple[str, str]]
-    ) -> list[PageDocument]:
-        self.document_reads.append((org, sorted(addresses)))
-        return [c for c in self.copies if (c["namespace"], c["source_uri"]) in addresses]
-
-    async def read_states(
-        self, org: str, namespace: str, names: dict[str, str], **_: Any
-    ) -> dict[str, dict[str, str]]:
-        self.state_reads.append((org, namespace, sorted(names)))
-        return {n: s for n, s in self.states.get(namespace, {}).items() if n in names}
-
-
-def _chunk(namespace: str, uri: str, source_class: str = "imported") -> ChunkHit:
-    return ChunkHit(
-        namespace,
-        uri,
-        0,
-        f"Text of {uri}",
-        [],
-        0.2,
-        score=0.8,
-        ingested_at=WRITTEN,
-        source_class=source_class,
-    )
-
-
-async def _search(
-    monkeypatch: pytest.MonkeyPatch,
-    store: _Store,
-    chunks: list[ChunkHit],
-    reranker: str = "",
-    **fields: Any,
-) -> KnowledgeSearchOutput:
-    """`knowledge.search` over `chunks` as its legs ranked them, with `store` as the
-    documents and the sync states, `reranker` as the deployment's reranker; `fields` set more
-    of the request."""
-    by_ns: dict[str, list[ChunkHit]] = {}
-    for chunk in chunks:
-        by_ns.setdefault(chunk.namespace, []).append(chunk)
-    embedder = SimpleNamespace(model_name="fake", embed=AsyncMock(return_value=[1.0]))
-    monkeypatch.setattr(app, "get_embedder", lambda: embedder)
-    monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: reranker)
-    monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
-    monkeypatch.setattr(app, "_search_private_first", AsyncMock(return_value=list(by_ns.items())))
-    monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
-    monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
-    monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
-    monkeypatch.setattr(synced_from.coverage_sources, "live_sources", store.live_sources)
-    no_marks = hit_marks.ServedPage({}, {})  # no document is marked
-    monkeypatch.setattr(hit_marks, "read", AsyncMock(return_value=no_marks))
-    degradations.begin()
-    request = app.SearchRequest(
-        KnowledgeSearchInput(org=ORG, namespace="team", query="lamp", top_k=20, **fields),
-        tuple(by_ns),
-        (),
-    )
-    return (await app.run_checked_search(request, ReadPlan(ORG))).output
+from tests.unit.synced_from_world import (
+    LINK,
+    MIRROR,
+    ORG,
+    SOURCE_ID,
+    VERIFIED,
+    WORKER,
+    WRITTEN,
+    Reads,
+    copy_address,
+    copy_state,
+    mirrored_chunk,
+    page_row,
+    ranked_chunk,
+    search_over,
+    sync_state,
+    upload_row,
+    worker_copy_row,
+)
 
 
 async def test_an_imported_hit_carries_its_source_id_and_sync_time(
@@ -186,15 +51,15 @@ async def test_an_imported_hit_carries_its_source_id_and_sync_time(
     """Fails when a field is missing or read from the wrong place: `synced_at` is the
     state's last verified turn, not the document's write time nor the last turn's end,
     and the title and link are the hit's own, not the object's."""
-    store = _Store(
-        [_copy("team", "page-1")],
+    store = Reads(
+        [upload_row("team", "page-1")],
         {
             "team": {
-                "notes": _state(verified_at=VERIFIED, turn_ended_at="2031-02-04T00:00:00+00:00")
+                "notes": sync_state(verified_at=VERIFIED, turn_ended_at="2031-02-04T00:00:00+00:00")
             }
         },
     )
-    out = await _search(monkeypatch, store, [_chunk("team", _address("page-1"))])
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", copy_address("page-1"))])
     (hit,) = out.results
     assert hit.synced_from == SyncedFrom(
         name="notes", kind="pages", document_id="page-1", synced_at=VERIFIED, uploaded_by=WORKER
@@ -218,20 +83,22 @@ async def test_a_hit_of_an_ordinary_document_carries_none(
     writer declared imported with every key a copy's row holds, and a sync's row at a
     copy's address whose metadata names no host document. Fails too when such a page
     costs a sync state or source read: the one document read is all it makes."""
-    unnamed = _copy("team", "unnamed")
+    unnamed = upload_row("team", "unnamed")
     unnamed["metadata"] = json.dumps({"source_name": "decks", "source_revision": "r9"})
     elsewhere = [
-        _chunk("team", "docs/handbook.md", "asserted"),
-        _chunk("team", "docs/declared.md"),
+        ranked_chunk("team", "docs/handbook.md", "asserted"),
+        ranked_chunk("team", "docs/declared.md"),
     ]
-    keys = json.loads(_copy("team", "page-1")["metadata"])
-    ordinary = [_row("team", c.source_uri, "Handbook", keys, "user:alice") for c in elsewhere]
-    store = _Store(
+    keys = json.loads(upload_row("team", "page-1")["metadata"])
+    ordinary = [page_row("team", c.source_uri, "Handbook", keys, "user:alice") for c in elsewhere]
+    store = Reads(
         [unnamed, *ordinary],
-        {"team": {"decks": _state(verified_at=VERIFIED)}},
+        {"team": {"decks": sync_state(verified_at=VERIFIED)}},
         {("team", "decks"): SOURCE_ID, ("team", "notes"): SOURCE_ID},
     )
-    out = await _search(monkeypatch, store, [*elsewhere, _chunk("team", _address("unnamed"))])
+    out = await search_over(
+        monkeypatch, store, [*elsewhere, ranked_chunk("team", copy_address("unnamed"))]
+    )
     assert [hit.synced_from for hit in out.results] == [None, None, None]
     assert len(store.document_reads) == 1 and store.state_reads == []
     assert store.source_reads == []
@@ -259,18 +126,18 @@ async def test_a_native_copy_carries_its_kind_and_the_kind_s_own_clock(
 
     faked = dataclasses.replace(spec, synced_at=clock)
     monkeypatch.setattr(kinds, "spec", lambda k: faked if k == kind else None)
-    row = _row(
+    row = page_row(
         "team",
         uri,
         "Item 1",
         {"source_kind": kind, "source_name": "work", "source_document_id": "item-1"},
     )
-    store = _Store(
+    store = Reads(
         [row],
-        {"team": {"work": _state(last_complete_at=VERIFIED)}},
+        {"team": {"work": sync_state(last_complete_at=VERIFIED)}},
         {("team", "work"): SOURCE_ID},
     )
-    out = await _search(monkeypatch, store, [_chunk("team", uri)])
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", uri)])
     assert out.results[0].synced_from == SyncedFrom(
         name="work", kind=kind, document_id="item-1", synced_at=LISTED
     )
@@ -287,12 +154,12 @@ async def test_a_copy_of_another_kind_reads_its_source_s_last_complete_turn(
     is not the one its row records, falling back to the item it was read from."""
     uri = "https://site.example.com/guide"
     meta = {"source_kind": "sitemap", "source_name": "site", "ingested_from": uri}
-    store = _Store(
-        [_row("team", uri, "Guide", meta)],
-        {"team": {"site": _state(last_complete_at=VERIFIED, last_synced_at=LISTED)}},
+    store = Reads(
+        [page_row("team", uri, "Guide", meta)],
+        {"team": {"site": sync_state(last_complete_at=VERIFIED, last_synced_at=LISTED)}},
         {("team", "site"): SOURCE_ID},
     )
-    out = await _search(monkeypatch, store, [_chunk("team", uri)])
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", uri)])
     assert out.results[0].synced_from == SyncedFrom(
         name="site", kind="sitemap", document_id=uri, synced_at=VERIFIED
     )
@@ -304,13 +171,13 @@ async def test_a_mirrored_native_copy_reads_its_source_s_state_in_the_mirror(
     """Fails when a mirrored source's copy reads its state anywhere but the mirror under
     the source id its stored address ends in, or reads the namespace's live sources."""
     uri = "https://drive.example.com/f"
-    hit = dataclasses.replace(_chunk("team", uri), stored_at=(MIRROR, f"{uri}#{SOURCE_ID}"))
+    hit = dataclasses.replace(ranked_chunk("team", uri), stored_at=(MIRROR, f"{uri}#{SOURCE_ID}"))
     meta = {"source_kind": "gdrive", "source_name": "drive", "source_document_id": "f"}
-    store = _Store(
-        [_row(MIRROR, f"{uri}#{SOURCE_ID}", "A native copy", meta)],
-        {MIRROR: {SOURCE_ID: _state(last_complete_at=VERIFIED)}},
+    store = Reads(
+        [page_row(MIRROR, f"{uri}#{SOURCE_ID}", "A native copy", meta)],
+        {MIRROR: {SOURCE_ID: sync_state(last_complete_at=VERIFIED)}},
     )
-    out = await _search(monkeypatch, store, [hit])
+    out = await search_over(monkeypatch, store, [hit])
     assert out.results[0].synced_from == SyncedFrom(
         name="drive", kind="gdrive", document_id="f", synced_at=VERIFIED
     )
@@ -327,9 +194,9 @@ async def test_a_repository_file_names_its_repository(
     from server.code.domain.index.repo_documents import KIND_TAG, address
 
     uri = address("r-1", "docs/setup.md")
-    chunk = dataclasses.replace(_chunk("team", uri), tags=[KIND_TAG])
-    store = _Store([_row("team", uri, "Setup", {}, REPO_DOCUMENTS_ACTOR)], {})
-    out = await _search(monkeypatch, store, [chunk])
+    chunk = dataclasses.replace(ranked_chunk("team", uri), tags=[KIND_TAG])
+    store = Reads([page_row("team", uri, "Setup", {}, REPO_DOCUMENTS_ACTOR)], {})
+    out = await search_over(monkeypatch, store, [chunk])
     assert out.results[0].synced_from == SyncedFrom(name="repo:r-1", kind="repo_file")
     assert store.state_reads == [] and store.source_reads == []
 
@@ -342,18 +209,18 @@ async def test_an_unknown_time_is_an_empty_string_never_null(
     '', or when the failed read is served with no note."""
     uri = "https://chat.example.com/archives/C1/p1"
     meta = {"source_kind": "slack", "source_name": "chat", "source_document_id": "C1"}
-    store = _Store(
-        [_row("team", uri, "Thread", meta)],
-        {"team": {"chat": _state(last_complete_at=VERIFIED)}},
+    store = Reads(
+        [page_row("team", uri, "Thread", meta)],
+        {"team": {"chat": sync_state(last_complete_at=VERIFIED)}},
         {("team", "chat"): SOURCE_ID},
     )
-    out = await _search(monkeypatch, store, [_chunk("team", uri)])
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", uri)])
     found = out.results[0].synced_from
     assert found is not None and (found.kind, found.synced_at) == ("slack", "")
     assert out.results[0].model_dump()["synced_from"]["synced_at"] == ""
 
-    gone = _Store([_row("team", uri, "Thread", meta)], {"team": {"chat": _state()}})
-    out = await _search(monkeypatch, gone, [_chunk("team", uri)])
+    gone = Reads([page_row("team", uri, "Thread", meta)], {"team": {"chat": sync_state()}})
+    out = await search_over(monkeypatch, gone, [ranked_chunk("team", uri)])
     assert out.results[0].synced_from is not None
     assert out.results[0].synced_from.synced_at == "" and gone.state_reads == []
 
@@ -361,7 +228,7 @@ async def test_an_unknown_time_is_an_empty_string_never_null(
         raise RuntimeError("read failed")
 
     gone.live_sources = unreadable  # type: ignore[method-assign]
-    out = await _search(monkeypatch, gone, [_chunk("team", uri)])
+    out = await search_over(monkeypatch, gone, [ranked_chunk("team", uri)])
     assert out.results[0].synced_from is not None
     assert out.results[0].synced_from.synced_at == ""
     assert degradations.current() == ["knowledge: synced_at_unread (RuntimeError)"]
@@ -379,18 +246,18 @@ async def test_a_page_of_hits_costs_one_document_read_and_one_state_read_per_nam
 ) -> None:
     """Fails on a read per hit, on a second document read for the copies, and on a read
     outside the hit's own org and namespace."""
-    copies = [_copy("team", f"page-{n}") for n in range(6)]
-    copies += [_copy("lab", f"page-{n}", source_name="wiki") for n in range(6, 9)]
-    store = _Store(
+    copies = [upload_row("team", f"page-{n}") for n in range(6)]
+    copies += [upload_row("lab", f"page-{n}", source_name="wiki") for n in range(6, 9)]
+    store = Reads(
         copies,
         {
-            "team": {"notes": _state(verified_at=VERIFIED)},
-            "lab": {"wiki": _state(verified_at="2031-03-03T03:03:03+00:00")},
+            "team": {"notes": sync_state(verified_at=VERIFIED)},
+            "lab": {"wiki": sync_state(verified_at="2031-03-03T03:03:03+00:00")},
         },
     )
-    chunks = [_chunk(c["namespace"], c["source_uri"]) for c in copies]
-    chunks.append(_chunk("team", "docs/handbook.md", "asserted"))
-    out = await _search(monkeypatch, store, chunks)
+    chunks = [ranked_chunk(c["namespace"], c["source_uri"]) for c in copies]
+    chunks.append(ranked_chunk("team", "docs/handbook.md", "asserted"))
+    out = await search_over(monkeypatch, store, chunks)
     assert len(out.results) == 10
     assert store.document_reads == [
         (
@@ -416,10 +283,10 @@ async def test_copies_of_two_sources_of_one_name_each_read_their_own_state(
     round: each copy's state is read for the source id its address names. ClickHouse-only
     keeps one state a name and reads it once for both."""
     removed = "00000000-0000-0000-0000-00000000000b"
-    old = _copy("team", "page-2")
+    old = upload_row("team", "page-2")
     old["source_uri"] = f"source-doc:{removed}:page-2"
-    store = _Store(
-        [_copy("team", "page-1"), old], {"team": {"notes": _state(verified_at=VERIFIED)}}
+    store = Reads(
+        [upload_row("team", "page-1"), old], {"team": {"notes": sync_state(verified_at=VERIFIED)}}
     )
     asked: list[dict[str, str]] = []
 
@@ -437,14 +304,14 @@ async def test_copies_of_two_sources_of_one_name_each_read_their_own_state(
 
     monkeypatch.setattr(synced_from.store.pg, "enabled", lambda: postgres)
     store.read_states = read_states  # type: ignore[method-assign]
-    chunks = [_chunk("team", _address("page-1")), _chunk("team", old["source_uri"])]
-    out = await _search(monkeypatch, store, chunks)
+    chunks = [ranked_chunk("team", copy_address("page-1")), ranked_chunk("team", old["source_uri"])]
+    out = await search_over(monkeypatch, store, chunks)
     synced = {h.source_uri: h.synced_from.synced_at for h in out.results if h.synced_from}
     if postgres:
-        assert synced == {_address("page-1"): VERIFIED, old["source_uri"]: ""}
+        assert synced == {copy_address("page-1"): VERIFIED, old["source_uri"]: ""}
         assert sorted(a["notes"] for a in asked) == [SOURCE_ID, removed]
     else:
-        assert synced == {_address("page-1"): VERIFIED, old["source_uri"]: VERIFIED}
+        assert synced == {copy_address("page-1"): VERIFIED, old["source_uri"]: VERIFIED}
         assert len(asked) == 1
 
 
@@ -464,11 +331,11 @@ async def test_a_stored_link_that_is_not_https_is_not_returned(
 ) -> None:
     """Fails when a stored link is served without the upload's link rule: the hit's link
     is null and the object stays."""
-    store = _Store(
-        [_copy("team", "page-1", source_link=stored)],
-        {"team": {"notes": _state(verified_at=VERIFIED)}},
+    store = Reads(
+        [upload_row("team", "page-1", source_link=stored)],
+        {"team": {"notes": sync_state(verified_at=VERIFIED)}},
     )
-    out = await _search(monkeypatch, store, [_chunk("team", _address("page-1"))])
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", copy_address("page-1"))])
     (hit,) = out.results
     assert hit.source_link is None and hit.title == "Page page-1"
     assert hit.synced_from is not None
@@ -481,70 +348,25 @@ async def test_a_failed_state_read_does_not_fail_the_search(
     """Fails when an unreadable sync state fails the search, drops the object, or is
     served with no note; a source with no state row, or one no turn has verified, reads
     as never checked and notes nothing."""
-    store = _Store([_copy("team", "page-1")], {})
+    store = Reads([upload_row("team", "page-1")], {})
 
     async def unreadable(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("read failed")
 
     store.read_states = unreadable  # type: ignore[method-assign]
-    out = await _search(monkeypatch, store, [_chunk("team", _address("page-1"))])
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", copy_address("page-1"))])
     found = out.results[0].synced_from
     assert found is not None
     assert (found.name, found.document_id, found.synced_at) == ("notes", "page-1", "")
     assert (out.results[0].title, out.results[0].source_link) == ("Page page-1", LINK)
     assert degradations.current() == ["knowledge: synced_at_unread (RuntimeError)"]
 
-    for states in ({}, {"team": {"notes": _state(status="failed", failures=2)}}):
-        gone = _Store([_copy("team", "page-1")], states)
-        out = await _search(monkeypatch, gone, [_chunk("team", _address("page-1"))])
+    for states in ({}, {"team": {"notes": sync_state(status="failed", failures=2)}}):
+        gone = Reads([upload_row("team", "page-1")], states)
+        out = await search_over(monkeypatch, gone, [ranked_chunk("team", copy_address("page-1"))])
         found = out.results[0].synced_from
         assert found is not None and (found.name, found.synced_at) == ("notes", "")
         assert degradations.current() == []
-
-
-MIRROR = "acl-" + "1" * 24
-
-
-def _worker_copy(resource: str, **metadata: Any) -> PageDocument:
-    """The mirror row an MCP worker source's copy turn writes for `resource`."""
-    return _row(
-        MIRROR,
-        resource_uri(SOURCE_ID, resource),
-        f"Page {resource}",
-        {
-            "source_kind": "mcp",
-            "source_name": "handbook",
-            "source_revision": "r1",
-            "ingested_from": resource_digest(resource),
-            "ingested_format": "worker",
-            "content_sha256": "c" * 64,
-            "mime_type": "text/plain",
-            "source_document_id": resource,
-            "source_link": LINK,
-        }
-        | metadata,
-    )
-
-
-def _mirrored(resource: str) -> ChunkHit:
-    """A hit of `resource`'s copy as the mirror read gate serves it: in the original
-    namespace at the address without its source id, the mirror row kept aside."""
-    stored = resource_uri(SOURCE_ID, resource)
-    chunk = _chunk("team", stored.rsplit("#", 1)[0])
-    return dataclasses.replace(chunk, stored_at=(MIRROR, stored))
-
-
-CHECKED = "2031-09-09T09:09:09+00:00"
-
-
-def _copy_state(**copied: str) -> dict[str, str]:
-    """A worker source's mirror sync state: when each resource's text was last read and
-    matched, its access confirmed later."""
-    copies = {
-        resource_digest(r): {"sha": "c" * 64, "copied_at": at, "verified_at": CHECKED}
-        for r, at in copied.items()
-    }
-    return _state(worker_copies=copies, verified_at=CHECKED)
 
 
 async def test_a_hit_of_an_mcp_worker_copy_carries_where_it_came_from(
@@ -554,11 +376,13 @@ async def test_a_hit_of_an_mcp_worker_copy_carries_where_it_came_from(
     its row or state is read anywhere but the mirror under the source's id, or when
     `synced_at` is not when a turn last read that resource's text: a snapshot copy whose
     access was confirmed since serves its copy time, not the check's."""
-    store = _Store(
-        [_worker_copy("doc:one"), _worker_copy("doc:two", source_link="http://x.example")],
-        {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED})}},
+    store = Reads(
+        [worker_copy_row("doc:one"), worker_copy_row("doc:two", source_link="http://x.example")],
+        {MIRROR: {SOURCE_ID: copy_state(**{"doc:one": VERIFIED})}},
     )
-    out = await _search(monkeypatch, store, [_mirrored("doc:one"), _mirrored("doc:two")])
+    out = await search_over(
+        monkeypatch, store, [mirrored_chunk("doc:one"), mirrored_chunk("doc:two")]
+    )
     one, two = out.results
     assert one.synced_from == SyncedFrom(
         name="handbook",
@@ -587,18 +411,24 @@ async def test_the_mirror_row_survives_every_step_before_the_object_is_filled(
     that reorders the page, span narrowing) rebuilds a hit and drops its mirror row."""
     from server.memory.app import rerank
 
-    store = _Store(
-        [_worker_copy("doc:one"), _worker_copy("doc:two")],
-        {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED, "doc:two": VERIFIED})}},
+    store = Reads(
+        [worker_copy_row("doc:one"), worker_copy_row("doc:two")],
+        {MIRROR: {SOURCE_ID: copy_state(**{"doc:one": VERIFIED, "doc:two": VERIFIED})}},
     )
     chunks = [
-        dataclasses.replace(_mirrored(r), section_path=("Rota",), chunk_idx=i)
+        dataclasses.replace(mirrored_chunk(r), section_path=("Rota",), chunk_idx=i)
         for i, r in enumerate(("doc:one", "doc:one", "doc:two"))
     ]
     monkeypatch.setattr(
-        rerank, "rerank", AsyncMock(side_effect=lambda **kw: list(reversed(kw["candidates"])))
+        rerank,
+        "rerank_outcome",
+        AsyncMock(
+            side_effect=lambda **kw: rerank.RerankOutcome(
+                list(reversed(kw["candidates"])), "applied"
+            )
+        ),
     )
-    out = await _search(
+    out = await search_over(
         monkeypatch, store, chunks, "reranker", narrow_spans=True, collapse_sections=True
     )
     assert out.reranked_by == "reranker"
@@ -615,19 +445,19 @@ async def test_only_the_sync_s_mirror_row_names_an_mcp_worker_copy(
     """Fails when a hit at an MCP copy's address gets the object without the sync's own
     mirror row: a document at that address in the namespace and a mirrored hit whose row
     another actor wrote carry `null`, and neither costs a state read."""
-    member = _chunk("team", resource_uri(SOURCE_ID, "doc:one"))
-    keys = json.loads(_worker_copy("doc:one")["metadata"])
-    rows = [_row("team", member.source_uri, "A member's page", keys)]
-    store = _Store(rows, {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED})}})
-    out = await _search(monkeypatch, store, [member])
+    member = ranked_chunk("team", resource_uri(SOURCE_ID, "doc:one"))
+    keys = json.loads(worker_copy_row("doc:one")["metadata"])
+    rows = [page_row("team", member.source_uri, "A member's page", keys)]
+    store = Reads(rows, {MIRROR: {SOURCE_ID: copy_state(**{"doc:one": VERIFIED})}})
+    out = await search_over(monkeypatch, store, [member])
     assert [h.synced_from for h in out.results] == [None]
     assert [h.title for h in out.results] == ["A member's page"]
     assert len(store.document_reads) == 1 and store.state_reads == []
 
-    theirs = _worker_copy("doc:one")
+    theirs = worker_copy_row("doc:one")
     theirs["actor"] = "user:mallory"
-    store = _Store([theirs], {MIRROR: {SOURCE_ID: _copy_state(**{"doc:one": VERIFIED})}})
-    out = await _search(monkeypatch, store, [_mirrored("doc:one")])
+    store = Reads([theirs], {MIRROR: {SOURCE_ID: copy_state(**{"doc:one": VERIFIED})}})
+    out = await search_over(monkeypatch, store, [mirrored_chunk("doc:one")])
     assert out.results[0].synced_from is None
     assert store.document_reads == [(ORG, [(MIRROR, resource_uri(SOURCE_ID, "doc:one"))])]
     assert store.state_reads == []
@@ -637,13 +467,13 @@ async def test_an_unread_mirror_state_leaves_an_mcp_copy_s_age_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the mirror state read failing fails the search or drops the object."""
-    store = _Store([_worker_copy("doc:one")], {})
+    store = Reads([worker_copy_row("doc:one")], {})
 
     async def unreadable(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("read failed")
 
     store.read_states = unreadable  # type: ignore[method-assign]
-    out = await _search(monkeypatch, store, [_mirrored("doc:one")])
+    out = await search_over(monkeypatch, store, [mirrored_chunk("doc:one")])
     found = out.results[0].synced_from
     assert found is not None and (found.document_id, found.synced_at) == ("doc:one", "")
     assert degradations.current() == ["knowledge: synced_at_unread (RuntimeError)"]
@@ -666,8 +496,9 @@ def test_the_search_tool_names_the_source_and_its_age_and_marks_the_hit_as_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the tool's text does not name the source, its age and the host's id
-    under an imported hit, when a stored value can start a line of its own, or when the
-    structured hit loses the class that marks its text as imported."""
+    under an imported hit, when a stored value can start a line of its own, when the
+    hit's text is not fenced as data, or when the structured hit loses the class that
+    marks its text as imported."""
     checked = datetime(2031, 2, 3, 4, 5, 6, tzinfo=UTC)
     synced = SyncedFrom(
         name="notes",
@@ -677,7 +508,7 @@ def test_the_search_tool_names_the_source_and_its_age_and_marks_the_hit_as_data(
         uploaded_by=WORKER,
     )
     hit = _SearchHit(
-        source_uri=_address("page-1"),
+        source_uri=copy_address("page-1"),
         chunk_idx=0,
         content="The quillfeather lamp is trimmed at dusk.",
         tags=[],
@@ -688,10 +519,14 @@ def test_the_search_tool_names_the_source_and_its_age_and_marks_the_hit_as_data(
     )
     out = _answer(hit, monkeypatch, checked + timedelta(hours=3, minutes=10))
     lines = out["content"][0]["text"].splitlines()
+    nonce = re.search(r"<</data ([0-9a-f]{8})>>", lines[-2])
+    assert nonce is not None
     assert lines[-2:] == [
-        f"  - [{_address('page-1')}] The quillfeather lamp is trimmed at dusk.",
+        f"  - [{copy_address('page-1')}] <<data content {nonce[1]}>> The quillfeather lamp is "
+        f"trimmed at dusk. <</data {nonce[1]}>>",
         "    imported from notes, checked 3 h ago; current document: id page-1",
     ]
+    assert lines[0] == UNTRUSTED_NOTE
     (served,) = out["structuredContent"]["knowledge"]["results"]
     assert served["source_class"] == "imported"
     assert served["synced_from"] == synced.model_dump()

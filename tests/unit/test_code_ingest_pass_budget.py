@@ -431,9 +431,17 @@ def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
     async def rechunk(*a: Any, **k: Any) -> None:
         calls.append("rechunk")
 
+    async def fill(*a: Any, **k: Any) -> None:
+        calls.append("registrations")
+
+    async def purge(*a: Any, **k: Any) -> None:
+        calls.append("twin_purge")
+
     monkeypatch.setattr(w, "_retire_refused", retire)
     monkeypatch.setattr(w, "_maybe_reconcile", reconcile_)
+    monkeypatch.setattr(w.twin_purge, "maybe_purge", purge)
     monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+    monkeypatch.setattr(w, "fill_registrations", fill)
     result = ingest_budget.CodeIngestResult()
     asyncio.run(w._steady_state(object(), _cfg(), "h", result, budget=budget))
     assert calls == ["retire"] and result.partial
@@ -443,7 +451,7 @@ def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
     asyncio.run(
         w._steady_state(object(), _cfg(), "h", ingest_budget.CodeIngestResult(), budget=left)
     )
-    assert calls == ["retire", "reconcile", "rechunk"]
+    assert calls == ["retire", "reconcile", "twin_purge", "rechunk", "registrations"]
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +603,16 @@ class _ReadRepo:
     async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
         self.reads.append("code_caller_guards")
         return []
+
+    async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_registrations")
+        return []
+
+    async def live_registrations_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, Any]:
+        self.reads.append(f"code_registrations:batch:{','.join(sorted(paths))}")
+        return {p: [] for p in paths}
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
@@ -842,7 +860,7 @@ def _wire_owed(
 
     from server.code.app.index import dependents
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     monkeypatch.setattr(reconcile, "symbol_keys", symbol_keys)
     monkeypatch.setattr(reconcile, "resolve_heal_dependents", step)
     monkeypatch.setattr(dependents, "settle_owed", settle)
@@ -855,6 +873,7 @@ def _no_rechunk(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+    monkeypatch.setattr(settings, "code_registration_facts", False)
 
 
 def test_a_pass_resumes_the_dependents_a_stopped_retirement_left_with_no_refused_path_left(
@@ -936,7 +955,7 @@ def _wire_drain(
 
     from server.embedding import embedder
 
-    monkeypatch.setattr(w, "_scope_of", scope)
+    monkeypatch.setattr(w, "scope_at", scope)
     monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(w, "_maybe_reconcile", reconciled)

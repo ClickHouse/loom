@@ -649,3 +649,45 @@ def test_the_allow_gate_names_its_migration_file() -> None:
     name = f"{definition_allow.ALLOW_MIGRATION}_conflict_allowlist_hashes.sql"
     assert (MIGRATIONS_DIR / name).is_file()
     assert "content_sha256_a" in (MIGRATIONS_DIR / name).read_text()
+
+
+async def test_a_resolve_names_a_row_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store's read by id notes every head a resolve reads: the audit row of the call,
+    which names the target and the peer by id, carries the label of one that carries a
+    removal, and one that names only a plain row carries none."""
+    import json
+
+    from server.core import request_work
+    from server.memory.store import reads
+    from server.observability.audit import audit_row
+
+    removal = "finance#0:default_label"
+
+    async def row_by_id(memory_id: str, **kw: Any) -> Any:
+        removed = [removal] if memory_id == P_OWN else []
+        return SimpleNamespace(
+            memory_id=memory_id, org="acme", namespace="a", reach_removed=removed
+        )
+
+    def stored(*ids: str) -> dict[str, Any]:
+        subject = {"memory_id": ids[0], "peer_id": ids[-1], "decision": "revise"}
+        return dict(
+            json.loads(audit_row("conflicts.resolve", "acme", "a", "x", subject)["subject"])
+        )
+
+    monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+    body = ConflictsResolveInput(org="acme", namespace="a", memory_id=T_OWN, decision="revise")
+    with request_work.bind(request_work.RequestWork()):
+        assert await h._head(body, T_OWN) is not None
+        assert await h._head(body, P_OWN) is not None
+        named, plain = stored(T_OWN, P_OWN), stored(T_OWN)
+    label = {
+        "namespace": "a",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert named["row_labels"] == [label], named
+    assert "row_labels" not in plain, plain

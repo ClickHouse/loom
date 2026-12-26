@@ -48,7 +48,11 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
             when=(getattr(h, "temporal_anchor", "") or getattr(h, "valid_at", "") or ""),
             session_id=getattr(h, "session_id", "") or "",
             excerpt=served_label.text(
-                h.content_excerpt or "", h.stage, h.memory_type or "", json_text=True
+                h.content_excerpt or "",
+                h.stage,
+                h.memory_type or "",
+                json_text=True,
+                memory_key=h.memory_key,
             )[:_EXCERPT_CAP],
             said_by=h.said_by,
             stage=h.stage,
@@ -66,6 +70,7 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
     brief = MemoryBriefOutput(
         query=input.query,
         answer=out.answer,
+        source_class=out.source_class if out.answer else "",
         abstained=bool(out.abstain),
         grounding=getattr(out, "grounding", "") or "",
         evidence=evidence,

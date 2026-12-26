@@ -1,5 +1,6 @@
 import type { AgentInputItem } from "@openai/agents";
 import { describe, expect, it } from "vitest";
+import { FakeMcp, LISTING, toolResult } from "../../test/fake-mcp.js";
 import { Agent } from "../agent.js";
 import { LoomClient } from "../client.js";
 import { AutomaticCaptureSuppressed, SessionProtection } from "../session-protection.js";
@@ -25,6 +26,17 @@ describe("loomTools (OpenAI Agents SDK adapter)", () => {
       expect(t.description).toBe(LOOM_TOOL_SPECS[i].description);
       expect(t.parameters).toEqual(LOOM_TOOL_SPECS[i].parameters);
     }
+  });
+
+  it("serves a loaded toolset helper's tools under their listed names", async () => {
+    const fake = new FakeMcp({ onCall: () => toolResult({ found: true }, "listed result") });
+    const agent = fake.agent();
+    const tools = await agent.tools({}, { toolset: "context" }).load();
+    const listed = loomTools(agent, {}, { tools });
+    expect(listed.map((t) => t.name)).toEqual(LISTING.map((t) => t.name));
+    expect(listed[0].parameters).toEqual(LISTING[0].inputSchema);
+    expect(await listed[0].invoke({} as never, JSON.stringify({ query: "q" }))).toBe("listed result");
+    expect(fake.calls()).toHaveLength(1);
   });
 
   it("keeps a subset with only", () => {

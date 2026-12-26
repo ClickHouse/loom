@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.core import runtime_overrides as ro
+from server.core import settings_display
 from server.core import settings_overrides as so
 from server.core.errors import ValidationError, register_exception_handler
 from server.settings import settings
@@ -30,6 +31,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(so, "_started_with", {})
     monkeypatch.setattr(so, "_derived", set())
     monkeypatch.setattr(so, "_warned", set())
+    monkeypatch.setattr(so, "_left_out", {})
     monkeypatch.setattr(so, "_assigned", {})
     monkeypatch.setattr(settings, LIVE, settings.__class__.model_fields[LIVE].default)
 
@@ -123,6 +125,18 @@ async def test_reset_removes_a_stored_row_of_a_setting_read_at_startup(stored: d
     before, after = await so.change("ch_host", clear=True, expected=host)
     assert stored == {} and settings.ch_host == host
     assert before is not None and after is not None and before["value"] == after["value"]
+
+
+def test_as_started_reads_each_field_with_no_override_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a boot step that runs before the overrides apply reads. Fails when an override
+    in force shows through, or when the view is `settings` itself."""
+    monkeypatch.setattr(settings, LIVE, 0.3)  # as this process's env set it
+    so.adopt({so.KIND: {(LIVE,): 0.9}})
+    started = so.as_started()
+    assert started is not settings and getattr(started, LIVE) == 0.3
+    assert getattr(settings, LIVE) == 0.9
 
 
 def test_adopt_lays_the_table_over_this_process_and_restores_what_left_it(
@@ -442,7 +456,7 @@ async def test_a_live_url_carries_no_credential(stored: dict, no_assistant: None
     ],
 )
 def test_a_url_is_starred_at_least_up_to_an_at_after_its_slashes(value: str, shown: str) -> None:
-    assert so._redacted(value) == shown
+    assert settings_display.redacted(value) == shown
 
 
 @pytest.mark.parametrize(
@@ -459,8 +473,8 @@ def test_redaction_takes_linear_time(unit: str, shown: str) -> None:
     def cost(size: int) -> float:
         count = size // len(unit)
         started = time.process_time()
-        assert so._redacted(unit * count) == shown * count
-        assert so._has_url_at(unit * count) == (shown != unit)
+        assert settings_display.redacted(unit * count) == shown * count
+        assert settings_display.has_url_at(unit * count) == (shown != unit)
         return time.process_time() - started
 
     assert_linear(cost, 25_000, 100_000, floor=0.05)
@@ -555,6 +569,84 @@ async def test_a_url_credential_from_the_environment_is_never_shown(
     with pytest.raises(ValidationError, match="LOOM_INFERENCE_GATEWAY_HOSTS") as refused:
         await so.change(name, clear=True)
     assert shown in refused.value.message and "s3cret" not in refused.value.message
+
+
+@pytest.fixture
+def outbound_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The three outbound host settings as a process with none of them set starts."""
+    for name in ("outbound_hosts_mode", "outbound_hosts_allowlist", "outbound_hosts_implicit"):
+        monkeypatch.setattr(settings, name, settings.__class__.model_fields[name].default)
+
+
+async def test_the_implicit_listing_stays_off_while_enforce_holds_no_list(
+    stored: dict, outbound_defaults: None
+) -> None:
+    """enforce with an empty allowlist holds only beside the implicit listing off: the
+    listing is neither reset nor set true (422) until the mode is reset or a host listed."""
+    mode, implicit = "outbound_hosts_mode", "outbound_hosts_implicit"
+    with pytest.raises(ValidationError, match="needs outbound_hosts_allowlist"):
+        await so.change(mode, "enforce")
+    await so.change(implicit, "false")
+    await so.change(mode, "enforce")
+    assert stored == {(implicit,): False, (mode,): "enforce"}
+    for change in ({"clear": True}, {"value": "true"}):
+        with pytest.raises(ValidationError, match="needs outbound_hosts_allowlist") as refused:
+            await so.change(implicit, **change)
+        assert refused.value.status_code == 422
+        assert "set outbound_hosts_implicit=false" in refused.value.message
+    assert stored == {(implicit,): False, (mode,): "enforce"}
+    assert (settings.outbound_hosts_mode, settings.outbound_hosts_implicit) == ("enforce", False)
+    # With a host listed the listing may be turned on again.
+    await so.change("outbound_hosts_allowlist", "extractor")
+    await so.change(implicit, clear=True)
+    assert settings.outbound_hosts_implicit is True and (implicit,) not in stored
+    for name in (mode, "outbound_hosts_allowlist"):
+        await so.change(name, clear=True)
+    assert stored == {}
+
+
+def test_adopt_takes_enforce_with_no_list_only_beside_the_listing_off(
+    outbound_defaults: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A process that reads both rows applies both, in either order of the table; one that
+    reads `enforce` alone, as a release that does not know the listing setting does, keeps
+    the mode it started with and says so."""
+    rows = {("outbound_hosts_mode",): "enforce", ("outbound_hosts_implicit",): False}
+    so.adopt({so.KIND: rows})
+    assert (settings.outbound_hosts_mode, settings.outbound_hosts_implicit) == ("enforce", False)
+    so.adopt({so.KIND: dict(reversed(rows.items()))})
+    assert (settings.outbound_hosts_mode, settings.outbound_hosts_implicit) == ("enforce", False)
+    so.adopt({so.KIND: {("outbound_hosts_mode",): "enforce"}})
+    assert (settings.outbound_hosts_mode, settings.outbound_hosts_implicit) == ("off", True)
+    assert [
+        r
+        for r in caplog.records
+        if "outbound_hosts_mode ignored" in r.message
+        and "needs outbound_hosts_allowlist" in r.message
+    ]
+
+
+def test_an_override_left_out_is_named_until_an_adopt_takes_it(
+    outbound_defaults: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log says a left-out row once; `ignored` says it after every adopt that leaves
+    it out, with the rule, and no longer once the row holds or is gone."""
+    mode, implicit = "outbound_hosts_mode", "outbound_hosts_implicit"
+    assert so.ignored(mode) is None
+    for _ in range(2):
+        so.adopt({so.KIND: {(mode,): "enforce"}})
+        why = so.ignored(mode)
+        assert why is not None and why.startswith("outbound_hosts_mode: ")
+        assert "needs outbound_hosts_allowlist" in why and why.endswith("not 'enforce'")
+        assert so.ignored(implicit) is None
+    assert len([r for r in caplog.records if "outbound_hosts_mode ignored" in r.message]) == 1
+    so.adopt({so.KIND: {(mode,): "enforce", (implicit,): False}})
+    assert so.ignored(mode) is None and settings.outbound_hosts_mode == "enforce"
+    # A value this build's field refuses is left out by its own check.
+    so.adopt({so.KIND: {(mode,): "block"}})
+    assert "not 'block'" in (so.ignored(mode) or "") and settings.outbound_hosts_mode == "off"
+    so.adopt({so.KIND: {}})
+    assert so.ignored(mode) is None
 
 
 def test_adopt_drops_an_override_startup_would_refuse(
@@ -972,3 +1064,186 @@ async def test_a_running_command_follows_a_new_override_and_logs_a_failing_run_o
     finally:
         keeper.cancel()
         so.adopt({})
+
+
+# The URL of the rerank endpoint the environment holds a token for.
+ACME_URL = "https://acme.example/rerank"
+
+
+@pytest.fixture
+def rerank_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No rerank endpoint or options, and a token from the environment for ACME_URL."""
+    monkeypatch.setattr(settings, "rerank_endpoints_json", "{}")
+    monkeypatch.setattr(settings, "rerank_endpoint_options_json", "{}")
+    monkeypatch.setattr(settings, "rerank_endpoint_tokens_json", f'{{"{ACME_URL}": "tok-canary"}}')
+
+
+async def test_a_rerank_endpoint_and_its_options_are_added_live(
+    stored: dict, rerank_settings: None
+) -> None:
+    """Fails when a credential-free endpoint and its options need a restart, or when a live
+    write may leave a token or options entry naming no endpoint."""
+    from server.memory.app import rerank
+    from server.settings.catalog import RerankEndpoint
+
+    # The token of ACME_URL already names no endpoint: no write is blamed for it.
+    with pytest.raises(ValidationError, match="'fixture' names no endpoint") as refused:
+        await so.change("rerank_endpoint_options_json", '{"fixture": {"shape": "common"}}')
+    assert "add the endpoint first" in str(refused.value) and "tok-" not in str(refused.value)
+    both = f'{{"fixture": "https://rerank.example/v1", "acme": "{ACME_URL}"}}'
+    await so.change("rerank_endpoints_json", both)
+    await so.change(
+        "rerank_endpoint_options_json", '{"fixture": {"shape": "common", "timeout_s": 0.25}}'
+    )
+    assert rerank.configured_endpoint("fixture") == RerankEndpoint(
+        "fixture", "https://rerank.example/v1", "common", 0.25
+    )
+    assert settings.rerank_endpoint_token(ACME_URL) == "tok-canary"
+    # Removing the endpoint its token is for, moving it to another host, or clearing the
+    # map back to none, is refused, naming the token's entry and never its URL; options of
+    # an endpoint the map names are not checked against the token.
+    moved = '{"fixture": "https://rerank.example/v1", "acme": "https://elsewhere.example/r"}'
+    for urls in ('{"fixture": "https://rerank.example/v1"}', moved):
+        with pytest.raises(ValidationError, match="TOKENS_JSON: entry 1 names no URL") as refused:
+            await so.change("rerank_endpoints_json", urls)
+        assert "acme.example" not in str(refused.value)
+    with pytest.raises(ValidationError, match="names no"):
+        await so.change("rerank_endpoints_json", clear=True)
+    assert settings.rerank_endpoints_json == both
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        '{"fixture": {"shape": "other"}}',
+        '{"fixture": {"timeout_s": 0.01}}',
+        '{"fixture": {"timeout_s": 61}}',
+        '{"fixture": {"retries": 2}}',
+        '{"fixture": "common"}',
+        '{"no such name!": {"shape": "common"}}',
+    ],
+)
+async def test_a_malformed_rerank_options_entry_is_refused(
+    stored: dict, rerank_settings: None, options: str
+) -> None:
+    await so.change("rerank_endpoints_json", '{"fixture": "https://rerank.example/v1"}')
+    with pytest.raises(ValidationError, match="LOOM_RERANK_ENDPOINT_OPTIONS_JSON"):
+        await so.change("rerank_endpoint_options_json", options)
+    assert ("rerank_endpoint_options_json",) not in stored
+
+
+async def test_a_rerank_url_carrying_a_credential_or_a_query_is_refused(
+    stored: dict, rerank_settings: None
+) -> None:
+    """Fails when a URL map that a live write stores and audits may carry a credential,
+    or when its refusal shows the URL. Userinfo is refused as in any live value."""
+    for url, refusal in (
+        ("https://user:abc@rerank.example/v1", "no URL in it may hold an `@`"),
+        ("https://rerank.example/v1?key=abc", "'fixture' carries a credential or a query"),
+        ("https://rerank.example/v1#abc", "'fixture' carries a credential or a query"),
+    ):
+        with pytest.raises(ValidationError, match=refusal) as refused:
+            await so.change("rerank_endpoints_json", json.dumps({"fixture": url}))
+        assert "abc" not in str(refused.value) and "rerank.example" not in str(refused.value)
+    assert stored == {}
+
+
+def test_the_rerank_token_map_is_a_restart_only_secret() -> None:
+    from server.settings._env import is_secret_field
+
+    assert is_secret_field("rerank_endpoint_tokens_json")
+    assert not is_secret_field("rerank_endpoints_json")
+    with pytest.raises(ValidationError, match="read once at startup"):
+        so.check("rerank_endpoint_tokens_json", f'{{"{ACME_URL}": "tok"}}')
+
+
+def test_adopting_the_endpoint_a_token_names_puts_the_token_to_use(
+    rerank_settings: None,
+) -> None:
+    """Fails when a token from the environment whose endpoint exists only as a stored
+    override stops the process, has an endpoint to go to before the override is adopted,
+    or stays reported once it is."""
+    from server.memory.app import rerank
+    from server.observability.problems import HealthState, collect_problems
+
+    def findings() -> list[str]:
+        problems = collect_problems(settings, HealthState(env={}))
+        return [p.message for p in problems if p.code == "rerank_endpoint_unmatched"]
+
+    assert rerank.configured_endpoint("acme") is None
+    assert findings() == [
+        "LOOM_RERANK_ENDPOINT_TOKENS_JSON: entry 1 names no URL of LOOM_RERANK_ENDPOINTS_JSON, "
+        "so its token is sent nowhere."
+    ]
+    so.adopt({so.KIND: {("rerank_endpoints_json",): f'{{"acme": "{ACME_URL}"}}'}})
+    adopted = rerank.configured_endpoint("acme")
+    assert adopted is not None and settings.rerank_endpoint_token(adopted.url) == "tok-canary"
+    assert findings() == []
+    so.adopt({})
+    assert settings.rerank_endpoints_json == "{}"
+
+
+async def test_an_endpoint_whose_options_are_set_keeps_its_url_live(
+    stored: dict, rerank_settings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a live write may remove an endpoint whose options are set, or clear the
+    URL-map override that named it, or when an options entry already naming no endpoint
+    blocks a write that leaves it as it was."""
+    # From the environment, naming no endpoint: the health finding's, not a write's.
+    monkeypatch.setattr(settings, "rerank_endpoint_options_json", '{"ghost": {"shape": "common"}}')
+    both = f'{{"fixture": "https://rerank.example/v1", "acme": "{ACME_URL}"}}'
+    await so.change("rerank_endpoints_json", both)
+    options = '{"ghost": {"shape": "common"}, "fixture": {"timeout_s": 0.25}}'
+    await so.change("rerank_endpoint_options_json", options)
+    with pytest.raises(ValidationError, match="OPTIONS_JSON: 'fixture' names no endpoint"):
+        await so.change("rerank_endpoints_json", f'{{"acme": "{ACME_URL}"}}')
+    with pytest.raises(ValidationError, match="OPTIONS_JSON: 'fixture' names no endpoint"):
+        await so.change("rerank_endpoints_json", clear=True)
+    assert settings.rerank_endpoints_json == both
+    # Its options cleared first, the endpoint goes.
+    await so.change("rerank_endpoint_options_json", '{"ghost": {"shape": "common"}}')
+    await so.change("rerank_endpoints_json", f'{{"acme": "{ACME_URL}"}}')
+    assert "fixture" not in settings.rerank_endpoints_json
+
+
+@pytest.mark.parametrize(
+    ("field", "env"),
+    [
+        ("knowledge_search_rerank_default", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"),
+        ("code_search_rerank_default", "LOOM_CODE_SEARCH_RERANK_DEFAULT"),
+    ],
+)
+async def test_the_endpoint_a_rerank_default_names_keeps_its_url_live(
+    stored: dict, rerank_settings: None, monkeypatch: pytest.MonkeyPatch, field: str, env: str
+) -> None:
+    """Fails when a live write may remove the endpoint a rerank default names, or clear the
+    URL-map override that named it: its searches would rerank with nothing and name no
+    skip."""
+    both = f'{{"fixture": "https://rerank.example/v1", "acme": "{ACME_URL}"}}'
+    await so.change("rerank_endpoints_json", both)
+    monkeypatch.setattr(settings, field, "fixture")
+    refusal = f"{env}: 'fixture' names no endpoint of LOOM_RERANK_ENDPOINTS_JSON, so it reranks"
+    with pytest.raises(ValidationError, match=refusal):
+        await so.change("rerank_endpoints_json", f'{{"acme": "{ACME_URL}"}}')
+    with pytest.raises(ValidationError, match=refusal):
+        await so.change("rerank_endpoints_json", clear=True)
+    assert settings.rerank_endpoints_json == both
+    # A default pointed elsewhere first frees the endpoint.
+    monkeypatch.setattr(settings, field, "builtin:openai")
+    await so.change("rerank_endpoints_json", f'{{"acme": "{ACME_URL}"}}')
+
+
+async def test_a_live_knowledge_rerank_default_names_a_configured_endpoint(
+    stored: dict, rerank_settings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the knowledge search's default reranker may be set live to a name no
+    endpoint holds, which would rerank nothing and name no skip; a builtin, `none` and a
+    configured endpoint are taken."""
+    name = "knowledge_search_rerank_default"
+    monkeypatch.setattr(settings, name, "")
+    await so.change("rerank_endpoints_json", f'{{"acme": "{ACME_URL}"}}')
+    with pytest.raises(ValidationError, match="DEFAULT: 'ghost' names no endpoint"):
+        await so.change(name, "ghost")
+    for value in ("acme", "none", "builtin:openai"):
+        await so.change(name, value)
+        assert settings.knowledge_search_rerank_default == value

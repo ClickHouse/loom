@@ -1,5 +1,5 @@
 """Notices written as an event into a namespace-owned task inbox: a budget warning, a live
-source its checklist refused.
+source its checklist refused, live operations failing their probe.
 
 One event per notice and UTC day: its id is a uuid5 of its kind, its namespace, its inbox
 and what makes it one (`InboxNotice.key`), so every process that sends it writes the same
@@ -53,7 +53,8 @@ class InboxNotice:
     org: str
     namespace: str
     inbox: str
-    # The event type the row carries: "budget.warning", "live.source.refused".
+    # The event type the row carries: "budget.warning", "live.source.refused",
+    # "live.operation.probe_failing".
     event: str
     # What makes one notice of its event; the UTC day is added.
     key: tuple[Any, ...]

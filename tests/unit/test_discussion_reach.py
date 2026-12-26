@@ -26,6 +26,11 @@ EXEMPT_MODELS = {
     "KnowledgeLiveHit": "a live connected-source result, never a stored discussion chunk",
     "DocumentPassage": "served only by a past-time knowledge.get (past_time.get_past), which "
     "serves no turn map: include_turns is refused there",
+    "Alternate": "a passage folded into a knowledge hit, named by its address: it serves no "
+    "text, and the hit serves its own text with its discussion",
+    "HeldItemOut": "a held credential-shaped value a namespace admin releases or purges, not a "
+    "citation: its preview is the text around the placeholder, other credentials masked, "
+    "stored with the held row, and the op is hidden from MCP",
 }
 # Passage-serving models a field scan cannot recognize: a quote's answer, the pack's text
 # and the unified search's knowledge hit.

@@ -18,7 +18,7 @@ import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 from server.core import ch_params
 from server.core.error_summary import error_summary
@@ -153,12 +153,31 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
 
 
 async def titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
-    """The live documents among `targets`, each with its title, a read per form field's
-    worth."""
+    """The live documents among `targets`, each with its title (`titled`)."""
+    return {address: read.title for address, read in (await titled(org, targets)).items()}
+
+
+class Titled(NamedTuple):
+    """A live document's title, the revision of the row it was read from and that row's
+    class as stored."""
+
+    title: str
+    revision: int
+    source_class: str
+
+
+async def titled(org: str, targets: Sequence[Address]) -> dict[Address, Titled]:
+    """The live documents among `targets`, each with its title, the revision of the row
+    it was read from and its class, a read per form field's worth."""
     rows = [
         r for part in ch_params.chunks(targets) for r in await documents.page_documents(org, part)
     ]
-    return {(r["namespace"], r["source_uri"]): r["title"] for r in rows}
+    return {
+        (r["namespace"], r["source_uri"]): Titled(
+            r["title"], int(r["revision"]), str(r.get("source_class") or "")
+        )
+        for r in rows
+    }
 
 
 def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:
@@ -227,8 +246,9 @@ def _replacer(edge: LinkRow, readable: set[Address], live: Mapping[Address, str]
 def _replaces(
     rows: Sequence[LinkRow], readable: set[Address], live: Mapping[Address, str]
 ) -> tuple[ReplacesOut, ...]:
-    """A document's live replaces edges on the wire: the readable ones by address, then
-    the others."""
+    """A document's live replaces edges on the wire, each holding its target's address,
+    which a get matches with the frontmatter it serves (`ReplacesOut._target`): the
+    readable ones by address, then the others."""
     out = []
     for e in rows:
         if e["tombstoned_at"] is not None:
@@ -236,10 +256,9 @@ def _replaces(
         target = (e["target_namespace"], e["target_uri"])
         declared_by = cast(Literal["field", "frontmatter"], e["declared_by"])
         if not e["target_key"] or target not in readable:
-            out.append(ReplacesOut(readable=False, declared_by=declared_by))
-            continue
-        out.append(
-            ReplacesOut(
+            served = ReplacesOut(readable=False, declared_by=declared_by)
+        else:
+            served = ReplacesOut(
                 readable=True,
                 declared_by=declared_by,
                 namespace=target[0],
@@ -247,7 +266,8 @@ def _replaces(
                 title=live.get(target, ""),
                 live=target in live,
             )
-        )
+        served._target = target
+        out.append(served)
     return tuple(sorted(out, key=lambda r: (not r.readable, r.namespace, r.source_uri)))
 
 
@@ -271,6 +291,56 @@ async def replacers(org: str, docs: Sequence[Key]) -> Mapping[Key, ServedReplace
     except Exception as e:  # noqa: BLE001 — a failed links read leaves the replacers out, never the rows
         degradations.partial("knowledge", "links_unread", error_summary(e))
         return {}
+
+
+async def replaces_naming(org: str, docs: Sequence[Key]) -> list[LinkRow]:
+    """The live replaces edges naming one of `docs`: one reverse read, at most
+    `NAMING_MAX` edges; none when it failed, after a degradation note. A search's head
+    reads them once for what it folds (`replaced_among`) and for what it ranks as
+    current (`superseded`)."""
+    if not docs:
+        return []
+    try:
+        return await _naming(org, docs)
+    except Exception as e:  # noqa: BLE001 — a failed links read leaves the replacers out, never the rows
+        degradations.partial("knowledge", "links_unread", error_summary(e))
+        return []
+
+
+def replaced_among(docs: Collection[Key], edges: Sequence[LinkRow]) -> dict[Key, Key]:
+    """Each of `docs` that another of `docs` replaces by one of `edges`, the live edges
+    naming them (`replaces_naming`): that replacer, the first by address where several
+    do. Both ends are among `docs`, so no readability read is needed: the caller reads
+    every one of them."""
+    named = set(docs)
+    out: dict[Key, Key] = {}
+    for edge in sorted(edges, key=lambda row: (row["namespace"], row["source_uri"])):
+        replacer = (edge["namespace"], edge["source_uri"])
+        target = (edge["target_namespace"], edge["target_uri"])
+        if replacer in named and target != replacer:
+            out.setdefault(target, replacer)
+    return out
+
+
+async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
+    """The documents another live document replaces by one of `edges`, the live edges
+    naming them (`replaces_naming`): those `serve` marks `replaced_by`, whoever may read
+    the replacer and whether or not it is withheld from reads, so a hit's `current`
+    prior and its mark agree. One read of the live ones among the replacers, with no
+    readability read; none when it failed, after a degradation note."""
+    ends = (
+        ((e["namespace"], e["source_uri"]), (e["target_namespace"], e["target_uri"])) for e in edges
+    )
+    pairs = [(replacer, target) for replacer, target in ends if replacer != target]
+    if not pairs:
+        return frozenset()
+    try:
+        rows = await documents.page_documents(org, sorted({replacer for replacer, _ in pairs}))
+    except Exception as e:  # noqa: BLE001 — unread replacers rank no hit as replaced, never fail the search
+        degradations.partial("knowledge", "replacers_unread", error_summary(e))
+        return frozenset()
+    live = {(r["namespace"], r["source_uri"]) for r in rows}
+    return frozenset(target for replacer, target in pairs if replacer in live)
 
 
 async def read_links(

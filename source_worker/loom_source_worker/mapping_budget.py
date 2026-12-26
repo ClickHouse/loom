@@ -107,7 +107,7 @@ def _items(value: Any) -> list[Any]:
 
 def _calls(document: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Every call the mapping declares, as (key path, kind, call): kind is `fetch`,
-    `listing`, `level`, `follow_up` or `live_op`. A fetch or listing call is the object
+    `listing`, `level`, `follow_up`, `live_op` or `mailbox`. A fetch or listing call is the object
     itself, its tool keys beside its other keys, or its `http` member."""
     for name, kind in (("fetch", "fetch"), ("list", "listing")):
         owner = _at(document, name)
@@ -123,6 +123,9 @@ def _calls(document: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, Any]]
             call = _at(entry, "call")
             if isinstance(call, dict):
                 yield f"{where}[{n}].call", kind, call
+    mailbox = _at(document, "mailboxes", "call")
+    if isinstance(mailbox, dict):
+        yield "mailboxes.call", "mailbox", mailbox
 
 
 def _templates(call: dict[str, Any], where: str) -> Iterator[tuple[str, Any]]:
@@ -172,6 +175,7 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
             (f"list.levels[{n}].pagination", _at(level, "pagination")),
         ]
     owners += [(f"live_ops[{n}]", op) for n, op in enumerate(_items(_at(document, "live_ops")))]
+    owners += [("mailboxes", _at(document, "mailboxes"))]
     for where, owner in owners:
         if isinstance(owner, dict):
             for key, value in owner.items():

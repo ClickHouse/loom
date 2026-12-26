@@ -1,0 +1,11 @@
+<clickhouse>
+    <!-- The pin an operator holds while a replica on the older release serves: every
+         query of the default profile, the profile of the stack's login, behaves as that
+         release's line. LOOM_CH_COMPATIBILITY is the line, such as 26.8; empty pins
+         nothing. -->
+    <profiles>
+        <default>
+            <compatibility from_env="LOOM_CH_COMPATIBILITY" />
+        </default>
+    </profiles>
+</clickhouse>

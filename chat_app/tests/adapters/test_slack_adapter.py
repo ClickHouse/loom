@@ -360,7 +360,21 @@ async def test_everyone_reads_the_directory_as_persons() -> None:
         ("U2", False, True, False),
         ("B1", False, False, True),
     ]
-    assert [p.get("cursor") for p in api.sent("users.list")] == [None, "page-2"]
+    sent = api.sent("users.list")
+    assert [(p.get("cursor"), p["limit"]) for p in sent] == [(None, "1000"), ("page-2", "1000")]
+
+
+async def test_a_directory_past_the_page_bound_fails_its_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.DIRECTORY_PAGES", 2)
+    more = ok(members=[{"id": "U1"}], response_metadata={"next_cursor": "next"})
+    api = Api(**{"users.list": lambda r: more})
+    with pytest.raises(PlatformError, match="too_many_people") as refused:
+        await adapter(api).everyone()
+    # No later read can succeed: the directory waits a period before the next.
+    assert not refused.value.retryable
+    assert len(api.sent("users.list")) == 2
 
 
 def test_a_long_answer_is_cut_at_a_line_break_and_counted() -> None:

@@ -11,6 +11,7 @@ import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
+import { badgeState } from "../../test/badgeState";
 import { opNames, repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
 import { getSuiteAt, readSuiteResults, type SuiteResults } from "../../api/suiteResults";
@@ -602,7 +603,7 @@ describe("ProposalsPanel", () => {
       if (!found) throw new Error("no opinion line yet");
       return found;
     });
-    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says\. True for one task only\.$/);
     const advice = screen.getByText(READY.title);
     expect(advice.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(line.contains(advice)).toBe(false);
@@ -656,6 +657,26 @@ describe("ProposalsPanel", () => {
     expect(said).not.toHaveTextContent("Does not fit");
     expect(within(dialog).queryByText(/not evidence/)).toBeNull();
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it.each([
+    ["does_not_fit", "in_scope"],
+    ["fits", "sensitive"],
+    ["fits", "outside_scope"],
+    ["unclear", "not_durable"],
+    ["does_not_fit", "unclear"],
+  ])("asks for a new opinion if the verdict %s disagrees with %s", async (verdict, reason) => {
+    const invalid = opinion("m1", {
+      verdict: { code: verdict, title: "Old verdict" },
+      reason: { code: reason, title: "Old reason" },
+    });
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [invalid] } });
+    await show([P]);
+    await waitFor(() => expect(opinionLine("deploy_window")).toHaveTextContent("Needs a new opinion"));
+    expect(opinionLine("deploy_window")).not.toHaveTextContent("Old verdict");
+    const dialog = await open();
+    expect(fact(dialog, "Model opinion")).toHaveTextContent("The verdict and reason disagree");
+    expect(fact(dialog, "Model opinion")).not.toHaveTextContent(/Old verdict|Old reason/);
   });
 
   it("an older replica's earlier-guide item reads as withheld", async () => {
@@ -911,7 +932,7 @@ describe("ProposalsPanel", () => {
   it("an answer without the field keeps the old sentence", async () => {
     await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
     const runs = fact(await open(), "Graded runs");
-    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).toHaveTextContent("Graded runs used this key, not this exact text.");
     expect(runs).not.toHaveTextContent("this text was written");
     expect(runs).not.toHaveTextContent("set aside");
   });
@@ -2890,12 +2911,6 @@ describe("the Suite checks column", () => {
     return within(row).getAllByRole("cell")[at];
   }
 
-  /** The state Click UI's class names the badge that draws `text` with. */
-  function badgeState(text: string): string {
-    const badge = screen.getByText(text).closest("[class*='typestate']");
-    return /typestate_[a-z]+-([a-z]+)/.exec(badge?.className ?? "")?.[1] ?? "";
-  }
-
   /** A row under `key` with `state`, or with no checks. */
   const row = (key: string, state: SuiteChecks | null): MemoryProposal => ({
     ...P,
@@ -2922,7 +2937,7 @@ describe("the Suite checks column", () => {
   ])("draws %s", async (_name, state, text, badge) => {
     await show([row("billing/plans/pro", state)]);
     expect(cell("billing/plans/pro", "Suite checks")).toHaveTextContent(new RegExp(`^Suite checks${text}$`));
-    expect(badgeState(text)).toBe(badge);
+    expect(badgeState(document.body, text)).toBe(badge);
   });
 
   it("says which checks a suite requires", async () => {
@@ -3533,7 +3548,9 @@ describe("more pages of proposals", () => {
       settle();
       await second.catch(() => {});
     });
-    expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    expect(line("key_3")).toHaveTextContent(
+      /^Model opinion: Does not fit, the server says\. True for one task only\.$/,
+    );
   });
 });
 

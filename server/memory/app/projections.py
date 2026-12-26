@@ -14,6 +14,7 @@ that write's votes only and an entity keeps its type while another live row give
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
 from collections.abc import Collection, Sequence
@@ -27,12 +28,16 @@ from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import sha256_value
 from server.core.repo_base import query_all_sliced
 from server.embedding.documents import fit_inputs
+from server.identity.app.namespace_ontology import relation_map_or_identity
+from server.identity.domain.ontology_notes import named_set
+from server.identity.domain.relation_map import IDENTITY
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
 from server.memory.app.projection_errors import TriplesInsertFailed, TriplesRepairFailed
 from server.memory.domain.graph_quality import (
     MAX_TRIPLES_PER_ROW,
+    as_stated,
     canonical_entity_text,
     ended_verb,
     observation_key,
@@ -45,12 +50,14 @@ from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.store import entity_type_rows
 from server.memory.store.sql import final_sql, heads_sql
+from server.observability import metrics
 
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
+    from server.identity.domain.relation_map import RelationMap
     from server.memory.domain import triples_follow_rows as tfr
     from server.memory.domain.graph_quality import IntervalRepair
 
@@ -284,16 +291,17 @@ async def write_entity_types(
     ch: Any,
 ) -> None:
     """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
-    accepted type}): one per entity the entry's row names, as written there, with the
-    value the row holds and the row's identity, which the type read checks it by.
-    Spellings with one canonical name give it the type of the first by name, so each row
-    a write stores gives each entity one vote."""
+    accepted type}): one per entity the entry's row names in its entities or as the end of
+    a triple it keeps (`ontology_notes.named_set`, as its notes judge it), with the value
+    the row holds and the row's identity, which the type read checks it by. Spellings with
+    one canonical name give it the type of the first by name, so each row a write stores
+    gives each entity one vote."""
     rows: list[dict[str, Any]] = []
     for entry, result in zip(input.entries, results, strict=True):
         given = types.get(entry.memory_key)
         if not given or not result.memory_id:
             continue
-        named = set(entity_list(entry.entities or []))
+        named = named_set(entry.entities or [], entry.relations or [])
         typed: dict[str, str] = {}
         for entity, entity_type in sorted(given.items()):
             typed.setdefault(canonical_entity_text(entity), entity_type)
@@ -438,8 +446,7 @@ async def write_entity_triples(
     the replay lands them. A failed repair raises `TriplesRepairFailed`; its replay
     passes `inserted_at` and `repaired` and only finishes the repair. Both are recorded
     by every caller for replay. Subjects and objects are stored as written."""
-    from server.memory.domain.graph_quality import canonical_relation, facet_triples
-    from server.memory.domain.search_text import canonicalize_verb
+    from server.memory.domain.graph_quality import facet_triples, stored_triple, triple_kept
     from server.settings import settings as _settings
 
     # adapter_name = the extractor model, so an operator can roll back triples
@@ -464,6 +471,15 @@ async def write_entity_triples(
     # A key link is seen when it lands, a replay's too: the relink worker's later sweeps
     # read the key links seen since the sweep before began (`graph_relink`).
     linked_at = naive_utc_now().replace(microsecond=0)
+    # One snapshot read folds the write's verbs and judges the closes they make; with no
+    # relation stated, nothing folds and the repair reads it if a triple needs it.
+    read = (
+        await relation_map_or_identity(input.org, input.namespace)
+        if any(entry.relations for entry in input.entries)
+        else None
+    )
+    fold = (read or IDENTITY).fold_for_write
+    folded = 0  # stated triples stored under their verb's name in place of an alias
     for entry, result in zip(input.entries, results, strict=True):
         rels = list(entry.relations or [])
         entry_files = [str(p) for p in (getattr(entry, "files", None) or []) if str(p).strip()]
@@ -513,7 +529,7 @@ async def write_entity_triples(
             nonlocal kept
             if kept >= MAX_TRIPLES_PER_ROW:
                 return
-            if len(s) < 2 or len(v) < 2 or len(o) < 1:
+            if not triple_kept(s, v, o):
                 return
             if not provenance:
                 provenance = _tp.classify(s, o, _cn)
@@ -560,12 +576,16 @@ async def write_entity_triples(
                 break
             if not isinstance(rel, (list, tuple)) or len(rel) != 3:
                 continue
-            s = canonical_entity_text(str(rel[0]))
-            relation = canonical_relation(canonicalize_verb(str(rel[1])))
-            o = canonical_entity_text(str(rel[2]))
-            _append_triple(
-                s, relation.verb, o, min(_conf, relation.confidence), ended_=ended_verb(str(rel[1]))
-            )
+            # The verb's one stem: extraction and point writes pass it as written; an
+            # alias's lands under its verb's form. A stated triple's confidence is at
+            # most 1; an entry's is unbounded.
+            if stored := stored_triple(str(rel[0]), str(rel[1]), str(rel[2])):
+                subject, verb, obj = stored
+                stored_verb = fold(verb)
+                folded += stored_verb != verb
+                _append_triple(
+                    subject, stored_verb, obj, min(_conf, 1.0), ended_=ended_verb(str(rel[1]))
+                )
 
         fact_verbs = [str(r[1]) for r in rels if isinstance(r, (list, tuple)) and len(r) == 3]
         facets = facet_triples(input.agent, fact_verbs, entry_files, entry_concepts, entry_topics)
@@ -583,6 +603,8 @@ async def write_entity_triples(
             )
         except Exception as e:
             raise TriplesInsertFailed(arrived, e) from e
+        # Counted once they land: a replay that only repairs inserts nothing.
+        metrics.record_ontology_fold(folded)
 
     await _repair_triples(
         input,
@@ -592,6 +614,7 @@ async def write_entity_triples(
         replay=inserted_at is not None,
         repaired=repaired or [],
         ch=ch,
+        rmap=read,
     )
 
 
@@ -648,13 +671,15 @@ async def _repair_triples(
     repaired: list[IntervalRepair],
     ch: Any,
     retire: bool = True,
+    rmap: RelationMap | None = None,
 ) -> None:
     """Close what the write's `triples` contradict, as of its arrival `at`; under
     `newest_wins` the rows behind the closed triples retire too, unless not `retire`
     (the triples are markers, which retire no row). A replay never reads
     the clock: it finishes the closes the write recorded (`repaired`) or, with none
     recorded, repairs only the triples still open. A failure raises
-    `TriplesRepairFailed` with the closes made, for the next replay to finish."""
+    `TriplesRepairFailed` with the closes made, for the next replay to finish. `rmap`
+    is the relation map the write folded its verbs with; None reads it."""
     repairs = repaired
     try:
         if repairs:
@@ -663,25 +688,40 @@ async def _repair_triples(
             )
             await close_triples(ch, org=input.org, namespace=input.namespace, closes=reissued)
         else:
+            rmap = rmap or await relation_map_or_identity(input.org, input.namespace)
             if replay:
-                still_open = await open_triples_among(
-                    ch,
-                    org=input.org,
-                    namespace=input.namespace,
-                    triples=sorted({(t["subject"], t["relation"], t["object"]) for t in triples}),
-                )
-                triples = [
-                    t for t in triples if (t["subject"], t["relation"], t["object"]) in still_open
-                ]
-            repairs = await _repair_contradictory_triples(input, triples, at=at, ch=ch)
+                triples = await _still_open(input, triples, rmap, ch=ch)
+            repairs = await _repair_contradictory_triples(input, triples, at=at, ch=ch, rmap=rmap)
         if repairs:
             await _repair_contradictory_edges(input, repairs, ch=ch)
             if retire:
-                await _retire_memories_behind_repairs(input, repairs, triple_memories, ch=ch)
+                await _retire_memories_behind_repairs(
+                    input, repairs, triple_memories, ch=ch, rmap=rmap
+                )
     except TriplesRepairFailed:
         raise
     except Exception as e:
         raise TriplesRepairFailed(at, e, list(repairs)) from e
+
+
+async def _still_open(
+    input: MemoryBulkSetInput, triples: list[dict[str, Any]], rmap: RelationMap, *, ch: Any
+) -> list[dict[str, Any]]:
+    """Of a replayed write's `triples`, those still open under any form of their verb
+    (`RelationMap.alias_forms`): the write stored each under the form its own read of the
+    vocabulary gave, which the replay's may not (an alias left unfolded on an unread
+    vocabulary, or registered since)."""
+
+    def forms(t: dict[str, Any]) -> list[tuple[str, str, str]]:
+        return [(t["subject"], form, t["object"]) for form in rmap.alias_forms(t["relation"])]
+
+    still_open = await open_triples_among(
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        triples=sorted({key for t in triples for key in forms(t)}),
+    )
+    return [t for t in triples if not still_open.isdisjoint(forms(t))]
 
 
 async def _finish_recorded_repairs(
@@ -1521,6 +1561,7 @@ async def _repair_contradictory_triples(
     at: datetime,
     on_fly: bool = False,
     unheld: frozenset[tuple[str, str, str]] = frozenset(),
+    rmap: RelationMap | None = None,
 ) -> list[IntervalRepair]:
     """Close open intervals contradicted by new single-valued triples.
 
@@ -1531,16 +1572,22 @@ async def _repair_contradictory_triples(
     stamps `invalid_at` (the second of `at`) so the supersession axis records when
     loom learned it. The stored values in `unheld` are not read: they close nothing
     and are not closed.
+
+    A value stored under another form of the same verb (an alias's, written before
+    the alias was registered or by a build that does not fold) is the same relation's
+    and closes under its own form. `rmap` is the relation map that decides it; None
+    reads the namespace's.
     """
 
-    from server.identity.app.namespace_ontology import load_relation_cardinality
     from server.memory.domain.graph_quality import (
         is_single_valued_relation,
         triple_interval_repairs,
         triple_start,
     )
 
-    declared = await load_relation_cardinality(input.org, input.namespace)
+    rmap = rmap or await relation_map_or_identity(input.org, input.namespace)
+    declared = rmap.cardinality()
+    same = rmap.fold_for_write
     second = at.replace(microsecond=0)  # as `invalid_at` stores it
     # Candidates: dated triples (any relation — the gate inside
     # triple_interval_repairs decides) plus UNDATED triples on single-valued
@@ -1554,7 +1601,7 @@ async def _repair_contradictory_triples(
     if not dated:
         return []
     subjects = sorted({str(t["subject"]) for t in dated})
-    relations = sorted({str(t["relation"]) for t in dated})
+    relations = sorted(set().union(*(rmap.alias_forms(str(t["relation"])) for t in dated)))
     # select_sequential_consistency: on CH Cloud (SharedMergeTree) this
     # forces a fresh metadata snapshot so the rows this request just
     # inserted (wait_for_async_insert=1) are guaranteed visible even when
@@ -1588,7 +1635,7 @@ async def _repair_contradictory_triples(
             str(t["object"])
             for t in others
             if str(t["subject"]) == str(triple["subject"])
-            and str(t["relation"]) == str(triple["relation"])
+            and same(str(t["relation"])) == same(str(triple["relation"]))
             and str(t["object"]) != str(triple["object"])
         }
 
@@ -1607,6 +1654,7 @@ async def _repair_contradictory_triples(
             declared=declared,
             later_batch_objects=other_values(triple, dated[i + 1 :]),
             new_seen_at=seen,
+            same_verb=same,
         )
         all_repairs.extend(repairs)
     # One close per start of a value, at its EARLIEST end: a batch carrying the
@@ -1715,6 +1763,7 @@ def retirement_victims(
     memories: list[dict[str, Any]],
     *,
     new_keys: set[str],
+    same_verb: Callable[[str], str] = as_stated,
 ) -> list[dict[str, Any]]:
     """Pure: which memory rows retire behind repaired triples.
 
@@ -1725,11 +1774,14 @@ def retirement_victims(
     this batch (`new_keys`), is not pinned and is not judged alone (`memories` carry
     `memory_type`): the key of a definition, requirement, hypothesis or experiment is its
     identity. `superseded_by` is the memory
-    that carried the new object, when one is known, else empty."""
+    that carried the new object, when one is known, else empty. A closed value and the
+    value closing it may be stored under two forms of one verb (an alias's, written
+    before the alias was registered): the values compare by `same_verb` of their
+    relation (`RelationMap.fold_for_write`)."""
     closed = {(r.subject, r.relation, r.old_object) for r in repairs}
     survivors: dict[tuple[str, str], str] = {}
     for r in repairs:
-        survivors[(r.subject, r.relation)] = getattr(r, "new_object", "") or ""
+        survivors[(r.subject, same_verb(r.relation))] = getattr(r, "new_object", "") or ""
     by_key: dict[str, dict[str, Any]] = {str(m["memory_key"]): m for m in memories}
     carried_closed: dict[str, tuple[str, str]] = {}
     carried_survivor: set[str] = set()
@@ -1737,11 +1789,12 @@ def retirement_victims(
     for ln in links:
         key = str(ln.get("memory_key") or "")
         trip = (str(ln.get("subject")), str(ln.get("relation")), str(ln.get("object")))
+        verb = (trip[0], same_verb(trip[1]))
         if trip in closed:
-            carried_closed.setdefault(key, trip[:2])
-        elif survivors.get(trip[:2]) and trip[2] == survivors[trip[:2]]:
+            carried_closed.setdefault(key, verb)
+        elif survivors.get(verb) and trip[2] == survivors[verb]:
             carried_survivor.add(key)
-            survivor_key_for.setdefault(trip[:2], key)
+            survivor_key_for.setdefault(verb, key)
     out: list[dict[str, Any]] = []
     for key, sr in carried_closed.items():
         if key in new_keys or key in carried_survivor:
@@ -1772,12 +1825,14 @@ async def _retire_memories_behind_repairs(
     triple_memories: list[dict[str, Any]],
     *,
     ch: Any,
+    rmap: RelationMap | None = None,
 ) -> int:
     """`newest_wins`: the memory rows that carried a closed
     single-valued value retire (status superseded, superseded_by, invalid_at)
     through the same version re-emit dedup uses, so recall drops them and the
     audit trail keeps them. Only under the namespace policy; never pinned rows,
-    never this batch's own rows. Best effort."""
+    never this batch's own rows. Best effort. `rmap` is the relation map the repairs
+    were judged with; None reads it."""
     if not repairs:
         return 0
     policy = await _conflicts.namespace_conflict_policy(input.org, input.namespace, ch=ch)
@@ -1785,8 +1840,10 @@ async def _retire_memories_behind_repairs(
         return 0
     from server.memory.store import supersede_duplicates
 
+    rmap = rmap or await relation_map_or_identity(input.org, input.namespace)
     subjects = sorted({r.subject for r in repairs})
-    relations = sorted({r.relation for r in repairs})
+    # The value closing a repair's may be stored under another form of its verb.
+    relations = sorted(set().union(*(rmap.alias_forms(r.relation) for r in repairs)))
     # select_sequential_consistency: the link rows for THIS batch were inserted
     # moments ago; on CH Cloud a read that lands on another replica would miss
     # them and the closed carrier would look unlinked (the repair read above
@@ -1828,7 +1885,9 @@ async def _retire_memories_behind_repairs(
         params=params,
     )
     new_keys = {str(tm.get("memory_key") or "") for tm in triple_memories}
-    victims = retirement_victims(repairs, links, memories, new_keys=new_keys)
+    victims = retirement_victims(
+        repairs, links, memories, new_keys=new_keys, same_verb=rmap.fold_for_write
+    )
     if not victims:
         log.debug(
             "newest_wins: %d repaired triples, %d links, %d live carriers, nothing to retire",
@@ -1862,17 +1921,8 @@ async def _retire_memories_behind_repairs(
         agent=agent,
     )
     try:
-        # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
-        n = await supersede_duplicates(
-            input.org,
-            victims,
-            namespace=input.namespace,
-            ch=ch,
-            skip=tracker.skip,
-            strong=True,
-            on_written=tracker.written,
-            on_unconfirmed=tracker.unconfirmed,
-        )
+        supersede = functools.partial(supersede_duplicates, input.org, victims)
+        n = await tracker.retire(supersede, org=input.org, namespace=input.namespace, ch=ch)
     finally:
         # What reached loom.memory, even when the embeddings mirror then failed.
         await record_or_owe(

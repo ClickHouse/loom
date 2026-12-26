@@ -11,7 +11,8 @@
  *     const result = await run(assistant, "Book my usual seat to Lisbon");
  *
  * The tools are `AgentTools` (the same names, schemas and results as
- * `agent.tools()`), bound to one scope. A call Loom refuses returns its error
+ * `agent.tools()`), bound to one scope, or `opts.tools` in their place, such as a loaded
+ * `agent.tools(scope, { toolset: "context" })`. A call Loom refuses returns its error
  * message to the model. `LoomSession` keeps a run's conversation history in
  * Loom as the SDK's `Session`. `@openai/agents` is an optional peer dependency.
  */
@@ -29,7 +30,7 @@ import {
   type SessionProtection,
 } from "../session-protection.js";
 import { trimSlashes } from "../slashes.js";
-import { AgentTools, type AgentToolsOptions } from "../tools.js";
+import { frameworkTools, type LoomToolsOptions } from "../tools.js";
 import type { CallOptions } from "../transport.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
 
@@ -37,8 +38,8 @@ import { hasIdentityWhitespace } from "../whitespace.js";
 type JsonParameters = Extract<Parameters<typeof tool>[0], { strict: false }>["parameters"];
 
 /** Loom's agent verbs as OpenAI Agents SDK tools, bound to one user, session or run. */
-export function loomTools(agent: Agent, scope: Scope = {}, opts: AgentToolsOptions = {}): FunctionTool[] {
-  const tools = new AgentTools(agent, scope, opts);
+export function loomTools(agent: Agent, scope: Scope = {}, opts: LoomToolsOptions = {}): FunctionTool[] {
+  const tools = frameworkTools(agent, scope, opts);
   return tools.definitions().map(
     (spec) =>
       tool({

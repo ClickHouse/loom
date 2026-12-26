@@ -34,11 +34,12 @@ def _hash(value: str, value_json: str) -> str:
             "value_json": value_json,
             "confidence": 1.0,
             "source_trace": "",
+            "source_class": "",
             "created_at": datetime(2026, 1, 1),
             "tombstoned_at": datetime(2026, 1, 2),
         }
     )
-    return curation.history_row(version, GUARD).content_sha256
+    return curation.history_row(version, GUARD, readable=set()).content_sha256
 
 
 def test_an_object_with_a_null_member_answers_the_hash_it_serves() -> None:

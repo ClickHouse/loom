@@ -15,6 +15,11 @@ from server.operations.registry import OPERATIONS_BY_NAME
 
 RULES = {
     **{f"{table}.{name or 'row'}": rule for (table, name), rule in gf.GOVERNED_FIELDS.items()},
+    **{
+        f"{table}.{name or 'row'} where {column} = {value!r}": rule
+        for (table, column, value), rules in gf.ROW_KINDS.items()
+        for name, rule in rules.items()
+    },
     **{f"setting {name}": rule for name, rule in gf.GOVERNED_SETTINGS.items()},
     **{f"override {kind}": rule for kind, (_, rule) in gf.OVERRIDE_LIMITS.items()},
     **{f"quota {unit}": rule for unit, rule in gf.QUOTA_UNIT_RULES.items()},
@@ -55,3 +60,14 @@ def test_every_redo_names_an_op_or_a_route() -> None:
         if rule.redo and rule.redo not in OPERATIONS_BY_NAME and rule.redo not in paths
     )
     assert not unknown, f"redo names neither an op nor a route: {unknown}"
+
+
+def test_every_redo_by_value_names_an_op() -> None:
+    """A value whose change another op makes again names a registered op."""
+    unknown = sorted(
+        f"{name} {value}: {op}"
+        for name, rule in RULES.items()
+        for value, op in rule.redo_by_value.items()
+        if op not in OPERATIONS_BY_NAME
+    )
+    assert not unknown, f"redo_by_value names no op: {unknown}"

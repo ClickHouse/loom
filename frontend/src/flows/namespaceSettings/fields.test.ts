@@ -10,11 +10,13 @@ import {
   countWords,
   holdsEvery,
   previewChanged,
+  previewExpired,
   previewCounts,
   saveFields,
   SETTING_FIELDS,
   sentValue,
   storedText,
+  valueUnread,
 } from "./fields";
 import type { SettingsSubject } from "./tabs";
 
@@ -131,15 +133,23 @@ describe("previewCounts", () => {
   });
 });
 
-describe("previewChanged", () => {
+describe("previewChanged and previewExpired", () => {
   const refusal = (reason: string) =>
     new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "changed", detail: { reason } });
 
   // Fails when a stale preview is not told apart from another 409 of the same code.
   it("is the 409 PRECONDITION_FAILED whose reason is preview_changed", () => {
     expect(previewChanged(refusal("preview_changed"))).toBe(true);
+    expect(previewChanged(refusal("preview_required"))).toBe(false);
     expect(previewChanged(refusal("unverified"))).toBe(false);
     expect(previewChanged(new ApiError({ status: 422, code: "PRECONDITION_FAILED", detail: {} }))).toBe(false);
+  });
+
+  // Fails when a confirm whose dry run the server no longer holds is not offered it again.
+  it("tells a dry run the server no longer holds apart as preview_required", () => {
+    expect(previewExpired(refusal("preview_required"))).toBe(true);
+    expect(previewExpired(refusal("preview_changed"))).toBe(false);
+    expect(previewExpired(new ApiError({ status: 422, code: "PRECONDITION_FAILED", detail: {} }))).toBe(false);
   });
 });
 
@@ -156,6 +166,37 @@ describe("text rows", () => {
     const held = { ...info, created_at: "", updated_at: "", preferred_namespaces: ["docs", "wiki"] };
     expect(storedText(preferred!, held)).toBe("docs, wiki");
     expect(storedText(archived!, held)).toBe("");
+  });
+
+  // Fails when a namespace with no stored choice reads as anything but allow, or the
+  // choice is sent other than as picked.
+  it("read the person grouping choice as allow unless deny is stored, and send it as picked", () => {
+    const grouping = SETTING_FIELDS.find((f) => f.name === "facet_person_grouping")!;
+    const info = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const held = { ...info, created_at: "", updated_at: "" };
+    expect(storedText(grouping, held)).toBe("allow");
+    expect(storedText(grouping, { ...held, facet_person_grouping: null })).toBe("allow");
+    expect(storedText(grouping, { ...held, facet_person_grouping: "deny" })).toBe("deny");
+    expect(sentValue(grouping, "deny")).toEqual({ facet_person_grouping: "deny" });
+    expect(sentValue(grouping, "allow")).toEqual({ facet_person_grouping: "allow" });
+  });
+
+  // Fails when the labelling of people's writes reads as on without a stored true, reads an
+  // unread setting as off or as set, or is sent as anything but a boolean.
+  it("read the labelling of people's writes as stored, an unread one as neither, and send it as a boolean", () => {
+    const labelled = SETTING_FIELDS.find((f) => f.name === "label_person_writes")!;
+    const info = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const held = { ...info, created_at: "", updated_at: "" };
+    expect(labelled).toMatchObject({ tab: "governance", governance: true, control: "on_off", adminOnly: true });
+    expect(storedText(labelled, held)).toBe("off");
+    expect(valueUnread(labelled, held)).toBe(false);
+    expect(storedText(labelled, { ...held, label_person_writes: false })).toBe("off");
+    expect(valueUnread(labelled, { ...held, label_person_writes: false })).toBe(false);
+    expect(storedText(labelled, { ...held, label_person_writes: null })).toBe("");
+    expect(valueUnread(labelled, { ...held, label_person_writes: null })).toBe(true);
+    expect(storedText(labelled, { ...held, label_person_writes: true })).toBe("on");
+    expect(sentValue(labelled, "on")).toEqual({ label_person_writes: true });
+    expect(sentValue(labelled, "off")).toEqual({ label_person_writes: false });
   });
 });
 

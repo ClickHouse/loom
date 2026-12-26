@@ -5,7 +5,6 @@ added under a byline that names Loom, and `loom docs publish` creates it at revi
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 import uuid
@@ -19,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tests.integration._cli_in_process import answer_here, run_cli  # noqa: E402
 from tests.integration.test_code_drafts import (  # noqa: E402
     ORG,
     PERSON,
@@ -66,40 +66,19 @@ async def loom(
 ) -> Run:
     """Runs `loom docs <argv>` in a thread at a terminal whose person answers yes, its
     calls answered on this loop; its exit code, standard output and standard error."""
-    from loom import cli
-
-    loop = asyncio.get_running_loop()
-    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
-    monkeypatch.setenv("LOOM_API_KEY", "in-process")
-    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
-    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
     monkeypatch.setattr("loom.cli_docs.on_terminal", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    async def answer(request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
-        body = json.loads(request.content)
-        done = asyncio.run_coroutine_threadsafe(_dispatch(op, body, namespace), loop)
-        status, payload = done.result(timeout=300)
+        status, payload = await _dispatch(op, json.loads(request.content), namespace)
         return httpx.Response(status, json=payload)
 
-    real_client = httpx.AsyncClient
-
-    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        kwargs["transport"] = httpx.MockTransport(answer)
-        kwargs.pop("http2", None)
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
+    answer_here(answer, monkeypatch, tmp_path)
 
     async def run(*argv: str) -> tuple[int, str, str]:
         monkeypatch.chdir(tmp_path)
-        capsys.readouterr()
-        code = await asyncio.to_thread(cli.main, ["docs", *argv, "--org", ORG], "loom")
-        printed = capsys.readouterr()
-        return code, printed.out, printed.err
+        return await run_cli(["docs", *argv, "--org", ORG], capsys)
 
     return run
 

@@ -521,7 +521,7 @@ async def test_the_runs_view_leaves_out_restricted_reserved_and_ungranted_namesp
         "loom.agent_runs",
         [
             _run(org, ns, "r1", "pass")
-            for ns in ("open", "private", "hr", "code", mirror, code_store)
+            for ns in ("open", "private", "hr", "code", mirror, code_store, "open~derived")
         ]
         + [_run(other, "open", "r1", "pass")],
         column_names=_RUN,
@@ -529,7 +529,8 @@ async def test_the_runs_view_leaves_out_restricted_reserved_and_ungranted_namesp
     try:
         every = await _lead(ch, wide, Scope(org, ("*",)))
         named = await _lead(ch, narrow, Scope(org, ("open",)))
-        # A reserved store name never shows, whatever the grant; another org never does.
+        # A reserved name (a mirror, a code store, a derived shadow) never shows, whatever
+        # the grant; another org never does.
         assert _rows(every, _RUNS) == [(ns, "r1") for ns in ("code", "hr", "open", "private")]
         # A grant by name admits that namespace alone.
         assert _rows(named, _RUNS) == [("open", "r1")]

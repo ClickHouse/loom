@@ -1,4 +1,4 @@
-import type { MyNamespaceEntry } from "../api";
+import type { MineRows, MyNamespaceEntry } from "../api";
 import { parseChTime } from "./chTime";
 import type { View } from "./state";
 
@@ -43,6 +43,10 @@ export const WILDCARD_NAMESPACE = "*";
 /** A namespace name as the server takes one (`server/core/naming.py`): 1–128 lowercase
  *  letters, digits and hyphens, starting with a letter or digit. */
 export const NAMESPACE_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
+
+/** What a create says of a name that already existed: the call wrote that namespace's
+ *  settings, as the Audit log words it. */
+export const existedLine = (namespace: string): string => `${namespace} already exists: its settings were changed`;
 
 /** A role as a repository names it: viewer is reader, admin is maintainer. */
 export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : role === "admin" ? "maintainer" : role);
@@ -104,6 +108,7 @@ export function isMemoryNamespace(namespace: string, mine: readonly MyNamespaceE
  *  or the tracker plane and works on a code or tracker namespace. */
 const MEMORY_VIEWS: ReadonlySet<View> = new Set<View>([
   "memories",
+  "clean-up",
   "recall",
   "copy-rules",
   "profile",
@@ -152,7 +157,15 @@ export function landableClaims(claims: readonly string[], mine: readonly MyNames
 /** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
 export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
   const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));
-  return extra.length > 0 ? [...rows, ...extra] : rows;
+  return extra.length > 0 ? sameAnswer(rows, [...rows, ...extra]) : rows;
+}
+
+/** `copy`, made from list_mine's `rows`, with what list_mine put beside them on the array
+ *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
+ *  `token_roles_read` would read a scoped token's unread roles as none (`tokenRolesUnread`). */
+export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
+  const { completes_registration, token_roles_read } = rows as MineRows;
+  return Object.assign(copy, { completes_registration, token_roles_read });
 }
 
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an

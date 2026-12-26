@@ -126,6 +126,15 @@ def test_a_save_that_adds_nothing_or_names_no_run_writes_no_summary(stores) -> N
     assert runs.statements("agent_runs") == []
 
 
+def test_a_save_under_a_sessions_run_stores_the_brief_and_reads_no_run(stores) -> None:
+    """The id of an MCP session's run is the server's: the brief is stored, and the
+    ledger's row under that id is neither read nor written."""
+    briefs, runs = stores
+    out = _save(run_id="mcp-" + "0a" * 20, sections=_sections(["switched reads"], ["views"]))
+    assert out.changed and len(briefs.rows) == 1
+    assert runs.calls == []
+
+
 def test_with_recording_off_an_automatic_save_stores_and_fills_nothing(stores) -> None:
     briefs, runs = stores
     briefs.recording = False

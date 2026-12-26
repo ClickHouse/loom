@@ -283,6 +283,8 @@ def test_the_bounds_are_the_ops_bounds() -> None:
     printable = "".join(map(chr, range(0x20, 0x7F)))
     for name, op in _WIRE.items():
         fields = op["input"]["properties"]
+        if "budget_want_rps" not in fields:
+            continue
         want = fields["budget_want_rps"]
         number = next(one for one in want.get("anyOf", [want]) if one.get("type") == "number")
         assert (number["exclusiveMinimum"], number["maximum"]) == (0, WANT_MAX), name
@@ -300,4 +302,12 @@ def test_the_bounds_are_the_ops_bounds() -> None:
     taken = {
         name for name, op in _WIRE.items() if "rate_limit_answers" in op["input"]["properties"]
     }
-    assert taken == {f"knowledge.source.worker.{op}" for op in ("commit", "put", "renew")}
+    assert taken == {
+        f"knowledge.source.worker.{op}" for op in ("commit", "put", "put_identities", "renew")
+    }
+    # The batch's answer is kept for a redelivery, where a share would be stale: a
+    # batching turn renews its share apart.
+    unpaced = {
+        name for name, op in _WIRE.items() if "budget_want_rps" not in op["input"]["properties"]
+    }
+    assert unpaced == {"knowledge.source.worker.put_batch"}

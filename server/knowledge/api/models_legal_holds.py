@@ -18,6 +18,7 @@ from server.knowledge.domain.legal_holds import (
     hold_label,
     parse_hold_label,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import EXAMPLE_HIDDEN
 
 # A request's target list: twice a hold's targets, so a list with repeats still reaches
@@ -89,7 +90,7 @@ class TargetCoverage(BaseModel):
 class WaitingErasure(BaseModel):
     # The erasure, as `erasure.status` takes it.
     erasure_id: str
-    # The reference its requester gave, "" for none.
+    # The reference its waiting rows carry, "" for none.
     reference: str = ""
     # Its documents the hold keeps, not erased yet.
     documents: int
@@ -103,6 +104,9 @@ class HoldConflicts(BaseModel):
     # Documents the hold keeps whose deletion an exclusion rule still active asked for,
     # deferred until no hold covers them.
     rule_matched: int = 0
+    # Documents the hold keeps whose purge a revoked credential asked for, in the
+    # namespace or its mirror, deferred until no hold covers them.
+    revocation_purge: int = 0
 
 
 class Hold(BaseModel):
@@ -195,7 +199,7 @@ class HeldDocument(BaseModel):
     waiting_erasure: str | None = None
 
 
-class KnowledgeLegalHoldPlaceInput(AudienceInput):
+class KnowledgeLegalHoldPlaceInput(PerItemInput, AudienceInput):
     """Preserve a namespace's documents for a legal matter: the documents of each source
     target (now and while it writes, a mirrored source's copies in the namespace's mirror
     included), each document target and each repository's document set stay undeletable
@@ -227,9 +231,12 @@ class KnowledgeLegalHoldPlaceOutput(AudienceEcho):
     hold: Hold
     # False on a dry run.
     placed: bool
+    # One sentence per rolling source the hold names: its copies stay past their window,
+    # and the purge a revoked credential asks for waits until the hold is released.
+    warnings: list[str] = Field(default_factory=list)
 
 
-class KnowledgeLegalHoldUpdateInput(AudienceInput):
+class KnowledgeLegalHoldUpdateInput(PerItemInput, AudienceInput):
     """Add or remove a hold's targets, or change its matter. When a removal lets
     deletions or erasures run, preview with `dry_run`, then send `confirm` equal to the
     hold id and the dry run's `preview_sha256`."""
@@ -267,9 +274,11 @@ class KnowledgeLegalHoldUpdateOutput(AudienceEcho):
     would_run: WouldRun
     # False on a dry run and when nothing changed.
     changed: bool
+    # As on a place: one sentence per rolling source the hold names after the change.
+    warnings: list[str] = Field(default_factory=list)
 
 
-class KnowledgeLegalHoldReleaseInput(AudienceInput):
+class KnowledgeLegalHoldReleaseInput(PerItemInput, AudienceInput):
     """Release a legal hold: its documents can be deleted and moved again. When anything
     would run, preview with `dry_run`, then send `confirm` equal to the hold id and the
     dry run's `preview_sha256`."""
@@ -294,7 +303,7 @@ class KnowledgeLegalHoldReleaseOutput(AudienceEcho):
     hold: Hold
 
 
-class KnowledgeLegalHoldListInput(AudienceInput):
+class KnowledgeLegalHoldListInput(PerItemInput, AudienceInput):
     """A namespace's legal holds, newest first, with what each covers."""
 
     org: str
@@ -322,7 +331,7 @@ class KnowledgeLegalHoldListOutput(AudienceEcho):
     placement: Placement
 
 
-class KnowledgeLegalHoldGetInput(AudienceInput):
+class KnowledgeLegalHoldGetInput(PerItemInput, AudienceInput):
     """One legal hold, released ones too, and with `documents` a page of the documents it
     covers."""
 

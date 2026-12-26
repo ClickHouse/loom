@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from collections import Counter
+from typing import TYPE_CHECKING, Any
 
+from server.code.app import shipments
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
-from server.code.domain.index.epistemic import Envelope, scip_coverage_from_rows
+from server.code.domain.index.epistemic import Envelope, RepairGap, scip_coverage_from_rows
+from server.code.domain.index.state import REPAIR_KEYS
 from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
@@ -21,15 +24,24 @@ from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
+if TYPE_CHECKING:
+    from server.code.app.index.pr_overlay import PrOverlay
+
 logger = logging.getLogger(__name__)
 
 
+def _replaced(overlay: PrOverlay | None) -> frozenset[str]:
+    """The files an open PR's sent text answers for in place of their index rows. The
+    compiler tier covers none of them: it never saw that text."""
+    return overlay.replaced if overlay is not None else frozenset()
+
+
 async def _declined_safe(
-    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]
+    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]], overlay: PrOverlay | None = None
 ) -> tuple[int, int]:
     """_declined_calls_for, fail-open: a disclosure lookup never fails the answer."""
     try:
-        return await _declined_calls_for(repo, org, ns, seeds)
+        return await _declined_calls_for(repo, org, ns, seeds, overlay)
     except Exception as e:  # noqa: BLE001 — a disclosure lookup never fails the answer
         logger.debug("declined-call lookup skipped: %s", e)
         degradations.partial("code_index", "declined_calls_uncounted", e)
@@ -37,32 +49,30 @@ async def _declined_safe(
 
 
 async def _declined_outgoing_safe(
-    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]
+    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]], overlay: PrOverlay | None = None
 ) -> tuple[int, int]:
     """(unresolved, ambiguous) declined call sites INSIDE the seeds — what a callees walk
-    cannot see the target of — from the seed paths' live declined rows. Fail-open like
-    `_declined_safe`: a disclosure lookup never fails the answer."""
-    from server.code.app.candidates import _inside_seed
+    cannot see the target of — from the seed paths' live declined rows, or from the sent
+    text of a file `overlay` replaces. Fail-open like `_declined_safe`: a disclosure lookup
+    never fails the answer."""
+    from server.code.app.candidates import _inside_seed, _sent_sites_of
 
-    paths = list(dict.fromkeys(str(s.get("path") or "") for s in seeds if s.get("path")))
-    if not paths:
-        return 0, 0
-    try:
-        by_path = await repo.live_call_misses_for_paths(org, ns, paths)
-    except Exception as e:  # noqa: BLE001 — a disclosure read; the walk stands
-        logger.debug("outgoing declined-call lookup skipped: %s", e)
-        degradations.partial("code_index", "declined_calls_uncounted", e)
-        return 0, 0
-    unresolved = ambiguous = 0
-    for path, rows in by_path.items():
-        for r in rows:
-            if not _inside_seed(r, seeds, path):
-                continue
-            if str(r.get("disposition") or "") == "unresolved":
-                unresolved += 1
-            else:
-                ambiguous += 1
-    return unresolved, ambiguous
+    paths = dict.fromkeys(str(s.get("path") or "") for s in seeds if s.get("path"))
+    rows: list[dict[str, Any]] = []
+    if overlay is not None:
+        sent = [p for p in paths if p in overlay.replaced]
+        rows = [r for p in sent for r in _sent_sites_of(overlay, seeds, p)]
+    if indexed := [p for p in paths if p not in _replaced(overlay)]:
+        try:
+            by_path = await repo.live_call_misses_for_paths(org, ns, indexed)
+            rows += [
+                r for p, of_path in by_path.items() for r in of_path if _inside_seed(r, seeds, p)
+            ]
+        except Exception as e:  # noqa: BLE001 — a disclosure read; the walk stands
+            logger.debug("outgoing declined-call lookup skipped: %s", e)
+            degradations.partial("code_index", "declined_calls_uncounted", e)
+    unresolved = sum(str(r.get("disposition") or "") == "unresolved" for r in rows)
+    return unresolved, len(rows) - unresolved
 
 
 async def _scip_coverage(
@@ -127,24 +137,45 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
         return {MARKS_UNREAD}
 
 
+async def repair_state(
+    repo: CodeRepo, org: str, ns: str, *, with_head: bool
+) -> tuple[str, RepairGap]:
+    """A target can change while the caller and the indexed commit stay the same."""
+    keys = [*REPAIR_KEYS, "git_head"] if with_head else list(REPAIR_KEYS)
+    try:
+        state = await repo.get_states(org, ns, keys)
+    except Exception as e:  # noqa: BLE001 — withhold proof when freshness is unknown
+        degradations.partial("code_index", "repair_state_unread", e)
+        return "", "repair_state_unread"
+    pending = any(state.get(k, "") not in ("", "0") for k in REPAIR_KEYS)
+    return state.get("git_head", ""), "repair_pending" if pending else ""
+
+
+async def repair_gap(repo: CodeRepo, org: str, ns: str) -> RepairGap:
+    _, gap = await repair_state(repo, org, ns, with_head=False)
+    return gap
+
+
 async def _coverage_and_marks(
     repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
-) -> tuple[set[str], set[str]]:
-    """(`_scip_coverage`, `_marked_stale`) for an incoming answer, read together."""
+) -> tuple[set[str], set[str], RepairGap]:
+    """Compiler coverage, skipped documents and pending repairs for an incoming answer."""
     return await asyncio.gather(
-        _scip_coverage(repo, org, ns, paths, rows), _marked_stale(repo, org, ns)
+        _scip_coverage(repo, org, ns, paths, rows),
+        _marked_stale(repo, org, ns),
+        repair_gap(repo, org, ns),
     )
 
 
 async def _coverage_marks_and_stale(
     repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
-) -> tuple[set[str], set[str], set[str]]:
-    """Compiler coverage, namespace marks and covered stale seeds, read together."""
-    (covered, marked), stale = await asyncio.gather(
+) -> tuple[set[str], set[str], RepairGap]:
+    """Compiler coverage, all stale marks and pending repairs for an incoming answer."""
+    (covered, marked, gap), stale = await asyncio.gather(
         _coverage_and_marks(repo, org, ns, paths, rows),
         _scip_stale(repo, org, ns, [], paths),
     )
-    return covered, marked, stale & covered
+    return covered, marked | (stale & covered), gap
 
 
 async def _expanded_stale(repo: CodeRepo, org: str, ns: str, symbol_ids: list[str]) -> set[str]:
@@ -214,21 +245,28 @@ def _env_fields(env: Envelope) -> dict[str, Any]:
 
 
 async def _declined_calls_for(
-    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]]
+    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]], overlay: PrOverlay | None
 ) -> tuple[int, int]:
-    """(unresolved, ambiguous) declined call sites named like any seed."""
+    """(unresolved, ambiguous) declined call sites named like any seed, those of a file
+    `overlay` replaces as its sent text has them."""
     from server.code.app.candidates import bare_names
 
     bare = bare_names(seeds)
     if not bare:
         return 0, 0
-    counts = await repo.call_misses_for_names(org, ns, bare)
-    unresolved = sum(int(c.get("unresolved", 0)) for c in counts.values())
-    ambiguous = sum(int(c.get("ambiguous", 0)) for c in counts.values())
-    return unresolved, ambiguous
+    n: Counter[str] = Counter()
+    for counts in (await repo.call_misses_for_names(org, ns, bare)).values():
+        n.update(counts)
+    if overlay is not None and overlay.replaced:
+        # `-=` keeps no count below zero, which an ingest between the two reads could give
+        n -= await repo.call_misses_in_paths(org, ns, bare, overlay.replaced)
+        named = set(bare)
+        n.update(m.disposition for ms in overlay.misses.values() for m in ms if m.name in named)
+    return n["unresolved"], n["ambiguous"]
 
 
-# (compiler tier, parser tier, the failed read's kind or "")
+# (compiler tier, parser tier, the failed read's kind or ""), for entries this deployment
+# indexes
 _CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
     3600.0, name="code.ctor_coverage"
 )
@@ -274,26 +312,42 @@ async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     running extractor stamp (or was indexed by it). Fail closed to (False, False): an
     error can only lower an answer, and that answer is kept only PROBE_ERROR_TTL_S,
     named in `degraded` on every answer that serves it. The read is every request's, so it
-    runs outside a best-effort block."""
+    runs outside a best-effort block.
+
+    An entry another Loom instance indexes reads the rows of the call's state reads
+    (`shipments.Round`) and is kept for no other call: a complete snapshot can move its
+    recorded stamps either way. Its parser tier still needs the running edge stamp, since
+    the constructor edges are what the running parser emits."""
+    if shipments.external(org, ns):
+        rnd = await shipments.begin(repo, org, [ns])
+        state = rnd.latest(ns) if rnd is not None else None
+        if state is None:
+            degradations.partial("code_index", "constructor_coverage_unread", "index state unread")
+            return False, False
+        return _ctor_of(state)
     hit = _CTOR_CACHE.get((org, ns))
     if hit is None:
         ttl: float | None = None
         try:
-            from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
-            from server.code.domain.extract.extractor_stamp import stage_stamps
-
             with shared_work():
                 state = await repo.all_state(org, ns)
-            scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
-            edge_stamp = state_value(state, "extractor_stamp_edge")
-            ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
-            hit = (scip_ok, ts_ok, "")
+            hit = (*_ctor_of(state), "")
         except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
             hit, ttl = (False, False, caller_text(e)), PROBE_ERROR_TTL_S
         _CTOR_CACHE.put((org, ns), hit, ttl_s=ttl)
     if hit[2]:
         degradations.partial("code_index", "constructor_coverage_unread", hit[2])
     return hit[0], hit[1]
+
+
+def _ctor_of(state: dict[str, Any]) -> tuple[bool, bool]:
+    """(`scip_ctor_calls` is "1", the edge stage's recorded stamp is the running one)."""
+    from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+    from server.code.domain.extract.extractor_stamp import stage_stamps
+
+    edge_stamp = state_value(state, "extractor_stamp_edge")
+    scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
+    return scip_ok, bool(edge_stamp) and edge_stamp == stage_stamps()["edge"]
 
 
 def _has_ctor_seed(rows: list[dict[str, Any]]) -> bool:

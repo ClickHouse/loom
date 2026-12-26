@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from server.memory.store.fact_graph import STRONGEST_PROVENANCE_SQL
+from server.core.ch_params import one_of
+from server.memory.store.fact_graph import STRONGEST_PROVENANCE_SQL, tier_rank_sql
 from server.memory.store.graph_support import (
     RELATIONS,
     SOURCE_KEYS,
@@ -171,6 +172,248 @@ def list_statements(
     return page(WINDOW), page(0 if named else SCAN)
 
 
+# The predicates of each end a `facts.list` binds, on the forward half of an oriented page
+# and on its backward half, which reads its stored rows with their ends swapped.
+_HALF_ENDS = {
+    "subj": ("subject IN {subj:Array(String)}", "object IN {subj:Array(String)}"),
+    "obj": ("object IN {obj:Array(String)}", "subject IN {obj:Array(String)}"),
+    "ent": ("(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})",) * 2,
+}
+# The order of an oriented page's window: the served rows by their sums before the support
+# test (`total`, `latest`), as `_LIST_ORDER` orders a page.
+_ORIENTED_RANK = {
+    "co_occur": "total DESC, latest DESC, d_subject, d_object",
+    "recency": "latest DESC, total DESC, d_subject, d_object",
+}
+# The sum a window's served row is ranked by before the support test, and after it.
+_ORIENTED_BOUND = {"co_occur": ("total", "total_co_occur"), "recency": ("latest", "latest_seen")}
+
+
+def _oriented_halves(
+    where: Sequence[str],
+    ends: Sequence[str],
+    *,
+    backward: bool,
+    symmetric: bool,
+    extra: str,
+    typed: Sequence[tuple[str, str]] = (),
+) -> str:
+    """The stored rows of an oriented page: the forms `{fwd:Array(String)}` with the ends
+    `ends` names as stated, and with `backward` the forms `{bwd:Array(String)}` with those
+    ends swapped, marked `swapped`. `typed` holds an unanchored type set's test of each
+    half, (forward, backward): the set is bound on the end it is served on. `symmetric`:
+    both halves read the forms of a verb that is its own inverse, so the second leaves out
+    the rows the first reads. Each half is `list_sql`'s candidates."""
+
+    def reads(forms: str, swapped: int) -> list[str]:
+        """The tests, beyond `where`, of the rows the half over `forms` reads."""
+        return [
+            f"relation IN {{{forms}:Array(String)}}",
+            *(_HALF_ENDS[e][swapped] for e in ends),
+            *(pair[swapped] for pair in typed),
+        ]
+
+    def half(forms: str, swapped: int) -> str:
+        tests = [*where, *reads(forms, swapped)]
+        if swapped and symmetric:
+            # A row both halves read (`cy married_to cy` from `cy`) is one stored row, served
+            # once, as stated. Other verbs' halves share no form, so no row is read twice.
+            tests.append(f"NOT ({' AND '.join(reads('fwd', 0))})")
+        return f"""
+            SELECT subject, relation, object,
+                   sum(co_occur) AS co_occur,
+                   max(last_seen) AS last_seen,
+                   {STRONGEST_PROVENANCE_SQL} AS provenance_tier{extra},
+                   {swapped} AS swapped
+            FROM loom.entity_triples
+            WHERE {" AND ".join(tests)}
+            GROUP BY subject, relation, object"""
+
+    return half("fwd", 0) + (
+        f"""
+            UNION ALL{half("bwd", 1)}"""
+        if backward
+        else ""
+    )
+
+
+def oriented_list_sql(
+    where: Sequence[str],
+    *,
+    ends: Sequence[str],
+    backward: bool,
+    symmetric: bool,
+    min_co: bool,
+    sort_by: str,
+    supported: bool = False,
+    past: bool = False,
+    scan: int = 0,
+    typed: Sequence[tuple[str, str]] = (),
+) -> str:
+    """One page of a `facts.list` over a registered relation: the stored rows of its
+    halves (`_oriented_halves`; `where` holds the predicates both share, `ends` the names
+    of the ends bound, `symmetric` says both halves read one verb's forms), each served in
+    the orientation asked and merged per served `(subject, object)`: `co_occur` summed,
+    the latest `last_seen` and the strongest tier, `via_inverse` when a swapped row is
+    among them, the forms behind it in `stored_relations`, under the relation
+    `{shown:String}`. `min_co` tests the merged sum against `{min_co:UInt32}`. At most
+    `{lim:UInt32}` rows, in the order `sort_by` names. `typed` holds the per-half tests of
+    an unanchored type set (`_oriented_halves`).
+
+    `supported`, `past` and `scan` read as `list_sql` reads them. Under the support test
+    each stored row is tested and a served row sums the rows that pass, so `source_keys`,
+    `facet_only` (every row passing is stored only as facet edges) and the sums are those
+    of its supported rows. With `scan` the window is the first `lim * scan` served rows by
+    their sums before the test, and a row keeps its place before every row past it when
+    the test left its sums whole or what passed still ranks above the first one past it;
+    the rows are `short` when fewer than `lim` keep their place.
+
+    The test reads the stored columns: a served value is named so no column of
+    `loom.entity_triples` is shadowed, and takes the column's name only in the outermost
+    SELECT, which aggregates nothing."""
+    extra, names = _tested(past=past) if supported else ("", [])
+    halves = _oriented_halves(
+        where, ends, backward=backward, symmetric=symmetric, extra=extra, typed=typed
+    )
+    order = f"{_LIST_ORDER[sort_by]}, subject, object"
+    served = """d_subject AS subject, {shown:String} AS relation, d_object AS object,
+           total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier,
+           via AS via_inverse, stored_forms AS stored_relations"""
+    displayed = """if({o}swapped = 1, {o}object, {o}subject) AS d_subject,
+                   if({o}swapped = 1, {o}subject, {o}object) AS d_object"""
+    having = "\n            HAVING total_co_occur >= {min_co:UInt32}" if min_co else ""
+    if not supported:
+        return f"""
+    SELECT {served}
+    FROM (
+        SELECT {displayed.format(o="")},
+               sum(co_occur) AS total_co_occur,
+               max(last_seen) AS latest_seen,
+               argMin(provenance_tier, {tier_rank_sql("provenance_tier")}) AS tier,
+               max(swapped) AS via,
+               arraySort(groupUniqArray(relation)) AS stored_forms
+        FROM ({halves}
+        )
+        GROUP BY d_subject, d_object{having}
+    )
+    ORDER BY {order}
+    LIMIT {{lim:UInt32}}
+    """
+    columns = [*_LISTED, *names, "swapped"]
+    keys = "stated_keys" if past else "held_keys"
+    followed = followed_sql(past=past, fact=RELATIONS)
+    tested = f"""FROM (SELECT *, {followed} AS ok FROM reached) AS o
+        LEFT JOIN backed AS b
+            ON b.subject = o.subject AND b.relation = o.relation AND b.object = o.object"""
+    if not scan:
+        return f"""{support_sql(halves, columns, fact=RELATIONS, past=past)}
+    SELECT {served}, key_list AS source_keys, all_facet AS facet_only
+    FROM (
+        SELECT {displayed.format(o="o.")},
+               sum(o.co_occur) AS total_co_occur,
+               max(o.last_seen) AS latest_seen,
+               argMin(o.provenance_tier, {tier_rank_sql("o.provenance_tier")}) AS tier,
+               max(o.swapped) AS via,
+               arraySort(groupUniqArray(o.relation)) AS stored_forms,
+               arraySlice(arrayDistinct(arrayFlatten(groupArray(b.{keys}))), 1, {SOURCE_KEYS})
+                   AS key_list,
+               min(o.facet_only) AS all_facet
+        {tested}
+        WHERE o.ok
+        GROUP BY d_subject, d_object{having}
+    )
+    ORDER BY {order}
+    LIMIT {{lim:UInt32}}
+    """
+    window = f"{{lim:UInt32}} * {scan}"
+    ranked_by, sum_after = _ORIENTED_BOUND[sort_by]
+    ranked = ["d_subject", "d_object", "total", "latest", "rn", "bound", "more"]
+    min_total = "\n                WHERE total >= {min_co:UInt32}" if min_co else ""
+    reached = f"""
+        SELECT {", ".join([*columns, *ranked])}
+        FROM (
+            SELECT *,
+                   max(rn) OVER () > {window} AS more,
+                   maxIf({ranked_by}, rn = {window} + 1) OVER () AS bound
+            FROM (
+                SELECT *, dense_rank() OVER (ORDER BY {_ORIENTED_RANK[sort_by]}) AS rn
+                FROM (
+                    SELECT *,
+                           sum(co_occur) OVER (PARTITION BY d_subject, d_object) AS total,
+                           max(last_seen) OVER (PARTITION BY d_subject, d_object) AS latest
+                    FROM (
+                        SELECT *, {displayed.format(o="")}
+                        FROM ({halves}
+                        )
+                    )
+                ){min_total}
+            )
+        )
+        WHERE rn <= {window}"""
+    kept = "countIf(o.ok) > 0" + (" AND total_co_occur >= {min_co:UInt32}" if min_co else "")
+    whole = "total_co_occur = total AND latest_seen = latest"
+    return f"""{support_sql(reached, [*columns, *ranked], fact=RELATIONS, past=past)}
+    SELECT {served}, key_list AS source_keys, all_facet AS facet_only, kept AS ok,
+           cut AS short
+    FROM (
+        SELECT *,
+               countIf(kept AND ({sum_after} > bound OR {whole})) OVER () AS placed,
+               more AND placed < {{lim:UInt32}} AS cut
+        FROM (
+            SELECT {", ".join(f"o.{column} AS {column}" for column in ranked)},
+                   sumIf(o.co_occur, o.ok) AS total_co_occur,
+                   maxIf(o.last_seen, o.ok) AS latest_seen,
+                   argMinIf(o.provenance_tier, {tier_rank_sql("o.provenance_tier")}, o.ok)
+                       AS tier,
+                   maxIf(o.swapped, o.ok) AS via,
+                   arraySort(groupUniqArrayIf(o.relation, o.ok)) AS stored_forms,
+                   arraySlice(
+                       arrayDistinct(arrayFlatten(groupArrayIf(b.{keys}, o.ok))), 1, {SOURCE_KEYS}
+                   ) AS key_list,
+                   minIf(o.facet_only, o.ok) AS all_facet,
+                   {kept} AS kept
+            {tested}
+            GROUP BY {", ".join(f"o.{column}" for column in ranked)}
+        )
+    )
+    WHERE kept OR (cut AND rn = 1)
+    ORDER BY {order}
+    LIMIT {{lim:UInt32}}
+    """
+
+
+def oriented_statements(
+    where: Sequence[str],
+    *,
+    ends: Sequence[str],
+    backward: bool,
+    symmetric: bool,
+    min_co: bool,
+    sort_by: str,
+    past: bool,
+    typed: Sequence[tuple[str, str]] = (),
+) -> tuple[str, str]:
+    """(the first read, the read made when the first is short) of an oriented page under
+    the support test: the first tests the stored rows of the first `WINDOW` pages of served
+    rows, the second every stored row, and is exact (a relation names the read)."""
+
+    def page(scan: int) -> str:
+        return oriented_list_sql(
+            where,
+            ends=ends,
+            backward=backward,
+            symmetric=symmetric,
+            min_co=min_co,
+            sort_by=sort_by,
+            supported=True,
+            past=past,
+            scan=scan,
+            typed=typed,
+        )
+
+    return page(WINDOW), page(0)
+
+
 def _role_sql(passing: str = "") -> str:
     """A neighbour's `role`, aggregated over the `side` of each of its relations: that
     side, or `both` when they are on both sides of the entity. `passing` names a column
@@ -182,35 +425,49 @@ def _role_sql(passing: str = "") -> str:
     return f"if({least} = {most}, {least}, 'both')"
 
 
-def related_sql(*, supported: bool = False, past: bool = False) -> str:
+def _sides(inverse: str) -> tuple[str, str]:
+    """(the neighbour's side where the entity is a relation's subject, where it is its
+    object). `inverse` is a test of a relation stored under an inverse: such a relation
+    reads the other way round, so its neighbour takes the other side."""
+    if not inverse:
+        return "'object'", "'subject'"
+    return f"if({inverse}, 'subject', 'object')", f"if({inverse}, 'object', 'subject')"
+
+
+def related_sql(*, supported: bool = False, past: bool = False, inverse: str = "") -> str:
     """The neighbours of the entity spelled `{ent:Array(String)}` over any relation,
     one row a neighbour, strongest first and equal sums in name order, at most
     `{lim:UInt32}`. `co_occur` is the sum over both sides of the entity's relations,
     summed before the cut. `role` is the neighbour's side: `object` where the entity
     is the subject, `subject` where it is the object, `both` for a neighbour on both
     sides. `supported`: over the relations a row stands behind only, tested before the
-    sum, so a neighbour only a deleted row related is not returned.
+    sum, so a neighbour only a deleted row related is not returned. `inverse`, a test of
+    a relation stored under its verb's inverse (`_sides`): such a relation counts on the
+    other side.
 
     The halves name a relation's side `side` and its sum `weight`, so the output's
     `role` and `co_occur` name the aggregates alone and no column under them."""
     interval = interval_sql(past=past)
+    as_subject, as_object = _sides(inverse)
     if not supported:
+        # A side read from the relation groups by it too.
+        by_side = ", side" if inverse else ""
         halves = f"""
-            SELECT object AS neighbor, 'object' AS side, sum(co_occur) AS weight
+            SELECT object AS neighbor, {as_subject} AS side, sum(co_occur) AS weight
             FROM loom.entity_triples
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND subject IN {{ent:Array(String)}}
               AND {interval}
-            GROUP BY object
+            GROUP BY object{by_side}
             UNION ALL
-            SELECT subject AS neighbor, 'subject' AS side, sum(co_occur) AS weight
+            SELECT subject AS neighbor, {as_object} AS side, sum(co_occur) AS weight
             FROM loom.entity_triples
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND object IN {{ent:Array(String)}}
               AND {interval}
-            GROUP BY subject"""
+            GROUP BY subject{by_side}"""
         reached = ""
     else:
         extra, names = _tested(past=past)
@@ -231,11 +488,11 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
             past=past,
         )
         halves = f"""
-            SELECT object AS neighbor, 'object' AS side, weight
+            SELECT object AS neighbor, {as_subject} AS side, weight
             FROM reached
             WHERE subject IN {{ent:Array(String)}} AND {followed}
             UNION ALL
-            SELECT subject AS neighbor, 'subject' AS side, weight
+            SELECT subject AS neighbor, {as_object} AS side, weight
             FROM reached
             WHERE object IN {{ent:Array(String)}} AND {followed}"""
     return f"""{reached}
@@ -249,8 +506,9 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
     """
 
 
-def related_window_sql(*, past: bool = False) -> str:
-    """`related_sql` under the support test, over the relations the read can keep. The
+def related_window_sql(*, past: bool = False, inverse: str = "") -> str:
+    """`related_sql` under the support test, over the relations the read can keep, a
+    relation `inverse` holds on the other side as there. The
     neighbours are ranked by the summed `co_occur` of every relation in the interval,
     both sides of the entity together, and only the relations of the first
     `lim * WINDOW` neighbours are tested, so the links and rows read do not grow with
@@ -267,6 +525,9 @@ def related_window_sql(*, past: bool = False) -> str:
     ent = "{ent:Array(String)}"
     extra, names = _tested(past=past)
     window = f"{{lim:UInt32}} * {WINDOW}"
+    # The entity as subject puts its neighbour on the object side, unless the relation is
+    # stored under an inverse.
+    entity_subject = f"(subject IN {ent}) != ({inverse})" if inverse else f"subject IN {ent}"
     ranked = ["neighbor", "total", "rn", "bound", "more"]
     columns = [*_TRIPLE, "weight", *names, "side", *ranked]
     reached = f"""
@@ -282,7 +543,7 @@ def related_window_sql(*, past: bool = False) -> str:
                     FROM (
                         SELECT subject, relation, object, sum(co_occur) AS weight{extra},
                                if(subject IN {ent}, object, subject) AS neighbor,
-                               if(subject IN {ent}, 'object', 'subject') AS side
+                               if({entity_subject}, 'object', 'subject') AS side
                         FROM loom.entity_triples
                         WHERE org = {{org:String}}
                           AND namespace = {{ns:String}}
@@ -315,29 +576,44 @@ def related_window_sql(*, past: bool = False) -> str:
     """
 
 
-def related_statements(*, past: bool) -> tuple[str, str]:
+def related_statements(*, past: bool, inverse: str = "") -> tuple[str, str]:
     """(the first read, the read made when the first is short) of a `facts.related`
     under the support test, each one row a neighbour: the first tests the relations of
     the strongest `WINDOW` pages of neighbours, the second every relation of the
-    entity, and is exact."""
-    return related_window_sql(past=past), related_sql(supported=True, past=past)
+    entity, and is exact. `inverse` as `related_sql` reads it."""
+    return (
+        related_window_sql(past=past, inverse=inverse),
+        related_sql(supported=True, past=past, inverse=inverse),
+    )
 
 
-# The keys that name each of the page's relations (`loom.entity_triple_memories`), at
-# most `SOURCE_KEYS` a relation: the sources of a relation no row link is read for. Read
-# with FINAL: without it the read's bytes fall but its wall time rises and the keys
-# served at the cap change from call to call.
-KEY_SOURCES_SQL = f"""
+def key_sources_sql(
+    subjects: Sequence[str], relations: Sequence[str], objects: Sequence[str]
+) -> tuple[str, dict[str, list[str]]]:
+    """(the read, its list parameters) of the keys that name each stored triple whose
+    subject, relation and object are among those given (`loom.entity_triple_memories`), at
+    most `SOURCE_KEYS` a triple: the sources of a relation no row link is read for. Each
+    list is bound in as many parameters as it needs (`ch_params.one_of`), as the ends of a
+    full page at the entity name cap outgrow one form field. Read with FINAL: without it
+    the read's bytes fall but its wall time rises and the keys served at the cap change
+    from call to call."""
+    terms: list[str] = []
+    params: dict[str, list[str]] = {}
+    for column, values in (("subject", subjects), ("relation", relations), ("object", objects)):
+        term, bound = one_of(column, values, f"{column}s")
+        terms.append(term)
+        params |= bound
+    sql = f"""
         SELECT subject, relation, object,
                groupArray({SOURCE_KEYS})(memory_key) AS source_keys
         FROM loom.entity_triple_memories FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
-          AND subject IN {{subjects:Array(String)}}
-          AND relation IN {{relations:Array(String)}}
-          AND object IN {{objects:Array(String)}}
+          AND {" AND ".join(terms)}
         GROUP BY subject, relation, object
         """
+    return sql, params
+
 
 # The statuses of the rows under each source key, a deleted row as `deleted`.
 SOURCE_STATUSES_SQL = """

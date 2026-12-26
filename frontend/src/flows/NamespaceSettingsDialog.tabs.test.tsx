@@ -40,28 +40,33 @@ const info: NamespaceInfo = {
   proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
   curator_mode: "off",
   review_policy: "off",
+  writer_proposals: "off",
+  memory_protection: "off",
+  clean_up_auto: "",
   archived_on: null,
   preferred_namespaces: [],
+  facet_person_grouping: "allow",
   attribution_opt_out: [],
+  label_person_writes: false,
   label_settings: null,
   created_at: "",
   updated_at: "",
 };
 
 const STATUS: VectorSearchStatus = {
-  method: "brute_force",
-  state: "off",
-  serving: false,
-  detail: "",
-  chunks_live: 1_200,
-  chunks_indexed: 0,
-  checked_recall: null,
-  index_bytes: 0,
-  memory_bytes: 0,
-  estimate: { storage_bytes: 8_053_063, memory_bytes: 790_835, build_seconds: 2 },
-  reference: null,
-  eligible: true,
-  refusal: "",
+  classes: [
+    {
+      vector_class: "documents",
+      default: "hnsw",
+      exact_tables: [],
+      embedding_model: "m",
+      embedding_dim: 1536,
+      vector_copy: null,
+      scopes: [{ scope: "", configured: "hnsw", serving: "codes_first", phase: "queued", source: "default" }],
+    },
+  ],
+  can_change_defaults: false,
+  org_budget: null,
 };
 
 const dialog = () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />;

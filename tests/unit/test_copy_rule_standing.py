@@ -51,8 +51,8 @@ class _Directory:
     async def trunk_of(self, org: str, namespace: str) -> str:
         return ""  # no branch takes a trunk's readers
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        return ()
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 @pytest.fixture
@@ -168,7 +168,13 @@ async def test_a_revocation_of_an_unverified_spelling_reaches_the_owner(
     verified spellings finds the row of her handle."""
 
     async def rows(
-        org: str, subject: str, ch: Any, *, verified: bool = True, conn: Any = None
+        org: str,
+        subject: str,
+        ch: Any,
+        *,
+        verified: bool = True,
+        conn: Any = None,
+        with_aliases: bool = False,
     ) -> list[Any]:
         return [] if verified else [{"owner_email": OWNER, "contact_email": "al@example.com"}]
 

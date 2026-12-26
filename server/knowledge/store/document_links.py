@@ -559,7 +559,8 @@ async def gone_sources(
     """(source_uri, edge id, state) of each live `derived_from` edge of a live document
     whose source was deleted or is gone (a scrubbed edge reads gone), after `after`
     (source_uri, edge id as text) in that order, at most `limit`. The order and the cursor
-    both compare the id as text."""
+    both compare the id as text. A live document the request may not read
+    (`label_scope`) has none."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -572,16 +573,16 @@ async def gone_sources(
         "limit": int(limit),
         **after_key_params(after or ()),
     }
-    # The documents under the request's label scope; the edges, which hold no label
-    # column, by the namespace's names alone.
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    scope = await label_scope.scope(org, [namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, edge_id, state FROM {TABLE} FINAL
-        WHERE org = {{org:String}} AND {key} AND kind = 'derived_from'
+        WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
+          AND kind = 'derived_from'
           AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
           AND source_uri IN (SELECT source_uri FROM loom.documents FINAL
-                             WHERE org = {{org:String}} AND {names}{one}
+                             WHERE org = {{org:String}}
+                               AND {label_scope.namespaces_sql(scope, params)}{one}
                                AND superseded_at IS NULL){one}{since}
         ORDER BY source_uri, toString(edge_id)
         LIMIT {{limit:UInt32}}

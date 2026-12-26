@@ -18,6 +18,7 @@ import asyncpg
 
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
+    DAILY_LEASE_S,
     POSTED_MAX,
     PROMPT_KEEP,
     REPLAYED,
@@ -218,10 +219,11 @@ RETURNING request_id
 """
 
 _SET_DELIVERY = """
-UPDATE chat_turns SET delivery = $2,
-    dm_conversation = coalesce(nullif($3, ''), dm_conversation),
-    dm_message_key = coalesce(nullif($4, ''), dm_message_key), updated_at = now()
-WHERE turn_id = $1
+UPDATE chat_turns SET delivery = $3,
+    dm_conversation = coalesce(nullif($4, ''), dm_conversation),
+    dm_message_key = coalesce(nullif($5, ''), dm_message_key), updated_at = now()
+WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
+RETURNING turn_id
 """
 
 _RENEW = """
@@ -328,13 +330,6 @@ WHERE turn_id = $1 AND state = 'dead'
 RETURNING turn_id
 """
 
-_CLAIM_DAILY = """
-INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-WHERE chat_app_meta.updated_at < now() - interval '23 hours'
-RETURNING key
-"""
-
 # A key exactly one of any claims made at once writes.
 _META_CLAIM = """
 INSERT INTO chat_app_meta (key, value) VALUES ($1, '') ON CONFLICT (key) DO NOTHING RETURNING key
@@ -342,6 +337,7 @@ INSERT INTO chat_app_meta (key, value) VALUES ($1, '') ON CONFLICT (key) DO NOTH
 
 _META_RELEASE = """
 DELETE FROM chat_app_meta WHERE starts_with(key, $1) AND NOT key = ANY($2::text[])
+  AND updated_at <= now() - make_interval(secs => $3)
 """
 
 _META_LEASE = """
@@ -350,6 +346,18 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 WHERE chat_app_meta.updated_at < now() - make_interval(secs => $3)
 RETURNING key
 """
+
+_META_RENEW = """
+UPDATE chat_app_meta SET updated_at = now() WHERE key = $1 AND value = $2 RETURNING key
+"""
+
+_META_LEASE_HELD = """
+SELECT EXISTS (
+    SELECT 1 FROM chat_app_meta
+     WHERE key = $1 AND updated_at >= now() - make_interval(secs => $2))
+"""
+
+_META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = $1 AND value = $2"
 
 _META_PUT = """
 INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
@@ -625,13 +633,17 @@ class PostgresStore:
     async def set_delivery(
         self,
         turn_id: str,
+        holder: str,
         delivery: Delivery,
         *,
         dm_conversation: str = "",
         dm_message_key: str = "",
-    ) -> None:
+    ) -> bool:
         async with self._conn() as conn:
-            await conn.execute(_SET_DELIVERY, turn_id, delivery, dm_conversation, dm_message_key)
+            found = await conn.fetchval(
+                _SET_DELIVERY, turn_id, holder, delivery, dm_conversation, dm_message_key
+            )
+        return found is not None
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
@@ -750,24 +762,37 @@ class PostgresStore:
         return turns, feedback, grants, prompts
 
     async def claim_daily(self, name: str, holder: str) -> bool:
-        async with self._conn() as conn:
-            return await conn.fetchval(_CLAIM_DAILY, name, holder) is not None
+        return await self.meta_lease(name, holder, DAILY_LEASE_S)
 
     async def meta_claim(self, key: str) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_META_CLAIM, key) is not None
 
-    async def meta_delete(self, key: str) -> None:
+    async def meta_delete(self, keys: Collection[str]) -> None:
         async with self._conn() as conn:
-            await conn.execute("DELETE FROM chat_app_meta WHERE key = $1", key)
+            await conn.execute("DELETE FROM chat_app_meta WHERE key = ANY($1::text[])", list(keys))
 
-    async def meta_release(self, prefix: str, keep: Collection[str] = ()) -> None:
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
         async with self._conn() as conn:
-            await conn.execute(_META_RELEASE, prefix, list(keep))
+            await conn.execute(_META_RELEASE, prefix, list(keep), float(older_than_s))
 
     async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_META_LEASE, key, holder, float(period_s)) is not None
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_META_RENEW, key, holder) is not None
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        async with self._conn() as conn:
+            return bool(await conn.fetchval(_META_LEASE_HELD, key, float(period_s)))
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_RELEASE_LEASE, key, holder)
 
     async def meta_get(self, key: str) -> str | None:
         async with self._conn() as conn:

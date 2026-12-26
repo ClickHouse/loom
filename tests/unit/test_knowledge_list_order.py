@@ -117,6 +117,7 @@ def _row(namespace: str, uri: str, source_date: str | None, written: str) -> Any
         "namespace": namespace,
         "source_uri": uri,
         "title": uri,
+        "source_class": "",
         "tags": [],
         "ingested_at": _at(written),
         "dated_at": _at(source_date or written),
@@ -197,6 +198,27 @@ def test_a_cursor_without_an_order_is_read_as_ingested() -> None:
             document_reads._list_position(cursor, "o", namespaces, "recent")
 
 
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_page_ends_where_the_mirror_was_read_down_to(order: str) -> None:
+    """The mirror lost its page to rechecks and read down to the third document's place,
+    a copy it left out: the merged page ends there and the next page starts there. Fails
+    when the short page ends the list, or when the stored rows below that place carry the
+    cursor past copies the mirror never read."""
+    rows = {(ns, uri): _row(ns, uri, date, written) for ns, uri, date, written in TABLE}
+    ordered = [rows[key] for key in EXPECTED[order]]
+    lost = ordered.pop(2)
+    stop = list_order.position(order, lost, lost["namespace"], lost["source_uri"])
+    input = KnowledgeListInput(org="o", namespace="a", namespaces=["b"], order=order, limit=3)
+    renderer = document_reads._ListRenderer(document_reads.ListRequest(input, ("a", "b"), None))
+    page = renderer.render(ordered[:4], [], stop)
+    assert [(row.namespace, row.source_uri) for row in page.rows] == EXPECTED[order][:2]
+    assert page.next_cursor is not None
+    assert document_reads._list_position(page.next_cursor, "o", ["a", "b"], order) == stop
+    # Read in full, the mirror names no place: the stored rows fill the page.
+    full = renderer.render(ordered[:4], [])
+    assert [(row.namespace, row.source_uri) for row in full.rows] == _addresses(ordered[:3])
+
+
 @pytest.fixture
 def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A plan over one mirrored source of each namespace of the table, every line of
@@ -211,6 +233,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
             "version": 10,
             "revision": 0,
             "title": uri,
+            "source_class": "",
             "tags": [],
             "ingested_at": _at(written).replace(tzinfo=UTC),
             "dated_at": _at(source_date or written),
@@ -224,10 +247,14 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
         unread=False,
         discovery_sources={(MIRRORS[ns], SIDS[ns]): ns for ns in MIRRORS},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         current=lambda _item: True,
+        discoverable=lambda _item: True,
     )
 
-    async def check(candidates: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+    async def check(
+        candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
+    ) -> list[Admitted]:
         return [
             Admitted(
                 public[c["namespace"]],
@@ -252,6 +279,8 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
         yield rows()
 
     plan.check = AsyncMock(side_effect=check)
+    # No source of the table sets a recheck age.
+    plan.settle = plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(source_documents.pg, "enabled", lambda: False)
     monkeypatch.setattr(source_documents, "list_candidates", discovery)
     monkeypatch.setattr(source_documents, "ordinary_families", AsyncMock(return_value=set()))
@@ -274,7 +303,7 @@ async def test_the_position_is_one_rule_in_the_statement_the_mirror_and_the_rend
     stored = await documents_repo.list_with_chunk_counts("o", both, order=order, ch=_stored(TABLE))
     assert _addresses(stored) == EXPECTED[order]
 
-    copies = await source_listing.select(mirror, input, None, namespaces=both)
+    copies, _ = await source_listing.select(mirror, input, None, namespaces=both)
     assert [source_listing._family(item) for item in copies] == EXPECTED[order]
 
     rows = [_row(*line) for line in TABLE]
@@ -288,7 +317,7 @@ async def test_the_position_is_one_rule_in_the_statement_the_mirror_and_the_rend
         "o", both, order=order, cursor=after, ch=_stored(TABLE)
     )
     assert _addresses(rest) == EXPECTED[order][3:]
-    later = await source_listing.select(mirror, input, after, namespaces=both)
+    later, _ = await source_listing.select(mirror, input, after, namespaces=both)
     assert [source_listing._family(item) for item in later] == EXPECTED[order][3:]
 
 

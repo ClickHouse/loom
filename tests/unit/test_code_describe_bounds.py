@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from server.cli import code, code_maintenance
 from server.code.app.index import describe
+from server.core.token_counter import TRUNCATION_MARK
 from server.llm.client import LLMResult
 from server.observability import cost_accumulator
 
@@ -68,9 +69,14 @@ class _Provider:
     provider = "primary"
 
     def __init__(
-        self, model: str = _LLM, served: str = "primary", *, fails: int = 0, later_in: int = _IN
+        self,
+        model: str = _LLM,
+        *,
+        fails: int = 0,
+        later_in: int = _IN,
+        text: str = "Returns a number.",
     ) -> None:
-        self.model, self.served = model, served
+        self.model, self.text = model, text
         self.fails = fails  # the first calls that raise and report nothing
         self.later_in = later_in  # the input tokens of every call after the first
         self.calls = self.in_flight = self.most_in_flight = 0
@@ -86,16 +92,29 @@ class _Provider:
             raise RuntimeError("provider unavailable")
         tokens_in = _IN if nth == 1 else self.later_in
         cost_accumulator.report_llm(self.model, tokens_in, _OUT)
-        return LLMResult("Returns a number.", tokens_in, _OUT, self.served, self.model)
+        return LLMResult(self.text, tokens_in, _OUT, self.provider, self.model)
 
 
 class _Embedder:
+    """A chunk's context text is stored as a document, as ingest embeds it."""
+
     def __init__(self, model_name: str = _EMBEDDER) -> None:
         self.model_name = model_name
+        self.sent: list[str] = []
 
-    async def embed(self, _text: str) -> list[float]:
-        cost_accumulator.report_embed(self.model_name, _EMBED)
-        return [0.0]
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.sent += texts
+        cost_accumulator.report_embed(self.model_name, _EMBED * len(texts))
+        return [[0.0] for _ in texts]
+
+
+class _Limited(_Embedder):
+    """An embedder that states an input limit, counting a word a token."""
+
+    max_input_tokens = 40
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split())
 
 
 class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
@@ -110,6 +129,7 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
         max_usd: float = 0.0,
         embedder: str = _EMBEDDER,
         embed_provider: str = "openai",
+        client: _Embedder | None = None,
     ) -> tuple[int, str, str]:
         args = argparse.Namespace(
             top_pct=100.0, suffix="", concurrency=8, limit=limit, max_usd=max_usd
@@ -126,7 +146,10 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
                 Mock(return_value=self.index, moved_of=_Index.moved_of),
             ),
             patch("server.core.ch.get_client", return_value=object()),
-            patch("server.embedding.embedder.get_embedder", return_value=_Embedder(embedder)),
+            patch(
+                "server.embedding.embedder.get_embedder",
+                return_value=client or _Embedder(embedder),
+            ),
             patch("server.embedding.embedder.provider_for", return_value=embed_provider),
             patch("server.llm.client.get_llm_client", return_value=provider),
             patch("server.llm.client.llm_is_fake", return_value=False),
@@ -158,8 +181,8 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_limit_counts_a_call_that_stored_no_description(self) -> None:
-        # a reply the fallback's fake client served is dropped, and its call was still made
-        provider = _Provider(served="fake")
+        # an empty reply stores no description, and its call was still made
+        provider = _Provider(text="")
         _, summary, _ = await self._run(provider, limit=4)
         self.assertEqual(provider.calls, 4)
         self.assertEqual(self._described(), 0)
@@ -256,6 +279,22 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
             "describe complete: 0 described, 30 current, 0 remaining; "
             "0 input + 0 output tokens, 0 embedding tokens, $0.0000",
         )
+
+    async def test_a_context_past_the_embedders_limit_is_embedded_by_its_head(self) -> None:
+        # as ingest clips code: the stored context text stays whole
+        body = " ".join(f"w{i}" for i in range(200))
+        for rows in self.index.rows.values():
+            for live in rows:
+                live["content"] = body
+        client = _Limited()
+        await self._run(_Provider(), limit=1, client=client)
+        (sent,) = client.sent
+        (row,) = [r for rs in self.index.rows.values() for r in rs if r["context_source"] == "llm"]
+        stored = row["context_text"]
+        self.assertTrue(stored.endswith(body))
+        self.assertTrue(sent.endswith(TRUNCATION_MARK))
+        self.assertTrue(stored.startswith(sent.removesuffix(TRUNCATION_MARK)))
+        self.assertLessEqual(client.count_tokens(sent), _Limited.max_input_tokens)
 
     async def test_a_rerun_after_a_limit_describes_only_what_is_left(self) -> None:
         await self._run(_Provider(), limit=12)

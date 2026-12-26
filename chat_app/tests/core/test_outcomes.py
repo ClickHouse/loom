@@ -26,12 +26,14 @@ ROWS: list[dict[str, Any]] = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "outcomes.json").read_text(encoding="utf-8")
 )
 # The answers the app acts on itself: the two to a turn key another request holds, no
-# room for the answer, and a person Loom refuses to act for.
+# room for the answer or an audience not every Loom replica reads yet, and a person
+# Loom refuses to act for.
 OWN = {
     ("ANSWER_ALREADY_STARTED", "running"),
     ("ANSWER_ALREADY_STARTED", "completed"),
     ("OVERLOADED", ""),
     ("OVERLOADED", "answer_slots"),
+    ("OVERLOADED", "rollout_incomplete"),
     ("AUTH_INSUFFICIENT", "subject_refused"),
 }
 PROBES = (
@@ -112,7 +114,14 @@ async def test_an_error_posts_loom_s_next_step_and_nothing_else_of_it(
     assert misconfigured == want
 
 
-@pytest.mark.parametrize(("reason", "kept"), [("answer_slots", "answer_slots"), ("", "overloaded")])
+@pytest.mark.parametrize(
+    ("reason", "kept"),
+    [
+        ("answer_slots", "answer_slots"),
+        ("rollout_incomplete", "rollout_incomplete"),
+        ("", "overloaded"),
+    ],
+)
 async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_post(
     store: Store,
     backend: Backend,

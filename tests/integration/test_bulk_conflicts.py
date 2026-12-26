@@ -139,6 +139,7 @@ def test_bulk_close_but_different_write_is_conflicted_and_cross_linked(ctx) -> N
             "memory_key": "retention",
             "value": "Logs are retained for 30 days in the primary region.",
             "memory_type": "semantic",
+            "wait_for_verdict": True,
         },
     )
     assert r.status_code == 200, r.text

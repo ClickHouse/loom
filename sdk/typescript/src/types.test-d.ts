@@ -16,6 +16,11 @@ declare const loom: LoomClient;
 declare const agent: Agent;
 
 describe("LoomClient", () => {
+  it("passes the conflict cursor back without rounding a memory version", () => {
+    const next = (page: OpOutput<"conflicts.list">) =>
+      loom.call("conflicts.list", { org: "o", namespace: "n", before_version: page.next_version_cursor });
+    expectTypeOf(next).returns.resolves.toEqualTypeOf<OpOutput<"conflicts.list">>();
+  });
   it("call is typed by the op name", () => {
     expectTypeOf(loom.call("memory.search", {} as MemorySearchInput)).resolves.toEqualTypeOf<MemorySearchOutput>();
     expectTypeOf(loom.callWithResponse("memory.search", {} as MemorySearchInput)).resolves.toEqualTypeOf<

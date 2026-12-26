@@ -3,6 +3,7 @@ misconfigured; an answer that gets through makes the next refusal alert again.""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
@@ -64,6 +65,23 @@ async def test_a_misconfigured_refusal_alerts_the_owner_once_until_an_answer_suc
     ]
 
 
+async def test_a_second_replica_sends_no_second_alert_and_another_reason_its_own(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    fake_loom.errors[QUESTION] = (403, MISCONFIGURED)
+    first = await ask_once(store, platform, make_runner("replica-a", identity=OWNER), "m1")
+    second = make_runner("replica-b", identity=OWNER)
+    await ask_once(store, platform, second, "m2")
+    alert = ("owner_loom_misconfigured", {"reason": "no_read", "request_id": first})
+    assert to_owner(platform) == [alert]
+    fake_loom.errors[QUESTION] = (403, {**MISCONFIGURED, "reason": "org_wide"})
+    other = await ask_once(store, platform, second, "m3")
+    assert to_owner(platform) == [
+        alert,
+        ("owner_loom_misconfigured", {"reason": "org_wide", "request_id": other}),
+    ]
+
+
 async def test_with_no_owner_named_the_refusal_is_only_logged(
     store: Store,
     platform: MemoryPlatform,
@@ -101,4 +119,32 @@ async def test_an_alert_that_could_not_be_sent_is_tried_again(
     for _ in range(3):
         await alerts.owner_alert(store, platform, cfg, "audience_map_public", "channel-2", vars)
     assert calls == [Target.dm("owner-1")] * 2
+    assert [p.payload.entry for p in platform.posts] == ["owner_audience_map_public"]
+
+
+async def test_an_alert_cancelled_while_it_posts_is_sent_by_the_next_pass(
+    store: Store,
+    platform: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = make_runner(identity=OWNER).cfg
+    real_post = platform.post
+    posting = asyncio.Event()
+
+    async def stalled(target: Target, *args: Any, **kwargs: Any) -> Any:
+        posting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(platform, "post", stalled)
+    vars = {"conversation": "channel-2"}
+    alert = alerts.owner_alert(store, platform, cfg, "audience_map_public", "channel-2", vars)
+    sending = asyncio.create_task(alert)
+    await posting.wait()
+    # As when the readiness loop stops, or a drain cancels a turn, mid-post.
+    sending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    monkeypatch.setattr(platform, "post", real_post)
+    await alerts.owner_alert(store, platform, cfg, "audience_map_public", "channel-2", vars)
     assert [p.payload.entry for p in platform.posts] == ["owner_audience_map_public"]

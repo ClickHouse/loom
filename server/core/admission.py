@@ -1,9 +1,11 @@
 """Process admission: how many requests, held calls and request-body bytes one server
-process takes at once, in five pools that `server.transport.body_limit` applies to every
+process takes at once, in six pools that `server.transport.body_limit` applies to every
 request. What each pool counts and how a refusal answers:
 docs/architecture/failure-and-recovery.md#process-admission. Each pool keeps the tenant
 reserve (`server.core.tenant_pool`), keyed by the request's org once it is known
 (`Admission.identify`); upload bytes keep none, as one full-size upload is the whole pool.
+A source worker's upload under its turn's claim reserves from a pool of its own, sized by
+its own cap, so the plain upload pool keeps its size whatever that cap.
 The request pool also sheds by the op's criticality: batch requests first, background
 ones next, interactive ones only when it is full.
 """
@@ -29,11 +31,13 @@ log = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
 # A parsed JSON body holds the cached wire bytes, the Python objects and the validated
-# model at once. Measured with tracemalloc (tests/unit/test_admission.py): about 6x the wire
-# for 200-byte values and over 100x for a list of empty models, which cost up to about 270
-# bytes per JSON value beyond 3x the wire.
+# model at once. Measured with tracemalloc (tests/unit/test_admission.py): about 7x the wire
+# for a memory.import of 200-byte values and over 100x for a list of empty models. Of the
+# shapes measured, a memory.bulk_set of 1,000 short entries costs the most per JSON value,
+# about 380 bytes beyond 3x the wire: each entry's model holds every field it declares,
+# sent or not. 440 reserves about 15% more than that body holds.
 JSON_BYTE_FACTOR = 3  # not a setting: measured
-JSON_VALUE_BYTES = 320  # not a setting: measured
+JSON_VALUE_BYTES = 440  # not a setting: measured
 # An upload's peak memory over its size against a ClickHouse server, measured on the
 # process's resident high-water mark (tests/integration/test_upload_peak_memory.py): the
 # bytes read and the copy that holds them, then the ClickHouse client's block and its
@@ -46,7 +50,12 @@ STEP_BYTES = MIB
 
 # The routes whose answer streams for as long as the caller holds it.
 STREAM_PATHS = frozenset(
-    {"/v1/task/watch", "/v1/assistant/chat/completions", "/v1/knowledge.download"}
+    {
+        "/v1/task/watch",
+        "/v1/assistant/chat/completions",
+        "/v1/knowledge.download",
+        "/v1/compliance/pack",
+    }
 )
 UPLOAD_PATH = "/v1/knowledge.upload"
 
@@ -54,11 +63,13 @@ REQUESTS = "requests"
 HELD = "held"
 BODY_BYTES = "body_bytes"
 UPLOAD_BYTES = "upload_bytes"
+# A source worker's originals, uploaded under its turn's claim; claim uploads only.
+CLAIM_UPLOAD_BYTES = "claim_upload_bytes"
 UPLOADS = "uploads"
 TOO_LARGE = "too_large"
 # A pool with room whose tenant reserve refused the org.
 TENANT_RESERVE = "tenant_reserve"
-POOLS = (REQUESTS, HELD, BODY_BYTES, UPLOAD_BYTES, UPLOADS)
+POOLS = (REQUESTS, HELD, BODY_BYTES, UPLOAD_BYTES, CLAIM_UPLOAD_BYTES, UPLOADS)
 REASONS = (*POOLS, TENANT_RESERVE, TOO_LARGE)
 
 _REFUSED: dict[str, int] = dict.fromkeys(REASONS, 0)
@@ -77,12 +88,12 @@ _shed_logged_at = -math.inf
 
 class ServerBusyError(LoomServerError):
     """429 — this server process is at one of its in-flight limits (requests, held calls,
-    body bytes, upload bytes or uploads, named in `reason`). A pool's tenant reserve, kept
-    for orgs holding little of it, refuses other orgs the same way. Nothing ran: resend
-    after `retry_after_s`. The Python, TypeScript, Go, Rust and Ruby SDKs resend it as any
-    429; the Java and .NET SDKs raise it with `retry_after`. A refused request names its
-    class in `criticality`: batch and background requests are refused before the pool is
-    full, so interactive ones keep room
+    body bytes, upload bytes, claim upload bytes or uploads, named in `reason`). A pool's
+    tenant reserve, kept for orgs holding little of it, refuses other orgs the same way.
+    Nothing ran: resend after `retry_after_s`. The Python, TypeScript, Go, Rust and Ruby
+    SDKs resend it as any 429; the Java and .NET SDKs raise it with `retry_after`. A
+    refused request names its class in `criticality`: batch and background requests are
+    refused before the pool is full, so interactive ones keep room
     (docs/architecture/failure-and-recovery.md#process-admission)."""
 
     code = "SERVER_BUSY"
@@ -147,6 +158,8 @@ def limit(pool: str) -> int:
         return settings.max_in_flight_body_bytes
     if pool == UPLOADS:
         return settings.max_in_flight_uploads
+    if pool == CLAIM_UPLOAD_BYTES:
+        return UPLOAD_PEAK_FACTOR * settings.knowledge_source_worker_max_original_bytes
     return settings.max_in_flight_upload_bytes or (
         UPLOAD_PEAK_FACTOR * settings.knowledge_upload_max_bytes
     )
@@ -154,8 +167,10 @@ def limit(pool: str) -> int:
 
 def _pool(name: str) -> TenantPool:
     size = functools.partial(limit, name)
-    # One full-size upload's peak is the whole pool, so it can keep no reserve.
-    return TenantPool(size, reserve=no_reserve) if name == UPLOAD_BYTES else TenantPool(size)
+    # One full-size upload's peak is the whole pool, so neither upload pool keeps a reserve.
+    if name in (UPLOAD_BYTES, CLAIM_UPLOAD_BYTES):
+        return TenantPool(size, reserve=no_reserve)
+    return TenantPool(size)
 
 
 _POOLS: dict[str, TenantPool] = {name: _pool(name) for name in POOLS}
@@ -244,8 +259,10 @@ def reading() -> dict[str, dict[str, int]]:
 class Admission:
     """One request's share of the pools, given back by `release`."""
 
-    def __init__(self, *, upload: bool = False, nested: bool = False) -> None:
+    def __init__(self, *, upload: bool = False, claim: bool = False, nested: bool = False) -> None:
         self.upload = upload
+        # An upload under a source worker's turn claim, which its own pool holds.
+        self.claim = claim
         # Inside an admitted request: takes nothing, refuses nothing.
         self.nested = nested
         # None until `identify`.
@@ -346,6 +363,8 @@ class Admission:
         self.reserved = total
 
     def _byte_pool(self) -> str:
+        if self.claim:
+            return CLAIM_UPLOAD_BYTES
         return UPLOAD_BYTES if self.upload else BODY_BYTES
 
     def on_release(self, give_back: Callable[[], None]) -> None:
@@ -411,6 +430,37 @@ def reserve_json(body: bytes) -> None:
     running = current()
     if running is not None:
         running.reserve(json_reservation(body))
+
+
+def reserve_inner_json(body: bytes) -> None:
+    """Reserve the parsed size of JSON that a parsed body carries inside a string (a
+    cursor's base64, in which the body's reservation counted no value), before it is
+    parsed, beside the body's own: the parsed body stays held while it is."""
+    running = current()
+    if running is not None:
+        running.reserve(running.reserved + json_reservation(body))
+
+
+@contextmanager
+def holding(pool: str, n: int) -> Iterator[None]:
+    """`n` bytes of `pool` held for the block by the running request, beside its body's
+    reservation: memory it holds that no body of its own brought (a source worker's
+    transcript original, read back whole in its put). 413 PAYLOAD_TOO_LARGE past what one
+    ask may take of the pool, ServerBusyError when the pool cannot take them now; outside a
+    request, or nested in one, nothing is held."""
+    running = current()
+    if running is None or running.nested:
+        yield
+        return
+    most = unreserved(pool)
+    if most > 0 and n > most:
+        _REFUSED[TOO_LARGE] += 1
+        raise PayloadTooLargeError(n, most)
+    _take(pool, running.body_key, n)
+    try:
+        yield
+    finally:
+        _POOLS[pool].give(running.body_key, n)
 
 
 def parse_json(body: bytes) -> Any:

@@ -348,7 +348,8 @@ older matches were left out says so.
   `embed-failed`, that refusal is not worth a retry: the window stays the same while its
   turns are live, so a retry pays for the same summarizer call and most likely gets the
   same summary. A window that holds only saved turns or turns that read as high
-  answers `reason: "nothing-to-compact"`.
+  answers `reason: "nothing-to-compact"`. A server with no server-side LLM
+  (`LOOM_LLM_PROVIDER=none`) compacts nothing and reads no turn (`reason: "llm-disabled"`).
 - **`conversation.delete`** deletes one session for good: every agent's recorded turns,
   its thread row, their embeddings and the turns kept for memory extraction. Memories
   learned from it stay. Name the session by `thread_id` or by a search hit's `ref`;
@@ -522,7 +523,8 @@ alone after it.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
-([change summary and requirements](runs.md#change-summary-and-requirements)). Over MCP
+([change summary and requirements](runs.md#change-summary-and-requirements)); an agent's
+report on a run it does not end [stores none](runs.md#one-close-a-run). Over MCP
 the session's own run is never stamped into a save, so a save that names no run fills
 none.
 

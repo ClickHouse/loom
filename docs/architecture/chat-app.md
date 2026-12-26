@@ -20,8 +20,9 @@ in [chat app operations](../operations/chat-app.md).
 - `chat_app/loom_chat_app/admission.py` (`admit`, `ConversationCache`): whether the app
   answers in the conversation.
 - `chat_app/loom_chat_app/audience.py` (`resolve`, `echo_ok`, `withheld_note_due`,
-  `Directory`, `MembershipCheck`, `GroupCheck`): whom an answer is read for and where it
-  goes. `chat_app/loom_chat_app/alerts.py` (`owner_alert`, `settle`): the owner alerts.
+  `Directory`, `MembershipCheck`, `GroupCheck`, `MapCheck`): whom an answer is read for
+  and where it goes. `chat_app/loom_chat_app/alerts.py` (`owner_alert`, `settle`): the
+  owner alerts.
 - `chat_app/loom_chat_app/identity.py` (`decide`, `confirm_grant`): who a question is
   asked for, and Loom's confirmation that it acts for them.
 - `chat_app/loom_chat_app/limits.py` (`Slots`, `MAX_MESSAGE_CHARS`, `MAX_HISTORY`): the
@@ -110,7 +111,8 @@ other than `platform.adapter`.
 
 The app answers in a direct conversation with it, and where it is mentioned in a
 channel. An answer in a channel is read under an audience no wider than the people who
-read it, or goes to the asker alone (see [Audiences and delivery](#audiences-and-delivery)).
+read it, or goes to the asker alone (see
+[Audiences and delivery](#audiences-and-delivery)).
 
 ## Lifecycle
 
@@ -169,32 +171,42 @@ asked for. A check that refuses posts the entry named below and settles the turn
    bot the config does not list settles `skipped` with no post; a deactivated person
    refuses with `revoked`, a guest of the workspace with `guest_refused`, and a person
    the app cannot map, under `identity.unmapped: refuse`, with `unmapped`.
-3. **Question.** The question is read from the platform again; a deleted one settles
+3. **Readiness** (`Runner._ready`). While the replica is not ready (see
+   [Readiness and deployment](#readiness-and-deployment)) the turn refuses with
+   `unavailable` (outcome `error`), its reason the first failing check, and logs
+   `not_ready_refusal`. It comes before the question's read, which in a channel needs a
+   history scope, so an app not yet installed again from a manifest that adds one still
+   tells the asker. The admission pass has not yet resolved where the answer goes, so
+   outside a direct conversation the asker alone sees its note in the question's thread;
+   the answering pass posts it where the admission pass said.
+4. **Question.** The question is read from the platform again; a deleted one settles
    `skipped` with the reason `question_gone` and no post. One with no text once the
    app's own mention is removed, such as a mention alone, refuses with `question_empty`
    (outcome `refused`). One over 20,000 characters refuses with `question_too_long`
    (outcome `too_long`).
-4. **Questions per person**, in every admission pass (see [Limits](#limits)).
-5. **Audience** (`Runner._resolve`, see [Audiences and delivery](#audiences-and-delivery)).
-   The members of a conversation other than a direct one are read; a failed read
-   refuses with `check_failed` (reason `conversation_lookup`). The admission pass
-   records where the answer goes; an answering pass that finds it would go elsewhere,
-   because a fact changed between the passes, posts `unavailable` where the admission
-   pass said and settles `failed` with the reason `audience_changed`.
-6. **Readiness** (`Runner._ready`). While the replica is not ready (see
-   [Readiness and deployment](#readiness-and-deployment)) the turn refuses with
-   `unavailable` (outcome `error`), its reason the first failing check, and logs
-   `not_ready_refusal`.
+5. **Questions per person**, in every admission pass (see [Limits](#limits)).
+6. **Audience** (`Runner._resolve`, see
+   [Audiences and delivery](#audiences-and-delivery)).
+   The members of a public conversation, or of a private one whose answer may go
+   elsewhere than to the asker alone, are read (`audience.reads_members`); a failed read,
+   or a membership check the platform did not answer, refuses with `check_failed` (reason
+   `conversation_lookup`). An automation whose answer would go to the asker alone
+   settles `skipped` with the reason `automation_restricted` and no post: a bot cannot be
+   sent a direct message. The admission pass records where the answer goes; an answering
+   pass that finds it would go elsewhere, because a fact changed between the passes,
+   posts `unavailable` where the admission pass said and settles `failed` with the
+   reason `audience_changed`.
 7. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
 
 The Loom calls among the checks are a mapped private conversation's membership check
 (`identity.members_in`) and the grant's `/v1/whoami`, after every platform check. What a
 lookup answered is cached per process, at most 10,000 entries each: a conversation for
 600 seconds, a person (in the adapter) for 600, a confirmed grant for 600, and a
-conversation's members and its membership check for `audience.membership_cache_s`. A failed lookup and a refused grant are never cached, so they are read again.
-So the answering pass repeats the checks with no new call in the common case, and
-refuses with the same entry when a fact changed between the passes. A refusal the asker
-reads privately goes to them alone in any conversation but a direct one (see
+conversation's members and its membership check for `audience.membership_cache_s`. A
+failed lookup and a refused grant are never cached, so they are read again. So the
+answering pass repeats the checks with no new call in the common case, and refuses with
+the same entry when a fact changed between the passes. A refusal the asker reads
+privately goes to them alone in any conversation but a direct one (see
 [Messages](#messages)).
 
 ## Audiences and delivery
@@ -214,28 +226,65 @@ picks the audience and the delivery by the first rule that holds:
 | a private channel `audience.map` lists, whose members are all in its group | the group                                               | `thread`                               |
 | any other private channel                                                  | `audience.private`: `asker` sends it to the asker alone | `asker`, or `thread` under an audience |
 
-**Membership.** For a private channel the map lists, `MembershipCheck` reads the
-conversation's members, leaves out bots and deactivated accounts, and asks Loom with the
-bot's own token whether every one, by verified email, is in the group
-(`identity.members_in`, at most 500 a call). The bot must be registered for the group
-(`loom bot create --audience-groups`). A member with no verified email, one outside the
-group, a conversation found public, or a check that failed sends the conversation to the
-next rule; a failed check is never kept, and a replica that is not ready makes none.
-Before it posts an answer read under the group, the answering pass checks the members
-again (as kept), and settles `failed` with the reason `audience_changed` when they no
-longer hold. A map entry for a public conversation is never used: anyone may join it.
-The turn counts `audience_map_fallback` when a listed conversation is answered under
-another rule.
+An audience the config names is `everyone`, `public` or `group:<id>`. The config refuses
+`user:<person>` (`audience_names_person`): Loom would read the answer for what the asker
+and that person both read, while every member of the conversation reads it.
+
+**Membership.** For a private channel the map lists, `MembershipCheck` reads who the
+conversation's members are afresh, leaves out bots and deactivated accounts as the
+directory serves them (`audience.readers`, which the guest rule reads too: neither reads
+an answer), and asks Loom with the bot's own token whether every one, by verified email,
+is in the group (`identity.members_in`, at most 500 a call). The result is kept
+`audience.membership_cache_s`, so a member who joins or leaves counts within that time;
+a member's flags may be as old as the directory (see below). The members it reads are
+kept as the turn's read of them for guests finds them, so a check reads them once. The
+bot must be registered for the group (`loom bot create --audience-groups`). A guest
+among the members, a member with no verified email, one outside the group, a
+conversation found public, or a check Loom did not answer sends the conversation to the
+next rule; a check the platform did not answer, or answered with no reader
+(`no_readers`; the asker is one), refuses the turn, as a failed read of the members
+does, and a failed check is never kept. Before it posts an answer read under the group,
+the answering pass checks the members again (as kept), and settles `failed` with the
+reason `audience_changed` when they no longer hold. A map entry for a public
+conversation is never used: anyone may join it. The turn counts `audience_map_fallback`
+when a listed conversation is answered under another rule.
 
 **Groups.** A group `audience.workspace` or `audience.private` names should hold every
 full member of the workspace. Every `audience.group_check_s`, one replica, the holder of
-the period's lease in `chat_app_meta`, reads the platform's directory and counts the full
-members (no guest, bot, deactivated or external account) outside the group, halving each
-list Loom finds someone outside, up to 50; a member with no verified email counts as
-outside. Every replica reads the stored count at each readiness pass. While a group has
-someone outside, or was never counted, a public conversation is read under `everyone`
+the period's lease in `chat_app_meta`, reads the platform's directory and counts the
+full members (no guest, bot, deactivated or external account) outside the group, halving
+each list Loom finds someone outside, up to 50; a member with no verified email counts
+as outside. It asks about a list's first half, and about the second only when the first
+holds someone too, so each outside person costs 9 to 18 calls. After its first 20 calls
+the count makes one every 3 seconds, a third of Loom's default limit of 60 membership
+checks a minute per caller, so the turns' membership checks keep the rest. It renews its
+lease once the directory is read and at each paced call; a count whose lease another
+replica took meanwhile stores nothing, its failure included. A count that fails, the
+directory's read included, stores its reason beside the last count and drops its lease,
+so the next pass of any replica counts again; a directory past the adapter's bound
+(`too_many_people`) keeps the lease, so it is read again a period later. Each group's
+count runs apart from the map's read and from the other groups', so a long map read
+never delays a count. Every replica reads the stored count at each readiness pass. A
+count is used for two periods, as long as the directory serves a person for. Past that
+it is used only while the next count runs, its lease renewed, and no count failed since;
+otherwise the group is unchecked (`count_overdue` when no count failed). While a group
+has someone outside, or is unchecked, a public conversation is read under `everyone`
 instead, unless `audience.public_while_incomplete` is `keep`, and a private one goes to
 the asker alone.
+
+**The directory** (`Directory`) holds the workspace's people for a replica's turns and
+its counts. Each readiness pass starts its read once it is `audience.group_check_s` old,
+the first before the replica serves, and a count that finds it that old waits for the
+read and fails when it fails. A read that fails, or lists no one (`no_people`), is tried
+again a minute later, or a period later past the adapter's bound (`too_many_people`). A
+person is served as the last read found them while it is under two periods old, so a
+person's guest, deactivated and email flags may be that old. A person it does not hold
+is looked up alone, eight at a time, as the adapter keeps them (600 seconds). A turn
+with more than eight to look up because the directory was never read, or is two periods
+old, first waits up to 30 seconds for the read in flight, and a read that lands between
+its lookups serves the rest. With no read landed, a turn with more than 32 to look up
+fails `directory_unread` and refuses with `check_failed`: each lookup spends the
+platform budget every turn's check of its asker needs.
 
 **Delivery to the asker.** The answer goes to the asker's direct conversation with the
 app (`Target.dm`), and the turn records where it landed (`dm_conversation`,
@@ -246,6 +295,9 @@ one line, cut to 300 characters, and a link to it (`Adapter.permalink`). A reply
 that answer in the direct conversation is a follow-up: `Store.turn_by_dm` finds the turn
 it answered, and the follow-up's history starts with that turn's question, read again
 where it was asked, and the answer (see [Questions and history](#questions-and-history)).
+The pointer, and the withheld note beside an answer, follow a post that landed: one the
+platform refuses, as when the asker left the conversation meanwhile, is logged
+(`pointer_failed`, `withheld_note_failed`), and the turn settles from what landed.
 
 **What Loom echoes.** The question carries `loom.namespaces` when `loom.namespaces` is
 set. The answer's last event echoes the audience it was read for and the namespaces it
@@ -253,10 +305,18 @@ read. An answer whose audience differs from the one sent, or that read a namespa
 outside the home namespace and `loom.namespaces`, is not posted: the turn posts
 `unavailable` and settles `failed` with the reason `audience_echo`, and counts
 `audience_mismatch`. A server that does not echo them, such as an older build during a
-rolling upgrade, makes the SDK raise `NotAppliedError`, which ends the same way.
+rolling upgrade, makes the SDK raise `NotAppliedError`, which ends the same way. The SDK
+sends the audience in the `X-Loom-Audience` header too, so a build that refuses an
+audience refuses the question as misconfigured before it reads anything, and Loom
+refuses one `503 OVERLOADED` (reason `rollout_incomplete`) while any of its replicas
+does not read an audience yet: the turn waits again, as for any `OVERLOADED`. The
+config refuses `@me` as a namespace (`personal_namespace`): Loom reads it as each asker's
+personal collection and echoes that collection's own name, so no answer that read it
+would be posted.
 
 **What the audience left out.** When the answer's coverage counts items withheld for the
-audience or for a label, or a source skipped for the audience, the asker alone reads
+audience or for a label, or a source skipped or partly searched for the audience, as
+Loom marks a source fed by a namespace the audience cut, the asker alone reads
 `withheld_for_audience` beside the answer: they may read more in a direct message. The
 coverage counts only what the asker may read, so it never tells them of anything they
 could not read.
@@ -264,10 +324,31 @@ could not read.
 **Owner alerts** (`alerts.owner_alert`) go in a direct message to
 `identity.owner_contact`, required once an audience names a group: a map entry for a
 public conversation (`owner_audience_map_public`), a group with full members outside
-(`owner_audience_group_incomplete`), and Loom refusing an answer as misconfigured
-(`owner_loom_misconfigured`). Each cause alerts once, by a claim in `chat_app_meta`;
-the claim is dropped once the cause clears (for a misconfigured refusal, once an answer
-is posted), so it alerts again when it comes back.
+(`owner_audience_group_incomplete`), a group whose latest count failed, or with no count
+for two periods and none running, with the reason, such as a bot not registered for it
+(`owner_audience_group_unchecked`), and Loom refusing an answer as misconfigured
+(`owner_loom_misconfigured`). Each cause alerts once, by a claim in `chat_app_meta`; the
+claim is dropped once the cause clears (for a misconfigured refusal, once an answer is
+posted), so it alerts again when it comes back. The readiness loop sends the audience
+alerts in the background after each pass, so a slow or rate-limited post never delays
+the readiness state. The map's public conversations are read by one replica per
+`audience.group_check_s` (`MapCheck`), paced as a count's calls with its lease renewed at
+each, since every turn's conversation lookup spends the same platform budget. It stores
+the set, each entry with when a read last listed it, a conversation it cannot read kept
+as last found. A replica reads, adds and drops only the entries its own map lists, and
+one whose map lists none takes no lease. An entry counts for two periods after a read
+last listed it, and past that only while the next read runs, when the latest read listed
+it; a read first drops the entries no read listed for two periods, so an entry that left
+every config is named public from what was last found for two periods at most.
+Every replica alerts from that stored set, less the entries its own map does not list,
+and from the stored group counts, so replicas never disagree on a cause. A replica drops
+only the claims of the map entries and groups its own config names: during a rolling
+change of config, a replica without an entry leaves the entry and its claim to the
+replicas that still list it, and drops the claim once it is a day old, so an entry added
+back after it left every config alerts again.
+A group's `owner_audience_group_incomplete` claim stands while the group is unchecked:
+only a count that finds no one outside clears it. A post that fails, or is cancelled as
+the loop stops, drops its claim, so the next pass tries again.
 
 ## Order
 
@@ -361,18 +442,19 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 [Progress and Stop](#progress-and-stop)).
 
 A turn picked with more than one attempt, handed back by a drain, or sent back by
-`chat-app replay` (reason `replayed`, its attempts reset) first asks the platform for the
-answer posts of the turn at the answer target (`Runner.answer_target`,
-`Adapter.find_post`, posts whose `part` is `answer` only): the question's thread, or
-under `asker` delivery the direct conversation the answer went to, read at its top. When one
-exists, an earlier attempt posted the answer before it could settle: the turn settles
-`posted` with the reason `found_post`, records the posts, and asks Loom nothing. This
-runs before the other checks, in either pass. The conversation's kind comes through the
-admission cache, and no thread of another kind is read. When the lookup fails, as it can
-right after a deploy, while the cache is empty and the platform limits calls, the turn's
-event kind tells: a direct message comes only from a conversation of the asker and the
-app. The asker's direct conversation is always read. A note is never taken for the
-answer.
+`chat-app replay` (reason `replayed`, its attempts reset) first looks for an answer an
+earlier attempt posted before it could settle. An answer in the turn's `marks.posted`
+settles it; else it asks the platform for the answer posts of the turn at the answer
+target (`Runner.answer_target`, `Adapter.find_post`, posts whose `part` is `answer`
+only), which finds an answer posted just before a kill: the question's thread, or under
+`asker` delivery the direct conversation the answer went to, read at its top. When one
+exists, the turn settles `posted` with the reason `found_post`, records the posts, and
+asks Loom nothing. This runs before the other checks, in either pass. The conversation's
+kind comes through the admission cache, and no thread of another kind is read. When the
+lookup fails, as it can right after a deploy, while the cache is empty and the platform
+limits calls, only a direct message's thread is read, since it comes only from a
+conversation of the asker and the app; a channel's turn settles from its record alone.
+The asker's direct conversation is always read. A note is never taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -514,6 +596,25 @@ past it.
   retryable failure, a lapsed lease or a lost store, is still counted; the count leaves
   the turn's own row out, so a pass run again never counts it twice.
 - **Longest question.** 20,000 characters (`limits.MAX_MESSAGE_CHARS`).
+- **Largest conversation and workspace.** The `slack` adapter reads a conversation's
+  members in 20 pages of 1,000 and the directory in 200 pages of 1,000. The platform
+  allows the directory's call about 20 times a minute for the app in a workspace, shared
+  by every replica's read, so 200,000 people take one replica 10 minutes to read, and
+  `audience.group_check_s` should be longer than that times the replicas. A question in
+  a conversation of more than 20,000 members whose members are read cannot have them
+  read: the asker reads `check_failed` ("I couldn't check this conversation; please try
+  again."), and the turn settles `failed` with the reason `conversation_lookup`, logging
+  `members_lookup_failed` with `too_many_members`, or `membership_check_failed` for a
+  private conversation the map lists, whose membership check reads them. In a workspace
+  of more than 200,000
+  people the directory's read fails `too_many_people` and is tried again a period later:
+  a group an audience names is never counted, so its answers narrow as for a group with
+  someone outside, readiness warns `audience_group_incomplete` with `unchecked`, the
+  owner is alerted, and the log shows `directory_read_failed` and `group_check_failed`.
+  Members are then looked up alone, at most 32 for a turn: a question in a conversation
+  whose members are read and number more is refused `check_failed`, logging
+  `members_lookup_failed`, or `membership_check_failed` for a mapped private
+  conversation, with `directory_unread`.
 
 ## Posting only verified answers
 
@@ -743,37 +844,38 @@ An adapter shows no node whose text is empty. `{help}` is
 `inventory.help_text(ui.help_pointer)` where an entry names it: " For help: `<pointer>`."
 or nothing.
 
-| Entry                             | Visibility | Posted when                                                                         |
-| --------------------------------- | ---------- | ----------------------------------------------------------------------------------- |
-| `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources                 |
-| `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                  |
-| `unavailable`                     | `thread`   | Loom failed with no next step, answered with no text, or refused the app's setup    |
-| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                 |
-| `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains            |
-| `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                   |
-| `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                |
-| `check_failed`                    | `private`  | the platform did not answer the lookup of the conversation                          |
-| `guest_refused`                   | `private`  | the asker is a guest of the workspace                                               |
-| `revoked`                         | `private`  | the platform deactivated the asker, or Loom refuses to act for them                 |
-| `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from |
-| `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                   |
-| `question_too_long`               | `private`  | the question is over 20,000 characters                                              |
-| `question_empty`                  | `private`  | the question has no text once the app's own mention is removed                      |
-| `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`            |
-| `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation       |
-| `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                    |
-| `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                       |
-| `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                       |
-| `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted  |
-| `progress`                        | `thread`   | a turn passed its checks, and each newer step of its answer; deleted when it ends   |
-| `stopped`                         | `thread`   | the asker stopped the answer                                                        |
-| `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                  |
-| `queued_note`                     | `thread`   | a question waits for the asker's earlier one in the thread; private under `asker`   |
-| `dm_cap`                          | `thread`   | a thread of a direct conversation is past `threads.dm_message_cap` human messages   |
-| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question and a link to it        |
-| `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question        |
-| `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question               |
-| `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question   |
+| Entry                             | Visibility | Posted when                                                                                                                                        |
+| --------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources                                                                                |
+| `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                                                                                 |
+| `unavailable`                     | `thread`   | the replica is not ready; Loom failed with no next step, answered with no text, refused the app's setup or broke the echo; or the audience changed |
+| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                                                                                |
+| `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains                                                                           |
+| `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                                                                                  |
+| `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                                                                               |
+| `check_failed`                    | `private`  | a lookup of the conversation or its members failed, or it has too many members to read or to look up alone                                         |
+| `guest_refused`                   | `private`  | the asker is a guest of the workspace                                                                                                              |
+| `revoked`                         | `private`  | the platform deactivated the asker, or Loom refuses to act for them                                                                                |
+| `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from                                                                |
+| `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                                                                                  |
+| `question_too_long`               | `private`  | the question is over 20,000 characters                                                                                                             |
+| `question_empty`                  | `private`  | the question has no text once the app's own mention is removed                                                                                     |
+| `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                                           |
+| `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                                                      |
+| `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                                                   |
+| `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                                                                                      |
+| `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                                                      |
+| `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                                                  |
+| `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted                                                                 |
+| `progress`                        | `thread`   | a turn passed its checks, and each newer step of its answer; deleted when it ends                                                                  |
+| `stopped`                         | `thread`   | the asker stopped the answer                                                                                                                       |
+| `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                                                                                 |
+| `queued_note`                     | `thread`   | a question waits for the asker's earlier one in the thread; private under `asker`                                                                  |
+| `dm_cap`                          | `thread`   | a thread of a direct conversation is past `threads.dm_message_cap` human messages                                                                  |
+| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question and a link to it                                                                       |
+| `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question                                                                       |
+| `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question                                                                              |
+| `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question                                                                  |
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
@@ -887,14 +989,20 @@ A warning names something to fix while the replica still answers: a token file's
 ending within `readiness.token_warn_days` (`token_expires_in_days`),
 `audience.workspace: public` (`audience_workspace_public`: `public` is the audience of
 readers outside the org, so answers in public channels leave out every internal source),
-a public conversation `audience.map` lists
-(`audience_map_public`, with the conversation's id) and a group with full members of the
-workspace outside it (`audience_group_incomplete`, with the group and the count). Each
-pass sets `loom.chat_app.readiness_warnings{warning}`, and the warnings are logged once
-a UTC day or when they change. Beside the passes, in the background, an audience pass
-reads each conversation the map lists once every `audience.group_check_s` and runs the
-group counts (see [Audiences and delivery](#audiences-and-delivery)); the next pass
-reads its results.
+a public conversation `audience.map` lists (`audience_map_public`, with the
+conversation's id) and a group with full members of the workspace outside it
+(`audience_group_incomplete`, with the group and the count, or `unchecked` once its
+latest count failed or none succeeded for two periods and none runs). Each pass sets
+`loom.chat_app.readiness_warnings{warning}`, and the warnings are logged once a UTC day
+or when they change. Beside the passes, in the background, one replica per
+`audience.group_check_s` reads the conversations the map lists, and one counts each
+group (see [Audiences and delivery](#audiences-and-delivery)), each its own task so a
+long read never delays a count; each pass reads what they stored, so every replica warns
+and alerts from the same facts. The owner's alerts for what a pass read are sent in the
+background too. Each background task starts again after a pass unless its last run still
+runs. Each pass also starts the read of the workspace's directory once it is due. On
+stop, the loop waits for the background tasks it cancels, and the process cancels a
+directory read in flight.
 
 `serve` first removes the status file, so a file a previous process left in the Pod,
 as after a container restart, does not pass the probes before this process's first pass.
@@ -942,7 +1050,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.readiness_failures{check}`             | counter   | readiness failures, one per failing check and pass                                                |
 | `loom.chat_app.token_days_left`                       | gauge     | days until the app's token ends, at the last pass                                                 |
 | `loom.chat_app.readiness_warnings{warning}`           | gauge     | 1 for each readiness warning active at the last pass, 0 for each cleared one                      |
-| `loom.chat_app.audience_group_outside_members{group}` | gauge     | full workspace members outside each audience group, at the last count read                        |
+| `loom.chat_app.audience_group_outside_members{group}` | gauge     | full workspace members outside each audience group, as the answers count them                     |
 | `loom.chat_app.audience_map_fallback`                 | counter   | answered turns in a conversation `audience.map` lists, answered under another rule                |
 | `loom.chat_app.audience_mismatch`                     | counter   | answers not posted because Loom did not echo the audience or read outside the set                 |
 | `loom.chat_app.withheld_notes`                        | counter   | notes telling the asker the audience left out sources they may read                               |
@@ -981,7 +1089,12 @@ sent and cut, and whether the thread read stopped before the question (`truncate
 - No question reaches Loom while a readiness check fails or the last pass is stale.
 - An answer in a conversation other than a direct one is read under an audience no
   wider than its readers, or goes to the asker alone; a fallback only narrows, and an
-  answer Loom did not read for the audience sent is never posted.
+  answer Loom did not read for the audience sent is never posted. The one setting that
+  widens is `audience.public_while_incomplete: keep`: a public conversation is then read
+  under its group even while full members are outside it or it is unchecked, and
+  readiness warns `audience_group_incomplete` once a count finds someone outside or
+  fails. A group's count is used for two periods of `audience.group_check_s`, and past
+  them only while the next count runs and none failed.
 - One process at a time serves an embedded store: the one holding its owner lock.
 - The app imports nothing from `server/` and talks to no ClickHouse.
 

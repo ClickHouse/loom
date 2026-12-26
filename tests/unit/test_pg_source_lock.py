@@ -112,7 +112,9 @@ async def test_an_unanswered_source_write_keeps_the_lock_until_its_send_bound(
         with rmt_carry.claim_writes(time.monotonic() + ttl_s) as pending:
             yield True
         if pending:
-            raise sources.leases.LeaseUnavailable("claim has unanswered writes")
+            raise sources.leases.LeaseUnavailable(
+                "a write under this claim was sent and not answered", outcome_unknown=True
+            )
 
     Opens(monkeypatch, conn)
     monkeypatch.setattr(sources.pg, "enabled", lambda: True)
@@ -250,6 +252,95 @@ async def test_writes_of_two_namespaces_take_turns_on_one_session(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_write_of_two_namespaces_locks_both_on_one_session(monkeypatch):
+    # The process may open one short session: a card's move, which writes two namespaces'
+    # sources, takes both leases in name order and both locks on that session.
+    monkeypatch.setattr(pg.settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(sources.pg, "enabled", lambda: True)
+    leased: list[str] = []
+
+    @asynccontextmanager
+    async def lease(name, *, ttl_s, wait_s, ch, **_kw):
+        leased.append(name)
+        yield True
+
+    monkeypatch.setattr(sources.leases, "holding", lease)
+    opens = Opens(monkeypatch)
+    async with asyncio.timeout(5), sources.sources_leases("org", "team", "archive", "team"):
+        assert short()["in_use"] == 1
+    (conn,) = opens.opened
+    assert leased == ["knowledge-source:org:archive", "knowledge-source:org:team"]
+    assert conn.kinds() == ["timeouts", "lock", "timeouts", "lock", "unlock"]
+    locks = [args for sql, args in conn.statements if "advisory_lock(" in sql]
+    assert locks == [("org", "archive"), ("org", "team")]
+
+
+class _Second(LockConn):
+    """A session whose lock of namespace `b` is busy or never answers."""
+
+    def __init__(self, second: str) -> None:
+        super().__init__()
+        self.second = second
+
+    async def execute(self, sql: str, *args: Any, **options: Any) -> str:
+        if "pg_advisory_lock(" in sql and args == ("org", "b"):
+            self.statements.append((sql, args))
+            if self.second == "busy":
+                raise asyncpg.LockNotAvailableError("lock timeout")
+            self.running += 1
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.running -= 1
+        return await super().execute(sql, *args, **options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["busy", "cancelled"])
+async def test_a_second_lock_that_fails_ends_the_session_holding_the_first(monkeypatch, second):
+    # The session holds a's lock when b's fails: no unlock is trusted, it is ended and its
+    # place given back. A busy lock names its namespace.
+    conn = _Second(second)
+    Opens(monkeypatch, conn)
+
+    async def write() -> None:
+        async with pg_source_lock.exclusive("org", "a", "b", wait_s=1):
+            pytest.fail("the lock was not held")
+
+    task = asyncio.create_task(write())
+    if second == "busy":
+        with pytest.raises(OverloadedError, match="document sources of 'b'"):
+            await task
+    else:
+        await until(lambda: conn.running)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await asyncio.sleep(0)
+    assert conn.kinds() == ["timeouts", "lock", "timeouts", "lock"] and conn.terminated
+    assert not idle_stack() and short()["in_use"] == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_later_lock_waits_for_what_the_earlier_left_of_the_wait(monkeypatch, pg_clock):
+    # The connect takes 0.25 s, on top of the wait as for one lock; a's lock takes 0.3 s of
+    # the 1 s wait, so b's waits 0.7 s.
+    monkeypatch.setattr(pg_source_lock, "time", pg_clock)
+    opens = Opens(monkeypatch, LockConn(effects={"advisory_lock(": 0.3}))
+    connect = opens.connect
+
+    async def slow(**options: Any) -> LockConn:
+        await asyncio.sleep(0.25)
+        return await connect(**options)
+
+    monkeypatch.setattr(pg, "connect_dedicated", slow)
+    async with pg_source_lock.exclusive("org", "a", "b", wait_s=1):
+        pass
+    timeouts = [args for sql, args in opens.opened[0].statements if "set_config(" in sql]
+    assert timeouts == [("1000ms", "2000ms"), ("700ms", "1700ms")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unlock", ["lost", "hangs"])
 async def test_a_failed_unlock_terminates_the_session(monkeypatch, unlock):
     monkeypatch.setattr(pg, "_RELEASE_TIMEOUT_S", 0.05)
@@ -332,7 +423,7 @@ async def test_a_cancel_during_release_never_closes_under_the_unlock(monkeypatch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first", ["lost", "hangs"])
 async def test_a_dead_reused_session_is_replaced_once(monkeypatch, first):
-    monkeypatch.setattr(pg, "_LOCK_FIRST_STATEMENT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(pg, "_LOCK_SETUP_TIMEOUT_S", 0.05)
     monkeypatch.setattr(pg.settings, "pg_statement_timeout_ms", 5000)
     opens = Opens(monkeypatch)
     leave = asyncio.Event()
@@ -371,7 +462,7 @@ async def test_a_dead_reused_session_is_replaced_once(monkeypatch, first):
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_replaced_session_waits_only_for_what_is_left(monkeypatch, pg_clock):
     monkeypatch.setattr(pg_source_lock, "time", pg_clock)
-    monkeypatch.setattr(pg, "_LOCK_FIRST_STATEMENT_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(pg, "_LOCK_SETUP_TIMEOUT_S", 0.4)
     opens = Opens(monkeypatch)
     await _write()
     opens.opened[0].effects["set_config"] = "hang"

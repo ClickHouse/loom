@@ -154,7 +154,7 @@ async def test_item_facts_leave_out_a_withheld_copy_unread(monkeypatch, held_bac
     held = f"source-doc:{_SOURCE}/notes"
     asked: list[list[str]] = []
 
-    async def withheld(org, namespaces, *, ch=None):
+    async def withheld(org, namespaces, **_):
         return held_back
 
     async def item_rows(org, namespace, uris):
@@ -194,7 +194,7 @@ async def test_turn_texts_serve_no_withheld_copy_and_no_text_a_read_cuts(monkeyp
     marks = hidden_text.spans_json([span], checked=True)
     asked: list[list[str]] = []
 
-    async def withheld(org, namespaces, *, ch=None):
+    async def withheld(org, namespaces, **_):
         return copy_freshness.Withheld(pairs=frozenset({("team", _SOURCE)}))
 
     async def get_many_by_uris(org, namespace, uris):
@@ -205,7 +205,10 @@ async def test_turn_texts_serve_no_withheld_copy_and_no_text_a_read_cuts(monkeyp
             "shown.md": SimpleNamespace(hidden_json=marks, hidden_visible=[span.passage_sha256]),
         }
         return [
-            SimpleNamespace(source_uri=u, revision=2, content=text, **vars(rows[u])) for u in uris
+            SimpleNamespace(
+                namespace=namespace, source_uri=u, revision=2, content=text, **vars(rows[u])
+            )
+            for u in uris
         ]
 
     monkeypatch.setattr(copy_freshness, "withheld", withheld)

@@ -5,12 +5,17 @@ A summary entry says the rows of a target carry `<namespace>#<incarnation>:<rule
 `reach_removed`. Its `est_rows` is a planning estimate and `cleared` says a count found no
 row; neither decides a read, whose predicate applies every entry that lapsed, cleared or
 not. Each pass takes, per org, the entries due a count (`label_removals.candidates`):
-those no count has estimated yet, and those last counted a day ago or more. The rows of
-each target that carry each of its entries are counted (`count_carriers`), and every
-counted entry is written back whole: cleared at no row, live with its count otherwise. A
-cleared entry that rows carry again is re-opened. Once a day per target, the entries its
-rows carry and the summary lacks are added with their counts. Each re-opened or added
-entry is counted in `loom.labels.summary_repaired`.
+those no count has estimated yet, those last counted a day ago or more, and those a count
+cleared within `label_removals.RECHECK_SECONDS`. The rows of each target that carry each
+of its entries are counted (`count_carriers`), and every counted entry is written back
+whole: cleared at no row, live with its count otherwise. A clear moves the org's removal
+watermark, so a write that carries the entry re-opens it rather than take it as live, and
+is counted again at the passes within `RECHECK_SECONDS`: a row whose write took the entry
+as live before it read the clear may land after the count that cleared it. Such a
+recheck that still finds no row writes nothing, so a write's re-open stands. A cleared
+entry that rows carry again is re-opened. Once a day per target, the entries its rows
+carry and the summary lacks are added with their counts. Each re-opened or added entry is
+counted in `loom.labels.summary_repaired`.
 
 A count that fails or runs past its time leaves the target's entries as they were and
 the pass goes on with the next target, and an org whose due entries cannot be read is
@@ -21,7 +26,7 @@ failed, rests for an hour in this process: the due read leaves its entries out, 
 takes no other entry's place and no pass time. A pass starts no target once too little
 of its time is left; what is left is due at the next pass, which starts at the org the
 last one did not finish (the pass's resume cursor). An added entry moves the org's
-removal watermark, so every process reads the summary again.
+removal watermark too, so every process reads the summary again.
 """
 
 from __future__ import annotations
@@ -189,7 +194,9 @@ async def _recount(
     """Count `entries` of `target` and, given `held` (every entry the summary holds for
     it), the entries its rows carry that the summary lacks; then write each counted entry
     back, unless an erasure unfinished at `since` (seconds), when they were read, may
-    reach the target."""
+    reach the target. A cleared entry a count again finds no row carrying is written only
+    at its daily count: a recheck of a fresh clear leaves it as it is, so a write that
+    re-opened it meanwhile stands."""
     missing: list[SummaryEntry] = []
     if held is not None:
         known = {e.entry for e in held} | {e.entry for e in entries}
@@ -202,10 +209,13 @@ async def _recount(
         )
         return Counter(erasing=1)
     now = naive_utc_now()
+    day_ago = now - _DAY
     out: Counter[str] = Counter()
     written: list[SummaryEntry] = []
     for e in entries:
         n = counts.get(e.entry, 0)
+        if n == 0 and e.cleared and e.counted_at is not None and e.counted_at >= day_ago:
+            continue
         written.append(store.counted(e, n, now=now))
         out["cleared"] += int(n == 0 and not e.cleared)
         out["repaired"] += int(n > 0 and e.cleared)
@@ -214,9 +224,11 @@ async def _recount(
     out["repaired"] += len(added)
     await store.write_entries(org, written)
     out["entries"] += len(written)
-    if added:
+    if added or out["cleared"]:
         # No process holds an added entry yet: until each reads the summary again, it
-        # serves the rows that carry it to readers the entry hides them from.
+        # serves the rows that carry it to readers the entry hides them from. A process
+        # that still holds a cleared entry live writes no summary entry for a row that
+        # carries it; once it reads the clear, such a write re-opens the entry.
         await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
     record_label_summary_repaired(out["repaired"])
     return out

@@ -218,7 +218,13 @@ async def test_a_fresh_clone_pins_the_ledger_merges_it_lacks(monkeypatch, tmp_pa
     sent: list[list[str]] = []
 
     async def _fetch_shas(
-        git_dir: str, remote: str, shas: list[str], *, token: str = "", proxy_identity: str = ""
+        git_dir: str,
+        remote: str,
+        shas: list[str],
+        *,
+        token: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> int:
         sent.append(list(shas))
         return len(shas)

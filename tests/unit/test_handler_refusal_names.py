@@ -593,8 +593,7 @@ def test_the_branch_widening_refusal_names_the_namespace_through_the_rule(
         return False
 
     monkeypatch.setattr(maintainers, "holds_own_admin", _no)
-    asked = SimpleNamespace(org=ORG, namespace=name, confirm=name)
-    message = _raised(repo_admin._require_widening(asked, "alice", object()))
+    message = _raised(repo_admin._require_widening(ORG, name, name, "alice", object()))
     written = f"{quoted_name(name)} is restricted and you hold no admin grant of your own there "
     assert message.startswith(written)
     _names_it(message, written, name)

@@ -10,6 +10,7 @@ from server.auth import keyring, revocation
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
+from server.llm.agent import EFFORT_PROVIDERS
 from server.llm.local import is_free_local_server
 from server.observability import cost_accumulator, provider_health
 from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
@@ -86,6 +87,9 @@ def configuration_error() -> str:
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():
             return "provider_key_missing"
+    if settings.assistant_reasoning_effort and definition.provider not in EFFORT_PROVIDERS:
+        # A default the route cannot send refuses, rather than being dropped from every answer.
+        return "effort_unsupported"
     if definition.provider == "bedrock":
         if not settings.bedrock_region or importlib.util.find_spec("botocore") is None:
             return "bedrock_configuration_missing"

@@ -26,6 +26,7 @@ import server.main  # noqa: F401
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core import request_tail
 from server.core.ratelimit import CallerCharge
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -101,7 +102,8 @@ class Transports:
 
     http: TestClient
     auth: AuthInfo
-    app: FastAPI
+    # The FastAPI app, or the request tail around it (`wire(tail=True)`).
+    app: Any
     hashed: list[Any] = field(default_factory=list)
     stored: dict[str, Any] = field(default_factory=dict)
     # The namespace each stored answer records, by its row key: "" records none.
@@ -117,31 +119,49 @@ class Transports:
         content = body if isinstance(body, bytes) else json.dumps(body).encode()
         return self.http.post(f"/v1/{op.name}", content=content, headers=headers)
 
-    def call(self, op: Operation, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
-        """The tool call as the MCP dispatcher runs it: the JSON-RPC `result`."""
+    def frame(self, op: Operation, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
+        """The JSON-RPC frame the MCP dispatcher answers the tool call with: its `result`,
+        or the `error` a handler's 5xx is answered as."""
         if key:
             arguments = {**arguments, "_idempotency_key": key}
         params = {"name": tool(op), "arguments": arguments}
-        answer = asyncio.run(mcp_call._call_tool(1, params, auth=self.auth))
-        return answer["result"]  # type: ignore[no-any-return]
+        return asyncio.run(mcp_call._call_tool(1, params, auth=self.auth))
+
+    def call(self, op: Operation, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
+        """The tool call as the MCP dispatcher runs it: the JSON-RPC `result`."""
+        return self.frame(op, arguments, key)["result"]  # type: ignore[no-any-return]
 
     def frames(
-        self, op: Operation, arguments: dict[str, Any], *, batch: bool, loom_op: bool = False
+        self,
+        op: Operation,
+        arguments: dict[str, Any],
+        *,
+        batch: bool,
+        loom_op: bool = False,
+        beside: tuple[Operation, dict[str, Any]] | None = None,
     ) -> Any:
         """`POST /mcp` with the tool call, alone or in a batch beside a ping, by the op's
-        listed tool or through `loom_op`: the HTTP response."""
+        listed tool or through `loom_op`: the HTTP response. With `beside`, an op and its
+        arguments, the batch's second entry is that tool call in place of the ping."""
         params = {"name": tool(op), "arguments": arguments}
         if loom_op:
             params = {"name": "loom_op", "arguments": {"op": op.name, "arguments": arguments}}
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-        ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        second: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        if beside is not None:
+            second = {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": tool(beside[0]), "arguments": beside[1]},
+            }
 
         async def _post() -> httpx.Response:
             transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(transport=transport) as client:
                 return await client.post(
                     "http://test/mcp",
-                    content=json.dumps([request, ping] if batch else request),
+                    content=json.dumps([request, second] if batch else request),
                     headers={"Content-Type": "application/json"},
                 )
 
@@ -149,11 +169,17 @@ class Transports:
 
 
 def wire(
-    monkeypatch: pytest.MonkeyPatch, ops: list[Operation], rows: list[Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    ops: list[Operation],
+    rows: list[Any] | None = None,
+    *,
+    tail: bool = False,
 ) -> Transports:
     """The probe `ops` served by the real router and MCP, with auth, admission, the
     ledger and the idempotency store replaced by stand-ins. With `rows`, the transports
-    build their ledger rows as they do in service and each row is appended to it."""
+    build their ledger rows as they do in service and each row is appended to it. With
+    `tail`, the app is served under the request tail, as the server serves it, so a
+    handler's publication proofs are retained and checked before each send."""
     import server.code.app.member_writes as member_writes
     from server.observability import ledger
     from server.transport import http as http_mod
@@ -233,10 +259,11 @@ def wire(
     app = FastAPI()
     app.include_router(http_mod.build_router())
     mcp.attach(app)
+    served: Any = request_tail.RequestTailMiddleware(app) if tail else app
     return Transports(
-        http=TestClient(app),
+        http=TestClient(served),
         auth=alice,
-        app=app,
+        app=served,
         hashed=hashed,
         stored=stored,
         recorded=recorded,

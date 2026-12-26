@@ -13,6 +13,7 @@ from typing import Any, ClassVar, Final
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    TOO_MANY_PEOPLE,
     THREAD_MAX,
     ConversationInfo,
     ConversationKind,
@@ -43,9 +44,12 @@ REPLIES_PAGE: Final = 200
 # of them; a larger one fails its lookup (`too_many_members`).
 MEMBERS_PAGE: Final = 1000
 MEMBERS_PAGES: Final = 20
-# The directory is read in pages of `DIRECTORY_PAGE`, at most `DIRECTORY_PAGES` of them.
-DIRECTORY_PAGE: Final = 200
-DIRECTORY_PAGES: Final = 1000
+# The directory is read in pages of `DIRECTORY_PAGE`, at most `DIRECTORY_PAGES` of them;
+# a larger one fails its read (`TOO_MANY_PEOPLE`). `users.list` allows about 20 calls a
+# minute for the app in a workspace, which every replica's read shares, so a page is the
+# largest the platform serves.
+DIRECTORY_PAGE: Final = 1000
+DIRECTORY_PAGES: Final = 200
 # The newest messages at the top of a direct conversation that `find_post` reads: a
 # resumed turn is minutes old, and the per-person limit bounds what the app posts to
 # one person in that time.
@@ -217,7 +221,7 @@ class SlackAdapter:
             ]
             if not (cursor := _next_cursor(resp)):
                 return found
-        raise PlatformError("too_many_people")
+        raise PlatformError(TOO_MANY_PEOPLE)
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.

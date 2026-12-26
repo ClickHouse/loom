@@ -53,7 +53,8 @@ def _cmd_signing_key(args: argparse.Namespace) -> int:
 def _org_free(signing_cmd: str) -> OrgFree:
     """What each subcommand does to the cell's stores: `retire` revokes, so the cell check
     lets it through a Postgres outage, though its own write then fails, as Postgres holds
-    the keyring; `rotate` and `record-root` seal a key under this CLI's root secret."""
+    the keyring; `rotate` seals a key under the sealing root, and `record-root` records
+    this CLI's root secret."""
     if signing_cmd == "list":
         return reads("lists the cell's signing keys")
     if signing_cmd == "retire":

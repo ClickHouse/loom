@@ -40,6 +40,7 @@ import {
   readCodeStash,
   writeCodeStash,
 } from "../lib/after-tool.mjs";
+import { codeResponsePaths } from "../lib/code-answer.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
   checkoutAt,
@@ -49,6 +50,7 @@ import {
   inferActionType,
   planeEnabled,
   postFireAndForget,
+  promptRecallMode,
   readStdinJson,
   redactHead,
   redactTail,
@@ -60,7 +62,8 @@ import {
 } from "../lib/loom-client.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
-import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { likelyUsedLib } from "../lib/recall-gate.mjs";
+import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
@@ -237,6 +240,7 @@ export function buildObservation(event, payload, scope) {
     // The session's run (loom-run.mjs opens it on the first prompt), so the
     // observation joins the run ledger without the agent doing anything.
     run_id: sessionRunId(payload.session_id) || "-",
+    ...(retainFor() === "expire" ? { demote_after_capture: true } : {}),
     // Heuristic, zero-token. Server defers embedding/extraction.
     memory_type: "episodic",
     action_type: actionType,
@@ -266,36 +270,6 @@ export function buildObservation(event, payload, scope) {
 // ---------------------------------------------------------------------------
 
 const CODE_OUTCOME_OP = "code.outcome";
-
-/** Repo paths a code op's response points at, whatever its shape. Exported
- *  for tests via handleCodeSignals' behaviour; kept tiny and total. */
-export function codeResponsePaths(body) {
-  const out = new Set();
-  const take = (rows, key = "path") => {
-    if (!Array.isArray(rows)) return;
-    for (const r of rows) {
-      const v = r && typeof r === "object" ? r[key] : r;
-      if (typeof v === "string" && v) out.add(v);
-    }
-  };
-  take(body.results); // search
-  take(body.definitions); // symbol, trace
-  take(body.citations); // ask
-  take(body.edges); // callers / callees (call-site file)
-  take(body.impacted_symbols); // impact
-  take(body.touched_symbols);
-  take(body.matches); // grep
-  take(body.related?.matches);
-  take(body.related?.definitions);
-  take(body.related?.dependencies);
-  take(body.evidence); // verify
-  take(body.frames); // trace (resolved frames)
-  take(body.paths, null); // history (plain strings)
-  if (Array.isArray(body.definitions)) {
-    for (const definition of body.definitions) take(definition?.examples);
-  }
-  return [...out].slice(0, 50);
-}
 
 /** Why a grep followed a code answer, from the server's closed vocabulary:
  *  the answer abstained, or it came back with no path to
@@ -428,6 +402,15 @@ async function main() {
   const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
   const view = offView(payload);
   const { off } = view;
+  // The launcher records the other client's files before detaching this hook.
+  if (
+    (process.env.LOOM_PROMPT_FOCUS === "on" ||
+      process.env.LOOM_PROMPT_OVERLAP === "on" ||
+      process.env.LOOM_PROMPT_REUSE === "on") &&
+    hookClient() === "codex"
+  ) {
+    (await import("../lib/prompt-focus.mjs")).noteFocus(resolvedEvent, payload, view);
+  }
   // The checkout is looked up once, for the run's report and the
   // observation: a Codex hook runs alone, with no process that shares git's
   // answers between scripts.
@@ -456,17 +439,21 @@ async function main() {
       /* the spool stays for the idle sweep */
     }
   }
-  // Which store a call saved to, for the run's close. Codex starts this script
-  // itself after a tool call; under Claude Code loom-record counts the call.
-  if (
+  // Codex starts this script itself after a tool call; under Claude Code loom-record
+  // does all of these.
+  const inCodex =
     resolvedEvent === "PostToolUse" &&
     hookClient() === "codex" &&
-    path.basename(process.argv[1] || "") === "loom-capture.mjs" &&
-    planeEnabled("ledger") &&
-    runLedgerEnabled()
-  ) {
+    path.basename(process.argv[1] || "") === "loom-capture.mjs";
+  // Which store a call saved to, for the run's close.
+  if (inCodex && planeEnabled("ledger") && runLedgerEnabled()) {
     (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
   }
+  // The files the call read or edited, for the topic gate at the next prompts.
+  if (inCodex && planeEnabled("memory") && promptRecallMode() === "topic") {
+    (await import("../lib/session-paths.mjs")).notePaths(payload);
+  }
+  if (inCodex) (await likelyUsedLib())?.noteAgentCall(payload);
 
   const token = resolveToken();
   const serverUrl = resolveServerUrl();

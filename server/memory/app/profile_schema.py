@@ -9,6 +9,7 @@ in the current schema's shape and says whether it is current.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from typing import Any
@@ -39,7 +40,9 @@ from server.settings import settings
 async def handle_profile_schema_set(input: ProfileSchemaSetInput) -> ProfileSchemaOutput:
     """Set the namespace's profile schema. A changed schema leaves every
     profile built under the old one `stale` until the worker rebuilds it."""
-    props = profile_schema.parse(input.json_schema)
+    # On a worker thread: the patterns of one schema can take seconds to compile, and the
+    # event loop serves other requests between two of them.
+    props = await asyncio.to_thread(profile_schema.parse, input.json_schema)
     now = naive_utc_now()
     row = {
         "org": input.org,
@@ -164,7 +167,7 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
         if schema is None:
             return ProfileStructuredOutput(status="no_schema")
         try:
-            props = profile_schema.parse(json.loads(schema["schema_json"]))
+            props = profile_schema.parse_stored(schema["schema_json"])
         except (ValueError, ValidationError):
             # A stored schema that no longer parses is the namespace's to fix, never
             # the reader's: the worker builds nothing under it either.

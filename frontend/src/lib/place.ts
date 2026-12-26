@@ -20,6 +20,7 @@ export interface InspectedOwner {
 }
 
 export interface InspectedScope {
+  memoryId?: string;
   namespace?: string;
   exact: boolean;
 }
@@ -34,6 +35,8 @@ export interface Place {
   /** The user and session it was read under; null for the caller's own. */
   inspectedOwner: InspectedOwner | null;
   inspectedScope?: InspectedScope | null;
+  /** The page whose steps it was opened from. */
+  inspectedFrom?: "session";
 }
 
 /** How long a restore waits for the page to draw what it restores (a lazy chunk, a list
@@ -63,7 +66,13 @@ function mainElement(): HTMLElement | null {
  *  Back should focus when the focused one is not it (a popover link that opened the jump,
  *  where Back should land on the chip that opened the popover). */
 export function rememberPlace(
-  inspected: { key: string | null; agent: string; owner?: InspectedOwner | null; scope?: InspectedScope | null },
+  inspected: {
+    key: string | null;
+    agent: string;
+    owner?: InspectedOwner | null;
+    scope?: InspectedScope | null;
+    from?: Place["inspectedFrom"];
+  },
   focusKey?: string | null,
 ): void {
   if (typeof window === "undefined") return;
@@ -76,6 +85,7 @@ export function rememberPlace(
     inspectedAgent: inspected.agent,
     inspectedOwner: inspected.owner ?? null,
     inspectedScope: inspected.scope ?? null,
+    inspectedFrom: inspected.from,
   };
   patchEntry({ loomPlace: place });
 }
@@ -93,6 +103,7 @@ export function readPlace(state: unknown): Place | null {
     inspectedAgent: text(r.inspectedAgent) ?? "",
     inspectedOwner: owner(r.inspectedOwner),
     inspectedScope: inspectionScope(r.inspectedScope),
+    inspectedFrom: r.inspectedFrom === "session" ? "session" : undefined,
   };
 }
 
@@ -100,7 +111,9 @@ const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 function inspectionScope(v: unknown): InspectedScope | null {
   const o = (v ?? {}) as Partial<InspectedScope>;
-  return typeof o.exact === "boolean" ? { namespace: text(o.namespace), exact: o.exact } : null;
+  return typeof o.exact === "boolean"
+    ? { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) }
+    : null;
 }
 
 function owner(v: unknown): InspectedOwner | null {
@@ -116,10 +129,12 @@ function owner(v: unknown): InspectedOwner | null {
 export function readInspect(key: string): Pick<Place, "inspectedAgent" | "inspectedOwner" | "inspectedScope"> {
   const r = (stateRecord().loomInspect ?? {}) as Record<string, unknown>;
   const mine = r.key === key;
+  const scope = mine ? inspectionScope(r.scope) : null;
+  const agent = mine ? text(r.agent) : undefined;
   return {
-    inspectedAgent: (mine && text(r.agent)) || "*",
+    inspectedAgent: scope?.exact ? (agent ?? "*") : agent || "*",
     inspectedOwner: mine ? owner(r.owner) : null,
-    inspectedScope: mine ? inspectionScope(r.scope) : null,
+    inspectedScope: scope,
   };
 }
 

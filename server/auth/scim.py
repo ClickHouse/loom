@@ -28,12 +28,11 @@ reads the cell's users and that org's (`any_deactivated`, `scim_people`).
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -97,6 +96,9 @@ async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> 
 log = logging.getLogger(__name__)
 
 TABLE = "loom.scim_users"
+# The org of the cell's own users, which every ClickHouse row is filed under, and of the
+# addresses such a user's write drops.
+CELL = pg_scim.CELL
 COLUMNS = (
     "id",
     "user_name",
@@ -117,6 +119,9 @@ Patch = Callable[[dict[str, Any]], tuple[str | None, list[dict[str, Any]] | None
 DEACTIVATED = "scim: deactivated"
 REACTIVATED = "scim: reactivated"
 _BY = "scim"
+# The label of the keyed hash a SCIM audit row holds a subject as (`audit.keyed`): a protocol
+# constant, since another label gives every stored subject another digest.
+AUDIT_LABEL = b"scim-audit"
 # SCIM ids are uuid5 of the email: the same across replicas, retries and a root-secret
 # rotation (docs/architecture/security.md says why it is unkeyed). An org's own users take
 # uuid5 of the email under a namespace of the org's.
@@ -294,6 +299,34 @@ async def deleted_subjects(subjects: Sequence[str], *, org: str) -> set[str]:
     return named
 
 
+async def addresses_held(org: str, addresses: Sequence[str]) -> set[str]:
+    """Those of `addresses` (lower-cased) a user row of the cell, or under the Postgres
+    authority of `org` itself, holds as its email or among its entries' addresses, in any
+    state, deleted users included: what the personal-mailbox guard of a mail source counts
+    as a person's. One decision statement, read past every committed write; raises when it
+    cannot be read."""
+    wanted = sorted({normalized(a) for a in addresses if normalized(a)})
+    if not wanted:
+        return set()
+    scope = revocation.scim_org(org)
+    ids = sorted({user_id(a) for a in wanted})
+    if pg.enabled():
+        own = sorted({user_id(a, scope) for a in wanted}) if scope else []
+        return await pg_scim.addresses_held(ids, scope, own, wanted)
+    # The users keyed by an address, on the sort key, beside those holding one among their
+    # entries, on the addresses' bloom filter: one OR of the two reads every part.
+    with own_write_reads(), decision_reads():
+        rows = await get_client().query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(arrayPushFront(addresses, email),"
+            f" {{wanted:Array(String)}})) AS address FROM ("
+            f"SELECT addresses, email FROM {TABLE} FINAL WHERE id IN {{ids:Array(String)}}"
+            f" UNION ALL SELECT addresses, email FROM {TABLE} FINAL"
+            " WHERE hasAny(addresses, {wanted:Array(String)}))",
+            params={"wanted": wanted, "ids": ids},
+        )
+    return {str(r["address"]) for r in rows}
+
+
 async def create(
     user_name: str, email: str, *, active: bool, emails: list[dict[str, Any]], org: str = ""
 ) -> dict[str, Any]:
@@ -418,8 +451,8 @@ def is_primary(value: Any) -> bool:
 
 async def delete(uid: str, *, org: str = "") -> bool:
     """A SCIM DELETE of `org`'s user `uid` ('' the cell's): the user is deactivated and
-    answers 404 from now on. A retry of one whose token step failed finishes it, and still
-    answers 404."""
+    answers 404 from now on, then its `emails` list is cleared. A retry of one whose token
+    step or clearing failed finishes it, and still answers 404."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):
@@ -428,15 +461,28 @@ async def delete(uid: str, *, org: str = "") -> bool:
                 return False
             previous_subjects = list(row["subjects"])
             deleted = bool(row["deleted"])
-            # A retry finishes a failed try. The addresses beside the email keep no one out.
+            # A retry finishes a failed try. The entries stay until the user is out
+            # (`_clear_entries`), so the deactivation waits on no address history.
             cleanup_row = row
-            row, _ = await _set_active(row, False, deleted=1, emails="[]")
+            row, _ = await _set_active(row, False, deleted=1)
     except BaseException:  # A failed or cancelled deactivation still fences its connections.
         if cleanup_row is not None:
             await _repair_failed_connections(cleanup_row, erase_owner=True)
         raise
     await _revoke_tokens(row, previous_subjects=previous_subjects)
+    await _clear_entries(uid, org)
     return not deleted
+
+
+async def _clear_entries(uid: str, org: str) -> None:
+    """Clear the `emails` list of the deleted user `uid`; the email stays. The write records
+    each address in the history first (`_write`): a failed record leaves the entries, which
+    a mail source's guard reads, for the provider's retried DELETE to clear."""
+    async with _held(_user_lease(uid)):
+        row = await _row(uid, org)
+        # A create since brought the user back: its entries are a live user's.
+        if row is not None and row["deleted"] and emails_of(row):
+            await _write({**row, "emails": "[]"})
 
 
 async def _refuse_taken(user_name: str, uid: str, org: str) -> None:
@@ -497,8 +543,8 @@ async def _row(uid: str, org: str = "") -> dict[str, Any] | None:
 
 
 def _org(row: dict[str, Any]) -> str:
-    """The org whose own user `row` is; '' for the cell's, as every ClickHouse row is."""
-    return str(row.get("org") or "")
+    """The org whose own user `row` is; CELL for the cell's, as every ClickHouse row is."""
+    return str(row.get("org") or CELL)
 
 
 async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str] = ()) -> None:
@@ -712,7 +758,7 @@ async def _flag_collateral(uid: str, subject: str, orgs: set[str]) -> None:
         org="-",
         namespace="-",
         actor=_BY,
-        subject={"id": uid, "subject": _keyed(subject), "orgs": elsewhere},
+        subject={"id": uid, "subject": audit.keyed(AUDIT_LABEL, subject), "orgs": elsewhere},
     )
 
 
@@ -823,11 +869,17 @@ async def _held_by_another_inactive(uid: str, subject: str, org: str = "") -> bo
 
 
 async def _write(row: dict[str, Any]) -> None:
+    prior = list(row.get("addresses") or ())
     entries = [e for e in emails_of(row) if normalized(e["value"])]
     row.update(
         addresses=[normalized(e["value"]) for e in entries],
         work_addresses=[normalized(e["value"]) for e in entries if normalized(e["type"]) == "work"],
     )
+    # Before the row: an address the write drops stays known as a person's. The row keeps
+    # its email, which its id derives from, and the guard reads every address it still holds
+    # from the row itself.
+    if dropped := sorted(set(prior) - set(row["addresses"])):
+        await _record_addresses(_org(row), dropped)
 
     async def write() -> None:
         if pg.enabled():
@@ -847,11 +899,23 @@ async def _write(row: dict[str, Any]) -> None:
     )
 
 
-def _keyed(subject: str) -> str:
-    """A hash of `subject` keyed with the root secret: a list of addresses
-    does not reverse it, as it would an unkeyed one."""
-    key = hmac.new(settings.jwt_secret.encode(), b"scim-audit", hashlib.sha256).digest()
-    return hmac.new(key, subject.encode(), hashlib.sha256).hexdigest()
+# What records the addresses a write drops from a user row before the row is written: the
+# history the personal-mailbox guard of a mail source reads (`server/wiring.py` hands it
+# in). A process nobody wired writes no user that drops an address, since an address it
+# could not record would be missed.
+AddressRecorder = Callable[[str, Sequence[str]], Awaitable[object]]
+_recorder: AddressRecorder | None = None
+
+
+def use_address_recorder(recorder: AddressRecorder) -> None:
+    global _recorder
+    _recorder = recorder
+
+
+async def _record_addresses(org: str, addresses: Sequence[str]) -> None:
+    if _recorder is None:
+        raise RuntimeError("no address recorder is wired; a SCIM user is not written")
+    await _recorder(org, addresses)
 
 
 async def _audit(event: str, row: dict[str, Any]) -> None:
@@ -862,7 +926,10 @@ async def _audit(event: str, row: dict[str, Any]) -> None:
         org=_org(row) or "-",
         namespace="-",
         actor=_BY,
-        subject={"id": row["id"], "subjects": [_keyed(s) for s in row["subjects"]]},
+        subject={
+            "id": row["id"],
+            "subjects": [audit.keyed(AUDIT_LABEL, s) for s in row["subjects"]],
+        },
     )
 
 

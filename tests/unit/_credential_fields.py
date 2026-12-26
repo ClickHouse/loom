@@ -1,8 +1,8 @@
 """The input fields of an op that carry a credential, read one way by the tests that keep
 a credential off MCP, out of an example and out of an audit row. A field carries one when
 it is marked `CREDENTIAL`, or when its wire name reads as a credential (the rule that
-masks one in an example, `server.observability.audit.is_credential` over the name's
-words) on a type that is no Literal or Enum."""
+masks one in an example, `server.observability.audit.marks_credential`) on a type that is
+no Literal or Enum."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ from typing import Any, get_args
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
-from server.observability.audit import is_vocabulary
-from server.transport.arg_feedback import _marks_credential
+from server.observability.audit import is_vocabulary, marks_credential
 
 
 def models_in(annotation: Any) -> Iterator[type[BaseModel]]:
@@ -46,7 +45,7 @@ def marked(info: FieldInfo) -> bool:
 
 
 def reads_as_credential(path: str, info: FieldInfo) -> bool:
-    return _marks_credential(path.rsplit(".", 1)[-1]) and not is_vocabulary(info.annotation)
+    return marks_credential(path.rsplit(".", 1)[-1]) and not is_vocabulary(info.annotation)
 
 
 def credential_fields(model: type[BaseModel]) -> list[str]:
