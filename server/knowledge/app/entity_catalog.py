@@ -402,13 +402,18 @@ async def confirm(
     PreconditionFailedError `not_held` for a partition that is not held,
     `preview_changed` (with the new `preview`) for a hash of another proposal or
     baseline; OverloadedError while a refresh writes the state, or for a state row this
-    build cannot read; BackendUnavailableError when the audit row is not written, nothing
-    confirmed."""
+    build cannot read, each `retryable` since it comes before any write;
+    BackendUnavailableError when the audit row's insert fails, nothing confirmed, with
+    no `retryable` of its own since a failed insert may still have written the row."""
     key = domain.catalogue_key(source_name, operation)
     async with _state_lease(org, namespace, key) as held:
         if not held:
+            # Before the state is read or anything is written: a resend is safe on this
+            # op, which is not idempotent.
             raise OverloadedError(
-                "a refresh of this catalogue is writing; retry shortly", retry_after_s=5
+                "a refresh of this catalogue is writing; retry shortly",
+                retry_after_s=5,
+                retryable=True,
             )
         with sequential_reads():
             state = await store.read_state(org, namespace, key)

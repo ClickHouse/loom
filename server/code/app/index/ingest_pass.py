@@ -258,6 +258,61 @@ def _in_order(entries: list[Any], start: str, items: Mapping[str, Any]) -> list[
     return [items[k] for c in rotated if (k := cut_key(c)) in items]
 
 
+async def _commit_phase(
+    repos: list[Any],
+    result: CodeIngestResult,
+    budget: PassBudget,
+    held: dict[tuple[str, str], leases.Lease],
+) -> list[RepoPass]:
+    """Plan the repositories, release unused leases and serve the commit budget."""
+    commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
+    await prefetch_mirrors(repos, result)  # One fetch per mirror
+    plans: list[RepoPass] = []
+    for i, cfg in enumerate(repos):
+        if commit_budget.exhausted():
+            result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+            logger.warning(
+                "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
+                "entr%s fetched: %s — the next pass starts there",
+                commit_budget.seconds,
+                budget.seconds,
+                len(repos) - i,
+                "y" if len(repos) - i == 1 else "ies",
+                ",".join(c.namespace for c in repos[i:]),
+            )
+            break
+        pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+        if await customer.switched_off(cfg.org):
+            # Its chunks are embedded and described: the repository waits,
+            # watermark unmoved, until the org's model calls are back on.
+            continue
+        try:
+            if await erasing.being_erased(cfg.org, cfg.namespace):
+                continue  # no work on it starts: its purge waits for the work on it
+            # Its model calls are the namespace's, and when code.refresh runs the pass,
+            # the caller's (its token's subject), as for any request.
+            with (
+                entry_fenced(cfg.org, cfg.namespace),
+                customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+            ):
+                plan = await _run_repo(cfg, result, commit_budget)
+        except customer.HOLDS:
+            continue  # a held call is no failure: the repository waits, watermark unmoved
+        except Exception as e:  # The other repositories can still run.
+            result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
+            logger.exception("code_ingest: repo %s failed", cfg.label)
+            pass_context.note_failure(e, cfg.namespace)
+            result.tier_failed(cfg, "ingest", caller_text(e))
+            continue
+        if plan is not None:
+            plans.append(plan)
+    planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
+    for org, ns in [k for k in held if k not in planned]:
+        await _give_up(org, ns, result, held)
+    await ingest_round_robin(plans, result, commit_budget)
+    return plans
+
+
 async def _serve(
     result: CodeIngestResult,
     budget: PassBudget,
@@ -277,51 +332,7 @@ async def _serve(
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):
-        commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
-        await prefetch_mirrors(repos, result)  # One fetch per mirror
-        plans: list[RepoPass] = []
-        for i, cfg in enumerate(repos):
-            if commit_budget.exhausted():
-                result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-                logger.warning(
-                    "code_ingest: commit phase budget (%.0f s of %.0f) reached before %d "
-                    "entr%s fetched: %s — the next pass starts there",
-                    commit_budget.seconds,
-                    budget.seconds,
-                    len(repos) - i,
-                    "y" if len(repos) - i == 1 else "ies",
-                    ",".join(c.namespace for c in repos[i:]),
-                )
-                break
-            pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
-            if await customer.switched_off(cfg.org):
-                # Its chunks are embedded and described: the repository waits,
-                # watermark unmoved, until the org's model calls are back on.
-                continue
-            try:
-                if await erasing.being_erased(cfg.org, cfg.namespace):
-                    continue  # no work on it starts: its purge waits for the work on it
-                # Its model calls are the namespace's, and when code.refresh runs the pass,
-                # the caller's (its token's subject), as for any request.
-                with (
-                    entry_fenced(cfg.org, cfg.namespace),
-                    customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
-                ):
-                    plan = await _run_repo(cfg, result, commit_budget)
-            except customer.HOLDS:
-                continue  # a held call is no failure: the repository waits, watermark unmoved
-            except Exception as e:
-                result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
-                logger.exception("code_ingest: repo %s failed", cfg.label)
-                pass_context.note_failure(e, cfg.namespace)
-                result.tier_failed(cfg, "ingest", caller_text(e))
-                continue
-            if plan is not None:
-                plans.append(plan)
-        planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
-        for org, ns in [k for k in held if k not in planned]:
-            await _give_up(org, ns, result, held)
-        await ingest_round_robin(plans, result, commit_budget)
+        plans = await _commit_phase(repos, result, budget, held)
         # The drain runs before the walk: a commit whose lookups find the scan record full
         # waits for it, and inside the walk, one entry's drain would hold the walk's cut
         # every pass.
@@ -1268,19 +1279,17 @@ async def _record_stage_stamps(
     recorded: dict[str, str],
     reason: str,
 ) -> None:
-    """Write every stage key at the given stamps (`current_stages`), with
+    """Write the key of every stage `current_stages` names at its stamp, with
     `detail[reason] = True`."""
     import json
 
-    from server.code.domain.extract.extractor_stamp import STAGES
-
     now = int(time.time())
-    for s in STAGES:
+    for s, stamp in current_stages.items():
         await repo.set_state(
             cfg.org,
             cfg.namespace,
             stage_stamp_key(s),
-            current_stages[s],
+            stamp,
             detail=json.dumps({"at": now, "from": recorded.get(s, ""), reason: True}),
         )
 
@@ -1328,18 +1337,16 @@ async def _record_language_stamps(
     recorded: Mapping[str, str],
     reason: str,
 ) -> None:
-    """Write every family key at the given stamps (`current`)."""
+    """Write the key of every family `current` names at its stamp."""
     import json
 
-    from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES
-
     now = int(time.time())
-    for lang in LANGUAGE_FAMILIES:
+    for lang, stamp in current.items():
         await repo.set_state(
             cfg.org,
             cfg.namespace,
             language_stamp_key(lang),
-            current[lang],
+            stamp,
             detail=json.dumps({"at": now, "from": recorded.get(lang, ""), reason: True}),
         )
 
