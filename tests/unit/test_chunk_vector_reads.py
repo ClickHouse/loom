@@ -10,11 +10,14 @@ vectors, or the read that picks, counts or checks the chunk rows that carry one.
 finds every string of the server, an f-string's text with each placeholder as `{}`, that
 names `FROM loom.chunks` and the `embedding` column, and every module-level string whose
 value, as its module renders it, names both: a statement composed of fragments, each of
-which names one. It fails on one whose module and function (or module-level name)
+which names one. In a module that calls a keyed read (`source_candidates.chunks_at`, and
+`rows_at` over it), which adds `FROM loom.chunks` to the columns its caller passes, it
+also finds every string that measures a distance from `embedding` and names no table: a
+column of such a read. It fails on one whose module and function (or module-level name)
 `ALLOWED` does not list with its reason. A docstring is prose and is not read. The guard
-is a fast proxy over the text: it cannot see a statement a function composes at call time
-from fragments that each name only one of the two, and a function that holds both a copy
-read and its fallback is listed for the fallback.
+is a fast proxy over the text: it cannot see any other statement a function composes at
+call time from fragments that each name only one of the two, and a function that holds
+both a copy read and its fallback is listed for the fallback.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ import ast
 import functools
 import importlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +34,10 @@ ROOT = Path(__file__).resolve().parents[2]
 _TABLE = re.compile(r"\bloom\.chunks\b(?!_)")
 _FROM = re.compile(r"\bFROM\s+loom\.chunks\b(?!_)", re.IGNORECASE)
 _EMBEDDING = re.compile(r"\bembedding\b(?!_)")
+# A keyed read of the chunks (`source_candidates.chunks_at`, `rows_at`), called or defined.
+_KEYED_READ = re.compile(r"\b(?:chunks_at|rows_at)\(")
+_DISTANCE = re.compile(r"\bcosineDistance\(\s*embedding\b")
+_ANY_FROM = re.compile(r"\bFROM\b", re.IGNORECASE)
 
 _FALLBACK = (
     "reads the chunks' own vectors of a namespace with no complete coded copy, a readable "
@@ -49,13 +56,22 @@ _CHECK = (
     "the copy back-fill's count and repair check of the chunk rows that carry a vector, "
     "which the copy must hold"
 )
+_KEYED_FALLBACK = (
+    "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
+    "loom.chunks: the distance of a key of a namespace with no complete coded copy, a "
+    "readable shadow among them"
+)
 
 # (module path, function or module-level name): why it reads the chunks' vectors.
 ALLOWED: dict[tuple[str, str], str] = {
     # Access mirrors keep their vectors in the chunks.
     ("server/knowledge/store/source_candidates.py", "statement"): "the mirror read",
+    # The rewrite leg's distance from the query: a column of the mirror read, of the scan
+    # of a namespace with no complete copy and of the keyed read of such a namespace's keys.
+    ("server/knowledge/store/source_candidates.py", "query_distance_column"): _KEYED_FALLBACK,
     ("server/knowledge/store/vector_copy.py", "_chunk_vectors_sql"): _FALLBACK,
     ("server/knowledge/store/lexical.py", "nearest_sql"): _FALLBACK,
+    ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_FALLBACK,
     ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _FALLBACK,
     ("server/knowledge/store/near_duplicates.py", "_section_chunks"): _FALLBACK,
     # The vector leg's scan, the rewrite leg's among them, and the audience count's.
@@ -112,9 +128,9 @@ def _reads_vectors(text: str) -> bool:
     return bool(_FROM.search(text) and _EMBEDDING.search(text))
 
 
-def readers(source: str) -> set[str]:
-    """The functions (or module-level names) of `source` holding a string that reads the
-    chunks' vectors; `<module>` for one outside both."""
+def _owners(source: str, reads: Callable[[str], bool]) -> set[str]:
+    """The functions (or module-level names) of `source` holding a string whose text
+    `reads`; `<module>` for one outside both."""
     tree = ast.parse(source)
     skipped = _docstrings(tree)
     found: set[str] = set()
@@ -127,13 +143,30 @@ def readers(source: str) -> set[str]:
             names = [t.id for t in targets if isinstance(t, ast.Name)]
             owner = names[0] if names else owner
         text = None if inside_fstring or id(node) in skipped else _text(node)
-        if text is not None and _reads_vectors(text):
+        if text is not None and reads(text):
             found.add(owner)
         for child in ast.iter_child_nodes(node):
             visit(child, owner, inside_fstring or isinstance(node, ast.JoinedStr))
 
     visit(tree, "<module>", False)
     return found
+
+
+def readers(source: str) -> set[str]:
+    """The functions (or module-level names) of `source` holding a string that reads the
+    chunks' vectors; `<module>` for one outside both."""
+    return _owners(source, _reads_vectors)
+
+
+def _keyed_column(text: str) -> bool:
+    return bool(_DISTANCE.search(text)) and not _ANY_FROM.search(text)
+
+
+def keyed_columns(source: str) -> set[str]:
+    """The functions (or module-level names) of `source` holding a string that measures a
+    distance from the chunks' vectors and names no table, when `source` calls a keyed read
+    (`_KEYED_READ`): a column that read takes FROM loom.chunks. None in any other module."""
+    return _owners(source, _keyed_column) if _KEYED_READ.search(source) else set()
 
 
 def composed(source: str, values: Mapping[str, object]) -> set[str]:
@@ -161,7 +194,7 @@ def _server_readers() -> frozenset[tuple[str, str]]:
         module = importlib.import_module(
             ".".join(rel.with_suffix("").parts).removesuffix(".__init__")
         )
-        owners = readers(text) | composed(text, vars(module))
+        owners = readers(text) | composed(text, vars(module)) | keyed_columns(text)
         found |= {(rel.as_posix(), owner) for owner in owners}
     return frozenset(found)
 
@@ -218,3 +251,20 @@ COPIED = f"SELECT count() AS n FROM loom.chunk_ivf WHERE {_VECTOR}"
     exec(compile(source, "<planted>", "exec"), values)
     assert readers(source) == set()
     assert composed(source, values) == {"MISSING"}
+
+
+def test_the_guard_finds_a_distance_column_a_keyed_read_takes() -> None:
+    """Fails when the guard misses a distance from the chunks' vectors that a module
+    calling a keyed read holds with no table, which that read takes FROM loom.chunks, or
+    takes a whole statement, or such a string of a module that calls none, for one."""
+    source = """
+_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
+COPIED = "SELECT cosineDistance(embedding, {q:Array(Float32)}) FROM loom.chunk_ivf"
+
+
+async def measured(keys, where, params):
+    column = ", cosineDistance(embedding, {from_q:Array(Float32)}) AS query_distance"
+    return await source_candidates.rows_at(keys, "content" + column, where, params)
+"""
+    assert keyed_columns(source) == {"_DISTANCE", "measured"}
+    assert keyed_columns(source.replace("rows_at(", "rows(")) == set()

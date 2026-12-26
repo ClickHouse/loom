@@ -917,10 +917,7 @@ class _Found:
             where, params = await (
                 search.cut_where(scoped) if self.keys_only else search._where(scoped, ch)
             )
-            # The keyed read ranks nothing: it takes no query vector and no limit of the
-            # leg.
-            params = {name: v for name, v in params.items() if name not in ("q", "top_k")}
-            self.scope = (where, params)
+            self.scope = (where, source_candidates.unranked(params))
         where, params = self.scope
         fresh = [key for key in nearest if key not in self.keys]
         self.keys.update(fresh)

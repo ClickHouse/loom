@@ -61,7 +61,12 @@ from server.knowledge.store.chunks import (
     revision_params,
 )
 from server.knowledge.store.lexical import KEY, Reader, copy_codes, ranked_sql, text_index_settings
-from server.knowledge.store.source_candidates import KEYED_BATCH, VersionKey, version_key
+from server.knowledge.store.source_candidates import (
+    KEYED_BATCH,
+    VersionKey,
+    unranked,
+    version_key,
+)
 
 # A copy statement stops at the index fill's limit, short of the build's fill limit by
 # the same commit margin, which an erasure's wait for the fills relies on.
@@ -377,7 +382,7 @@ async def ranked_within(
     counted = await ch.query_all(
         f"SELECT count() AS n FROM (SELECT 1 FROM loom.chunks WHERE {' AND '.join(where)}"
         " LIMIT {past:UInt32})",
-        params={**_unranked(params), "past": KEYED_ROWS + 1},
+        params={**unranked(params), "past": KEYED_ROWS + 1},
         **text_index_settings(where),
     )
     if int(counted[0]["n"]) > KEYED_ROWS:
@@ -403,7 +408,7 @@ async def ranked_in_runs(
     the rest. A run is a range of the sort key, which prunes the chunks both statements
     read: the runs read the scope's chunks once to cut them, in order and a few blocks
     at a time, and once to rank them."""
-    unranked = _unranked(params)
+    unbound = unranked(params)
     sent = text_index_settings(where)
     nearest: list[dict[str, Any]] = []
     past: list[str] = []
@@ -412,7 +417,7 @@ async def ranked_in_runs(
         run = [*where, *past]
         ends = await ch.query_all(
             _run_end_sql(" AND ".join(run)),
-            params={**unranked, **after, "past": KEYED_ROWS - 1},
+            params={**unbound, **after, "past": KEYED_ROWS - 1},
             **sent,
         )
         bound = dict(after)
@@ -455,12 +460,6 @@ def _run_end_sql(where: str) -> str:
         f"SELECT namespace, source_uri FROM loom.chunks WHERE {where} "
         "ORDER BY namespace, source_uri LIMIT 1 OFFSET {past:UInt32}"
     )
-
-
-def _unranked(params: dict[str, Any]) -> dict[str, Any]:
-    """`params` without the query's vectors, for a statement over the chunks' keys that
-    ranks nothing."""
-    return {name: value for name, value in params.items() if name not in ("q", "from_q")}
 
 
 # --- The copy fill, the `ivf` build and the `ivf` read ---

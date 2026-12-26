@@ -925,18 +925,15 @@ def _nearest(hits: Sequence[ChunkHit], top_k: int) -> list[ChunkHit]:
 
 
 # How many times deeper than the rows it needs a ranking of the copy reads: a broad
-# filter's window (`_broad`), and a ranking sent again after one left its page short
-# (`_nearest_in_copy`). A filter that keeps more than `vector_copy.KEYED_ROWS` keys keeps
+# filter's window (`_broad`), and the ranking sent again after the first left its page
+# short (`_nearest_in_copy`). A filter that keeps more than `vector_copy.KEYED_ROWS` keys keeps
 # one row in 16 or more of a scope of up to 16,000,000, so a window 16 times as deep holds
 # about as many as it needs.
 _WINDOW = 16  # not a setting: the depth that fills a broad filter's page in one read
-# The rankings a scan of the copy sends again, each `_WINDOW` times as deep, while its page
-# is short and the ranking before returned every row it asked for. Past them the page is
-# served short, with `COPY_PAGE_SHORT` in `degraded`: the copy's nearest rows are then of
-# chunks the scope no longer holds, such as those of an erasure stopped before it deleted
-# their copy rows, and each deeper ranking reads the chunk rows of 16 times as many keys.
-_DEEPER = 1  # not a setting: bounds the statements of one scan
-# The note in `degraded` of a page the copy's ranking left short (`_DEEPER`).
+# The note in `degraded` of a page the ranking sent again leaves short: the copy's nearest
+# rows are then of chunks the scope no longer holds, such as those of an erasure stopped
+# before it deleted their copy rows, and another ranking would read the chunk rows of 16
+# times as many keys again.
 COPY_PAGE_SHORT = "copy_page_short"
 
 
@@ -960,13 +957,16 @@ async def _nearest_in_copy(
     `where` (`_held`).
 
     The ranking asks for `CANDIDATE_SPARE_KEYS` rows past `limit`, for those `_held`
-    leaves out, and `_WINDOW` times as many again, `_DEEPER` times at most, while the page
-    is short and the ranking returned every row it asked for; each key is read once
-    across the rankings. Without `keyed` it ranks the copy rows under
-    `copy_scope`, which is `where` on the copy's own columns. With `keyed`, for a filter
-    on a column the copy rows do not carry, it ranks the copy rows of the keys `where`
-    selects while those keys number no more than `vector_copy.KEYED_ROWS`, and for a
-    filter that keeps more, a window of the copy rows under `copy_scope` (`_broad`)."""
+    leaves out. While the page is short and the ranking returned every row it asked for,
+    it is sent once more, `_WINDOW` times as deep, and each key is read once across the
+    two; a page that one leaves short as well is served short, with `COPY_PAGE_SHORT` in
+    `degraded`. Without `keyed` it ranks the copy rows under `copy_scope`, which is
+    `where` on the copy's own columns. With `keyed`, for a filter on a column the copy
+    rows do not carry, it ranks the copy rows of the keys `where` selects while those
+    keys number no more than `vector_copy.KEYED_ROWS`, and for a filter that keeps more,
+    a window of the copy rows under `copy_scope` (`_broad`), whose ranking sent again
+    ranks every key `where` selects a run at a time (`vector_copy.ranked_in_runs`), as
+    the window's own fallback does: a deeper window would most likely fall short too."""
     count = limit + CANDIDATE_SPARE_KEYS
     at_once = source_candidates.keyed_reads(limit)
     within = (
@@ -977,28 +977,35 @@ async def _nearest_in_copy(
         else None
     )
     rank: Callable[..., Awaitable[list[dict[str, Any]]]]
-    if not keyed:
-        rank = functools.partial(copy_repo.ranked, copy_scope, params, keyed=False, exact=exact)
-    elif within is not None:
+    if within is not None:
+        ranked = within
         rank = functools.partial(copy_repo.ranked, where, params, keyed=True, exact=exact)
+    elif not keyed:
+        rank = functools.partial(copy_repo.ranked, copy_scope, params, keyed=False, exact=exact)
+        ranked = await rank(limit=count, columns=measured, ch=ch)
     else:
-        rank = functools.partial(
-            _broad, where, params, copy_scope=copy_scope, at_once=at_once, exact=exact
+        ranked = await _broad(
+            where,
+            params,
+            copy_scope=copy_scope,
+            limit=count,
+            at_once=at_once,
+            exact=exact,
+            columns=measured,
+            ch=ch,
         )
-    ranked = within if within is not None else await rank(limit=count, columns=measured, ch=ch)
+        rank = functools.partial(copy_repo.ranked_in_runs, where, params, exact=exact)
     held = functools.partial(
         _held, where=where, params=params, fields=fields, keep=limit, at_once=at_once, ch=ch
     )
     read: dict[source_candidates.VersionKey, dict[str, Any] | None] = {}
     page = await held(ranked, read=read)
-    for _deeper in range(_DEEPER):
-        if len(page) == limit or len(ranked) < count:
-            return page
+    if len(page) < limit and len(ranked) >= count:
         count *= _WINDOW
         ranked = await rank(limit=count, columns=measured, ch=ch)
         page = await held(ranked, read=read)
-    if len(page) < limit and len(ranked) >= count:
-        degradations.partial("knowledge", COPY_PAGE_SHORT)
+        if len(page) < limit and len(ranked) >= count:
+            degradations.partial("knowledge", COPY_PAGE_SHORT)
     return page
 
 
@@ -1056,8 +1063,7 @@ async def _held(
     nearest, _more = nearest_unretired(ranked, len(ranked))
     keys = list(nearest)
     read = {} if read is None else read
-    # The keyed read ranks nothing: it takes no vector and no limit of the leg.
-    bound = {k: v for k, v in params.items() if k not in ("q", "from_q", "top_k")}
+    bound = source_candidates.unranked(params)
     step = source_candidates.KEYED_BATCH * at_once
     held: list[dict[str, Any]] = []
     for at in range(0, len(keys), step):

@@ -39,6 +39,21 @@ HIT_FIELDS = (
 )
 
 
+# What only a ranking statement binds: the query's vectors and the leg's limit.
+_RANKING_PARAMS = ("q", "from_q", "top_k")
+
+
+def unranked(params: dict[str, Any], fields: str = "") -> dict[str, Any]:
+    """`params` as a statement that ranks nothing binds them, a keyed read of `fields`
+    among them: without the leg's limit and without each of the query's vectors that
+    `fields` does not name."""
+    return {
+        name: value
+        for name, value in params.items()
+        if name not in _RANKING_PARAMS or f"{{{name}:" in fields
+    }
+
+
 def query_distance_column(measured_from: Sequence[float]) -> tuple[str, dict[str, Any]]:
     """The column, after a comma, of a statement of the rewrite leg, which ranks by the
     rewrite's vector: each chunk's distance from `measured_from`, the query's vector, read

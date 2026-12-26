@@ -8,6 +8,8 @@ is `ivf` (`vector_ivf_build`), then the back-fill of every namespace's coded cop
 
 from __future__ import annotations
 
+from typing import Any
+
 from server.core import governance_journal
 from server.core.vectors.index import build
 from server.embedding import get_embedder
@@ -45,21 +47,12 @@ async def _after_pass(after: build.AfterPass) -> dict[str, int]:
 
 
 class _Statements:
-    """The chunk statements the build sends (`vector_index`), but for the recall check's
-    exact neighbours, read from the namespace's coded copy once a read takes that copy
-    (`vector_copy_fill.copies_serve`)."""
+    """The chunk statements the build sends (`vector_index`), each looked up on that module
+    when it is called, but for the recall check's exact neighbours, read from the
+    namespace's coded copy once a read takes that copy (`vector_copy_fill.copies_serve`)."""
 
-    batch_end = staticmethod(repo.batch_end)
-    missing = staticmethod(repo.missing)
-    fill = staticmethod(repo.fill)
-    counts = staticmethod(repo.counts)
-    parts = staticmethod(repo.parts)
-    sample = staticmethod(repo.sample)
-    held_keys = staticmethod(repo.held_keys)
-    nearest_keys = staticmethod(repo.nearest_keys)
-    candidates_of_stored = staticmethod(repo.candidates_of_stored)
-    orphans = staticmethod(repo.orphans)
-    load_probe = staticmethod(repo.load_probe)
+    def __getattr__(self, name: str) -> Any:
+        return getattr(repo, name)
 
     @staticmethod
     async def exact_neighbours(

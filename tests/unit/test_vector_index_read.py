@@ -2125,6 +2125,33 @@ async def test_a_broad_filter_the_window_falls_short_of_ranks_its_keys_a_run_at_
     assert "scan" not in ch.kinds()
 
 
+async def test_a_broad_filter_s_page_the_runs_leave_short_ranks_the_runs_deeper(
+    clock: ManualClock,
+) -> None:
+    """Fails when a broad filter whose runs ranking left the page short (here a key the
+    copy holds a row of again and again) sends its window first again, 16 times as deep,
+    whose keyed reads would hold too few as well: the ranking sent again ranks the keys
+    the filter selects a run at a time, `_WINDOW` times as deep, and reads no key twice."""
+    _hold()
+    _hold_copied("kb")
+    count = 2 + docs.CANDIDATE_SPARE_KEYS
+    ch = _broad(live=[("kb", "doc://003", 0, 1)])
+    ch.scan += [_scanned("doc://003", 0.003, "kb")] * count
+
+    hits, _report = await _search(_q(namespaces=("kb",), tags=["policy"], top_k=2), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://003"]
+    ranked = [at for at, call in enumerate(ch.calls) if call[0] == "ranked"]
+    assert [(ch.calls[at][2]["n"], "FROM loom.chunks" in ch.calls[at][1]) for at in ranked] == [
+        (count * search._WINDOW, False),
+        (count, True),
+        (count * search._WINDOW, True),
+    ]
+    read = [p["keys"] for kind, _sql, p, _ in ch.calls[ranked[1] :] if kind == "keyed"]
+    assert read == [[("kb", "doc://003", 0, 1)]]
+    assert degradations.current() == []
+
+
 async def test_a_key_the_copy_holds_twice_leaves_the_page_whole(clock: ManualClock) -> None:
     """Fails when a key whose copy row was written again before the first one's delete
     applied takes two places of the scan's ranking (here a brute-force one) and leaves
@@ -2188,8 +2215,8 @@ async def test_a_page_the_deeper_ranking_leaves_short_is_served_short_with_a_not
     clock: ManualClock,
 ) -> None:
     """Fails when a scan whose copy rows are all of chunks the scope dropped ranks the copy
-    deeper without end, reading the chunk rows of every key ranked: past `_DEEPER`
-    rankings deeper the page is served short, and `degraded` names it."""
+    deeper without end, reading the chunk rows of every key ranked: past one ranking
+    deeper the page is served short, and `degraded` names it."""
     _hold()
     _hold_copied("kb")
     gone = [_scanned(f"doc://gone{i:03d}", i / 1000, "kb") for i in range(400)]
@@ -2200,7 +2227,7 @@ async def test_a_page_the_deeper_ranking_leaves_short_is_served_short_with_a_not
     assert hits == []
     count = 2 + docs.CANDIDATE_SPARE_KEYS
     ranked = [call[2]["n"] for call in ch.calls if call[0] == "ranked"]
-    assert ranked == [count * search._WINDOW**n for n in range(search._DEEPER + 1)]
+    assert ranked == [count, count * search._WINDOW]
     read = [key for call in ch.calls if call[0] == "keyed" for key in call[2]["keys"]]
     assert len(read) == len(set(read)) == ranked[-1]
     assert "scan" not in ch.kinds()

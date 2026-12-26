@@ -421,8 +421,9 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
 
     A key that holds several rows is one hit: the ranking keeps one row of a key, with
     the best of its scores, and the row read returns one row of it. The group
-    statement returns rows, so a key repeated among a group's nearest rows fills its
-    places once and the page is shorter by the repeats."""
+    statement returns rows, so a key repeated among a group's nearest chunk rows fills
+    its places once and the page is shorter by the repeats; a group ranked on the copy
+    reads spare rows for its repeats (`lexical.nearest`)."""
     # served: hidden_text.served
     scope, common, held = await search._held_where(q, ch)
     where = search._leaving_out(scope, common, held)
@@ -1025,9 +1026,8 @@ async def _read_rows(
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
     """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
     statement, one statement at a time (`source_candidates.rows_at`). The query's vector
-    is sent only with a read that names it."""
-    unnamed = ("top_k",) if "{q:" in fields else ("top_k", "q")
-    params = {name: value for name, value in common.items() if name not in unnamed}
+    is sent only with a read that names it (`source_candidates.unranked`)."""
+    params = source_candidates.unranked(common, fields)
     return await source_candidates.rows_at(keys, fields, where, params, ch=ch, at_once=1)
 
 

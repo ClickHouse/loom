@@ -18,7 +18,8 @@ from server.core.vectors import codes_state
 from server.knowledge.app import lexical_leg
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.near_duplicates import VectorPage
-from server.knowledge.store import lexical
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.knowledge.store import lexical, source_candidates
 from server.knowledge.store import near_duplicates as nd_store
 from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store.lexical import ranked_sql
@@ -354,6 +355,46 @@ def test_a_tie_group_over_a_copy_ranks_a_readable_shadow_on_its_chunks_beside_it
         ("kb", "doc://b"),
         (shadow, "doc://s"),
     ]
+
+
+@pytest.mark.parametrize("shadowed", [False, True])
+def test_a_key_the_copy_ranks_twice_takes_one_place_of_a_tie_group(shadowed: bool) -> None:
+    """Fails when a key whose copy row was written again before the delete of the first
+    applied takes two places of a tie group over the copy, which leaves the page short:
+    the copy is ranked `CANDIDATE_SPARE_KEYS` rows past the group's places, and each key
+    keeps its nearest row."""
+    shadow = naming.shadow_of("kb")
+
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        found = (
+            [("kb", "doc://a", 0.1), ("kb", "doc://a", 0.15), ("kb", "doc://b", 0.2)]
+            if "FROM loom.chunk_ivf" in sql
+            else [(shadow, "doc://s", 0.3)]
+        )
+        return [
+            {"namespace": n, "source_uri": u, "chunk_idx": 0, "doc_version": 1, "distance": d}
+            for n, u, d in found
+        ][: params["places"]]
+
+    nss = ["kb", shadow] if shadowed else ["kb"]
+    params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"]}
+    ch = _Reads(rows=rows)
+    got = asyncio.run(
+        lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2, copy=True)
+    )
+    assert [(r["source_uri"], r["distance"]) for r in got] == [("doc://a", 0.1), ("doc://b", 0.2)]
+    bound = {"chunk_ivf" if "FROM loom.chunk_ivf" in sql else "chunks": p for sql, p, _ in ch.calls}
+    assert bound["chunk_ivf"]["places"] == 2 + CANDIDATE_SPARE_KEYS
+    assert bound.get("chunks", {"places": 2})["places"] == 2
+
+
+def test_a_statement_that_ranks_nothing_sends_only_the_vectors_it_names() -> None:
+    """Fails when a statement that ranks nothing, a keyed read among them, is sent the
+    leg's limit or a query vector it does not name, or loses one it names."""
+    params = {"org": "acme", "nss": ["kb"], "q": [0.1], "from_q": [0.2], "top_k": 5}
+    assert source_candidates.unranked(params) == {"org": "acme", "nss": ["kb"]}
+    named = "content, cosineDistance(embedding, {q:Array(Float32)}) AS distance"
+    assert source_candidates.unranked(params, named) == {"org": "acme", "nss": ["kb"], "q": [0.1]}
 
 
 def _shadow_readable(monkeypatch: pytest.MonkeyPatch) -> str:

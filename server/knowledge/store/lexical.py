@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from server.core import bm25, naming
 from server.core.background import gather_or_cancel
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 
 # The words a chunk is scored in: its context's and its text's, split once.
 WORDS = "arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc))"
@@ -39,6 +40,7 @@ TOKEN_GUARD = (
 )
 # A chunk version's key, the same columns in `loom.chunks` and in its coded copy.
 KEY = "namespace, source_uri, chunk_idx, doc_version"
+_KEY_COLUMNS = tuple(KEY.split(", "))
 # The exact-key leg. A chunk is a candidate when its `keys` hold one of the query's
 # keys, and it is scored by how many of them it holds. The query's keys are not bound
 # as `keys`: the row read binds a page's chunk keys under that name
@@ -264,18 +266,26 @@ async def nearest(
 ) -> list[dict[str, Any]]:
     """The rows of `nearest_sql` over the chunks the scope `where` and the group's own
     `terms` select, bound to `params`, the `places` nearest, nearest first. With `copy`,
-    the readable shadows among the names the scope binds as `nss` have no copy rows:
-    their chunks are ranked on their own vectors in a statement sent beside, and the two
-    lists merge by distance."""
+    a key whose copy row was written again before the delete of the first applied holds
+    two rows: the copy is ranked `CANDIDATE_SPARE_KEYS` rows past `places`, and each key
+    keeps its nearest row. The readable shadows among the names the scope binds as `nss`
+    have no copy rows: their chunks are ranked on their own vectors in a statement sent
+    beside, and the two lists merge by distance."""
     condition = " AND ".join([*where, *terms])
-    bound = {**params, "places": int(places)}
     sent = text_index_settings(where)
+    if not copy:
+        sql = nearest_sql(
+            condition, places=places, copy=False, words=words, fetch_multiplier=fetch_multiplier
+        )
+        return await ch.query_all(sql, params={**params, "places": int(places)}, **sent)
+    depth = int(places) + CANDIDATE_SPARE_KEYS
     sql = nearest_sql(
-        condition, places=places, copy=copy, words=words, fetch_multiplier=fetch_multiplier
+        condition, places=depth, copy=True, words=words, fetch_multiplier=fetch_multiplier
     )
+    bound = {**params, "places": depth}
     shadows = [name for name in params.get("nss", ()) if naming.is_shadow(name)]
-    if not (copy and shadows):
-        return await ch.query_all(sql, params=bound, **sent)
+    if not shadows:
+        return _first_of_each_key(await ch.query_all(sql, params=bound, **sent))[:places]
     beside = nearest_sql(
         f"{condition} AND {IN_SHADOWS}",
         places=places,
@@ -285,9 +295,18 @@ async def nearest(
     )
     copied, shadowed = await gather_or_cancel(
         ch.query_all(sql, params=bound, **sent),
-        ch.query_all(beside, params={**bound, "shadows": shadows}, **sent),
+        ch.query_all(beside, params={**params, "places": int(places), "shadows": shadows}, **sent),
     )
-    return sorted([*copied, *shadowed], key=lambda r: float(r["distance"]))[:places]
+    merged = sorted([*copied, *shadowed], key=lambda r: float(r["distance"]))
+    return _first_of_each_key(merged)[:places]
+
+
+def _first_of_each_key(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The first row of each chunk key among `rows`, in their order."""
+    first: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in rows:
+        first.setdefault(tuple(row[name] for name in _KEY_COLUMNS), row)
+    return list(first.values())
 
 
 async def tie_group(
@@ -303,8 +322,9 @@ async def tie_group(
     the tie group at a page's cut, ordered by distance alone (`nearest`, from their copy
     rows with `copy`). The order is exact when the group is no larger than the
     compact-code read's short list, and the vector leg's order otherwise. A key that holds
-    several rows among the nearest is returned once a row and its caller keeps the
-    first. It carries the ranking's token guard."""
+    several chunk rows among the nearest is returned once a row and its caller keeps the
+    first; a ranking of the copy returns one row a key (`nearest`). It carries the
+    ranking's token guard."""
     where, params = guarded(where, params)
     tied = f"reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}"
     return await nearest(
@@ -359,8 +379,9 @@ async def keys_tie_group(
     The compact-code read's short list is `KEYS_GROUP_SHORTLIST` rows for each row of
     `page_rows`, the leg's page, whatever part of that page the group fills: a group
     that fills three places of twenty is cut from the short list a group that fills all
-    twenty is. ClickHouse's largest multiplier caps it at 1,000 rows a place. The order
-    is exact when the group is no larger than the short list."""
+    twenty is. ClickHouse's largest multiplier caps it at 1,000 rows a place. A ranking
+    of the copy multiplies the spare rows it reads too (`nearest`). The order is exact
+    when the group is no larger than the short list."""
     tied = f"{KEYS_MATCHED_N} = {{matched_n:UInt32}}"
     # Half a row over survives ClickHouse's Float32 rounding of the multiplier, and
     # ClickHouse refuses one above 1000.

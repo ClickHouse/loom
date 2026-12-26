@@ -2137,11 +2137,13 @@ assignment or a split inserts its row again before the delete of the first one a
 is read once, and a copy row whose chunk the scope does not hold (an erasure deleted the
 chunk before its copy row) is left out. A page still short while the ranking returned
 every row it asked for ranks 16 times as many rows once more, and reads the chunk rows
-only of the keys the first ranking did not return. A page that ranking leaves short too,
-while it returned every row it asked for, is served short, with
-`knowledge: copy_page_short` in `degraded`: the copy's nearest rows are then of chunks
-the scope no longer holds, such as those of an erasure stopped between its chunk and
-copy steps, and each deeper ranking would read 16 times as many chunk rows.
+only of the keys the first ranking did not return; a broad filter's scan sends that
+ranking a run at a time, with no window first, since a deeper window would most likely
+fall short as well. A page that ranking leaves short too, while it returned every row it
+asked for, is served short, with `knowledge: copy_page_short` in `degraded`: the copy's
+nearest rows are then of chunks the scope no longer holds, such as those of an erasure
+stopped between its chunk and copy steps, and each deeper ranking would read 16 times as
+many chunk rows.
 
 The copy is ranked codes first where the scan of `chunks` reads codes
 (`lexical.copy_codes`): a `chunks.embedding` created before the server had the codec
@@ -2166,7 +2168,9 @@ index's take no chunk an erasure stamped, a stamp the copy rows do not carry. Th
 counts and checks read only the arrays' sizes (`length(embedding)`, which ClickHouse
 reads from their offsets).
 `tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one
-composed of fragments included.
+composed of fragments included, and each distance from it that a keyed read of the chunk
+rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
+(`query_distance_column`) and the lexical leg's.
 
 ### Clusters of the coded copy
 
@@ -2587,7 +2591,10 @@ returned rows that share the score of the row at position `top_k`:
    otherwise; without the codes-first read the statement scans the group's full vectors
    and the order is exact. A `LIMIT 1 BY` between the order and the limit is not that
    shape, so this statement returns rows: a key that holds several rows among the
-   nearest of `G` fills its places once, and the page is shorter by the repeats.
+   nearest of `G` fills its places once, and the page is shorter by the repeats. A
+   statement over the coded copy, where a key's row written again before the delete of
+   the first applied ranks twice, reads `CANDIDATE_SPARE_KEYS` rows past the places,
+   and each key keeps its nearest row.
 
 The hits return sorted by score descending, then distance, then key. Each ranked page
 adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),
