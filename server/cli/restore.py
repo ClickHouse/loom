@@ -1380,7 +1380,7 @@ async def _republish(
                 f"  past the restore horizon: {settled.held} of {len(past) - live} deleted "
                 f"heads published again without text; of {live} live heads, "
                 f"{settled.followed} moved onto ClickHouse's row of their source and "
-                f"{settled.dropped} deleted where it holds none"
+                f"{settled.dropped} deleted, as ClickHouse holds no row of their source"
             )
     with timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
@@ -1408,8 +1408,9 @@ def _print_past_horizon(past: Sequence[Uncovered]) -> None:
 
 async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, apply: bool) -> None:
     """After a Postgres restore, the document heads ClickHouse holds a newer row of, moved
-    onto it, or dropped where ClickHouse lost that row after the scan; the dry run counts
-    those an applied run moves, without the heads of purged documents."""
+    onto ClickHouse's newest row of their source, or dropped where ClickHouse no longer
+    holds a row of their source (`documents_ahead`); the dry run counts those an applied
+    run moves, without the heads of purged documents."""
     from server.core import governance_journal
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
 
@@ -1421,11 +1422,11 @@ async def _documents_ahead(after: datetime, ch: Any, steps: list[StepTime], *, a
         step.rows = sum(ahead)
     if apply:
         print(
-            f"  document heads behind ClickHouse's row: {ahead.moved} moved onto it, "
-            f"{ahead.dropped} deleted where it no longer holds one"
+            f"  document heads behind ClickHouse's row: {ahead.followed} moved onto it, "
+            f"{ahead.dropped} deleted, as ClickHouse no longer holds a row of their source"
         )
     else:
-        print(f"  document heads behind ClickHouse's row, to move onto it: {ahead.moved}")
+        print(f"  document heads behind ClickHouse's row, to move onto it: {ahead.followed}")
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
