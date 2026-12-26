@@ -22497,7 +22497,7 @@ in ClickHouse as before.
      `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
      older rewrite; the mixed-version gate does not check this rule.
 
-923. **A label or adjudication with a pointer to an item whose document is gone answers
+924. **A label or adjudication with a pointer to an item whose document is gone answers
      409 `item_changed`** (no migration, nothing stored, no wire field added or removed):
      nothing is gated. N names each such item in `items`, as it names a drifted one. N-1
      answers a pointer to a gone plain document 422 `invalid_labels`, its span outside
