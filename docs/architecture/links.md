@@ -1934,7 +1934,11 @@ change's address (`github://<owner>/<name>/pull/<n>`) to each issue it names, as
 as `extractor:code.closing/closing_references@<version>` with the writer
 `worker:code-pr-closing`. The one trust entry makes a reference into the entry's own
 repository strong and any other a lead. Each change's links and its derivation record
-are owned by `code:closing/<change address>`, an address no document holds: where a
+are owned by `code:closing/<change address>`, an address where no document is written:
+every document route but an exempt one (a source's, an import's, an internal rewrite's)
+and a removal answers 422 `closing_address` there, whether or not a document is live
+(`document_review.refuse_reserved_address`), since a document's derive at the address
+would replace the change's record and retract its links. Where a
 `github` source stores the change's own document in the same namespace, its derive,
 its record, a retraction and a purge of that document act on the document's address and
 never meet these rows, and the record's source name `code.closing` is no source's key,

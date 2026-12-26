@@ -127,6 +127,13 @@ precedent). A PR counts only when the namespace's ledger holds it.
 A PR whose author an entry keeps out is stored without its text, and its links are read
 from that: it closes nothing.
 
+The code namespace keeps a PR's links under `code:closing/<the PR's address>`, where no
+document is written: `knowledge.add`, `.upsert`, `.bulk_add`, `.ingest`,
+`.update_metadata`, `.move`, `.restore`, `.dataset_approve` and a draft's publish
+(`knowledge.draft_decide`) at a `source_uri` that starts with `code:closing/` answer 422
+`VALIDATION_FAILED` with `detail.reason` `closing_address`, whether or not a document is
+live there. `knowledge.delete` removes one an earlier release stored.
+
 Each pass of the worker also derives the PRs whose links are missing or were derived under
 another version of the rule, newest first, at most 500 per entry: rows an earlier release
 wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it retracts.
