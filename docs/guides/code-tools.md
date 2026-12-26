@@ -220,7 +220,9 @@ to be a function. A declaration alone can point to an interface that
 another file implements. A condition or follow-up in the question
 rules out this shortcut.
 Two named endpoints can identify two files. A topic can match a
-module and its declarations.
+module and its declarations. A filename that only names the destination
+of a later action does not suffice. For example, “decode a frame and save it
+in the ledger” can refer to a decoder outside the ledger module.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
@@ -372,8 +374,14 @@ to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
 
 Pass `compact=True` to omit weak matches for a second method or a called
-helper. In a long body, repeated words in the question can narrow the
-window around matching identifiers. This can hide useful context, and
+helper. When you describe a class in prose, the helper can pick a single
+method whose docstring agrees with the code. It looks for a repeated term
+in the method name and a value the method reads, or a phrase from the
+question in an error the method raises. If several methods match, it keeps
+the usual ranking.
+
+In a long body, repeated words in the question can narrow the window
+around matching identifiers. This can hide useful context, and
 reallocating space between methods can yield a longer excerpt. Leave
 `compact` off for the usual selection. The `compress_callers` option
 works independently.
