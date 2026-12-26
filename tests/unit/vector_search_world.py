@@ -55,6 +55,9 @@ class World:
         # (state table, namespace, slot, value, detail, actor), in the order written.
         self.written: list[tuple[str, str, str, str, dict[str, Any], str]] = []
         self.chunks = 300_000
+        # Of them, those past their expiry that no TTL merge removed yet: no index holds
+        # them, and the coded copy does.
+        self.expired = 0
         self.written_7d = 0
         self.present: frozenset[str] | Exception = frozenset({"documents"})
         # The caller administers the namespace (None: a refusal that could not be
@@ -63,7 +66,8 @@ class World:
         self.platform = False
         self.fleet = True
         self.version: str | Exception = "26.11.2.1"
-        self.namespace_retention_days = 0
+        self.ttl_days = 0  # the days after its chunk's time an index row expires
+        self.ttl_grace_s = 8 * 3600  # how long a row stays past it for a TTL merge
         self.weight: budget.Weight | Exception = budget.Weight(100 * GIB, 0, 0, 0)
         self.table_parts = 40
         self.parts = {
@@ -195,8 +199,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet
 
-    async def retention_days(org: str, namespace: str) -> int:
-        return w.namespace_retention_days
+    async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
+        return dict.fromkeys(scopes, w.ttl_days)
 
     async def declared_width(spec: vi.IndexSpec, **_: Any) -> int:
         return WIDTH
@@ -207,8 +212,13 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def generation_span(org: str, namespace: str, cls: str, scope: str) -> tuple[int, int]:
         return w.oldest, w.oldest
 
-    async def live_chunks(org: str, namespace: str, **_: Any) -> int:
-        return w.chunks
+    async def live_chunks(org: str, namespace: str, *, days: int = 0, **_: Any) -> int:
+        assert days in (0, w.ttl_days)
+        return w.chunks - w.expired if days else w.chunks
+
+    async def read_ttl_grace_s(table: str) -> int:
+        assert table == DOCUMENT_INDEX.index_table and w.ttl_days
+        return w.ttl_grace_s
 
     async def written_7d(org: str, namespace: str, **_: Any) -> int:
         return w.written_7d
@@ -248,8 +258,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
+    monkeypatch.setattr(option, "read_ttl_grace_s", read_ttl_grace_s)
     monkeypatch.setattr(option, "_platform", lambda: w.platform)
-    monkeypatch.setattr(option, "namespace_retention_days", retention_days)
+    monkeypatch.setattr(option.retention_stamp, "index_ttl_days", index_ttl_days)
     monkeypatch.setattr(option, "get_embedder", lambda: Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
