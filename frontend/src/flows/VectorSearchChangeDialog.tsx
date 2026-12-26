@@ -139,6 +139,7 @@ export function VectorSearchChangeDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // The live region's sentence: the dry run's answer as it lands, cleared while one is out.
+  // A failure stays out of it: its alert announces it.
   const [said, setSaid] = useState("");
   // The method the scope holds: none while it follows a default no build reads, so a pick
   // of that default's own method is the change that builds it.
@@ -164,9 +165,7 @@ export function VectorSearchChangeDialog({
           setSaid("Cost calculated");
         })
         .catch((e: unknown) => {
-          if (!live()) return;
-          setDry({ pick, error: e });
-          setSaid(refusalLine(e));
+          if (live()) setDry({ pick, error: e });
         });
     },
     [pick, differs],

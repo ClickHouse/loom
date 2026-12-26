@@ -263,7 +263,7 @@ function ClassDefaults({ status }: { status: VectorSearchStatus }) {
                 {" · "}
                 <PageLink
                   view="admin:settings"
-                  query={{ q: `vector_method_default_${c.vector_class}` }}
+                  query={{ q: `vector_method_default_${c.vector_class}`, all: "1" }}
                   namespace={home}
                   label={`Change in Deployment settings: the ${name} default`}
                   mono={false}
@@ -364,10 +364,11 @@ export function NamespaceVectorSearchControl({
     [org, namespace, reads],
   );
 
-  const status = read !== null && read !== "absent" && "status" in read ? read.status : null;
   const moving =
-    !!status &&
-    status.classes.some((c) => c.vector_copy?.state === "backfilling" || c.scopes.some((s) => transient(s)));
+    read !== null &&
+    read !== "absent" &&
+    "status" in read &&
+    read.status.classes.some((c) => c.vector_copy?.state === "backfilling" || c.scopes.some((s) => transient(s)));
   useVisiblePoll(
     () => {
       const call = ++calls.current;
@@ -390,7 +391,8 @@ export function NamespaceVectorSearchControl({
         <Skeleton className="h-20 w-full" />
       </LoadingSkeleton>
     );
-  if (!status) return "error" in read ? <StatusError error={read.error} retry={() => setReads((n) => n + 1)} /> : null;
+  if ("error" in read) return <StatusError error={read.error} retry={() => setReads((n) => n + 1)} />;
+  const { status } = read;
 
   const held = status.classes.filter((c) => c.scopes.length > 0);
   return (

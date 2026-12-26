@@ -4,6 +4,12 @@ the documents it holds, searches rank through it and return the rows brute force
 returns, and a namespace set back to `brute_force` is ranked by the class's scan and
 loses its partition.
 
+`loom knowledge vector-search`, run against the same server, prints the op's dry run
+and words the op's status: the dashboard's change dialog shows that dry run, and its
+Vector search tab that status. A collection's admin sets the method of the collection
+on its `col-` address, and an org admin with no grant on it, or the admin of another
+collection, is answered for it in the words of a collection that does not exist.
+
 A defect these fail on: a set that writes no method row, a build that finds nothing to
 do after the set, a status that says a graph serves while searches scan, a dry run that
 writes or answers no figure, a refusal that writes, a `brute_force` set that leaves
@@ -15,7 +21,9 @@ that did not serve when its first clusters build was queued read before a genera
 its clusters is verified, a clusters build of such a graph that writes the graph's build
 row, never verifies a generation or does not mark a graph that served `graph_kept`, a
 cold graph of such a copy whose `copy` fallback reads the whole copy rather than the
-clusters it probes, and a `codes_first` namespace whose copy is clustered.
+clusters it probes, a `codes_first` namespace whose copy is clustered, a command line
+whose dry run or status differs from the op's, a collection's admin refused its own
+collection, and a refusal that tells an outsider the collection exists.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -27,13 +35,18 @@ import asyncio
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import time
+import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from server.cli import knowledge_vector_search as cli
 from server.core.ch import get_client
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
@@ -46,7 +59,8 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import events_stream
 from server.settings import settings
 from tests.integration import _in_process, _vector_index
-from tests.integration._eventually import eventually, overrides_adopted
+from tests.integration._eventually import acl_change_adopted_async, eventually, overrides_adopted
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration._vector_search import (
     NS,
     PLACES,
@@ -69,6 +83,7 @@ _COPY_READS = (
     "AND event_date >= yesterday() AND position(log_comment, {rid:String}) > 0 "
     "AND has(tables, 'loom.chunk_ivf')"
 )
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _rows(answer: dict[str, Any]) -> set[tuple[str, int]]:
@@ -462,3 +477,126 @@ async def test_a_cold_graph_past_the_scan_threshold_reads_the_clusters_its_build
 
         reads = await eventually(logged, max_wait=30.0, interval=1.0, description="copy reads")
     assert all("cid IN" in r["query"] for r in reads), reads
+
+
+def _cli(base: str, token: str, *args: str) -> list[str]:
+    """What `loom knowledge vector-search <args>` prints against the server at `base`, as
+    the principal of `token`, a line an item."""
+    done = subprocess.run(
+        [sys.executable, "-m", "server.cli", "knowledge", "vector-search", *args]
+        + ["--server-url", base, "--token", token],
+        cwd=ROOT,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-500:]
+    return done.stdout.splitlines()
+
+
+def _token(ns: Namespace) -> str:
+    return ns.headers["Authorization"].removeprefix("Bearer ")
+
+
+async def test_the_command_line_prints_the_ops_dry_run_and_status(
+    http: httpx.AsyncClient, control_plane_url: str, mint_test_token: Any
+) -> None:
+    ns = Namespace(http, "vs-cli", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    assert len(added["written"]) == len(SUBJECTS) * len(PLACES), added
+    at = ("--namespace", NS, "--org", ns.org)
+
+    # The dry run `set` prints without `--apply` is the op's, figure for figure. The
+    # graph table's active parts are the deployment's, which a background merge of
+    # another namespace's parts moves between the two calls.
+    dry = await ns.op("knowledge.vector_search_set", method="hnsw", dry_run=True)
+    printed = json.loads(
+        "\n".join(_cli(control_plane_url, _token(ns), "set", *at, "hnsw", "--json"))
+    )
+    assert printed["changed"] is False, printed
+    op_figures, cli_figures = dict(dry["dry_run"]), dict(printed["dry_run"])
+    assert op_figures.pop("table_parts") >= 1 and cli_figures.pop("table_parts") >= 1
+    assert cli_figures == op_figures, (cli_figures, op_figures)
+    assert op_figures["memory_bytes"] > 0 and op_figures["storage_bytes"] > 0, op_figures
+    assert whole_scope(await ns.op("knowledge.vector_search_status"))["source"] == "default"
+
+    # The status, a block of the class with its copy line and a line of the scope ending
+    # in the phase the op answers, in the dashboard's word for it.
+    lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "documents")
+    status = await ns.op("knowledge.vector_search_status", vector_class="documents")
+    assert lines == cli.status_lines(status, "documents"), lines
+    word = cli.PHASE_TEXT[whole_scope(status)["phase"]]
+    assert any(line.endswith(f"; {word[:1].lower()}{word[1:]}") for line in lines), lines
+
+
+def _as_missing(r: httpx.Response, name: str) -> tuple[int, Any]:
+    """A refusal's status and body with the namespace it names read as `<ns>` and no
+    request id: all that could tell one collection from another."""
+    body = json.loads(r.text.replace(name, "<ns>"))
+    if isinstance(body, dict):
+        body.pop("request_id", None)
+        if isinstance(body.get("detail"), dict):
+            body["detail"].pop("request_id", None)
+    return r.status_code, body
+
+
+async def test_a_collections_admin_sets_its_method_and_an_outsider_reads_it_as_missing(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    org, tag = unique_org("vs-collection"), uuid.uuid4().hex[:6]
+    col, theirs, absent = f"col-c-{tag}", f"col-d-{tag}", f"col-none-{tag}"
+
+    def person(namespaces: list[str], roles: list[str], subject: str) -> str:
+        token: str = mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=f"{subject}@example.com",
+            is_service_account=False,
+        )
+        return token
+
+    admin = person([col], ["admin", "writer"], "ada")
+    other_admin = person(["*"], ["admin", "writer"], "bea")
+    org_admin = person(["*"], ["org_admin", "admin"], "ops")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+
+        async def call(token: str, op: str, namespace: str, **body: Any) -> httpx.Response:
+            sent = {"org": org, "namespace": namespace, **body}
+            headers = {"Authorization": f"Bearer {token}"}
+            return await past_rate_limit(
+                lambda: client.post(f"/v1/{op}", json=sent, headers=headers)
+            )
+
+        # Each creator holds the admin grant on the collection it creates.
+        for token, name in ((admin, col), (other_admin, theirs)):
+            made = await call(token, "collection.create", name)
+            assert made.status_code == 200, made.text[:300]
+        await acl_change_adopted_async()
+
+        set_to = await call(admin, "knowledge.vector_search_set", col, method="ivf")
+        assert set_to.status_code == 200, set_to.text[:300]
+        assert set_to.json()["changed"] is True, set_to.json()
+        read = await call(admin, "knowledge.vector_search_status", col)
+        assert read.status_code == 200, read.text[:300]
+        status = read.json()
+        assert (whole_scope(status)["configured"], whole_scope(status)["source"]) == (
+            "ivf",
+            "override",
+        ), status
+        lines = _cli(control_plane_url, admin, "status", "--namespace", col, "--org", org)
+        assert lines == cli.status_lines(status), lines
+
+        for outsider in (org_admin, other_admin):
+            for op, body in (
+                ("knowledge.vector_search_status", {}),
+                ("knowledge.vector_search_set", {"method": "hnsw", "dry_run": True}),
+                ("knowledge.vector_search_set", {"method": "codes_first"}),
+            ):
+                held = await call(outsider, op, col, **body)
+                none = await call(outsider, op, absent, **body)
+                assert held.status_code != 200, (op, held.text[:300])
+                assert _as_missing(held, col) == _as_missing(none, absent), (op, held.text[:300])
+        kept = await call(admin, "knowledge.vector_search_status", col)
+        assert whole_scope(kept.json())["configured"] == "ivf", kept.json()
