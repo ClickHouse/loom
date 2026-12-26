@@ -325,7 +325,17 @@ async def test_settle_writes_rmt_versions(
     captured: dict[str, Any] = {}
 
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, **flags
+        org,
+        memory_ids,
+        update,
+        *,
+        ch=None,
+        namespace=None,
+        skip=None,
+        strong=False,
+        skip_on=None,
+        on_read=None,
+        **flags,
     ):
         captured["flags"] = flags
         row = memory_repo.MemoryRow(

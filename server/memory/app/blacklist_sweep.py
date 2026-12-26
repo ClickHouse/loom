@@ -36,6 +36,7 @@ import functools
 import itertools
 import logging
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from operator import itemgetter
@@ -56,6 +57,12 @@ from server.memory.store.rows import MemoryRow, stored_value_text
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+
+# A sweep judges a page of texts, which takes seconds under a costly regex: on a thread of
+# its own, one sweep at a time in a process, so it holds neither the event loop nor the
+# threads a write's check waits for (`blacklist_guard.MATCHER_THREADS`).
+_JUDGE = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-sweep")
 
 
 @dataclass(frozen=True)
@@ -174,6 +181,7 @@ class _Tombstoner:
             ch=self.ch,
             namespace=ns,
             skip=stays,
+            skip_on=_JUDGE,
             # `stays` judges the current text, and after a refused commit the version that
             # commit judged.
             strong=True,
@@ -201,10 +209,8 @@ async def _tombstone_parked(
     while True:
         page = await pg_memory.parked_heads(tombstoner.org, names, after=after, limit=limit)
         unseen = [h for h in page if (h.namespace, h.memory_id) not in seen]
-        # On a thread, as the cascade judges its heads: a page of long texts under a costly
-        # regex takes seconds.
-        held = await asyncio.to_thread(
-            lambda rows: [h for h in rows if matches(h.value_text)], unseen
+        held = await asyncio.get_running_loop().run_in_executor(
+            _JUDGE, lambda rows: [h for h in rows if matches(h.value_text)], unseen
         )
         matched = {(h.namespace, h.memory_id): label_scope.admits(h, reader) for h in held}
         await tombstoner.tombstone({m for m, read in matched.items() if read})

@@ -7985,14 +7985,14 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
         sequential.append(True)
         yield
 
-    threads: set[int] = set()
+    threads: set[str] = set()
     matcher = blacklist_sweep._matcher
 
     def _watched(*pattern: str) -> Any:
         matches = matcher(*pattern)
 
         def judge(text: str) -> bool:
-            threads.add(threading.get_ident())
+            threads.add(threading.current_thread().name)
             return matches(text)
 
         return judge
@@ -8016,7 +8016,7 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     assert sorted(written) == ["m1", "m4", "m5", "m7", "m9"]
     assert retired == []  # under Postgres the tombstones' publication retires the records
     assert (result.matched, result.tombstoned) == (7, 5)
-    assert threads and threading.get_ident() not in threads
+    assert threads == {"loom-sweep_0"}
 
 
 async def test_a_clickhouse_sweep_tombstones_what_still_matches(

@@ -14,6 +14,7 @@ Three surfaces are pinned:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +22,7 @@ import pytest
 
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from server.memory.store.rows import next_version
 from tests.unit.memory_store import heads_from
 
 
@@ -121,6 +123,38 @@ async def test_cascade_writes_tombstoned_version_and_mirrors_embeddings(
     ]
     # Each vector retire carries its memory tombstone's version.
     assert cascade_spy["mirror_versions"] == [ov["version"] for ov in cascade_spy["overrides"]]
+
+
+async def test_a_write_that_lands_while_the_rows_are_judged_outranks_the_tombstones(
+    cascade_spy: dict[str, Any],
+) -> None:
+    """Fails when a cascade draws its version after it judged a row, on this thread or on
+    `skip_on`, which may wait for a judgement before it: a memory rewritten meanwhile would
+    be deleted under the tombstone of its old text."""
+    written: list[int] = []
+
+    def skip(_head: Any) -> bool:
+        written.append(next_version())  # a write that lands as the row is judged
+        return False
+
+    with ThreadPoolExecutor(max_workers=1) as judge:
+        for skip_on in (None, judge):
+            written.clear()
+            waited = judge.submit(lambda: written.append(next_version()))
+            if skip_on is None:
+                waited.result()
+                written.clear()
+            tombstoned = await memory_repo.tombstone_cascade_by_ids(
+                "o",
+                ["m1", "m2"],
+                when=datetime(2026, 9, 12),
+                ch=object(),
+                namespace="ns",
+                skip=skip,
+                skip_on=skip_on,
+            )
+            assert [t["memory_id"] for t in tombstoned] == ["m1", "m2"]
+            assert max(t["version"] for t in tombstoned) < min(written[-2:])
 
 
 @pytest.mark.asyncio
