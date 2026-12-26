@@ -148,7 +148,7 @@ async def test_a_count_for_one_audience_is_not_served_for_another(
         return (1, 0, 1) if held.unheld else (2, 0, 1)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None, label: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         held = label or await label_scope.scope(org, [namespace])
         return {"pending_judgement": {"caller_written": 1 if held.unheld else 2}}
