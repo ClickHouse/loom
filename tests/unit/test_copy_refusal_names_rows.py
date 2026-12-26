@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 from server.core import pg, pg_registry
 from server.core.errors import ValidationError
+from server.core.naming import shadow_of
 from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
 from server.identity.app import namespace_snapshot as namespaces
 from server.memory import store
@@ -418,7 +419,26 @@ def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamesp
             return None
         return {"subject": json.dumps(writes.audit.await_args.kwargs["subject"])}
 
+    ledger_reads = ledger.query_all
+    shadow = shadow_of("n")
+
+    async def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The ledger's reads, and the head of each restored key under the target's
+        derived shadow, which holds no memory. A read of another name's heads fails."""
+        if "FROM loom.memory FINAL" not in sql:
+            return await ledger_reads(sql, params)
+        assert {key[1] for key in params["keys"]} == {shadow}, params["keys"]
+        return []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        """The same heads, as the Postgres authority is asked for them."""
+        assert sql.startswith(pg_memory._HEADS_BY_KEYS), sql
+        assert set(args[1]) == {shadow}, args[1]
+        return []
+
     ledger.query_one = recorded
+    ledger.query_all = read
+    monkeypatch.setattr(pg, "fetch", fetch)
     writes = SimpleNamespace(
         payload=AsyncMock(),
         namespace_row=AsyncMock(),
