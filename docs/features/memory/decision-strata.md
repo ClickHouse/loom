@@ -179,12 +179,11 @@ the turn map's offsets, the offsets of the turn ranges `knowledge.get` serves, w
 passages read as blanks: where a read leaves a passage out before a turn, its `content`
 no longer lines up with those ranges. A name a span marks is read from that text, so
 none is read from a hidden passage. The text is read at the item's pinned revision: a
-copy the reads withhold, and a document now at another revision, such as a drifted one,
-hold no text here, so no span of the whole text of a drifted document without a turn
-map passes the check, a pointer's included. An item's settled gold is its adjudication, else the first of two
-labels that agree. Each item reads `claimed`, `labelled` (the caller's label is in),
-`agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
-stands on) or `drifted`.
+copy the reads withhold, and a document now at another revision, hold no text here. An
+item's settled gold is its adjudication, else the first of two labels that agree. Each
+item reads `claimed`, `labelled` (the caller's label is in), `agreed`,
+`needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review stands on)
+or `drifted`.
 
 Every action but `release` reads the caller's sets again. A set with an item the
 caller's read no longer admits is released whole, which voids the caller's labels in it,
@@ -193,8 +192,10 @@ does, so the refusal says nothing of its access list. A sampled document that mo
 its pinned revision is pinned again while no one labelled it, and reads `drifted` once
 someone did, as does one a holder labelled at another revision than its pinned one (a
 label written while another read pinned it again): it is out of every figure, and a
-label or adjudication of it answers 409 `item_changed`. A sampled decision keeps the
-revision it was mined from. A label or adjudication of an item, or with a pointer to
+label or adjudication of it answers 409 `item_changed`, as does one with a pointer to it,
+of any origin, naming it in `items`: no read serves its pinned revision for the pointer's
+span to be checked in, so point to another item of the set that states the decision. A
+sampled decision keeps the revision it was mined from. A label or adjudication of an item, or with a pointer to
 one, now pinned at another revision than its `revisions` names answers 409
 `item_changed` too, whoever's read pinned it again, with each pinned revision by item in
 `revisions`, since its spans were read in other text: read the item again and label it
@@ -279,16 +280,15 @@ fires on it; closing the task, or its expiry, takes its namespace out of the cou
 
 A task's rows expire 180 days after its draw. An erasure of a user removes the tasks they
 drew, their claims, labels and adjudications, and the reports they computed: the sets they
-held return to the pool.
-An erasure of the namespace removes its tasks, and one of a mirror it reads through
-removes the items drawn from the mirror, with their labels. A privacy removal of a
+held return to the pool. An erasure of the namespace removes its tasks, and one of a
+mirror it reads through removes the items drawn from the mirror, with their labels. A privacy removal of a
 document deletes the rows pinned to its address, its claims and labels among them, and a
 partial removal deletes the rows pinned to a removed revision only. A claim row names the
 revision its item was pinned at when the claim was written, after the claim pinned a
 moved item again, and keeps it when a later read pins the item again: a partial removal
 of that revision takes the claim, and its holder keeps the set by their claims on its
-other items, or holds it no more and may claim it again. The erasure census
-counts the rows before and after.
+other items, or holds it no more and may claim it again. The erasure census counts the
+rows before and after.
 
 `draw`, `report`, `close` and every labelling action answer 503 `rollout_incomplete` until
 every live server runs the migration that adds the table: an older server's erasure and

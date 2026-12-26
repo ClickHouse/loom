@@ -1418,20 +1418,29 @@ async def test_a_withheld_copys_text_is_never_read_for_a_label(linked: World) ->
     assert linked.texts_read == []
 
 
-async def test_a_pointer_into_a_drifted_plain_document_is_checked_against_no_text(
-    linked: World,
+@pytest.mark.parametrize("target", ["d3", "s1"], ids=["plain document", "meeting"])
+async def test_a_pointer_to_a_drifted_item_answers_item_changed_naming_it(
+    linked: World, target: str
 ) -> None:
-    """Ana labelled the plain document d3 before it moved to revision 4, so it drifts at
-    its pinned 3. Its text is read at that revision only, which no read serves now: a
-    pointer into it is checked against no text, rather than the moved text."""
-    plain = {"ref": "d1", "support": [{"start": 0, "end": 5}]}
-    await _call(ANA, "label", item_id="d3", decisions=[plain])
-    linked.live[(NS, "doc://d3")] = 4
-    assert _states(await _call(ANA, "list"))["d3"] == "drifted"
-    pointer = {"item_id": "d3", "span": {"start": 2, "end": 9}}
-    with pytest.raises(ValidationError) as e:
-        await _call(ANA, "label", item_id="s1", decisions=[_decision(same_as=[pointer])])
-    assert e.value.extra["lines"] == ["gold d1: characters 2-9 are outside the item"]
+    """Ana labelled the plain document d3 and the meeting s1 before both moved to revision
+    4, so they drift at their pinned 3, which no read serves: a pointer to either is
+    refused as changed, naming it, whatever its turn map."""
+    await _call(
+        ANA, "label", item_id="d3", decisions=[{"ref": "d1", "support": [{"start": 0, "end": 5}]}]
+    )
+    await _call(ANA, "label", item_id="s1", decisions=[_decision()])
+    linked.live |= {(NS, "doc://d3"): 4, (NS, "doc://s1"): 4}
+    assert _states(await _call(ANA, "list")) == {
+        "s1": "drifted",
+        "c2": "claimed",
+        "d3": "drifted",
+    }
+    span = {"turn": 1, "start": 0, "end": 5} if target == "s1" else {"start": 2, "end": 9}
+    pointer = {"item_id": target, "span": span}
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(ANA, "label", item_id="c2", decisions=[_decision(same_as=[pointer])])
+    assert (e.value.extra["reason"], e.value.extra["items"]) == ("item_changed", [target])
+    assert linked.of("label", "c2", ANA) == []
 
 
 async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> None:

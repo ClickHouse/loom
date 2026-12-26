@@ -31,9 +31,10 @@ later read pins its item again, so a partial privacy removal of the revision tak
 Every row an action writes names its item's address, so none is written while an
 erasure that may have taken a row it names runs (`_insert`). A label or adjudication
 names the revision it read each item at; one of an item now pinned at another, whoever
-pinned it again, answers `item_changed`. An item the caller holds no claim on, or no
-longer reads, answers `not_assigned`, so the refusal says nothing of its access list. A
-label holds spans, pointers and dates, never an item's words.
+pinned it again, answers `item_changed`, as does one pointing to a drifted item. An item
+the caller holds no claim on, or no longer reads, answers `not_assigned`, so the refusal
+says nothing of its access list. A label holds spans, pointers and dates, never an item's
+words.
 
 Every action waits until every live process runs `DECISION_STRATA_MIGRATION`, since each
 can write through that recheck.
@@ -391,7 +392,8 @@ class _Standing:
         return s.adjudications.get(item_id, {}).get(seated[2])
 
     async def read_texts(self, org: str, rows: Iterable[Mapping[str, Any]]) -> None:
-        """Read the live text of each row's document that is not read yet."""
+        """Read the text of each row's document at its pinned revision that is not read
+        yet: none for a document gone, a copy withheld, or one now at another revision."""
         self.texts |= await item_texts(
             org, (r for r in rows if ds.item_address(r) not in self.texts)
         )
@@ -782,16 +784,25 @@ def _writing(call: _Call, row_kind: str) -> AbstractAsyncContextManager[bool]:
 
 
 def _unchanged(call: _Call, s: ds.SetRows, row: Mapping[str, Any]) -> None:
-    """409 `item_changed` for a drifted item, and for an item of the set the decisions are
-    read from (the labelled one, or one a pointer names) pinned now at another revision
-    than the one `revisions` says it was read at, whoever pinned it again: its spans were
-    read in other text. The refusal names each such item's pinned revision in
-    `revisions`. An item of them `revisions` does not name is 422 `invalid_labels`."""
+    """409 `item_changed` for a drifted item; for a pointer to one, of any origin, naming
+    each such item in `items`, since no read serves its pinned revision for a span to be
+    checked in; and for an item of the set the decisions are read from (the labelled one,
+    or one a pointer names) pinned now at another revision than the one `revisions` says
+    it was read at, whoever pinned it again: its spans were read in other text. The
+    refusal names each such item's pinned revision in `revisions`. An item of them
+    `revisions` does not name is 422 `invalid_labels`."""
     if row["state"] == "drifted":
         raise PreconditionFailedError(
             "the item's document changed after it was labelled", reason="item_changed"
         )
     named = {call.input.item_id, *(p.item_id for d in call.input.decisions for p in d.same_as)}
+    if drifted := sorted(i for i in named & s.items.keys() if s.items[i]["state"] == "drifted"):
+        raise PreconditionFailedError(
+            "an item a pointer names changed after it was labelled: point to another item"
+            " of the set that states the decision",
+            reason="item_changed",
+            items=drifted,
+        )
     pinned = {item: int(s.items[item]["revision"]) for item in sorted(named & s.items.keys())}
     read = call.input.revisions
     if unsent := [item for item in pinned if item not in read]:

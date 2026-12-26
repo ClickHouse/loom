@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -770,20 +770,62 @@ async def test_an_item_left_out_still_joins_the_items_its_gold_relates(
     assert world.mined_asked == [([NS], [(NS, "doc://b1", 3), (NS, "doc://c1", 3)])]
 
 
+@pytest.mark.parametrize("owner", ["", "Bo"], ids=["no owner", "an owner"])
 async def test_a_set_with_an_unsettled_item_left_out_counts_in_no_lineage_figure(
-    world: World,
+    world: World, owner: str
 ) -> None:
     # a1, hidden, holds one label: it does not settle, so the set is not complete, and
     # whether b1's and c1's gold state one decision is not known: neither counts, rather
-    # than the one mined decision pairing with b1's and reading c1's as missed.
+    # than the one mined decision pairing with b1's and reading c1's as missed. A mined
+    # owner asks no name of the gold it pairs with, none of it counted.
     _joined_through_a(world, a_labels={ANA: [ds.GoldDecision("ad", "a1", (ds.Span(0, 0, 9),))]})
     world.hidden[(NS, "doc://a1")] = _hidden("Ship it <!-- x --> now.", "<!-- x -->")
+    world.mined = [replace(d, owner=owner) for d in world.mined]
 
     out = await app.handle_decision_sample(_input("report"))
     for origin in ("meeting", "chat"):
         figs = out.figures[origin]
         assert figs.lineage_precision.n == figs.lineage_recall.n == 0, origin
         assert (figs.decision_recall.hits, figs.decision_recall.n) == (0, 0), origin
+        assert figs.owner_recall.n == 0, origin
+    assert world.texts_read == []
+
+
+async def test_a_unit_of_counted_and_unknown_gold_counts_and_names_only_the_counted(
+    world: World,
+) -> None:
+    # A set of a2, a meeting; b2, a chat with one label; and c2, a document. a2's gold
+    # points to b2, still being labelled, and to c2's, so it is unknown while c2's counts,
+    # and the two form one unit. A mined decision naming Ana its owner quotes a2 and c2:
+    # it pairs with both, c2's gold is recalled with its owner, and a2's counts nowhere.
+    ad = ds.GoldDecision(
+        "ad",
+        "a2",
+        (ds.Span(0, 0, 9),),
+        same_as=(ds.Pointer("b2", ds.Span(0, 0, 9)), ds.Pointer("c2", ds.Span(0, 0, 9))),
+    )
+    cd = ds.GoldDecision("cd", "c2", (ds.Span(0, 0, 9),), owner=ds.Span(0, 0, 3))
+    bd = ds.GoldDecision("bd", "b2", (ds.Span(0, 0, 9),))
+    rows = {
+        "a2": _row("item", "a2", origin="meeting", set_id="a2"),
+        "b2": _row("item", "b2", origin="chat", source_name="chat-room", set_id="a2"),
+        "c2": _row("item", "c2", origin="document", source_name="files", set_id="a2"),
+    }
+    labels = {"a2": {ANA: [ad], BO: [ad]}, "b2": {ANA: [bd]}, "c2": {ANA: [cd], BO: [cd]}}
+    for item_id, row in rows.items():
+        world.add(row)
+        world.rows += _labelled(row, labels[item_id])
+    world.texts[(NS, "doc://c2")] = "Ana ships it."
+    quotes = tuple((NS, f"doc://{i}", 2, 6) for i in ("a2", "c2"))
+    world.mined = [MinedOn(NS, "decision:k1", quotes, owner="Ana")]
+
+    out = await app.handle_decision_sample(_input("report"))
+    document, meeting = out.figures["document"], out.figures["meeting"]
+    assert (document.decision_recall.hits, document.decision_recall.n) == (1, 1)
+    assert (document.owner_recall.hits, document.owner_recall.n) == (1, 1)
+    assert (meeting.decision_recall.hits, meeting.decision_recall.n) == (0, 0)
+    assert out.figures["chat"].decision_recall.n == 0
+    assert [u for uris in world.texts_read for u in uris] == ["doc://c2"]
 
 
 @pytest.mark.parametrize(

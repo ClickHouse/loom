@@ -18,10 +18,12 @@ second mined decision on it is a split, counted wrong for precision. Gold on an 
 the `items` given counts nowhere and still joins its group, so two items a run scores join
 through one it does not load.
 
-Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
-neither way: it counts in no recall figure, a mined decision whose quotes state only such
-gold counts in no precision or lineage figure, one whose quotes also state checked gold
-pairs with that first, and an item whose quotes state only such gold joins no lineage pair.
+Gold that `match` and `figures` take as `unchecked` is evidence neither way, because no
+person checked it or because its `same_as` names an item whose gold is not settled, so
+what it relates is not known: it counts in no recall figure, a mined decision whose quotes
+state only such gold counts in no precision or lineage figure, one whose quotes also state
+checked gold pairs with that first, and an item whose quotes state only such gold joins no
+lineage pair.
 `origin_problems` leaves out the gold it is passed as `unchecked`; `check_gold` passes none,
 so a set's coverage counts every gold decision.
 """
@@ -639,11 +641,12 @@ def figures(
     """Every figure per origin (each of `STRATUM_ORIGINS`): precision figures under a mined
     decision's origin, recall figures under a gold decision's item origin, lineage figures
     under each item's origin. `person(item_id, span)` names the person a gold span names: a
-    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold no person
-    checked: they count in no recall figure, attribution reads only checked gold, a mined
-    decision whose quotes state only unchecked gold counts in no precision or lineage figure,
-    and an item whose quotes state only unchecked gold joins no lineage pair. Gold on an item
-    outside `items` counts in no figure and still joins its group."""
+    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold that is
+    evidence neither way, because no person checked it or its `same_as` is unresolved: they
+    count in no recall figure, attribution reads only checked gold, a mined decision whose
+    quotes state only unchecked gold counts in no precision or lineage figure, and an item
+    whose quotes state only unchecked gold joins no lineage pair. Gold on an item outside
+    `items` counts in no figure and still joins its group."""
     t = _Tally()
     skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
@@ -1145,7 +1148,8 @@ class ItemText:
     """An item's text as its spans count it: `served`, the text a read serves, without
     the passages it leaves out, for a span of the whole text; `blanked`, the stored text
     with those passages read as blanks, for a span in a turn, whose turn map's offsets
-    index the stored text. Both '' for a document gone or a copy the reads withhold."""
+    index the stored text. Both '' for a document gone, a copy the reads withhold, or a
+    document now at another revision than the one read for."""
 
     served: str = ""
     blanked: str = ""
@@ -1322,15 +1326,18 @@ def recall_people(
     gold: Sequence[GoldDecision], mined: Sequence[MinedDecision], m: Matching
 ) -> set[tuple[str, Span]]:
     """Every `(item, span)` that the recall figures of `figures(items, gold, mined, m,
-    ...)` ask `person` to name: the owner of each paired gold decision whose mined
-    decision states an owner. A caller that keeps no precision figure of `figures` reads
-    the names of those alone."""
+    ...)` ask `person` to name: the owner of each gold decision of `gold` paired with a
+    mined decision that states an owner. `m.pairs` may name gold left out of `gold`, the
+    unchecked gold of its unit, whose owner no figure reads. A caller that keeps no
+    precision figure of `figures` reads the names of those alone."""
     owning = {d.id for d in mined if d.owner}
     refs = {g.ref: g for g in gold}
     return {
-        (refs[ref].item, owner)
+        (g.item, owner)
         for mined_id, ref in m.pairs
-        if mined_id in owning and (owner := refs[ref].owner) is not None
+        if mined_id in owning
+        and (g := refs.get(ref)) is not None
+        and (owner := g.owner) is not None
     }
 
 
