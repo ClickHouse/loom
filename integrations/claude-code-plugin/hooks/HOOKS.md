@@ -202,9 +202,9 @@ is JSON on stdin.
   the session it cleared. The run is cited once its begin was answered, and
   still after the session ends. The reads recorded under it are the
   connection's tool calls and the hooks' memory reads that send it as
-  `X-Loom-Run-Id` (the SessionStart primer, prompt and subagent recall, the
-  prompt rows, the file lookups; `readRunId`), from the run's begin on. In a
-  session that opened its own connection, the primer and the reads at its
+  `X-Loom-Run-Id` (the SessionStart primer, prompt, subagent and error recall,
+  the prompt rows, the file lookups; `readRunId`), from the run's begin on. In
+  a session that opened its own connection, the primer and the reads at its
   first prompt go out before the begin, which the prompt's detached copy
   sends, and label no write, so a write that restates only what they served
   carries none of their namespaces. After a `/clear` the hooks' reads, the
@@ -731,7 +731,8 @@ counts each time a hook adds it: a prompt's one-line pointer to a record of a
 file, and the record in that file's block later, are two.
 
 **What a recall's request names.** Each request of the five hooks that count
-carries the session's run (`X-Loom-Run-Id`) and what started it
+carries the run the session's hook writes cite, else the session's own
+(`X-Loom-Run-Id`, `readRunId`), and what started it
 (`X-Loom-Recall-Trigger`): `session_start`, or `compaction` for the start
 after one, `first_prompt`, `prompt`, `topic` or (under `prompt_recall=topic`)
 `compaction` for a prompt, `subagent`, `error` or `file`. A file's lookup
@@ -1901,9 +1902,10 @@ in.
   bound when the round trip and the pack's assembly fit in the last quarter;
   past it the hook adds nothing, as before. A server that does not know the
   field ignores it.
-  The request names the session's run in its body and in `X-Loom-Run-Id`, as
-  the subagent's recall does: the search inside the pack takes the run of its
-  exposure rows from the header alone. While the session's recall is paused
+  The request names the session's run in its body, and in `X-Loom-Run-Id`
+  the run the session's hook writes cite (`readRunId`), as the subagent's
+  recall does: the search inside the pack takes the run of its exposure rows
+  from the header alone. While the session's recall is paused
   (**What a prompt gets**, above) the hook sends no request, and a first prompt
   leaves the session's first recall for the next. A prompt whose recall was due
   and that got no record notes why in the gate's log: nothing to look up, not

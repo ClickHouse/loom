@@ -1805,14 +1805,14 @@ as before, and are labelled from the same run once they read it.
   connection, so the new session cites the run of the session it cleared. A run is cited
   once its begin was answered, and still after the session ends.
 - **The reads.** The reads recorded under the run label its writes: the connection's tool
-  calls, and the hooks' memory reads (the SessionStart primer, prompt and subagent recall,
-  the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a `/clear` the
-  hooks' reads go under the cleared session's run, as the connection's tool calls do, so
-  `run.reliance` lists what they served under that run. The server records a read under a
-  run only once the run began. In a session that opened its own connection, the SessionStart
-  primer and the hooks' reads at its first prompt go out before the run's begin and label no
-  write: a write that restates what only they served carries none of their namespaces, also
-  in a target whose `label_person_writes` setting is on. With the default
+  calls, and the hooks' memory reads (the SessionStart primer, prompt, subagent and error
+  recall, the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a
+  `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
+  calls do, so `run.reliance` lists what they served under that run. The server records a
+  read under a run only once the run began. In a session that opened its own connection, the
+  SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
+  and label no write: a write that restates what only they served carries none of their
+  namespaces, also in a target whose `label_person_writes` setting is on. With the default
   `LOOM_PROMPT_RECALL=first`, such a session's one recall is made at the first prompt that
   qualifies, so what it served labels a write only when that is a later prompt. After a
   `/clear` a cited run has begun, so the reads of the new session's primer and first prompt
