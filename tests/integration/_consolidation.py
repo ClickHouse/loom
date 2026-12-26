@@ -106,9 +106,10 @@ async def consolidated(
     *,
     rows: int,
     answer: str,
+    who: dict[str, str] | None = None,
 ) -> Any:
-    """`memory.consolidate` run in this process once the `rows` written are candidates
-    (their vectors, and under Postgres their rows, reach ClickHouse after the write
+    """`memory.consolidate` of the rows of `who` (`AGENT`'s, for none) run in this process
+    once the `rows` written are candidates (their vectors, and under Postgres their rows, reach ClickHouse after the write
     answers), the merge model answering `answer`. The wait reads them as the handler
     does, through `consolidate.candidates`."""
     from server.core import pg
@@ -117,7 +118,9 @@ async def consolidated(
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
 
-    input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
+    input = MemoryConsolidateInput(
+        org=org, namespace=namespace, min_age_seconds=0, **(who or {"agent": AGENT})
+    )
 
     async def _candidates() -> bool:
         if pg.enabled():

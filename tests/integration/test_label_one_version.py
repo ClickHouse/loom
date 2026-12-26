@@ -19,9 +19,10 @@ heads the pair read does not reach.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import re
+import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -30,10 +31,8 @@ from fastapi import HTTPException
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, naming, pg, request_work
 from server.core.errors import LabelledCopyRefusedError, LoomServerError
-from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeGetInput
 from server.knowledge.app import document_reads, writes
-from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
     MemoryGetByIdInput,
@@ -48,12 +47,11 @@ from server.memory.api.models_records import (
     MemorySchemaRegisterInput,
 )
 from server.memory.api.models_temporal import MemoryHistoryInput
-from server.memory.app import consolidate, curation, handlers, labels, promote, records, update
+from server.memory.app import curation, handlers, labels, promote, records, update
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.app.write import handle_memory_set
 from server.memory.domain.labels import LabelSet
-from tests.integration._consolidation import SUMMARY, VALUES, MergeModel, merge_answer
-from tests.integration._eventually import eventually
+from tests.integration._consolidation import SUMMARY, VALUES, consolidated, merge_answer
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -96,12 +94,12 @@ def _reader(
     sets: tuple[LabelSet, ...] = (LABELLED, SECOND, BOTH),
 ) -> None:
     """The request's label scope: the targets it asks for, and their shadows' label sets
-    (`sets`) when it `holds` the labels' namespaces, noted on the running read as the
-    server's loader notes them."""
+    (`sets`, none for no shadow) when it `holds` the labels' namespaces, noted on the
+    running read as the server's loader notes them."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         held = tuple(label.label_set_id for label in sets)
-        shadows = {naming.shadow_of(t): held for t in targets or ()} if holds else {}
+        shadows = {naming.shadow_of(t): held for t in targets or ()} if holds and held else {}
         request_work.note_admitted(shadows, {})
         return label_scope.LabelScope(targets=targets, shadows=shadows)
 
@@ -297,21 +295,7 @@ async def test_a_consolidation_over_both_names_stores_the_union_of_their_labels(
     await _set(org, "k1", VALUES["k1"])
     await _set(org, "k2", VALUES["k2"], label=LABELLED)
     await _set(org, "k3", VALUES["k3"], label=SECOND)
-    input = MemoryConsolidateInput(org=org, namespace=NS, min_age_seconds=0, **WHO)
-
-    async def three_candidates() -> bool:
-        rows, _ = await consolidate.candidates(
-            ch,
-            input,
-            age_cutoff=datetime.now(UTC).replace(tzinfo=None),
-            limit=input.limit,
-            model=get_embedder().model_name,
-        )
-        return len(rows) == 3
-
-    await eventually(three_candidates, max_wait=60, description="three rows to be candidates")
-    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: MergeModel(merge_answer("k1")))
-    out = await consolidate.handle_memory_consolidate(input)
+    out = await consolidated(monkeypatch, ch, org, NS, rows=3, answer=merge_answer("k1"), who=WHO)
     assert [(c.canonical_key, sorted(c.merged_keys)) for c in out.consolidated] == [
         ("k1", ["k1", "k2", "k3"])
     ]
@@ -327,7 +311,7 @@ async def test_a_consolidation_over_both_names_stores_the_union_of_their_labels(
     served = await handlers.handle_memory_get(get)
     assert (served.found, served.value) == (True, SUMMARY)
     for sets in ((), (LABELLED,), (SECOND,)):
-        _reader(monkeypatch, holds=bool(sets), sets=sets)
+        _reader(monkeypatch, holds=True, sets=sets)
         hidden = await handlers.handle_memory_get(get)
         assert (hidden.found, hidden.value) == (False, None), sets
 
@@ -492,8 +476,9 @@ async def test_a_hidden_pinned_peer_is_no_peer(
     a row the caller cannot read, and the answer would name it. Fails too when it weighs a
     shadow row of another label set, or leaves out one of its own or a row of the
     namespace itself. The pinned rows are the writer's and another user's, which a
-    statement of its own reads. Each peer statement carries the request's label condition,
-    narrowed to the write's label set."""
+    statement of its own reads. Each peer statement the check runs carries the request's
+    label condition, narrowed to the write's label set, over the vectors it ranks and over
+    the rows it answers from them."""
     from server.core.ch import set_query_tag
     from server.memory.app import conflicts
     from server.memory.domain.fact_scope import EVERYWHERE_KEY
@@ -501,13 +486,16 @@ async def test_a_hidden_pinned_peer_is_no_peer(
 
     dim = settings.embedding_dim
     emb = [1.0] + [0.0] * (dim - 1)
+    ids: dict[str, str] = {}
     for user, key, label in (
         ("u1", "deploy_window", LABELLED),
         ("u2", "deploy_freeze", LABELLED),
         ("u1", "deploy_owner", None),
     ):
+        ids[str(uuid.uuid4())] = key
         seed = {
             "org": org,
+            "id": [*ids][-1],
             "ns": SHADOW if label else NS,
             "user": user,
             "key": key,
@@ -517,9 +505,9 @@ async def test_a_hidden_pinned_peer_is_no_peer(
             "emb": emb,
         }
         await ch.execute(
-            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            " memory_type, value, version, pinned, label_set_id, input_namespaces)"
-            " VALUES ({org:String}, {ns:String}, 'bot', {user:String}, '-', {key:String},"
+            "INSERT INTO loom.memory (memory_id, org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, value, version, pinned, label_set_id, input_namespaces)"
+            " VALUES ({id:UUID}, {org:String}, {ns:String}, 'bot', {user:String}, '-', {key:String},"
             " 'semantic', 'deploys run on fridays', 1, 1, {set_id:UInt64},"
             " {entries:Array(String)})",
             seed,
@@ -535,18 +523,20 @@ async def test_a_hidden_pinned_peer_is_no_peer(
         )
 
     async def peers(tag: str, label_set_id: int) -> tuple[list[str], list[str]]:
-        """The keys a write of the label set meets, and the statements over the rows and
-        their vectors that read them, as ClickHouse logged them."""
+        """The keys the check of a write of the label set is reached on, and the statements
+        over the rows and their vectors that read them, as ClickHouse logged them."""
         set_query_tag(tag)
         try:
-            rows = await conflicts.peer_rows(
+            checked = await conflicts.check_on_commit(
                 org=org,
                 namespace=NS,
+                agent="bot",
                 memory_type="semantic",
                 memory_key="deploy_day",
-                embedding=emb,
-                max_distance=0.5,
-                user_id="u1",
+                new_value="deploys run on mondays",
+                new_embedding=emb,
+                new_user_id="u1",
+                resolved_threshold=0.5,
                 write_scope=EVERYWHERE_KEY,
                 label_set_id=label_set_id,
             )
@@ -559,14 +549,12 @@ async def test_a_hidden_pinned_peer_is_no_peer(
             params={"tag": tag, "tag_sp": f"{tag} "},
         )
         sql = [str(q["query"]) for q in logged]
-        met = sorted(str(r["memory_key"]) for r in rows)
+        met = sorted(ids[i] for i in checked.read_ids)
         return met, [q for q in sql if _PEER_TABLES.search(q)]
 
     own, other = LABELLED.label_set_id, SECOND.label_set_id
-    for written, holds in ((s, h) for s in (own, other, 0) for h in (True, False)):
+    for written, holds in itertools.product((own, other, 0), (True, False)):
         case = f"set {written}, holds {holds}"
-        # The write's label set and whether its caller holds the labels decide whether it
-        # meets the shadow's rows.
         labelled = ["deploy_freeze", "deploy_window"] if (written, holds) == (own, True) else []
         expected = sorted([*labelled, "deploy_owner"])
         _reader(monkeypatch, holds=holds)
@@ -576,6 +564,9 @@ async def test_a_hidden_pinned_peer_is_no_peer(
         if written and holds:
             term = f"(namespace = '{SHADOW}') AND (label_set_id IN"
             assert all(term in q and str(written) in q for q in sql), case
+            joined = [q for q in sql if "m.pinned = 1" in q]
+            term = f"(m.namespace = '{SHADOW}') AND (m.label_set_id IN"
+            assert joined and all(q.count(term) == 2 for q in joined), case
             unread = other if written == own else own
             assert not any(str(unread) in q for q in sql), case
         else:
