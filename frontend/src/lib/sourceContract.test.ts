@@ -141,11 +141,11 @@ function contract(ran: string | null, revision: RevisionView | null = null): Con
   };
 }
 
-/** A revision of `digest` whose report ran at `ran`. */
-function revision(digest: string, ran: string | null): RevisionView {
+/** A revision of `digest` requested at `asked`, whose report ran at `ran`. */
+function revision(digest: string, ran: string | null, asked = "2026-12-01T09:00:00Z"): RevisionView {
   return {
     spec_digest: digest,
-    requested_at: "2026-12-01T09:00:00Z",
+    requested_at: asked,
     words: {},
     link_pattern: null,
     qualification: ran ? { stage: "live", api_version: "", ran_at: ran, requalify: false } : null,
@@ -179,6 +179,19 @@ describe("qualifyFinished and revisionQualified", () => {
     expect(revisionQualified(contract(null, revision(C, null)), contract(null, revision(C, at)), B)).toBe(false);
     expect(revisionQualified(contract(null), contract(at), B)).toBe(false);
     expect(revisionQualified(contract(null, revision(B, at)), contract(null, revision(B, at)), B)).toBe(false);
+  });
+
+  // Fails when a request for a digest asked for before ends its wait on the report the
+  // earlier request left, which the server keeps through a request for another digest.
+  it("end a revision's wait at a report newer than its request only", () => {
+    const first = "2026-12-01T10:00:00Z";
+    const asked = "2026-12-01T11:00:00Z";
+    const ran = "2026-12-01T11:05:00Z";
+    // B qualified at `first`, then C asked for, then B asked for again at `asked`.
+    const before = contract(null, revision(C, null, "2026-12-01T10:30:00Z"));
+    expect(revisionQualified(before, contract(null, revision(B, first, asked)), B)).toBe(false);
+    expect(revisionQualified(before, contract(null, revision(B, ran, asked)), B)).toBe(true);
+    expect(revisionQualified(before, contract(null, revision(B, asked, asked)), B)).toBe(true);
   });
 });
 

@@ -145,21 +145,24 @@ function approvable(): KnowledgeSourceDetail {
 function show(d: KnowledgeSourceDetail, rolling = false) {
   const onChanged = vi.fn();
   const onReread = vi.fn();
-  const view = render(
+  const section = (read: KnowledgeSourceDetail) => (
     <main>
       <Contract
         org="acme"
         namespace="docs"
         name="tracker"
-        detail={d}
+        detail={read}
         rolling={rolling}
         headingId="contract-heading"
         onChanged={onChanged}
         onReread={onReread}
       />
-    </main>,
+    </main>
   );
-  return { ...view, onChanged, onReread, user: userEvent.setup() };
+  const view = render(section(d));
+  /** The dialog's next read of the source. */
+  const reread = (next: KnowledgeSourceDetail) => view.rerender(section(next));
+  return { ...view, reread, onChanged, onReread, user: userEvent.setup() };
 }
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -262,7 +265,9 @@ describe("Contract: Qualify", () => {
     await user.click(button("Qualify"));
     expect(api.requestQualification).toHaveBeenCalledExactlyOnceWith(SCOPE, "tracker", "");
     expect(await screen.findByText("Checking this source against its spec…")).toHaveAttribute("role", "status");
-    expect(button("Qualify")).toBeDisabled();
+    // Busy, and still focused: a disabled button would drop the focus to the page.
+    expect(button("Qualify")).toHaveAttribute("aria-busy", "true");
+    expect(button("Qualify")).toHaveFocus();
     await tick();
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(1);
     expect(onChanged).not.toHaveBeenCalled();
@@ -270,19 +275,23 @@ describe("Contract: Qualify", () => {
     expect(await screen.findByText("Qualification finished: 1 proven, 2 not proven.")).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(screen.getByText(`Last qualified ${listTimeTitle(LATER)} (live, API version 2024-06)`)).toBeInTheDocument();
-    expect(button("Qualify")).toBeEnabled();
+    expect(button("Qualify")).not.toHaveAttribute("aria-busy");
+    expect(button("Qualify")).toHaveFocus();
     await tick();
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(2);
   });
 
-  // Fails when a source not assigned to a worker hides the server's refusal, or waits.
+  // Fails when a source not assigned to a worker hides the server's refusal, words it
+  // otherwise than the server, leaves it unannounced, or waits.
   it("shows the refusal under the button and waits for nothing", async () => {
     api.requestQualification.mockRejectedValue(
       refused("qualify_not_applicable", "Only a source assigned to a worker subject is qualified."),
     );
     const { user } = show(detail(contract()));
     await user.click(button("Qualify"));
-    expect(await screen.findByText(/Only a source assigned to a worker subject is qualified\.$/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^Only a source assigned to a worker subject is qualified\.$/,
+    );
     await tick();
     expect(api.inspectKnowledgeSource).not.toHaveBeenCalled();
     expect(button("Qualify")).toBeEnabled();
@@ -318,9 +327,10 @@ describe("Contract: Qualify", () => {
 
 describe("Contract: the admin's choices", () => {
   // Fails when the choice offers a rung above the capability ceiling, takes a cache longer
-  // than the permission lag bound, or sends a rung in another shape than the server takes.
+  // than the permission lag bound, or sends a rung in another shape than the server takes;
+  // or the focus is dropped to the page once Save turns off with the stored choice.
   it("offers rungs up to the ceiling and sends the choice with its amount", async () => {
-    const { user, onChanged } = show(detail(contract()));
+    const { user, onChanged, reread } = show(detail(contract()));
     const table = screen.getByRole("table", { name: "Mode per data set" });
     expect(within(table).getAllByRole("row")[1]).toHaveTextContent(
       "documentscache (15 min)cache (15 min)indexUse computed",
@@ -350,6 +360,20 @@ describe("Contract: the admin's choices", () => {
       modes: { documents: { name: "cache", days: null, ttl_s: 900 } },
     });
     expect(onChanged).toHaveBeenCalledTimes(1);
+    const chosen = within(group).getByRole("radio", { name: "cache" });
+    await waitFor(() => expect(chosen).toHaveFocus());
+    const [documents] = contract().data_sets;
+    reread(
+      detail(
+        contract({
+          data_sets: [{ ...documents, mode: { ...documents.mode, admin_choice: rung("cache", null, 900) } }],
+        }),
+      ),
+    );
+    // Read back in place: the focused radio stays, and Save has nothing to send.
+    expect(chosen).toHaveFocus();
+    expect(chosen).toBeChecked();
+    expect(save).toBeDisabled();
   });
 
   // Fails when Days takes a value the server refuses, or a rolling choice round-trips
@@ -406,8 +430,9 @@ describe("Contract: the admin's choices", () => {
     const { user } = show(detail(contract()));
     await user.click(screen.getByRole("radio", { name: "live" }));
     await user.click(button("Save the mode of documents"));
-    expect(await screen.findByText(/cache needs list_changes proven\.$/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^cache needs list_changes proven\.$/);
     expect(screen.getByRole("radio", { name: "Use computed" })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Use computed" })).toHaveFocus());
 
     api.updateKnowledgeSource.mockResolvedValueOnce({ name: "tracker", ignored_args: ["modes"] });
     await user.click(screen.getByRole("radio", { name: "live" }));
@@ -424,10 +449,11 @@ describe("Contract: the admin's choices", () => {
     expect(screen.getByText("Its rolling window sets its mode.")).toBeInTheDocument();
   });
 
-  // Fails when the deletion action's help is hidden, Withhold sends another field, or a
-  // refusal leaves the refused value chosen.
+  // Fails when the deletion action's help is hidden, Withhold sends another field, a
+  // refusal leaves the refused value chosen or goes unannounced, or the focus is dropped to
+  // the page once Save turns off.
   it("sets the deletion action beside its help", async () => {
-    const { user, onChanged } = show(detail(contract()));
+    const { user, onChanged, reread } = show(detail(contract()));
     const group = screen.getByRole("radiogroup", { name: "Deletion action" });
     expect(group).toHaveAccessibleDescription(/costs more CPU for each search/);
     await user.click(screen.getByRole("radio", { name: "Withhold" }));
@@ -436,6 +462,11 @@ describe("Contract: the admin's choices", () => {
       deletion_lag_action: "withhold",
     });
     expect(onChanged).toHaveBeenCalledTimes(1);
+    const withhold = screen.getByRole("radio", { name: "Withhold" });
+    await waitFor(() => expect(withhold).toHaveFocus());
+    reread(detail(contract({ deletion_lag_action: "withhold" })));
+    expect(withhold).toHaveFocus();
+    expect(button("Save the deletion action")).toBeDisabled();
     cleanup();
 
     api.updateKnowledgeSource.mockRejectedValueOnce(
@@ -444,8 +475,9 @@ describe("Contract: the admin's choices", () => {
     const again = show(detail(contract({ deletion_lag_action: "withhold" })));
     await again.user.click(screen.getByRole("radio", { name: "Flag" }));
     await again.user.click(button("Save the deletion action"));
-    expect(await screen.findByText(/A worker copy always withholds\.$/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^A worker copy always withholds\.$/);
     expect(screen.getByRole("radio", { name: "Withhold" })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Withhold" })).toHaveFocus());
 
     api.updateKnowledgeSource.mockResolvedValueOnce({ name: "tracker", ignored_args: ["deletion_lag_action"] });
     await again.user.click(screen.getByRole("radio", { name: "Flag" }));
@@ -519,6 +551,7 @@ describe("Contract: the Revision panel", () => {
     await user.click(button("Qualify the revision"));
     expect(api.requestQualification).toHaveBeenCalledExactlyOnceWith(SCOPE, "tracker", REVISION);
     expect(await screen.findByText("Checking the new spec against this source…")).toHaveAttribute("role", "status");
+    expect(button("Qualify the revision")).toHaveFocus();
     expect(button("Qualify")).toBeDisabled();
     await tick();
     expect(onChanged).not.toHaveBeenCalled();
@@ -608,7 +641,7 @@ describe("Contract: the Revision panel", () => {
     const { user, onReread, onChanged } = show(approvable());
     await user.click(button("Approve…"));
     await user.click(button("Approve revision"));
-    expect(await screen.findByText(/The revision does not prove list_changes\.$/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^The revision does not prove list_changes\.$/);
     expect(button("Approve…")).toHaveFocus();
     expect(onReread).toHaveBeenCalledTimes(1);
     expect(onChanged).not.toHaveBeenCalled();
@@ -625,7 +658,7 @@ describe("Contract: the Revision panel", () => {
     expect(approve).toHaveAccessibleDescription(NOT_HELD);
     await user.hover(approve);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      `${NOT_HELD}loom knowledge source assign --profile-digest ${REVISION}`,
+      `${NOT_HELD}loom knowledge source assign --namespace docs --name tracker --profile-digest ${REVISION}, with the source's other assignment flags as assigned`,
     );
     await user.click(approve);
     expect(screen.queryByRole("group", { name: "Approve this revision?" })).toBeNull();
@@ -643,6 +676,9 @@ describe("Contract: the Revision panel", () => {
     expect(await screen.findByText("Qualification requested.")).toBeInTheDocument();
     expect(onReread).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Checking the new spec against this source…")).toBeInTheDocument();
+    // Focusable while the wait runs: its dialog hands the focus back to it.
+    expect(button("Worker profiles…")).toHaveAttribute("aria-disabled", "true");
+    expect(button("Worker profiles…")).toBeEnabled();
     await tick();
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(1);
     expect(api.requestQualification).not.toHaveBeenCalled();

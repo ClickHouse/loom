@@ -232,20 +232,32 @@ export interface WordRow {
   view: WordView;
 }
 
+/** `words` in WORD_LABELS order, then any word this build has no label for, as sent. */
+function inLabelOrder(words: readonly string[]): string[] {
+  const held = new Set(words);
+  const later = words.filter((word) => !Object.hasOwn(WORD_LABELS, word));
+  return [...Object.keys(WORD_LABELS).filter((word) => held.has(word)), ...later];
+}
+
+/** A capability word's label, or the word itself for one this build has no label for. */
+const wordLabel = (word: string) => (Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word);
+
 /** A source's capability words in WORD_LABELS order, then any word this build has no label
  *  for, split into the words it claims (declared or proven) and the rest. The card, the
  *  Library row and the Contract section print a source's words from these rows. */
 export function wordRows(words: Record<string, WordView>): { claimed: WordRow[]; unclaimed: WordRow[] } {
-  const known = Object.keys(WORD_LABELS).filter((word) => Object.hasOwn(words, word));
-  const later = Object.keys(words).filter((word) => !Object.hasOwn(WORD_LABELS, word));
   const claimed: WordRow[] = [];
   const unclaimed: WordRow[] = [];
-  for (const word of [...known, ...later]) {
+  for (const word of inLabelOrder(Object.keys(words))) {
     const view = words[word];
-    const row = { word, label: Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word, view };
-    (view.declared || view.proven ? claimed : unclaimed).push(row);
+    (view.declared || view.proven ? claimed : unclaimed).push({ word, label: wordLabel(word), view });
   }
   return { claimed, unclaimed };
+}
+
+/** Capability words as their labels, in `wordRows` order: a spec's declared words. */
+export function wordLabels(words: readonly string[]): string[] {
+  return inLabelOrder(words).map(wordLabel);
 }
 
 /** The capability words a source claims, each as "<label>: <state>", in `wordRows` order;

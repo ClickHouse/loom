@@ -5,7 +5,7 @@ a description and the examples against the server's bounds before a save, so an 
 dialog never offers what a save refuses; frontend/src/lib/sourceContract.ts orders the
 mode ladder and bounds a rung's amount as the server does; the deletion action's help in
 frontend/src/lib/docsText.ts is the field's description; and the Catalogue's read in
-frontend/src/api/catalog.ts names every part of a card. Read as text, a regex over the
+frontend/src/api/catalog.ts names every part a card shows. Read as text, a regex over the
 TypeScript files."""
 
 from __future__ import annotations
@@ -100,9 +100,18 @@ def test_the_deletion_action_help_is_the_fields_description() -> None:
     assert m.group(1).casefold() in described.casefold()
 
 
-# Fails when the Catalogue's read names other parts than a card has: a part the server
-# adds would be left off every card, and one it drops would be refused.
-def test_the_catalogue_reads_every_part_of_a_card() -> None:
-    m = re.search(r"^export const CATALOG_FIELDS = \[(.*?)\] as const;", CATALOG_TS, re.M | re.S)
-    assert m, "CATALOG_FIELDS not found in frontend/src/api/catalog.ts"
-    assert tuple(re.findall(r'"([^"]*)"', m.group(1))) == CATALOG_FIELDS
+# The parts of a card the dashboard does not show: the progress reads every namespace's
+# pass records, so the Catalogue's read leaves it out.
+_UNSHOWN = frozenset({"progress"})
+
+
+# Fails when the Catalogue's read names other parts than a card shows: a part the server
+# adds would be left off every card, one it drops would be refused, and without
+# `contract`, which a read that names no part leaves out, no card would show its link
+# pattern.
+def test_the_catalogue_reads_every_part_a_card_shows() -> None:
+    m = re.search(r"^export const CARD_FIELDS = \[(.*?)\] as const;", CATALOG_TS, re.M | re.S)
+    assert m, "CARD_FIELDS not found in frontend/src/api/catalog.ts"
+    named = tuple(re.findall(r'"([^"]*)"', m.group(1)))
+    assert named == tuple(f for f in CATALOG_FIELDS if f not in _UNSHOWN)
+    assert "contract" in named

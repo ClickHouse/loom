@@ -3,6 +3,7 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import type { WordView } from "../../api/catalog";
 import { Summary } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { wordRows } from "../../lib/catalogCard";
 import { wordLine } from "../../lib/sourceContract";
 
@@ -68,7 +69,8 @@ export function WordsTable({ caption, words }: { caption: string; words: Record<
 }
 
 /** A Qualify button with its wait: the checking line while it runs, the slow line with
- *  Read the report again, and a refusal under it. Without `button`, the wait alone: of a
+ *  Read the report again, and a refusal under it. The button keeps the focus while its own
+ *  wait runs, and is off while another one does. Without `button`, the wait alone: of a
  *  revision requested from Worker profiles that the details do not show yet. */
 export function WaitControls({
   button,
@@ -91,9 +93,15 @@ export function WaitControls({
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
         {button && (
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={button.onPress}>
+          <BusyButton
+            type="secondary"
+            htmlType="button"
+            busy={running}
+            disabled={busy && !running}
+            onClick={button.onPress}
+          >
             {button.label}
-          </Button>
+          </BusyButton>
         )}
         {running && (
           <span role="status" className="text-text-muted">
@@ -109,7 +117,17 @@ export function WaitControls({
           </Button>
         </div>
       )}
-      {refusal && <p className={`m-0 ${refusal.notApplied ? "text-warn" : "text-danger"}`}>{refusal.words}</p>}
+      {refusal && <RefusalLine words={refusal.words} notApplied={refusal.notApplied} />}
     </div>
+  );
+}
+
+/** A refused request, or one the server served without a field (`notApplied`), announced
+ *  as it shows. */
+export function RefusalLine({ words, notApplied = false }: { words: string; notApplied?: boolean }) {
+  return (
+    <p role="alert" className={`m-0 text-xs ${notApplied ? "text-warn" : "text-danger"}`}>
+      {words}
+    </p>
   );
 }

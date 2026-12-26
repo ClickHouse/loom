@@ -1,6 +1,6 @@
 // The Contract section's two admin writes, each one `knowledge.source.update`: the rung a
 // data set is read at and what reads do once the deletion clock is past its bound.
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import type { Identity } from "../../api";
@@ -8,11 +8,12 @@ import type { DataSetView, ModeView, RungView } from "../../api/catalog";
 import { updateKnowledgeSource, type KnowledgeSourceUpdateChanges } from "../../api/knowledgeSources";
 import { ChoiceGroup, described, fieldError } from "../../components/ui";
 import { docsText } from "../../lib/docsText";
-import { humanizeError } from "../../lib/errorWords";
+import { refusalLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { useMounted } from "../../lib/hooks";
-import { notAppliedLine, refusedField, requireApplied, type AppliedOpts } from "../../lib/notApplied";
+import { notAppliedLine, refusedField, requireApplied } from "../../lib/notApplied";
 import { rungAmount, rungChoice, rungsUpTo, rungWords } from "../../lib/sourceContract";
+import { RefusalLine } from "./ContractParts";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -35,17 +36,29 @@ async function save(
   name: string,
   field: "modes" | "deletion_lag_action",
   changes: KnowledgeSourceUpdateChanges,
-  opts: AppliedOpts,
 ): Promise<Failure | null> {
   try {
-    requireApplied("knowledge.source.update", await updateKnowledgeSource(scope, name, changes), [field], opts);
+    requireApplied("knowledge.source.update", await updateKnowledgeSource(scope, name, changes), [field]);
     return null;
   } catch (e) {
     const refused = refusedField(e, [field]);
-    if (refused) return { words: notAppliedLine([refused], opts), unsaved: true };
+    if (refused) return { words: notAppliedLine([refused]), unsaved: true };
     const value = e instanceof ApiError && e.status === 422;
-    return { words: humanizeError(e), unsaved: !value };
+    return { words: refusalLine(e), unsaved: !value };
   }
+}
+
+/** The control's root, and `focusChoice`, which hands the focus to the group's chosen radio
+ *  once the control renders again. A save that leaves the choice as stored turns Save off,
+ *  the stored one once the dialog reads it back and a refused one at once, and a focused
+ *  button that turns off drops the focus to the page. */
+function useChoiceFocus() {
+  const root = useRef<HTMLDivElement>(null);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (asked) root.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+  }, [asked]);
+  return { root, focusChoice: () => setAsked((n) => n + 1) };
 }
 
 /** Two rungs, or two absent choices, are the same choice. */
@@ -114,9 +127,8 @@ export function ModeChoices({
         <p className="m-0 text-xs text-text-muted">Its rolling window sets its mode.</p>
       ) : (
         dataSets.map((set) => (
-          // A stored choice that changes starts the control again from it.
           <ModeChoice
-            key={`${set.name}:${JSON.stringify(set.mode.admin_choice)}`}
+            key={set.name}
             scope={scope}
             name={name}
             set={set}
@@ -130,7 +142,8 @@ export function ModeChoices({
 }
 
 /** One data set's choice: Use computed or a rung up to its capability ceiling, with the days
- *  of a rolling rung or the time to live of a cache, and Save. */
+ *  of a rolling rung or the time to live of a cache, and Save. A stored choice that changes
+ *  starts the control again from it, in place: a remount would drop the focus. */
 function ModeChoice({
   scope,
   name,
@@ -153,6 +166,17 @@ function ModeChoice({
   const [amount, setAmount] = useState(amountFor(choice, mode));
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
+  const { root, focusChoice } = useChoiceFocus();
+  const reset = (picked: string) => {
+    setChoice(picked);
+    setAmount(amountFor(picked, mode));
+  };
+  const [held, setHeld] = useState(stored);
+  if (!sameRung(held, stored)) {
+    setHeld(stored);
+    reset(stored?.name ?? "");
+    setFailure(null);
+  }
 
   const rungs = rungsUpTo(mode.capability_ceiling.name);
   // A stored choice above the ceiling now stays shown as chosen.
@@ -164,10 +188,6 @@ function ModeChoice({
   const next = bounds === null ? rungChoice(choice, null) : inRange ? rungChoice(choice, n) : undefined;
   const changed = next !== undefined && !sameRung(next, stored);
 
-  const reset = (picked: string) => {
-    setChoice(picked);
-    setAmount(amountFor(picked, mode));
-  };
   const pick = (value: string) => {
     reset(value === COMPUTED ? "" : value);
     setFailure(null);
@@ -176,16 +196,20 @@ function ModeChoice({
     if (next === undefined) return;
     setBusy(true);
     setFailure(null);
-    const failed = await save(scope, name, "modes", { modes: { [set.name]: next } }, { governance: true });
+    const failed = await save(scope, name, "modes", { modes: { [set.name]: next } });
     if (!mounted.current) return;
     setBusy(false);
+    if (failed?.unsaved) return setFailure(failed);
+    // Save turns off either way: the dialog reads a stored choice back, and a refused one
+    // returns to what is stored.
+    focusChoice();
     if (!failed) return onChanged();
     setFailure(failed);
-    if (!failed.unsaved) reset(stored?.name ?? "");
+    reset(stored?.name ?? "");
   };
 
   return (
-    <div className="space-y-2">
+    <div ref={root} className="space-y-2">
       <ChoiceGroup
         label={`Admin choice for ${set.name}`}
         inline
@@ -227,7 +251,7 @@ function ModeChoice({
         </Button>
         {failure?.unsaved && <span className="text-xs text-text-muted">Not saved.</span>}
       </div>
-      {failure && <p className="m-0 text-xs text-danger">{failure.words}</p>}
+      {failure && <RefusalLine words={failure.words} />}
     </div>
   );
 }
@@ -238,7 +262,8 @@ const ACTIONS = [
 ];
 
 /** What reads do once the source's deletion clock is past its bound, with the field's
- *  help, and Save. Key it by the stored `action`, so a stored change starts it again. */
+ *  help, and Save. A stored `action` that changes starts the control again from it, in
+ *  place, as ModeChoice does. */
 export function DeletionAction({
   scope,
   name,
@@ -254,19 +279,28 @@ export function DeletionAction({
   const [choice, setChoice] = useState(action);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
+  const { root, focusChoice } = useChoiceFocus();
+  const [held, setHeld] = useState(action);
+  if (held !== action) {
+    setHeld(action);
+    setChoice(action);
+    setFailure(null);
+  }
   const submit = async () => {
     if (choice !== "flag" && choice !== "withhold") return;
     setBusy(true);
     setFailure(null);
-    const failed = await save(scope, name, "deletion_lag_action", { deletion_lag_action: choice }, {});
+    const failed = await save(scope, name, "deletion_lag_action", { deletion_lag_action: choice });
     if (!mounted.current) return;
     setBusy(false);
+    if (failed?.unsaved) return setFailure(failed);
+    focusChoice();
     if (!failed) return onChanged();
     setFailure(failed);
-    if (!failed.unsaved) setChoice(action);
+    setChoice(action);
   };
   return (
-    <div className="space-y-2">
+    <div ref={root} className="space-y-2">
       <ChoiceGroup
         label="Deletion action"
         inline
@@ -292,7 +326,7 @@ export function DeletionAction({
         </Button>
         {failure?.unsaved && <span className="text-xs text-text-muted">Not saved.</span>}
       </div>
-      {failure && <p className="m-0 text-xs text-danger">{failure.words}</p>}
+      {failure && <RefusalLine words={failure.words} />}
     </div>
   );
 }
