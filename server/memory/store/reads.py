@@ -1048,26 +1048,29 @@ async def label_heads_by_identity_keys(
     value. With `include_tombstoned` the head is the newest row, a deleted one included,
     and carries `tombstoned_at` too: a datetime under ClickHouse and the stored text under
     Postgres, so a caller tests only whether it is None. Keyed by the six-tuple; a key
-    with no such head is absent. Under Postgres, the authority's heads."""
+    with no such head is absent. Under Postgres, the authority's heads. The heads pick
+    the version a write revises and the label it keeps, so each statement is a decision
+    statement."""
     if not keys:
         return {}
-    if pg.enabled():
-        return await pg_memory.label_heads_by_identity_keys(
-            keys, include_tombstoned=include_tombstoned
+    with query_step_tag("label_heads"), decision_reads():
+        if pg.enabled():
+            return await pg_memory.label_heads_by_identity_keys(
+                keys, include_tombstoned=include_tombstoned
+            )
+        columns = _IDENTITY_LABEL_HEAD_COLUMNS + (", tombstoned_at" if include_tombstoned else "")
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""SELECT {columns}
+            FROM loom.memory FINAL
+            PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                     IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+            {"" if include_tombstoned else "WHERE tombstoned_at IS NULL"}
+            {_SEQUENTIAL}
+            """,
+            {"keys": list(keys)},
+            "keys",
         )
-    columns = _IDENTITY_LABEL_HEAD_COLUMNS + (", tombstoned_at" if include_tombstoned else "")
-    rows = await query_all_sliced(
-        ch or _default_client(),
-        f"""SELECT {columns}
-        FROM loom.memory FINAL
-        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
-                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
-        {"" if include_tombstoned else "WHERE tombstoned_at IS NULL"}
-        {_SEQUENTIAL}
-        """,
-        {"keys": list(keys)},
-        "keys",
-    )
     return {identity_key(r): r for r in rows}
 
 
@@ -1359,9 +1362,10 @@ async def key_heads_across_sessions(
     """The newest version of each of `memory_keys` across the sessions of the identity
     `(org, namespace, agent, user_id)` that `scope` may read, tombstones and every status
     included: `memory_key`, `deleted`, `head_status`, `head_sha256`, `head_sensitivity`,
-    `head_valid_to`, and `head_version`, `head_label_set_id` and `head_reach_removed`, which
-    a caller judges under the request's label scope. Sequentially consistent, since a write
-    decides on the answer; under Postgres, the authority's heads."""
+    `head_valid_to`, and `head_version`, `head_input_namespaces`, `head_label_set_id` and
+    `head_reach_removed`, which a caller judges under the request's label scope.
+    Sequentially consistent, since a write decides on the answer; under Postgres, the
+    authority's heads."""
     if not memory_keys:
         return []
     if pg.enabled():
@@ -1386,6 +1390,7 @@ async def key_heads_across_sessions(
                argMax(sensitivity, version) AS head_sensitivity,
                argMax(tuple(valid_to), version).1 AS head_valid_to,
                max(version) AS head_version,
+               argMax(input_namespaces, version) AS head_input_namespaces,
                argMax(label_set_id, version) AS head_label_set_id,
                argMax(reach_removed, version) AS head_reach_removed
         FROM loom.memory

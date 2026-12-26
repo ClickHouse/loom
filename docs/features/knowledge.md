@@ -3290,9 +3290,7 @@ phrases and operation names in force: a description or a parameter's description
 refusing finding holds is left out, and so is a parameter's default that holds one. The
 card and the line serve only to readers of its namespace; a card whose namespace grant
 cannot be verified is left out, and the answer says so in `degraded`
-(`identity: composite_reach_unverified`).
-`live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
-answers as an operation that does not exist. Each version is a row of
+(`identity: composite_reach_unverified`). Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
 the audit log, whose rows hold the name and digest only. A namespace erasure deletes
 every version, whatever its state (`knowledge_composites.delete`), so a card stops
@@ -3303,6 +3301,77 @@ whether the name is soft-deleted or was never registered: a sign-up or another i
 first write does not take it over. An approved version serves its card to the name's
 readers, a pending one is listed to the next admin through `include_pending`, and a
 superseded one can be approved again by its digest, which the audit log keeps.
+
+#### Running a composite read
+
+A reader of the namespace runs the approved version of a composite read with one call of
+`live.query` (`loom_query` over MCP), the card's `example`: `op`
+`<namespace>/composite/<name>` and its `params`. From the command line:
+
+```bash
+loom live query eng/composite/blocker_fixes topic=crash
+```
+
+prints a table of the parts (`PART`, `KIND`, `STATUS`, `REASON`, `MS`), then each part
+under `== <part> (<kind>) <status>` as a direct call of its op prints: a search's hits, a
+fetch's documents and their links, a query's or a live call's rows. `--json` prints the
+`live.query` answer as the server sent it.
+
+- **Parameters** bind as a live operation's do. A name the composite does not declare, a
+  required one left out or a value not of its type and bounds (the string `"5"` for an
+  `integer`) refuses the call `param_invalid` with `rewrite.param`, `rewrite.schema`
+  (null for an undeclared name), `rewrite.value` and `rewrite.text`, and no part runs.
+  On the command line `n:=5` sends the number 5 and `n=5` the text 5. A parameter left
+  out takes its default. A composite call takes `id`, `op` and `params` alone: another
+  call field, such as `fields` or `max_rows`, refuses it `param_invalid` naming the
+  field, and `estimate_only` refuses it `estimate_unsupported`.
+- **A name that does not run**, with no approved version, removed, or in a namespace the
+  caller does not read, answers as an operation that does not exist.
+- **Waves and the deadline.** The parts run in their waves, the parts of a wave at once,
+  at most 8 parts of one request at a time across its calls, all under the request's one
+  deadline (`deadline_ms`, else `live_query_deadline_s`): a part's wait for its turn and
+  its checks count too. A `live` part's own call is sent what is left of it less 100 ms,
+  so the part answers `cut_off` before the request's timer stops it. A call whose
+  composite could not be read before the deadline answers `cut_off`/`deadline` and names
+  nothing.
+- **Each part runs as a direct call of its op**, in process and under the caller's
+  identity, with the op's own validation, limits and read receipts. Before it runs, it
+  passes the caller's reach on the part's namespace with the op's role, the read-scope
+  rule and the history policy a direct call of the op passes, and leaves the
+  `namespace.restricted_access` audit row a direct call leaves, under the part's op with
+  transport `composite`. A part in a namespace the caller cannot read answers
+  `not_found`, as one in a namespace that does not exist; a read scope the op does not
+  keep refuses it `not_permitted`, and a policy rule that denies it `policy`.
+- **A part that fails** answers its own status and reason, never a message, and the
+  other parts still run. A part bound to one that did not answer is
+  `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
+  skipped for that, is `skipped`/`input_empty`, which narrows the call and leaves its
+  coverage complete. An op
+  limit below what a binding fills, such as `knowledge_fetch_max_items`, refuses the part
+  `limit_exceeded` with `rewrite.setting`, `rewrite.limit` and `rewrite.sent`. A list a
+  binding fills past the most its field takes is cut to it and named in the part's
+  `applied`.
+- **The answer.** The call is `ok` when every part answered whole, `unavailable` when
+  none answered, else `partial`. Its entry holds `composite` (`name`, the `digest` that
+  ran and `receipt`, the hash of the composite, the digest, the bound parameters and each
+  part's receipt), `params` as bound, `coverage` with one leg `part:<id>` per part, and
+  `parts`. Each part holds its `id`, `kind`, `status`, `reason`, `rewrite`, `coverage`,
+  `receipt` (the hash of its op, id, bound request and result), `elapsed_ms`, `applied`
+  and `result`, its op's answer. A search part's coverage is its op's; a `live` part's
+  result is its call's entry less `id`, `status`, `reason` and `receipt`. The
+  `live.query` reply's coverage leg of the call counts the items its parts answered as
+  its `hits`, so a call whose parts found some is no empty result.
+- **The reply budget.** Each part runs under an equal share of the call's reply budget,
+  at least 2,000 characters. The entry then fits the call's share: while it is longer,
+  the result of the last part that still holds one is left out (`result` null,
+  `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
+  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
+  longer with every result left out is refused `reply_budget_too_small`, with
+  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
+  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its share answer with no
+  `next`. Only a part whose result the entry keeps records its read receipts.
+- During a rolling upgrade a replica of the previous release answers a composite call as
+  an operation that does not exist; an entry without `composite` did not run as one.
 
 ### A source's contract
 
@@ -6643,17 +6712,18 @@ only ask for the more exact method. `coverage.legs[].vector` names a scan as it 
 `codes_first` reads full precision, and is named `exact`, while the codes are switched
 off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts.
 
-| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                           | In `degraded` |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                                                                                          | no            |
-| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                         | no            |
-| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short | no            |
-| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                               | no            |
-| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                 | no            |
-| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                             | no            |
-| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                | no            |
-| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                  | yes           |
-| `failed`           | a read of the index, the clusters or the coded copy failed, passed its one-second limit or could not fill the page; that read is left for 30 s                                                                                                                         | yes           |
+| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                                     | In `degraded` |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                                                                                                    | no            |
+| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                   | no            |
+| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short           | no            |
+| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                                         | no            |
+| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                           | no            |
+| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                                       | no            |
+| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                          | no            |
+| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                            | yes           |
+| `cold`             | a ClickHouse replica has not loaded the index's graphs since it started or dropped them from its cache, or a read of the index passed `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, after which the index is left for 30 s ([warm-up](document-vector-search.md#warm-up-after-a-restart)) | no            |
+| `failed`           | a read of the index, the clusters or the coded copy failed or could not fill the page, or a read of the clusters or the copy passed its one-second limit; that read is left for 30 s                                                                                             | yes           |
 
 A filtered search reads the index when its filters keep at least
 `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
@@ -6681,7 +6751,8 @@ default `collapse_sections` therefore passes 125 rows from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
 the answer's `degraded` list: the answer is whole and exact, and slower than the index
-would have made it. The other reasons are how the method works and add no note.
+would have made it. The other reasons are how the method works and add no note; `cold`
+sets the documents leg's `coverage.legs[].tier` to `cold` instead.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
 

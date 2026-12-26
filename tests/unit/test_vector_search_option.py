@@ -36,7 +36,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget, methods
+from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
@@ -65,6 +65,8 @@ from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embe
 # The state reads themselves, before `install` replaces them with the world's.
 _SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_slots
 _FRESH_SLOT_VALUES = index_state.fresh_slot_values
+# The real gate, which `install` replaces for the tests not about it.
+_IS_WARM = warm.is_warm
 
 
 @pytest.fixture
@@ -1396,3 +1398,108 @@ def test_a_reason_names_what_keeps_a_graph_from_serving(world: World) -> None:
     )
     assert said == "erasure"
     assert rules.not_serving(index, "", disabled=False, fleet_ready=True, below_age_ms=None) == ""
+
+
+# --- Each replica's hold of the graphs ---
+
+_RESTARTED = {"at": 1_700_000_100.0, "cold": False, "ms": 41_500}
+_WARM_ON_TWO = {vi.WARM: {"ch-b": {"at": 1_700_000_000.0, "cold": False}, "ch-a": _RESTARTED}}
+
+
+def _two_replicas(monkeypatch: pytest.MonkeyPatch, reps: Any) -> None:
+    """The real gate, over the replicas `reps` (None: the read failed)."""
+
+    async def replicas(*, ch: Any = None) -> Any:
+        return reps
+
+    monkeypatch.setattr(warm, "replicas", replicas)
+    monkeypatch.setattr(warm, "is_warm", _IS_WARM)
+
+
+async def test_the_scope_lists_each_replica_by_place_or_by_host_for_a_platform_admin(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every replica in host-name order, warm with when and its load time after a
+    restart. Host names are the deployment's: a platform admin reads them, anyone else
+    each replica's place."""
+    from tests.unit.principals import acting_as, principal
+
+    reps = (warm.ReplicaStart("ch-a", 1_699_999_000.0), warm.ReplicaStart("ch-b", 1.0))
+    _two_replicas(monkeypatch, reps)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    with acting_as(principal("viewer", org=ORG, namespaces=[NS])):
+        scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == ("hnsw", "ready", "")
+    assert [(r.replica, r.warm, r.warmup_seconds) for r in scope.replicas] == [
+        ("1", True, 41.5),
+        ("2", True, None),
+    ]
+    assert scope.replicas[0].warmed_at == datetime.fromtimestamp(1_700_000_100, UTC)
+
+    with acting_as(principal("platform_admin", org="*", namespaces=["*"])):
+        scope = _scope(await _status())
+    assert [r.replica for r in scope.replicas] == ["ch-a", "ch-b"]
+
+
+@pytest.mark.parametrize(
+    ("reps", "expected"),
+    [
+        # ch-b restarted after its warm-up
+        (("ch-a", 1_699_999_000.0, "ch-b", 1_700_000_050.0), [("1", True), ("2", False)]),
+        # a third replica never warmed
+        (("ch-a", 1.0, "ch-b", 1.0, "ch-c", 1.0), [("1", True), ("2", True), ("3", False)]),
+        # the replicas could not be read: the recorded ones, none of them warm
+        (None, [("1", False), ("2", False)]),
+    ],
+)
+async def test_a_replica_that_has_not_loaded_the_graphs_holds_the_scope_warming(
+    world: World, monkeypatch: pytest.MonkeyPatch, reps: Any, expected: list[Any]
+) -> None:
+    """A ready graph a search would read but for a cold replica is in phase `warming`,
+    with the reason's sentence, and the replica that is not warm is named."""
+    starts = None
+    if reps is not None:
+        starts = tuple(warm.ReplicaStart(reps[i], reps[i + 1]) for i in range(0, len(reps), 2))
+    _two_replicas(monkeypatch, starts)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "warming",
+        rules.REASON_WARMING,
+    )
+    assert scope.detail == rules.detail(rules.REASON_WARMING, serving="codes_first")
+    assert [(r.replica, r.warm) for r in scope.replicas] == expected
+
+
+async def test_a_rebuild_whose_old_graph_a_replica_has_not_loaded_keeps_its_phase(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph a worn rebuild keeps serving, cold on a replica, is read by no search:
+    the scope names `warming` and keeps the rebuild's phase and progress."""
+    restarted = (warm.ReplicaStart("ch-a", 1.0), warm.ReplicaStart("ch-b", 1_700_000_050.0))
+    _two_replicas(monkeypatch, restarted)
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, staging=True, **_SERVING_GRAPH, **_WARM_ON_TWO)
+    world.staged = 123_456
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason, scope.progress) == (
+        "codes_first",
+        "building",
+        rules.REASON_WARMING,
+        41,
+    )
+    assert [(r.replica, r.warm) for r in scope.replicas] == [("1", True), ("2", False)]
+
+
+async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> None:
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, **_WARM_ON_TWO)
+
+    scope = _scope(await _status())
+
+    assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])

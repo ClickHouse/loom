@@ -168,6 +168,21 @@ class VectorCopyStatus(BaseModel):
     reason: str = ""
 
 
+class ReplicaWarmth(BaseModel):
+    """One ClickHouse replica and whether it holds the scope's graph loaded."""
+
+    # The replica's host name for a platform admin; for anyone else its place, from 1,
+    # among the replicas in host-name order.
+    replica: str
+    # Whether the replica has loaded the graph since it started, with no cache miss since.
+    warm: bool
+    # When the index worker found the graph loaded on the replica; null before that.
+    warmed_at: datetime | None = None
+    # Seconds from the replica's last restart until the index worker found the graph
+    # loaded on it; null when the replica has not restarted since the graph was ready.
+    warmup_seconds: float | None = None
+
+
 class ScopeStatus(BaseModel):
     """One scope's method and the state of its index. A viewer reads the sizes of the
     documents class's whole-namespace scope only."""
@@ -225,6 +240,10 @@ class ScopeStatus(BaseModel):
     # When the index was first ready, and when its build last verified it.
     built_at: datetime | None = None
     verified_at: datetime | None = None
+    # Each ClickHouse replica and whether it holds the graph loaded, for a graph a search
+    # may read, which searches read only while every replica holds it: the documents
+    # class's whole-namespace scope configured hnsw; empty otherwise.
+    replicas: list[ReplicaWarmth] = Field(default_factory=list)
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's

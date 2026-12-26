@@ -165,6 +165,37 @@ function IndexLine({ docs, scope }: { docs: VectorClassStatus; scope: VectorScop
   );
 }
 
+/** Each ClickHouse replica of a graph searches can read, and whether it has loaded the
+ *  graph: searches use it only once every replica has. A scope with no replicas draws
+ *  nothing. */
+function ReplicaLines({ scope }: { scope: VectorScopeStatus }) {
+  const replicas = scope.replicas ?? [];
+  if (replicas.length === 0) return null;
+  return (
+    <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-text-muted" data-testid="vector-search-replicas">
+      {replicas.map((r) => (
+        <li key={r.replica} className="break-words">
+          Replica {r.replica}:{" "}
+          {r.warm ? (
+            <>
+              loaded
+              {parseChTime(r.warmed_at) && (
+                <>
+                  {" "}
+                  <ListTime time={r.warmed_at} />
+                </>
+              )}
+              {typeof r.warmup_seconds === "number" && `, ${fmtInt(Math.round(r.warmup_seconds))} s after a restart`}
+            </>
+          ) : (
+            "not loaded yet, searches scan"
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** The coded copy's line, with the status's own progress figure, as the command line
  *  prints it: `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since …`, or
  *  `Vector copy: ready`. Nothing for a class with no copy. */
@@ -264,10 +295,11 @@ type Dry = { method: VectorSearchMethod; answer: VectorSearchSetAnswer };
 
 /** A namespace's document vector search method, in the settings dialog: the method of the
  *  whole namespace's documents, its state (with its clusters, for a scope read through
- *  them), the coded copy's progress and each class's default. A pick sends a dry run and
- *  shows what the change would cost; only Confirm sends the change, and Cancel sends
- *  nothing. A namespace with no documents, a server that does not serve the operations
- *  and a caller who may not read the status show `empty`. */
+ *  them, and one line a ClickHouse replica of a graph searches can read), the coded
+ *  copy's progress and each class's default. A pick sends a dry run and shows what the
+ *  change would cost; only Confirm sends the change, and Cancel sends nothing. A
+ *  namespace with no documents, a server that does not serve the operations and a caller
+ *  who may not read the status show `empty`. */
 export function NamespaceVectorSearchControl({
   org,
   namespace,
@@ -412,6 +444,7 @@ export function NamespaceVectorSearchControl({
         {stateText(scope)}
       </p>
       <IndexLine docs={docs} scope={scope} />
+      <ReplicaLines scope={scope} />
       {scope.ivf && (
         <p className="m-0 break-words text-xs text-text-muted" data-testid="vector-search-ivf">
           {ivfText(scope)}

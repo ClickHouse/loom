@@ -17,7 +17,7 @@ import pytest
 from server.auth import namespace_labels
 from server.core import ch, ch_params, pg, set_ids
 from server.core.ch_writes import sequential_quorum_insert_settings
-from server.core.errors import DerivationPendingError
+from server.core.errors import DerivationPendingError, ValidationError
 from server.core.label_scope import (
     RETIRED_ITEM,
     AdmitContext,
@@ -319,6 +319,29 @@ async def test_a_label_set_that_carries_items_is_stored_only_under_its_labels_id
 
 
 # --- the Postgres twin ----------------------------------------------------------------
+
+
+async def test_an_item_postgres_cannot_store_is_refused_for_good(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an item holding a NUL is answered 503 `derivation_pending` under the
+    Postgres authority: no retry can store it, so it is refused 422 and nothing is
+    written."""
+    written: list[tuple[Any, ...]] = []
+
+    async def execute(sql: str, *args: Any) -> None:
+        written.append(args)
+
+    async def fetchval(sql: str, *args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_item_sets_pg.pg, "execute", execute)
+    monkeypatch.setattr(label_item_sets_pg.pg, "fetchval", fetchval)
+    with pytest.raises(ValidationError, match="source_uri holds a NUL") as refused:
+        await labels.record_item_set(ORG, [A, ItemRef(A.mirror, "https://docs.example.com/\x00")])
+    assert not isinstance(refused.value, DerivationPendingError)
+    assert written == []
 
 
 async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.MonkeyPatch) -> None:

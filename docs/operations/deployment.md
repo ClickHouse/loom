@@ -825,6 +825,14 @@ its administrator may set `hnsw`. The index needs the `knowledge_vector_index` w
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
 the oldest release Loom runs on.
 
+A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
+loaded them, and the build and the search read that list through `clusterAllReplicas`
+([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
+`loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
+server does not know, the check covers only the server each read reaches, and a cluster
+with a replica that does not answer leaves every graph cold.
+
 ### Check the vector indexes at cell scale
 
 `scripts/gates/p1h_check.py` reads a cell's vector index numbers from ClickHouse and judges

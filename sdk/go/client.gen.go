@@ -1199,6 +1199,12 @@ type CompositeListInput = wire.CompositeListInput
 // CompositeListOutput is a model used by Loom operations.
 type CompositeListOutput = wire.CompositeListOutput
 
+// CompositePart is a model used by Loom operations.
+type CompositePart = wire.CompositePart
+
+// CompositeRef is a model used by Loom operations.
+type CompositeRef = wire.CompositeRef
+
 // CompositeRemoveInput is a model used by Loom operations.
 type CompositeRemoveInput = wire.CompositeRemoveInput
 
@@ -6052,6 +6058,9 @@ type ReplacedMemory = wire.ReplacedMemory
 
 // ReplacesOut is a model used by Loom operations.
 type ReplacesOut = wire.ReplacesOut
+
+// ReplicaWarmth is a model used by Loom operations.
+type ReplicaWarmth = wire.ReplicaWarmth
 
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals = wire.RepoAnchorTotals

@@ -5559,7 +5559,7 @@ export interface ConversationAppendOutput {
   stored?: boolean;
   reason?: "" | "duplicate" | "logging_disabled" | "deleted";
   indexed?: boolean;
-  not_indexed?: "" | "embed_failed" | "high_sensitivity" | "role";
+  not_indexed?: "" | "pending" | "embed_failed" | "high_sensitivity" | "role";
 }
 
 export interface ConversationCompactInput {
@@ -18079,9 +18079,17 @@ export interface ScopeStatus {
   budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
+  replicas?: ReplicaWarmth[];
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
+}
+
+export interface ReplicaWarmth {
+  replica: string;
+  warm: boolean;
+  warmed_at?: string | null;
+  warmup_seconds?: number | null;
 }
 
 export interface VectorIvfStatus {
@@ -18346,6 +18354,10 @@ export interface LiveCallResult {
   generated?: boolean;
   rewrite?: Record<string, unknown> | null;
   receipt?: LiveReceipt | null;
+  composite?: CompositeRef | null;
+  params?: Record<string, unknown> | null;
+  coverage?: Coverage | null;
+  parts?: CompositePart[] | null;
 }
 
 export interface LiveCallSource {
@@ -18388,6 +18400,26 @@ export interface LiveReceipt {
   params: Record<string, unknown>;
   params_digest: string;
   rows: number;
+}
+
+export interface CompositeRef {
+  name: string;
+  digest: string;
+  receipt?: string | null;
+}
+
+export interface CompositePart {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+  status: "ok" | "partial" | "cut_off" | "rate_limited" | "refused" | "unavailable" | "not_found" | "skipped";
+  reason?: string | null;
+  rewrite?: Record<string, unknown> | null;
+  coverage: Coverage;
+  receipt?: string | null;
+  elapsed_ms?: number;
+  applied?: Applied[];
+  result?: Record<string, unknown> | null;
+  truncated?: boolean;
 }
 
 export interface LiveQueryOutput {
@@ -21864,6 +21896,7 @@ export interface MemoryListEntry {
   expired?: boolean;
   valid_at?: string | null;
   tombstoned_at?: string | null;
+  restore_refused?: boolean;
   status?: string;
   pinned?: boolean;
   verified_by?: string;

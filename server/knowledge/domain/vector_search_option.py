@@ -116,6 +116,9 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# A ready graph that a ClickHouse replica has not loaded, or read too slowly: the read
+# path's `cold`.
+REASON_WARMING: Final = "warming"
 
 # An `ivf` scope read as one cluster, with `{rows}` the rows it waits for: the status
 # names the setting beside them, a dry run's warning carries it apart.
@@ -154,6 +157,11 @@ DETAIL: Final[Mapping[str, str]] = {
     vi.SKIP_UNVERIFIED: (
         "The graph has not been verified in the last ten minutes; {serving} serves until "
         "the index worker verifies it."
+    ),
+    REASON_WARMING: (
+        "A ClickHouse replica has not loaded the graph since it started, has dropped it "
+        "from its cache, or read it too slowly; {serving} serves until the index worker "
+        "finds it loaded on every replica."
     ),
     REASON_ERASURE: (
         "An erasure is removing vectors from the graph; {serving} serves until the graph "
@@ -448,6 +456,8 @@ def not_serving(
         # candidates than the ceiling, of a namespace that holds a withheld source, or
         # whose parts rescore too many rows. The status plans with no caller's removals.
         return skip
+    if skip == vi.SKIP_COLD:
+        return REASON_WARMING
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):
         return vi.SKIP_UNVERIFIED
     return vi.SKIP_BUILDING
@@ -477,7 +487,8 @@ VIEWER_FIELDS: Final = frozenset(
     }
 )
 # The sizes a viewer reads besides on documents' whole-namespace scope alone: the
-# namespace's own document vectors, which its readers already count.
+# namespace's own document vectors, which its readers already count, and whether each
+# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`).
 WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
     {
         "rows",
@@ -488,6 +499,7 @@ WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
         "storage_bytes",
         "clusters",
         "ivf",
+        "replicas",
     }
 )
 # The `ivf` block's fields a viewer never reads, at the value it reads in their place.

@@ -226,7 +226,7 @@ async def test_builds_wait_for_a_slot_and_fill_at_background_priority() -> None:
             for state in states:
                 graphs |= budget.ready_graphs(DOCUMENT_INDEX, [state])
             env = await _pass(graphs, budget.flights(states))
-            for state in sorted(states, key=engine._turn_order):
+            for state in sorted(states, key=lambda s: engine._turn_order(s, {})):
                 if await engine.advance(state, env) == vi.QUEUED:
                     queued.add(f"{state.org}/{state.namespace}")
                 now = [await ns.state() for ns in spaces]
