@@ -3,9 +3,10 @@ statement an answer cited (`keep`), written through the memory write path as a s
 of its live source's namespace, and those a refusal offers over the tables a refused
 statement names (`examples`).
 
-A record is written by its asker (`writer_actor`), so the asker's user erasure removes
-it. No log line holds a statement, a literal, a table name or a run id: a record is named
-by its live source and the start of its shape.
+A record is written by its asker (`writer_actor`), who must hold `writer` on the source's
+namespace, under the label `memory.set` gives the asker's write in the same request, so
+the asker's user erasure removes it. No log line holds a statement, a literal, a table
+name or a run id: a record is named by its live source and the start of its shape.
 """
 
 from __future__ import annotations
@@ -13,11 +14,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
+from typing import Any
 
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.core.ch import query_step_tag, set_query_tag
 from server.core.errors import LoomServerError, wire_code
 from server.live.api.models import ProvenQueryOut
@@ -38,23 +40,24 @@ from server.live.domain.proven import (
 )
 from server.live.store import proven as store
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app.query import shared_rows
+from server.memory.app.query import note_shared_served, shared_rows
 from server.memory.app.write import handle_memory_set
 from server.memory.domain.delete_marks import proven_trace
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.observability import metrics
+from server.operations.base import Role
 
 log = logging.getLogger(__name__)
 
 
 async def keep(org: str, run_id: str, statements: Sequence[CitedStatement]) -> None:
     """One record per statement shape of each live source the answer `run_id` cited, in
-    the source's namespace: a statement on a source that is gone or not ClickHouse, that
-    is not a query or names none of the source's tables, or whose record cannot be stored
-    is skipped. A key already kept (a retry of the task) counts as kept. Nothing is kept
-    until every live replica runs `PROVEN_QUERY_MIGRATION`, whose erasure step removes
-    the records. Runs in the request's context, as its asker, after the answer: it never
-    raises."""
+    the source's namespace: a statement in a namespace the asker may not write, on a
+    source that is gone or not ClickHouse, that is not a query or names none of the
+    source's tables, or whose record cannot be stored is skipped. A key already kept (a
+    retry of the task) counts as kept. Nothing is kept until every live replica runs
+    `PROVEN_QUERY_MIGRATION`, whose erasure step removes the records. Runs in the
+    request's context, as its asker, after the answer: it never raises."""
     set_query_tag("live.proven.keep")
     try:
         if not await machines.fleet_at_cached(PROVEN_QUERY_MIGRATION):
@@ -89,6 +92,10 @@ async def keep(org: str, run_id: str, statements: Sequence[CitedStatement]) -> N
 
 async def _record(org: str, run_id: str, s: CitedStatement) -> MemorySetInput | None:
     """The write of `s`'s record, or None when it is skipped (`keep`)."""
+    # Every reader of the namespace recalls the record: an asker who may only read it (a
+    # viewer, a read-only token) keeps none, as its own `memory.set` there is refused.
+    if await authz.row_reach(org, s.namespace, Role.WRITER) is not True:
+        return None
     row = await registrations.row(org, s.namespace, s.source_name)
     if row is None or row.deleted or row.engine != "clickhouse":
         return None
@@ -108,7 +115,7 @@ async def _record(org: str, run_id: str, s: CitedStatement) -> MemorySetInput | 
             source_id=row.source_id,
             columns=list(s.columns),
             as_of=s.as_of,
-            run_id=run_id,
+            run=run_tag(run_id),
         )
     except PydanticValidationError:
         return None
@@ -139,11 +146,13 @@ def _read(sql: str, row: SourceRow) -> tuple[sqltext.Parameterized | None, list[
 
 
 async def _stored(write: MemorySetInput) -> bool:
-    """Whether the record is stored: written now, or already at its key. Any other refusal
-    of the write (its value too large, a blocked pattern) is logged and skips it; a
-    failure of a store raises."""
+    """Whether the record is stored: written now, or already at its key. It takes the label
+    `memory.set` computes for the asker's write in the request (`labelled`): from what the
+    asker's runs and token read, and for whom. Any other refusal of the write (its value
+    too large, a blocked pattern, a derivation the asker must declare) is logged and skips
+    it; a failure of a store raises."""
     try:
-        await handle_memory_set(write)
+        await handle_memory_set(write, labelled=True)
     except (HTTPException, LoomServerError) as e:
         code = wire_code(e, "")
         if code == "PRECONDITION_FAILED":
@@ -159,8 +168,10 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut
     """Up to `EXAMPLES_MAX` proven queries of the live source `row` over `tables` (lower-case
     `db.table`), one per shape, the most tables in common first, then the newest, as the
     request is served their records: a record whose value is not a proven query's, or that
-    a registration of the same name removed since wrote, is left out. Best effort: a store
-    that fails answers none. Its statements carry the request's tag and this step's."""
+    a registration of the same name removed since wrote, is left out. The records offered
+    are noted as served (`note_shared_served`): the request's read receipts name them.
+    Best effort: a store that fails answers none. Its statements carry the request's tag
+    and this step's."""
     tags = table_tags(tables)
     if not tags:
         return []
@@ -168,7 +179,7 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut
         with query_step_tag("live.proven.examples"):
             keys = await store.example_keys(row.org, row.namespace, row.source_name, tags)
             found = {r.memory_key: r for r in await shared_rows(row.org, row.namespace, keys)}
-        out: list[ProvenQueryOut] = []
+        offered: list[tuple[Any, ProvenValue]] = []
         for key in keys:
             if (record := found.get(key)) is None:
                 continue
@@ -176,21 +187,24 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut
                 value = ProvenValue.model_validate(record.value)
             except PydanticValidationError:
                 continue
-            if value.source_id != row.source_id:
-                continue
-            out.append(
-                ProvenQueryOut(
-                    statement=value.statement,
-                    params=value.params,
-                    example=value.example,
-                    tables=value.tables,
-                    as_of=value.as_of,
-                    memory_key=key,
-                )
-            )
+            if value.source_id == row.source_id:
+                offered.append((record, value))
+                if len(offered) == EXAMPLES_MAX:
+                    break
     except Exception as e:  # noqa: BLE001 — a refusal's proven queries never fail the refusal
         log.warning("proven queries not read: %s", type(e).__name__)
         return []
-    if out:
-        metrics.record_live_proven(result="returned", n=len(out))
-    return out[:EXAMPLES_MAX]
+    if offered:
+        note_shared_served("live.query", row.org, row.namespace, [r for r, _ in offered])
+        metrics.record_live_proven(result="returned", n=len(offered))
+    return [
+        ProvenQueryOut(
+            statement=value.statement,
+            params=value.params,
+            example=value.example,
+            tables=value.tables,
+            as_of=value.as_of,
+            memory_key=record.memory_key,
+        )
+        for record, value in offered
+    ]

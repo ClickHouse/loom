@@ -1133,11 +1133,15 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
 def _keeps_proven(ticket: Ticket, state: agent.State | None) -> bool:
     """Whether the answer may keep proven queries. A record is a shared row of its live
     source's namespace, which every reader of the namespace recalls, so the answer read
-    nothing beyond what they read: one namespace and no mirror, no result that holds the
-    text of another namespace or of none (`State.carried`), and no stored content but its
-    live results. A memory, document or code read may serve a row of one user or one
-    audience, whose values the model could copy into a statement's literals."""
+    nothing beyond what they read: one namespace and no mirror, for no audience narrower
+    than the asker's (`_narrowed`), whose conversation the namespace's other readers do
+    not see, no result that holds the text of another namespace or of none
+    (`State.carried`), and no stored content but its live results. A memory, document or
+    code read may serve a row of one user or one audience, whose values the model could
+    copy into a statement's literals."""
     if state is None or ticket.mirrored or len(ticket.members) != 1:
+        return False
+    if _narrowed(ticket.answer_reach):
         return False
     if state.carried - {(ticket.org, ticket.namespace)}:
         return False

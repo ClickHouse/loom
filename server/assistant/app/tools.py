@@ -616,19 +616,21 @@ class Tools:
         """Why a `live.query` request is refused before it is sent, as the model reads it,
         or None to send it; `left_ms` is the time it may use. A call runs an approved
         operation (`op`) or ad hoc SQL on a live source (`source` and `sql`), which the
-        live plane runs only where the source admits it; one with PromQL is refused. Two
-        checks end the answer instead: a call with a key no live call takes, or that names
-        neither an operation nor a source (`tool_outside_plan`), and a call of a namespace
-        outside the answer's set (`namespace_not_in_set`). A read of a stored result's page
-        holds no calls, and counts as one."""
+        live plane runs only where the source admits it; one with PromQL is refused, and so
+        is one that names neither an operation nor a source. Two checks end the answer
+        instead: a call with a key no live call takes (`tool_outside_plan`), and a call of
+        a namespace outside the answer's set (`namespace_not_in_set`). A read of a stored
+        result's page holds no calls, and counts as one."""
         entries = live_cites.calls(args)
         if any(_PROMQL_KEY in c for c in entries):
-            return Recoverable(
-                "NAMED_OPERATIONS_ONLY", "this answer runs operations and SQL, not PromQL"
-            )
-        if any(set(c) - _CALL_KEYS or not _names_a_target(c) for c in entries):
+            return Recoverable("PROMQL_NOT_RUN", "this answer runs operations and SQL, not PromQL")
+        if any(set(c) - _CALL_KEYS for c in entries):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
+            )
+        if not all(map(_names_a_target, entries)):
+            return Recoverable(
+                "OP_OR_SOURCE", "each live call names an op, or a source with its sql"
             )
         # An address that does not parse is sent on: the live plane answers it not_found,
         # with the operations it may have meant.

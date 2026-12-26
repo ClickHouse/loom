@@ -171,6 +171,11 @@ def test_proven_queries_are_cut_after_the_excerpt_and_before_operations() -> Non
     fewer = suggest.bounded_rewrite(base, ops, wide, proven=[*longer, too_long])
     assert len(fewer["operations"]) == 3
     assert [q["memory_key"] for q in fewer["proven_queries"]] == ["k0", "k1"]
+    # A first query under the bound alone, but not beside the rewrite's other keys, is
+    # left out alone: the shorter ones after it still show.
+    crowded = {"statement": "x" * 3960, "memory_key": "k8"}
+    after = suggest.bounded_rewrite(base, [], [], proven=[crowded, *proven])
+    assert [q["memory_key"] for q in after["proven_queries"]] == ["k0", "k1", "k2"]
     # None lists no key; an empty list says none ran over the tables.
     assert "proven_queries" not in suggest.bounded_rewrite(base, ops, wide)
     assert suggest.bounded_rewrite(base, ops, wide, proven=[])["proven_queries"] == []

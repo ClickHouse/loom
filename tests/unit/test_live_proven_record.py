@@ -129,7 +129,7 @@ def test_a_value_is_a_closed_shape() -> None:
         "source_id": "s1",
         "columns": [["1", "UInt8"]],
         "as_of": None,
-        "run_id": "assistant-0123",
+        "run": "c" * 12,
     }
     assert ProvenValue.model_validate(value).engine == "clickhouse"
     for wrong in (
@@ -139,6 +139,8 @@ def test_a_value_is_a_closed_shape() -> None:
         {"tables": []},
         {"shape": "short"},
         {"engine": "postgres"},
+        # The answer's run id, where the value holds its tag alone.
+        {"run": "assistant-0123"},
     ):
         with pytest.raises(ValidationError):
             ProvenValue.model_validate({**value, **wrong})

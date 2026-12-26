@@ -1205,6 +1205,8 @@ def _gap(between: str) -> str:
 def _kept_literals(tokens: Sequence[Token]) -> set[int]:
     """The indexes of the literals `parameterize` keeps as written (its docstring)."""
     kept: set[int] = set()
+    # The numbers right after a count word, which a `,` or `/` continues (`LIMIT 5, 10`).
+    counts: set[int] = set()
     # Per bracket depth: whether a position list (ORDER BY, GROUP BY) is open there, and
     # whether the bracket holds a type's arguments.
     positional: list[bool] = [False]
@@ -1238,17 +1240,22 @@ def _kept_literals(tokens: Sequence[Token]) -> set[int]:
         if t.kind not in ("string", "number"):
             continue
         after = tokens[i + 1] if i + 1 < len(tokens) else None
-        if typed[-1] or (
-            t.kind == "number"
-            and prev is not None
-            and (
-                prev.upper in _COUNT_WORDS
-                or prev.text == "."
-                or (prev.text in (",", "/") and i - 2 in kept and tokens[i - 2].kind == "number")
-                or (
-                    positional[-1]
-                    and (prev.upper == "BY" or prev.text == ",")
-                    and (after is None or after.text in (",", ")") or after.kind == "word")
+        if t.kind == "number" and prev is not None and prev.upper in _COUNT_WORDS:
+            counts.add(i)
+        if (
+            typed[-1]
+            or i in counts
+            or (
+                t.kind == "number"
+                and prev is not None
+                and (
+                    prev.text == "."
+                    or (prev.text in (",", "/") and i - 2 in counts)
+                    or (
+                        positional[-1]
+                        and (prev.upper == "BY" or prev.text == ",")
+                        and (after is None or after.text in (",", ")") or after.kind == "word")
+                    )
                 )
             )
         ):

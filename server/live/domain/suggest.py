@@ -124,13 +124,19 @@ def bounded_rewrite(
     from `cards` (by table), within `REWRITE_MAX_CHARS` of JSON: the excerpt lists fewer
     columns first, then leaves out its second table, then its first. Past that a proven
     query is left out, from the last, and the excerpt tried whole again, and only then an
-    operation, from the last. A proven query too long to fit alone is never listed. Each
-    part is written once and measured once: a try adds up their sizes."""
+    operation, from the last. A proven query too long to fit with every other list empty is
+    never listed. Each part is written once and measured once: a try adds up their
+    sizes."""
     addresses = cards or {}
-    queries = [q for q in proven or () if _chars(q) < REWRITE_MAX_CHARS]
+    queries: list[Mapping[str, Any]] = []
 
     def listed(n: int) -> dict[str, Any]:
         return {} if proven is None else {"proven_queries": queries[:n]}
+
+    # The rewrite with every list empty. A proven query too long to fit beside it alone is
+    # left out before any try, so it never displaces a shorter one after it.
+    empty = _chars({**base, "operations": [], **listed(0), "excerpt": []})
+    queries = [q for q in proven or () if empty + _chars(q) <= REWRITE_MAX_CHARS]
 
     # Each object's excerpt at each column step, and its size.
     cut = [
@@ -150,7 +156,6 @@ def bounded_rewrite(
     tries = [(n, step) for n in range(len(objects), 0, -1) for step in range(len(_COLUMN_STEPS))]
     tries.append((0, 0))
     op_chars, query_chars = [_chars(o) for o in operations], [_chars(q) for q in queries]
-    empty = _chars({**base, "operations": [], **listed(0), "excerpt": []})
     for kept in range(len(operations), -1, -1):
         for offered in range(len(queries), -1, -1):
             room = REWRITE_MAX_CHARS - empty - _added(op_chars[:kept])

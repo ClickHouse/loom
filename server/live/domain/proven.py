@@ -105,8 +105,8 @@ def _time(raw: Any) -> datetime | None:
 
 
 def run_tag(run_id: str) -> str:
-    """The tag of an answer's run in its records' keys and traces: 12 hex of its sha256,
-    so neither holds the run's id."""
+    """The tag of an answer's run in its records' keys, traces and values: 12 hex of its
+    sha256, so none of them holds the run's id."""
     return hashlib.sha256(run_id.encode()).hexdigest()[:_RUN_TAG_LEN]
 
 
@@ -164,7 +164,8 @@ class ProvenValue(BaseModel):
     engine: Literal["clickhouse"] = "clickhouse"
     columns: list[tuple[str, str]] = Field(max_length=1024)
     as_of: datetime | None = None
-    run_id: str = Field(max_length=128)
+    # The answer's run tag (`run_tag`), never its id.
+    run: str = Field(pattern=r"^[0-9a-f]{12}$")
 
 
 def proven_tables(tables: Iterable[str], objects: Sequence[str]) -> list[str]:

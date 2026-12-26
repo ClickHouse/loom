@@ -8,17 +8,21 @@ erasure's residue counts none of the user's.
 
 The records are kept in this process as an answer's deferred task keeps them, against
 the stores of the server under test, which revises one and runs the erasure over HTTP.
-Runs under both authorities (the `integration-postgres` job names the file). Skips
-without LOOM_BASE_URL and LOOM_CH_HOST.
+The first case runs under both authorities; the second reads the Postgres heads and
+journal and skips under the ClickHouse authority (the `integration-postgres` job names
+the file). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import pytest
 
+from server.core import pg
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._proven import (  # noqa: F401 — fixture reuse
@@ -80,8 +84,6 @@ async def _history(ch: Any, org: str, keys: list[str]) -> dict[str, set[str]]:
 async def _postgres(org: str, keys: list[str]) -> dict[str, set[str]]:
     """Under the Postgres authority, each key's writers across its head and journal rows,
     the journal's writer column and its payload's."""
-    from server.core import pg
-
     out: dict[str, set[str]] = {}
     async with pg.connection() as conn:
         heads = await conn.fetch(
@@ -107,16 +109,23 @@ def _names_ana(writers: set[str]) -> bool:
     return ANA in str(writers).lower()
 
 
-async def test_a_users_erasure_removes_the_records_they_alone_wrote(
-    control_plane_url: str, mint_test_token: Callable[..., str], held_sources: Sources
-) -> None:
-    """Fails when a user erasure leaves a record the user alone wrote, under any case of
-    their name, in either table or store; deletes a record another writer revised, or
-    leaves the user's name on it; removes another writer's records; or counts a record
-    of the user's as residue."""
-    from server.core import pg
-    from server.live.app import proven
+@dataclass(frozen=True)
+class _Erased:
+    """Ana's erasure, run over records Ana and Bo kept: Ana's own keys, hers that Bo
+    revised, Bo's, and the erasure's answer."""
 
+    org: str
+    own: list[str]
+    revised: str
+    bos: list[str]
+    answer: dict[str, Any]
+
+
+async def _ana_erased(
+    ch: Any, url: str, mint_test_token: Callable[..., str], held_sources: Sources
+) -> _Erased:
+    """Ana keeps four records, one under another case of her name, and Bo two; Bo revises
+    one of Ana's, and an admin erases Ana."""
     org = unique_org("erasure-proven")
     held_sources[(org, NS, NAME)] = source(org, NS)
     admin = mint_test_token(
@@ -129,56 +138,77 @@ async def test_a_users_erasure_removes_the_records_they_alone_wrote(
     bo = mint_test_token(
         org=org, namespaces=[NS], roles=["writer"], subject=BO, is_service_account=False
     )
+    runs = {sql: await keep(org, ANA, NS, [sql]) for sql in (*OWN, REVISED)}
+    runs[CASED] = await keep(org, "Ana@Example.com", NS, [CASED])
+    theirs = await keep(org, BO, NS, BOS)
+    own = [key(sql, runs[sql]) for sql in (*OWN, CASED)]
+    revised = key(REVISED, runs[REVISED])
+    bos = [key(sql, theirs) for sql in BOS]
+
+    async def held() -> dict[str, Any]:
+        kept = {r["memory_key"]: r for r in await records(ch, org)}
+        return kept if set(kept) == {*own, revised, *bos} else {}
+
+    # Under the Postgres authority ClickHouse's rows follow the commit.
+    kept = await eventually(held, max_wait=60, description="the records in ClickHouse")
+    await _call(
+        url,
+        bo,
+        "memory.update_by_id",
+        {"org": org, "memory_id": kept[revised]["memory_id"], "tags": ["reviewed"]},
+    )
+
+    async def revised_by_bo() -> bool:
+        writers = (await _history(ch, org, [revised])).get(revised, set())
+        return f"human:{BO}" in writers
+
+    await eventually(revised_by_bo, max_wait=60, description="Bo's version in ClickHouse")
+    answer = await _call(
+        url,
+        admin,
+        "erasure.request",
+        {"org": org, "scope_type": "user_id", "scope_value": ANA, "requester": "ops"},
+    )
+    assert answer["status"] == "completed", answer
+    return _Erased(org, own, revised, bos, answer)
+
+
+async def test_a_users_erasure_removes_the_records_they_alone_wrote(
+    control_plane_url: str, mint_test_token: Callable[..., str], held_sources: Sources
+) -> None:
+    """Fails when a user erasure leaves a record the user alone wrote, under any case of
+    their name, in either ClickHouse table; deletes a record another writer revised, or
+    leaves the user's name on it; removes another writer's records; or counts a record of
+    the user's as residue."""
+    from server.live.app import proven
 
     async with _in_process.stores() as ch:
-        runs = {sql: await keep(org, ANA, NS, [sql]) for sql in (*OWN, REVISED)}
-        runs[CASED] = await keep(org, "Ana@Example.com", NS, [CASED])
-        theirs = await keep(org, BO, NS, BOS)
-        own = [key(sql, runs[sql]) for sql in (*OWN, CASED)]
-        revised = key(REVISED, runs[REVISED])
-        bos = [key(sql, theirs) for sql in BOS]
+        e = await _ana_erased(ch, control_plane_url, mint_test_token, held_sources)
+        residue = e.answer["residue"]
+        assert not {k: n for k, n in residue.items() if k.startswith("proven_query:")}
 
-        async def held() -> dict[str, Any]:
-            kept = {r["memory_key"]: r for r in await records(ch, org)}
-            return kept if set(kept) == {*own, revised, *bos} else {}
-
-        # Under the Postgres authority ClickHouse's rows follow the commit.
-        kept = await eventually(held, max_wait=60, description="the records in ClickHouse")
-        await _call(
-            control_plane_url,
-            bo,
-            "memory.update_by_id",
-            {"org": org, "memory_id": kept[revised]["memory_id"], "tags": ["reviewed"]},
-        )
-
-        async def revised_by_bo() -> bool:
-            writers = (await _history(ch, org, [revised])).get(revised, set())
-            return f"human:{BO}" in writers
-
-        await eventually(revised_by_bo, max_wait=60, description="Bo's version in ClickHouse")
-
-        out = await _call(
-            control_plane_url,
-            admin,
-            "erasure.request",
-            {"org": org, "scope_type": "user_id", "scope_value": ANA, "requester": "ops"},
-        )
-        assert out["status"] == "completed", out
-        assert not {k: n for k, n in out["residue"].items() if k.startswith("proven_query:")}
-
-        after = await _history(ch, org, [*own, revised, *bos])
-        assert not set(own) & set(after), after
-        assert after[revised] and not _names_ana(after[revised]), after
-        assert f"human:{BO}" in after[revised] and "human:<erased>" in after[revised], after
-        assert all(after[k] == {f"human:{BO}"} for k in bos), after
-
-        if pg.enabled():
-            stored = await _postgres(org, [*own, revised, *bos])
-            assert not set(own) & set(stored), stored
-            assert stored[revised] and not _names_ana(stored[revised]), stored
-            assert all(stored[k] == {f"human:{BO}"} for k in bos), stored
+        after = await _history(ch, e.org, [*e.own, e.revised, *e.bos])
+        assert not set(e.own) & set(after), after
+        assert after[e.revised] and not _names_ana(after[e.revised]), after
+        assert {f"human:{BO}", "human:<erased>"} <= after[e.revised], after
+        assert all(after[k] == {f"human:{BO}"} for k in e.bos), after
 
         # Bo's records are still offered.
-        with signed_in(org, BO, [NS]):
-            offered = await proven.examples(source(org, NS), [EVENTS])
-        assert set(bos) <= {q.memory_key for q in offered}, offered
+        with signed_in(e.org, BO, [NS]):
+            offered = await proven.examples(source(e.org, NS), [EVENTS])
+        assert set(e.bos) <= {q.memory_key for q in offered}, offered
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads and journal")
+async def test_under_postgres_the_erasure_removes_them_from_the_heads_and_journal(
+    control_plane_url: str, mint_test_token: Callable[..., str], held_sources: Sources
+) -> None:
+    """Fails when a user erasure leaves a record the user alone wrote in the Postgres heads
+    or journal, leaves the user's name on a record another writer revised, or changes
+    another writer's records there."""
+    async with _in_process.stores() as ch:
+        e = await _ana_erased(ch, control_plane_url, mint_test_token, held_sources)
+        stored = await _postgres(e.org, [*e.own, e.revised, *e.bos])
+    assert not set(e.own) & set(stored), stored
+    assert stored[e.revised] and not _names_ana(stored[e.revised]), stored
+    assert all(stored[k] == {f"human:{BO}"} for k in e.bos), stored

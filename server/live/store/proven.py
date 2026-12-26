@@ -16,7 +16,8 @@ from server.memory.domain.delete_marks import PROVEN_TRACE
 from server.memory.domain.memory_types import PROVEN_QUERY
 
 # At most one key per shape (the key's third part), the most tables in common first, then
-# the newest.
+# the newest: `version` is the write's time in nanoseconds, where `created_at` keeps whole
+# seconds.
 _EXAMPLE_KEYS: Final = """
 SELECT memory_key
 FROM loom.memory FINAL
@@ -27,7 +28,7 @@ WHERE org = {org:String} AND namespace = {ns:String}
   AND startsWith(source_trace, {trace:String})
   AND tombstoned_at IS NULL AND status = 'active' AND sensitivity != 'high'
   AND hasAny(tags, {table_tags:Array(String)})
-ORDER BY length(arrayIntersect(tags, {table_tags:Array(String)})) DESC, created_at DESC,
+ORDER BY length(arrayIntersect(tags, {table_tags:Array(String)})) DESC, version DESC,
   memory_key
 LIMIT 1 BY splitByChar(':', memory_key)[3]
 LIMIT {limit:UInt8}

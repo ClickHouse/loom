@@ -710,7 +710,7 @@ written after the answer as its asker. Its value holds:
   literals left out;
 - `tables`, the source's tables it reads, and `columns`, the result's names and types;
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
-  `run_id`, the answer's run.
+  `run`, 12 hex of the answer's run, which never holds the run's id.
 
 A literal that shapes the statement stays as written: the count of a `LIMIT`, `OFFSET`,
 `TOP` or `SAMPLE`, a tuple index, a positional `ORDER BY` or `GROUP BY` item, a type's
@@ -720,19 +720,23 @@ The key is `proven_query:<live source>:<12 hex of the shape>:<12 hex of the run>
 answer keeps one record per statement shape of each source. The tags `live-source:<name>`
 and `live-table:<db.table>` name the source and its tables, 16 tags at most.
 
-Every reader of the namespace recalls a record, so an answer keeps one only when it read
-nothing beyond what they read: one namespace and no mirror, no result that holds another
-namespace's text, and no stored content but its live results. An answer that also read
-memories, documents or code keeps none, since such a read may serve a row of one user or
-one audience, whose values a statement's literals could repeat. The literals can still
-come from the question and the earlier messages the caller sent. None is kept until
+Every reader of the namespace recalls a record, so it is kept only for an asker who holds
+`writer` on the namespace, and it takes the label `memory.set` gives that asker's write in
+the same request. An answer keeps one only when it read nothing beyond what the
+namespace's readers read: one namespace and no mirror, no audience narrower than the
+asker's, no result that holds another namespace's text, and no stored content but its
+live results. An answer that also read memories, documents or code keeps none, since such
+a read may serve a row of one user or one audience, whose values a statement's literals
+could repeat. The literals can still come from the question and the earlier messages the
+caller sent. None is kept until
 every live process runs the migration that indexes the records' writers for erasure. The
 server alone writes the record's `source_trace`, `live.proven:<12 hex of the run>`.
 
 A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
 `proven_queries`, up to three of the source's proven queries over the tables it names:
-one per shape, the most tables in common first, then the newest. Each holds `statement`,
-`params`, `example`, `tables`, `as_of` and `memory_key`. A record written for a live source
+one per shape, the most tables in common first, then the most recently written. Each
+holds `statement`, `params`, `example`, `tables`, `as_of` and `memory_key`, and the
+request's read receipts name each record offered, at its version. A record written for a live source
 of the same name that was removed since is not offered. The namespace's readers read the
 records as any memory row: `memory.list` with `memory_type: "proven_query"`, `memory.get`
 and search. A record classed `high` is never offered. A record leaves by

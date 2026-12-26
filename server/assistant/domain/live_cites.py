@@ -1,10 +1,10 @@
 """The citable calls of a `live.query` result. A call that answered (`ok` or `partial`)
 is cited by the first 12 hex digits of its own receipt digest, `[live:<12 hex>]`, which
-the live plane computes over the operation, its bound parameters and the whole result: a
-citation names what ran, never what the model asked for. A page read of a call's stored
-result carries no receipt, and its rows are cited by that call's marker. A call of an
-operation the answer offered also carries that operation's title. Pure: the receipts
-belong to the app layer."""
+the live plane computes over the operation, its bound parameters (an ad hoc call's
+statement digest in their place) and the whole result: a citation names what ran, never
+what the model asked for. A page read of a call's stored result carries no receipt, and
+its rows are cited by that call's marker. A call of an operation the answer offered also
+carries that operation's title. Pure: the receipts belong to the app layer."""
 
 from __future__ import annotations
 

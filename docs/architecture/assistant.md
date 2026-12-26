@@ -592,21 +592,22 @@ argument it carries. An input of `live.query` sent as null is left out, so a nul
 `handle` beside calls is no page read. A request that is no [repeat](#repeats) is checked
 before it is sent, in this order:
 
-| Check                                                                       | A failure                                                                       |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| A call carries an ad hoc PromQL query (`promql`)                            | Shown to the model: `this answer runs operations and SQL, not PromQL`           |
-| A call carries any other key `live.query` does not take, or names no target | The answer ends, `tool_outside_plan`                                            |
-| A call's operation or live source belongs to a namespace outside the set    | The answer ends, `namespace_not_in_set`, naming only the set                    |
-| It holds calls and a page input, or neither calls nor a `handle`            | Shown to the model: `send calls, or a cut result's next arguments as they came` |
-| Its calls would pass the tool budget                                        | Shown to the model: `the answer has N tool calls left`                          |
-| It holds more calls than `live_query_max_calls`                             | Shown to the model: `a live request holds at most N calls`                      |
-| Less than a second is left before the answer's wrap-up threshold            | Shown to the model: `no time is left for a live operation`                      |
+| Check                                                                    | A failure                                                                       |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| A call carries an ad hoc PromQL query (`promql`)                         | Shown to the model: `this answer runs operations and SQL, not PromQL`           |
+| A call carries any other key `live.query` does not take                  | The answer ends, `tool_outside_plan`                                            |
+| A call names neither an operation nor a live source                      | Shown to the model: `each live call names an op, or a source with its sql`      |
+| A call's operation or live source belongs to a namespace outside the set | The answer ends, `namespace_not_in_set`, naming only the set                    |
+| It holds calls and a page input, or neither calls nor a `handle`         | Shown to the model: `send calls, or a cut result's next arguments as they came` |
+| Its calls would pass the tool budget                                     | Shown to the model: `the answer has N tool calls left`                          |
+| It holds more calls than `live_query_max_calls`                          | Shown to the model: `a live request holds at most N calls`                      |
+| Less than a second is left before the answer's wrap-up threshold         | Shown to the model: `no time is left for a live operation`                      |
 
 A call runs an approved operation (`op`) or ad hoc SQL on a live source (`source` with
 `sql`), which the live plane runs only on a source whose admin turned it on. A call
-carrying `promql` is refused as `NAMED_OPERATIONS_ONLY` before its other keys are checked,
-and one that names neither an operation nor a source as text ends the answer as
-`tool_outside_plan`. A request with no
+carrying `promql` is refused as `PROMQL_NOT_RUN` before its other keys are checked, and
+one that names neither an operation nor a live source as `OP_OR_SOURCE`, which the model
+can correct. A request with no
 calls and no `handle` (an empty list of calls included), or with a page input beside its
 calls, is refused as `CALLS_OR_PAGE`, since the live handler would refuse it for the
 `deadline_ms` the host sets. An address that does not parse as

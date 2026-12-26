@@ -295,15 +295,40 @@ def test_a_repeated_live_request_is_a_repeat_however_long_it_may_wait(
     assert [args["deadline_ms"] for _, args in offline] == [10_000]
 
 
-def test_a_call_with_a_promql_query_is_refused_as_named_operations_only(offline: list) -> None:
+def test_a_call_with_a_promql_query_is_refused_as_promql_not_run(offline: list) -> None:
     tool = tools.Tools("acme", HOME, "t", "r")
     for call in ({"source": f"{HOME}/metrics", "promql": "up"}, {"op": STATUS, "promql": "up"}):
         refused = _sent(tool, {"calls": [call]})
-        assert refused.result["error"]["code"] == "NAMED_OPERATIONS_ONLY"
+        assert refused.result["error"]["code"] == "PROMQL_NOT_RUN"
         assert (
             refused.result["error"]["message"] == "this answer runs operations and SQL, not PromQL"
         )
     assert offline == [] and tool.calls_used == 2
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"params": {}},
+        {"op": 7},
+        # A statement that names no live source as text.
+        {"sql": "SELECT count() FROM t.tickets"},
+        {"source": 7, "sql": "SELECT 1"},
+    ],
+)
+def test_a_call_that_names_no_target_is_refused_unsent_for_the_model_to_correct(
+    offline: list, call: dict[str, Any]
+) -> None:
+    """Fails when a call sent without its `op` or `source`, a mistake the model can
+    correct, ends the answer or is sent."""
+    refused = _sent(tools.Tools("acme", HOME, "t", "r"), {"calls": [{"op": STATUS}, call]})
+    assert _refused_unsent(refused) and refused.result == {
+        "error": {
+            "code": "OP_OR_SOURCE",
+            "message": "each live call names an op, or a source with its sql",
+        }
+    }
+    assert offline == []
 
 
 def test_an_ad_hoc_statement_on_a_source_of_the_set_is_sent_and_one_outside_ends_the_answer(
@@ -360,18 +385,8 @@ def test_a_call_of_a_namespace_outside_the_set_ends_the_answer_naming_only_the_s
     assert [args["calls"][0]["op"] for _, args in offline] == [f"{PUBLIC}/tickets/status"]
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        {"op": STATUS, "bogus": 1},
-        {"params": {}},
-        {"op": 7},
-        # A statement that names no live source as text.
-        {"sql": "SELECT 1"},
-        {"source": 7, "sql": "SELECT 1"},
-    ],
-)
-def test_a_call_outside_the_operation_s_schema_ends_the_answer(
+@pytest.mark.parametrize("call", [{"op": STATUS, "bogus": 1}, {"sql": "SELECT 1", "database": "t"}])
+def test_a_call_with_a_key_no_live_call_takes_ends_the_answer(
     offline: list, call: dict[str, Any]
 ) -> None:
     with pytest.raises(AssistantUpstreamError, match="bounded schema"):

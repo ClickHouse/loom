@@ -62,6 +62,13 @@ def test_a_literal_that_shapes_the_statement_stays_as_written(sql: str) -> None:
     assert p is not None and (p.statement, p.params) == (sql, ())
 
 
+def test_a_value_after_a_kept_index_is_a_parameter() -> None:
+    """Only a count's `,` or `/` continues it: the value after a tuple index is a value."""
+    p = parameterize("SELECT t.1, 42, 7 / 2 FROM t LIMIT 5, 10")
+    assert p is not None
+    assert p.statement == "SELECT t.1, {p1:Int64}, {p2:Int64} / {p3:Int64} FROM t LIMIT 5, 10"
+
+
 def test_a_number_in_an_expression_of_an_order_list_is_a_parameter() -> None:
     p = parameterize("SELECT a FROM t ORDER BY 1, a + 1")
     assert p is not None and p.statement == "SELECT a FROM t ORDER BY 1, a + {p1:Int64}"

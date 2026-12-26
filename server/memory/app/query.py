@@ -1185,6 +1185,23 @@ async def shared_rows(org: str, namespace: str, keys: Sequence[str]) -> list[Mem
     )
 
 
+def note_shared_served(operation: str, org: str, namespace: str, rows: Sequence[MemoryRow]) -> None:
+    """Note the rows of `shared_rows` that another plane's `operation` served, as
+    `memory.bulk_get` notes its own: their keys in the exposure ledger, and each row at its
+    version for the request's read receipts (`note_row`). Never raises."""
+    import server.memory.store as memory_repo
+    from server.memory.app.read_receipts import note_row
+
+    if not rows:
+        return
+    identity = memory_repo.Identity(
+        org=org, namespace=namespace, agent="-", user_id="-", session_id="-"
+    )
+    _record_read_exposure(operation, identity, [str(r.memory_key) for r in rows])
+    for row in rows:
+        note_row(row)
+
+
 async def handle_memory_bulk_get(
     input: MemoryBulkGetInput,
 ) -> MemoryBulkGetOutput:

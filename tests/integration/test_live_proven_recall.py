@@ -8,7 +8,6 @@ trace. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from tests.integration._live_targets import store  # noqa: F401 — fixture reuse
@@ -56,7 +55,7 @@ async def _forged(org: str) -> None:
         "source_id": source(org, NS).source_id,
         "columns": [["n", "UInt64"]],
         "as_of": "2026-11-02T10:00:00Z",
-        "run_id": "run-forged",
+        "run": "f" * 12,
     }
     with signed_in(org, BO, [NS]):
         await handle_memory_set(
@@ -86,7 +85,6 @@ async def test_a_refusal_offers_three_records_over_its_tables_newest_first(
         held_sources[(*at, NAME)] = source(*at)
     for sql in SHAPES:
         await keep(org, ANA, NS, [sql])
-        await asyncio.sleep(0.01)  # one creation time per record
     await keep(org, ANA, NS, [ITEMS])
     await keep(org, ANA, OTHER_NS, [OTHER_NAMESPACE])
     await keep(other_org, MALLORY, NS, [OTHER_ORG])

@@ -228,10 +228,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in
     the writer's scope (`_writer_scope`, below) answers `conflict`, pinned or not, and no
-    pinned peer refuses it. A `definition`, `requirement`, `hypothesis` or `experiment`
-    row, also key-identified, is judged alone (`JUDGED_ALONE_TYPES`): it answers `clear`
-    with no peer read, and no flag, fold or automatic retirement judges it against a row
-    under another key; two such rows conflict only through a `memory.link contradicts`
+    pinned peer refuses it. A `definition`, `requirement`, `hypothesis`, `experiment` or
+    `proven_query` row, also key-identified, is judged alone (`JUDGED_ALONE_TYPES`): it
+    answers `clear` with no peer read, and no flag, fold or automatic retirement judges it
+    against a row under another key; two such rows conflict only through a
+    `memory.link contradicts`
     ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 
     Under a token bounded to one user (`read_user_id`), or for a write that names its

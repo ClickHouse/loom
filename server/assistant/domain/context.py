@@ -248,7 +248,9 @@ def description(op: str, *, over_a_set: bool) -> str:
 LIVE_DESCRIPTION: Final = (
     "Run approved live operations of this answer's namespaces, those listed under Live "
     "operations, each `op` named <namespace>/<live source>/<operation> with its typed "
-    "`params`; each call that answers carries the `cite` marker a live citation writes."
+    "`params`, or one read-only SQL statement, `sql`, on a live source, `source` named "
+    "<namespace>/<live source>, where its admin turned ad hoc SQL on; each call that "
+    "answers carries the `cite` marker a live citation writes."
 )
 # An admin wrote each title and parameter in the live source's approved spec, so the
 # lines sit in a `data` fence (`prompt_fence.fence_data`), whose note the instructions give.
