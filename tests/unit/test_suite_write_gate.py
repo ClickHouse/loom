@@ -633,6 +633,7 @@ _VERIFIED = {
     [
         {},
         {"agent": ""},
+        {"user_id": ""},
         _PROPOSED,
         _VERIFIED,
         _VERIFIED | {"agent": ""},
@@ -655,8 +656,8 @@ async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_t
     if proposal:
         gone = None if proposal == "live" else datetime(2026, 1, 1)
         name = "ns" if held != "ns" else shadow_of("ns")
-        other = {"agent": hidden.agent, "tombstoned_at": gone, **_PROPOSED}
-        heads.append(_row(namespace=name, value="Later.", **other))
+        other = {"agent": hidden.agent, "user_id": hidden.user_id, "tombstoned_at": gone}
+        heads.append(_row(namespace=name, value="Later.", **other, **_PROPOSED))
     row = {"namespace": written, "status": "active", "requires_review": False}
     row |= {"verified_by": "", "verified_at": None, "verified_sha256": ""}
     repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))
@@ -724,10 +725,10 @@ async def test_a_revision_to_a_hidden_versions_text_is_refused_as_any_other(
     monkeypatch.setattr(review_gate, "rules_for", rules_for)
     monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
     for existing, value in ((labelled, _OLD), (hidden, _OLD)):
-        await update._refuse_hidden_text(existing, _next(existing, value=value), ch=None)
+        await update.refuse_hidden_text(existing, _next(existing, value=value), ch=None)
     assert read == []
     with pytest.raises(ChecksRequiredError):
-        await update._refuse_hidden_text(labelled, _next(labelled, value=_NEW), ch=None)
+        await update.refuse_hidden_text(labelled, _next(labelled, value=_NEW), ch=None)
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(

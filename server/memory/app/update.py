@@ -1129,26 +1129,23 @@ async def _replayed_revision(
     )
 
 
-async def _refuse_hidden_text(existing: MemoryRow, memory_row: dict[str, Any], *, ch: Any) -> None:
-    """Refuse a revision to the text of a version its caller is not served as its commit
-    refuses any other text. Only the commit of a row of the derived shadow compares a new
-    text with a version the caller did not name, the target's, so only such a row's new text
-    costs the read."""
-    if not is_shadow(existing.namespace) or served_sha256(memory_row) == served_sha256(existing):
+async def refuse_hidden_text(
+    existing: MemoryRow, row: dict[str, Any], *beside: dict[str, Any], ch: Any
+) -> None:
+    """Refuse `row`, a caller's new text over `existing`, as its commit refuses any other text
+    where it repeats a version the caller is not served. `beside`: the rows of the key the
+    commit writes with it. Only the commit of a row of the derived shadow compares a text with
+    a version the caller did not name, the target's, so only such a row's new text costs the
+    read."""
+    if not is_shadow(existing.namespace) or served_sha256(row) == served_sha256(existing):
         return
     pair = await labels.key_pair(
-        Identity(
-            org=existing.org,
-            namespace=existing.namespace,
-            agent=existing.agent,
-            user_id=existing.user_id,
-            session_id=existing.session_id,
-        ),
+        Identity(**{field: getattr(existing, field) for field in Identity.model_fields}),
         existing.memory_key,
         scope=WHOLE_NAMESPACE,
         own_actor=app_provenance.writer_actor() or "",
     )
-    await early_admission.refuse_hidden_text(memory_row, pair, ch=ch)
+    await early_admission.refuse_hidden_text(row, pair, beside=beside, ch=ch)
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -1620,7 +1617,7 @@ async def _write_revision(
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
     if not pipeline:
-        await _refuse_hidden_text(existing, memory_row, ch=ch)
+        await refuse_hidden_text(existing, memory_row, ch=ch)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,
