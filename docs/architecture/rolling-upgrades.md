@@ -21539,7 +21539,7 @@ in ClickHouse as before.
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
 
-883. **An assistant answer's quality trail** (no migration): nothing is gated and nothing
+885. **An assistant answer's quality trail** (no migration): nothing is gated and nothing
      stored changes. Once the checks of an answer that is not mirrored ran, N's
      `assistant.ask` rows in `loom.agent_events` carry `out_support`, `out_abstain`,
      `out_check_failed`, `out_words` and `out_long_sentences`; N-1's never do, and a
