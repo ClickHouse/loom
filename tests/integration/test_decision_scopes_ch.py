@@ -2,7 +2,9 @@
 other's default answer set, mine the same decision from their own documents. Each holds
 its own decision with its own source alone, never merged, and the one said later owns
 one `restates` link to the other; a reader of one namespace resolves only its decision,
-so the link, whose ends are both decisions, is served to a reader of both alone.
+so the link, whose ends are both decisions, is served to a reader of both alone. The
+owner retired with its document, and revived when the document is back, still holds the
+link.
 
 Documents, mining and reads run in-process with the fleet gates open, the link writers'
 too, and the default answer sets stand in for the stored settings. Skips without
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -99,3 +102,41 @@ async def test_a_decision_stated_in_two_scopes_is_two_decisions_joined_by_restat
     assert both[later] == decision_ends.DecisionEnd(second, v.THREE, "derived")
     assert list(await lineage.rows(org, first)) == [key]
     assert list(await lineage.rows(org, second)) == [key]
+
+
+async def _cascade(org: str, namespace: str) -> Counter[str]:
+    """One cascade sweep of the namespace, as the lineage worker runs it, once ClickHouse
+    holds every revision the authority committed."""
+    from server.memory.app import decision_cascade
+
+    await lineage.projected(org, namespace)
+    counts: Counter[str] = Counter()
+    await decision_cascade.cascade_namespace(org, namespace, [namespace], counts)
+    return counts
+
+
+async def test_a_decision_retired_and_revived_keeps_its_restates_link(
+    scopes: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retire of the decision that owns a `restates` link tombstones the
+    link, or the revive's set leaves it out: the link lives only as its row, so a set
+    that dropped it would lose it for good, and no mining compares the decision again."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "decision_cascade_enabled", True)
+    org, first, second = scopes
+    key, uri = v.key(), "notes/review.md"
+    await v.mine(org, first, "notes/standup.md", v.doc(v.THREE), at=_days_ago(3))
+    await v.mine(org, second, uri, v.doc(v.THREE), at=_days_ago(1))
+    earlier, later = decision_address(first, key), decision_address(second, key)
+    decided = {"decided_in": [(canonical(uri), later)]}
+    restates = {"restates": [(later, earlier)]}
+    assert await v.links_of(org, second, key) == decided | restates
+
+    await lineage.older_build_write(org, second, uri, deleted=True)
+    assert (await _cascade(org, second))["retired"] == 1
+    assert await v.links_of(org, second, key) == restates
+
+    await lineage.older_build_write(org, second, uri, deleted=False)
+    assert (await _cascade(org, second))["restored"] == 1
+    assert (await v.links_of(org, second, key))["restates"] == restates["restates"]

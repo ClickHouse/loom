@@ -1362,15 +1362,19 @@ lease, and only for the row the lease was taken for: a row written under the key
 leaves the set to the decision's next lineage event, and a key whose row is gone sends an
 empty set with `erase`, never one rebuilt from a row read before the lease. Every read a
 set is built from is a decision statement. A decision that is no longer served (deleted,
-tombstoned or marked wrong) sends an empty set. A set that finds the lease busy, or fails,
-waits for the decision's next lineage event, which sends the whole set again.
+tombstoned or marked wrong) sends its `restates` and `revises` links alone: they live only
+as its links, so a set that left them out would lose them for good, and once the decision
+is served again its set holds them beside its sources and versions. A link to a decision
+no longer served resolves to nothing. A set that finds the lease busy, or fails, waits for
+the decision's next lineage event, which sends the whole set again.
 
 - **The extractor** sends, once every write and the retire step of its run are done, the
   set of each decision the run wrote, revised, restated, placed a version onto or dropped
-  a source or row of, and of each it found unchanged that runs no `decided_in` from the
-  document yet (`decision_lineage_links.unlinked`, read once before the run's writes): a
-  decision mined before its links were kept, or one whose scope link was not sent. The
-  sets go eight at a time.
+  a source or row of, and of each it found unchanged whose lineage keeps the document as
+  a source but that runs no `decided_in` from it yet (`decision_lineage_links.unlinked`:
+  one keyed read of the decisions' held versions and one links read per source, before
+  the run's writes): a decision mined before its links were kept, once its document is
+  mined again, or one whose scope link was not sent. The sets go eight at a time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
   decision. When a privacy removal reached the decision (by the verdict's cause, an edge's
   own cause or its document's removal), the erase comes first: under the decision's
@@ -1389,7 +1393,15 @@ waits for the decision's next lineage event, which sends the whole set again.
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`: the versions marks and migration 457) and runs the link
 writers (`links_open`). An older build's purge and privacy cascade leave the links of
-what they remove, so this build writes none while one serves.
+what they remove, so this build writes none while one serves. No pass sends the sets of
+the decisions mined before the gates opened: each gains its links at its next lineage
+event, so a document mined only before then lists none of its decisions until it is
+mined again or the cascade acts on them. A rollback below migration 457 after links were
+written leaves rows behind: a privacy removal that reaches a mined decision while the
+fleet reads behind, on the older build or on this one, which then sends no set, leaves
+the decision's `decided_in` row naming the removed item, and no later event of the
+settled key reaches it. No read resolves that end, and a namespace erasure deletes the
+row ([rolling upgrades](rolling-upgrades.md), rule 916).
 
 **Link scopes.** A decision of another link scope, a namespace of the collection's
 default answer set ([the default set](answer-sets.md#the-default-set)) whose own default

@@ -22609,9 +22609,13 @@ in ClickHouse as before.
      event for it. **Rollback**: the link rows stay in `loom.item_links` and
      `loom.item_link_ends`; N-1 serves none of them, since it resolves no decision end.
      A decision N-1 purges keeps its link rows, which no read serves once the decision
-     is gone and which a namespace erasure deletes; roll forward before a privacy
-     removal must leave no row naming the removed item. `tests/unit/test_decision_gates.py`
-     checks the gate; the mixed-version gate does not check this rule.
+     is gone and which a namespace erasure deletes. A privacy removal that reaches a
+     mined decision while the fleet reads behind, on N-1 or on N, which then sends no
+     set, leaves the decision's `decided_in` row naming the removed item: no later event
+     of the settled key reaches it, no read resolves its end, and a namespace erasure
+     deletes it. Roll forward before a privacy removal must leave no row naming the
+     removed item. `tests/unit/test_decision_gates.py` checks the gate; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -161,8 +161,8 @@ class _Found:
     record_id: str
     statement: str
     similarity: float
-    # A decision of another scope: its namespace, when its current version was said, and
-    # the id the model names it by, since two scopes may hold one key.
+    # The namespace that stores it and when its current version was said; `ref`: the id
+    # the model names a decision of another scope by, since two scopes may hold one key.
     namespace: str = ""
     said_at: datetime | None = None
     ref: str = ""
@@ -447,8 +447,7 @@ async def _search_scopes(org: str, inp: DecisionRecordInput, scopes: Sequence[st
 
 async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> list[_Found]:
     """The extractor's namespace-scope decisions of `namespace` closest by meaning to the
-    candidate, at their rows' similarity, each with when its current version was said
-    (its ingest time when it stores none); a row a person marked wrong is left out."""
+    candidate (`_found_in`)."""
     from server.memory.app.search.scoring import per_key_fetch
 
     # The search runs in the other scope: its trace row keeps none of the candidate's words.
@@ -463,18 +462,33 @@ async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> li
     similarity: dict[str, float] = {}
     for h in _extractors(hits, ()):
         similarity.setdefault(h.memory_key, h.similarity)
-    keys = list(similarity)[:LINEAGE_CANDIDATES]
-    if not keys:
+    return await _found_in(org, namespace, similarity, scope="")
+
+
+async def _found_in(
+    org: str, namespace: str, similarity: Mapping[str, float], *, scope: str, first: str = ""
+) -> list[_Found]:
+    """The decisions a candidate may be placed onto, or joined to, in `namespace`: the
+    extractor's active decisions of the scope value `scope` among the keys of
+    `similarity` (key -> its row's similarity, closest first), `first` when it is one,
+    then the `LINEAGE_CANDIDATES` closest others, most similar first, each with when its
+    current version was said (its ingest time when it stores none); a row a person marked
+    wrong is left out."""
+    if not similarity:
         return []
-    recs = {
+    held = {
         r.memory_key: r
-        for r in await active_decision_records(org, namespace, keys)
-        if r.identity == EXTRACTOR_WRITER and not scope_value(svc.parse_record_json(r.record_json))
+        for r in await active_decision_records(org, namespace, list(similarity))
+        if r.identity == EXTRACTOR_WRITER
+        and scope_value(svc.parse_record_json(r.record_json)) == scope
     }
+    keys = [first] if first in held else []
+    keys += [k for k in similarity if k != first and k in held][:LINEAGE_CANDIDATES]
+    picked = {k: held[k] for k in keys}
     rows = await memory_rows_by_identity_keys(
-        [(org, namespace, *EXTRACTOR_WRITER, k) for k in recs], sequential=True
+        [(org, namespace, *EXTRACTOR_WRITER, k) for k in picked], sequential=True
     )
-    return [
+    found = [
         _Found(
             k,
             str(row.memory_id),
@@ -484,11 +498,11 @@ async def _scope_found(org: str, namespace: str, inp: DecisionRecordInput) -> li
             namespace=namespace,
             said_at=as_aware_utc(r.valid_at or r.created_at),
         )
-        for k in keys
-        if (r := recs.get(k)) is not None
-        and (row := rows.get((org, namespace, *EXTRACTOR_WRITER, k))) is not None
+        for k, r in picked.items()
+        if (row := rows.get((org, namespace, *EXTRACTOR_WRITER, k))) is not None
         and row.status != "rejected"
     ]
+    return sorted(found, key=lambda f: f.similarity, reverse=True)
 
 
 def _counted[P: Placed | None](placed: P) -> P:
@@ -562,44 +576,21 @@ def _with_edge(kind: PlacedKind, key: str, *, landed: bool) -> Placed:
 
 
 async def _search(ctx: PlaceContext, inp: DecisionRecordInput, hits: CandidateHits) -> list[_Found]:
-    """The extractor's decisions of the candidate's scope that may be it, most similar
-    first: the row under the candidate's own key, then the `LINEAGE_CANDIDATES` closest
-    by meaning among the extractor's `hits`, each at its own row's similarity. A key this
-    document holds an edge on is left out, and so is a row a person marked wrong."""
-    ns = ctx.scope.store
+    """The extractor's decisions of the candidate's scope that may be it (`_found_in`):
+    the row under the candidate's own key, then the closest by meaning among the
+    extractor's `hits`, each at its own row's similarity. A key this document holds an
+    edge on is left out."""
     own = svc.decision_key(inp.category, inp.scenario)
     similarity = {own: 1.0}
     for h in await hits.extractors(ctx.cited):
         similarity.setdefault(h.memory_key, h.similarity)
-    keys = [k for k in similarity if k not in ctx.cited]
-    if not keys:
-        return []
-    ours = {
-        r.memory_key: r
-        for r in await active_decision_records(ctx.org, ns, keys)
-        if r.identity == EXTRACTOR_WRITER
-        and scope_value(svc.parse_record_json(r.record_json)) == ctx.scope.value
-    }
-    picked = [own] if own in ours else []
-    picked += [k for k in keys if k != own and k in ours][:LINEAGE_CANDIDATES]
-    recs = {k: ours[k] for k in picked}
-    rows = await memory_rows_by_identity_keys(
-        [(ctx.org, ns, *EXTRACTOR_WRITER, k) for k in recs], sequential=True
+    return await _found_in(
+        ctx.org,
+        ctx.scope.store,
+        {k: s for k, s in similarity.items() if k not in ctx.cited},
+        scope=ctx.scope.value,
+        first=own,
     )
-    found = [
-        _Found(
-            k,
-            str(row.memory_id),
-            str(r.record_id),
-            dx.stored_statement(svc.parse_record_json(r.record_json)),
-            s,
-        )
-        for k, s in similarity.items()
-        if (r := recs.get(k)) is not None
-        and (row := rows.get((ctx.org, ns, *EXTRACTOR_WRITER, k))) is not None
-        and row.status != "rejected"
-    ]
-    return sorted(found, key=lambda f: f.similarity, reverse=True)
 
 
 async def _classify(

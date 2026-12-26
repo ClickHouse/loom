@@ -831,9 +831,9 @@ async def extract_source(
 
 async def _link_state(org: str, t: Target, state: _Kept) -> None:
     """What the run's lineage links start from, read once before its writes: whether they
-    are written at all (`decision_lineage_links.ready`); the decisions this document
-    states whose set was never sent, which run no `decided_in` from it yet
-    (`decision_lineage_links.unlinked`); and, for a run that places its candidates, its
+    are written at all (`decision_lineage_links.ready`); then, together, the decisions
+    this document states whose set was never sent, which run no `decided_in` from it yet
+    (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`). Decisions that cannot be read leave
     `state.unlinked` unread: every decision the run finds unchanged sends its set, and
     none is compared with the link scopes again."""
@@ -842,12 +842,21 @@ async def _link_state(org: str, t: Target, state: _Kept) -> None:
     if not await decision_lineage_links.ready():
         return
     state.links = True
-    try:
-        state.unlinked = await decision_lineage_links.unlinked(org, t.rows_namespace, state.edges)
-    except Exception as e:  # noqa: BLE001 — the run's writes must not wait on its links
-        log.warning("decisions extract: unlinked decisions unread: %s", e)
-    if state.classify is not None:
-        state.link_scopes = tuple(await placing.link_scopes(org, scope_of(t.rows_namespace)))
+
+    async def unlinked() -> set[str] | None:
+        try:
+            return await decision_lineage_links.unlinked(org, t.rows_namespace, state.edges)
+        except Exception as e:  # noqa: BLE001 — the run's writes must not wait on its links
+            log.warning("decisions extract: unlinked decisions unread: %s", e)
+            return None
+
+    async def link_scopes() -> list[str]:
+        if state.classify is None:
+            return []
+        return await placing.link_scopes(org, scope_of(t.rows_namespace))
+
+    state.unlinked, scopes = await asyncio.gather(unlinked(), link_scopes())
+    state.link_scopes = tuple(scopes)
 
 
 # The report actions after which a decision's lineage may hold another source, version

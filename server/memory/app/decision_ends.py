@@ -22,17 +22,16 @@ import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Final
 
 from server.core.ch import decision_reads
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.domain.addresses import DecisionRef, parse_decision_address
 from server.memory.app.decisions import parse_record_json
-from server.memory.domain.lineage import DECIDABLE_STATUSES, EXTRACTOR_WRITER
+from server.memory.domain.lineage import EXTRACTOR_WRITER, is_served
 from server.memory.domain.provenance import fenced_class
 from server.memory.store import active_decision_records, decision_record_versions
 from server.memory.store.reads import guidance_heads
-from server.memory.store.records import DecisionRecord
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -57,16 +56,6 @@ def _title(record_json: str) -> str:
     return str(parse_record_json(record_json).get("outcome") or "")[:TITLE_CHARS]
 
 
-def _served(head: Mapping[str, Any]) -> bool:
-    """The extractor's row of the decision is served: not tombstoned, and in a status a
-    reader is served (not deleted or marked wrong)."""
-    return head.get("tombstoned_at") is None and head.get("status") in DECIDABLE_STATUSES
-
-
-async def _versions(org: str, namespace: str, named: list[tuple[str, str]]) -> list[DecisionRecord]:
-    return await decision_record_versions(org, namespace, named) if named else []
-
-
 async def _of_namespace(
     org: str, namespace: str, refs: Mapping[str, DecisionRef]
 ) -> dict[str, DecisionEnd]:
@@ -78,9 +67,13 @@ async def _of_namespace(
     records, heads, held = await asyncio.gather(
         active_decision_records(org, namespace, keys),
         guidance_heads([(org, namespace, *EXTRACTOR_WRITER, k) for k in keys]),
-        _versions(org, namespace, named),
+        decision_record_versions(org, namespace, named),
     )
-    shown = {ident[-1]: h for ident, h in heads.items() if _served(h)}
+    shown = {
+        ident[-1]: h
+        for ident, h in heads.items()
+        if is_served(h.get("tombstoned_at"), h.get("status"))
+    }
     current = {
         r.memory_key: r for r in records if r.identity == EXTRACTOR_WRITER and r.memory_key in shown
     }

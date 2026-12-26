@@ -11,9 +11,10 @@ retract every link it omits. A set is read and sent under the decision's review 
 its lineage, and only for the row whose lease is held; a busy lease leaves it to the
 decision's next lineage event, which sends the whole set again. Every read a set is
 built from is a decision statement: it chooses what is tombstoned and, with `erase`,
-deleted. A privacy removal and a purge send with `erase`, which deletes every row of a
-link the set leaves out, so no link row names a removed item; a decision whose row is
-gone sends `[]` with `erase`.
+deleted. A decision no longer served keeps its scope links alone: they name no item, and
+a decision served again sends them with the rest. A privacy removal and a purge send with
+`erase`, which deletes every row of a link the set leaves out, so no link row names a
+removed item; a decision whose row is gone sends `[]` with `erase`.
 
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`) and runs the link writers (`links_open`)."""
@@ -40,7 +41,7 @@ from server.memory.domain import decision_lineage_links as lineage_links
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_versions import stamp_of
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
-from server.memory.store import MemoryRow, memory_rows_by_identity_keys
+from server.memory.store import KindRecord, MemoryRow, memory_rows_by_identity_keys
 from server.observability.metrics import record_decision_lineage
 
 log = logging.getLogger(__name__)
@@ -116,6 +117,10 @@ async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLi
     ]
 
 
+def _active_id(held: Iterable[KindRecord]) -> str | None:
+    return next((r.record_id for r in held if r.status == "active"), None)
+
+
 async def link_set(
     org: str,
     row: MemoryRow,
@@ -124,25 +129,28 @@ async def link_set(
     drop: Collection[str] = (),
     without: Collection[str] = (),
 ) -> list[LineageLink]:
-    """The whole lineage link set of the decision `row` heads: none for a row that is no
-    longer served (deleted, tombstoned or marked wrong). Its scope links are those it
-    holds with `add`, less those to a decision of `drop`; no `decided_in` runs from an
-    item of `without`."""
-    if not served(row):
-        return []
+    """The whole lineage link set of the decision `row` heads. Its scope links are those
+    it holds with `add`, less those to a decision of `drop`, served or not: they live
+    only as its links, so a set that left them out would lose them for good, and a link
+    to a decision no longer served resolves nothing. A row still served adds a
+    `decided_in` from each source lineage keeps but those of `without`, and its version
+    chain; one no longer served (deleted, tombstoned or marked wrong) adds none."""
     namespace, memory_key = row.namespace, row.memory_key
-    with decision_reads():
-        edges, held, stored = await asyncio.gather(
-            decision_current.key_edges(org, memory_key_of(row), row.memory_id),
-            decision_current.held_versions(org, namespace, memory_key),
-            scope_links(org, namespace, memory_key),
-        )
+    if served(row):
+        with decision_reads():
+            edges, held, stored = await asyncio.gather(
+                decision_current.key_edges(org, memory_key_of(row), row.memory_id),
+                decision_current.held_versions(org, namespace, memory_key),
+                scope_links(org, namespace, memory_key),
+            )
+    else:
+        edges, held, stored = [], [], await scope_links(org, namespace, memory_key)
     return lineage_links.link_set(
         namespace,
         memory_key,
         edges=edges,
         versions=[stamp_of(r) for r in held],
-        active_id=next((r.record_id for r in held if r.status == "active"), None),
+        active_id=_active_id(held),
         scope=lineage_links.merged(stored, add, drop),
         without=without,
     )
@@ -262,8 +270,8 @@ async def assert_set(
 async def link_scope(org: str, namespace: str, memory_key: str, link: ScopeLink) -> bool:
     """Join the decision `memory_key` of `namespace`, the later-said, to an earlier-said
     decision of another scope by `link`, sent with its whole set (`assert_set`); whether
-    the set was sent. The link counts once it is in the set sent: not for a decision no
-    longer served, whose set is empty."""
+    the set was sent. The link counts once it is in the set sent: not for a key whose row
+    is gone, whose set is empty."""
     sent = await _assert(org, namespace, memory_key, add=[link])
     if sent is None:
         return False
@@ -273,16 +281,27 @@ async def link_scope(org: str, namespace: str, memory_key: str, link: ScopeLink)
 
 
 async def unlinked(org: str, namespace: str, edges: Mapping[str, LineageEdge]) -> set[str]:
-    """The keys of `edges` (key -> the decision's edge from one source) whose source may
-    run a `decided_in` link to the decision (`lineage_links.linkable`) and runs none yet:
-    no set holding it was ever sent. One keyed read per source, of the links its decisions
+    """The keys of `edges` (key -> the decision's edge from one source) whose source
+    lineage keeps (`lineage_links.keeps`, as `link_set` does) and runs no `decided_in`
+    link to the decision yet: no set holding it was ever sent. One keyed read of the
+    decisions' held versions, then one keyed read per source of the links its decisions
     in `namespace` own."""
     from server.knowledge.app.item_links_read import owned_ends
 
+    linkable = {
+        memory_key: (edge, address)
+        for memory_key, edge in edges.items()
+        if lineage_links.linkable(edge)
+        and (address := lineage_links.source_address(edge)) is not None
+    }
+    if not linkable:
+        return set()
+    held = await decision_current.held_versions_by_key(org, namespace, list(linkable))
     by_source: dict[str, set[str]] = {}
-    for memory_key, edge in edges.items():
-        address = lineage_links.source_address(edge)
-        if address is not None and lineage_links.linkable(edge):
+    for memory_key, (edge, address) in linkable.items():
+        versions = held.get(memory_key, [])
+        ids = [r.record_id for r in versions]
+        if lineage_links.keeps(edge, ids, active_id=_active_id(versions)):
             by_source.setdefault(address, set()).add(memory_key)
     if not by_source:
         return set()

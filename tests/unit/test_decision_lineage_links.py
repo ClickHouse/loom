@@ -237,6 +237,9 @@ class _Lineage:
         async def held_versions(org: str, ns: str, key: str) -> list[KindRecord]:
             return list(world.held)
 
+        async def held_by_key(org: str, ns: str, keys: list[str]) -> dict[str, list[KindRecord]]:
+            return {k: list(world.held) for k in keys}
+
         async def owned_ends(
             org: str, ns: str, ends: list[str], *, relation: str, **kw: Any
         ) -> dict[str, list[Any]]:
@@ -275,6 +278,15 @@ class _Lineage:
             if owner.owner_uri in world.failing:
                 raise RuntimeError("write failed")
             world.sent.append((owner, list(sent), writer, erase))
+            # The owner's live scope rows are now the set's: those it leaves out are gone.
+            world.scope = [
+                *(row for row in world.scope if row[1] != owner.owner_uri),
+                *(
+                    (link.relation, link.from_address, link.to_address)
+                    for link in sent
+                    if link.relation in links.SCOPE_RELATIONS
+                ),
+            ]
 
         async def holders(org: str, address: str) -> list[tuple[str, str]]:
             return list(world.holders)
@@ -288,6 +300,7 @@ class _Lineage:
         mp.setattr(app, "memory_rows_by_identity_keys", head)
         mp.setattr(decision_current, "key_edges", key_edges)
         mp.setattr(decision_current, "held_versions", held_versions)
+        mp.setattr(decision_current, "held_versions_by_key", held_by_key)
         mp.setattr(decision_review, "review_lease", lease)
 
 
@@ -338,12 +351,33 @@ async def test_a_set_carries_the_sending_paths_actor_never_the_rows_last_writer(
     assert [w.actor for _o, _s, w, _e in lineage.sent] == [CASCADE_ACTOR, SYNC_WORKER_ACTOR]
 
 
-async def test_a_decision_no_longer_served_sends_an_empty_set(lineage: _Lineage) -> None:
-    lineage.row = _row(status="rejected")
+@pytest.mark.parametrize(
+    "unserved",
+    [
+        pytest.param({"status": "rejected"}, id="marked wrong"),
+        pytest.param({"tombstoned_at": T0}, id="retired"),
+    ],
+)
+async def test_a_decision_no_longer_served_keeps_its_scope_links_alone(
+    lineage: _Lineage, unserved: dict[str, Any]
+) -> None:
+    """Fails when a decision no longer served still runs a link from a source or a
+    version, or loses the `restates` link it holds, which lives only as its link: served
+    again, it would send its sources and versions but never that link."""
+    lineage.row = _row(**unserved)
     lineage.scope = [("restates", _address(), OTHER)]
+    restates = LineageLink("restates", _address(), OTHER)
+
     assert await app.assert_set("acme", "team", KEY, erase=True)
-    [(_owner, sent, _writer, erase)] = lineage.sent
-    assert sent == [] and erase
+    assert await app.assert_set("acme", "team", KEY)
+    lineage.row = _row()
+    assert await app.assert_set("acme", "team", KEY)
+
+    assert [(s, e) for _o, s, _w, e in lineage.sent] == [
+        ([restates], True),
+        ([restates], False),
+        ([LineageLink("decided_in", canonical("docs/standup.md"), _address()), restates], False),
+    ]
 
 
 async def test_a_key_no_row_holds_sends_an_empty_set_with_erase_and_no_lease(
@@ -439,14 +473,14 @@ async def test_a_scope_link_is_counted_once_it_is_in_the_set_sent(
     lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a link is counted though its set was not sent, or was sent empty for a
-    decision no longer served."""
+    key whose row is gone."""
     counted: list[str] = []
     monkeypatch.setattr(app, "record_decision_lineage", counted.append)
     assert await app.link_scope("acme", "team", KEY, ScopeLink("restates", OTHER))
     lineage.lease_busy = True
     assert not await app.link_scope("acme", "team", KEY, ScopeLink("restates", OTHER))
     lineage.lease_busy = False
-    lineage.row = _row(status="rejected")
+    lineage.row = None
     assert await app.link_scope("acme", "team", KEY, ScopeLink("restates", OTHER))
     assert counted == ["linked"]
     assert lineage.sent[0][1][-1] == LineageLink("restates", _address(), OTHER)
@@ -458,14 +492,17 @@ async def test_unlinked_names_the_decisions_no_set_holding_the_sources_link_was_
 ) -> None:
     """Fails when a decision whose set holding this source's link was sent counts as
     unlinked, which compares it with the link scopes on every mining, or one whose set
-    was never sent does not; or when a source lineage does not keep counts."""
-    first, second, third, folded = (f"decision:{c * 32}" for c in "efgh")
+    was never sent does not; or when a source lineage does not keep counts: a folded
+    one, or a pending proposal's, which supports no held version, so no set ever holds
+    its link."""
+    first, second, third, folded, proposal = (f"decision:{c * 32}" for c in "efghi")
     source = "docs/standup.md"
     edges = {
         first: _edge(source),
         second: _edge(source),
         third: _edge(source),
         folded: _edge(source, stance="folded"),
+        proposal: _edge(source, record_ids=("p1",)),
     }
     lineage.decided = [
         (canonical(source), decision_address("team", first)),
@@ -784,6 +821,8 @@ class _Decisions:
             }
 
         async def versions(org: str, ns: str, refs: list[tuple[str, str]], **kw: Any) -> list[Any]:
+            if not refs:  # the store reads nothing for no version
+                return []
             world.reads.append(("versions", ns))
             return [
                 record(k, rid, EXTRACTOR, world.versions[(ns, k, rid)], "")

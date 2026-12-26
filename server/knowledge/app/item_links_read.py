@@ -712,10 +712,10 @@ async def resolve[K: Hashable](
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
-                out[k] = _finding_end(end.address, node)
+                out[k] = _node_end(end.address, node, "record")
         elif end.address in decisions:
             if (decision := decisions[end.address]) is not None:
-                out[k] = _decision_end(end.address, decision)
+                out[k] = _node_end(end.address, decision, "decision")
         else:
             items[k] = end
     # A finding's links are owned by its record, and a decision's lineage by the decision:
@@ -760,8 +760,12 @@ async def resolve[K: Hashable](
     return out, record_owners | {a: seen[a] for a in owners if a in live}
 
 
-def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
-    """A finding's record as a link end: live, titled with its own text, of its class."""
+def _node_end(
+    address: str, node: findings.RecordNode | decision_ends.DecisionEnd, kind: str
+) -> Resolved:
+    """A finding's record (`record`), or a decision or one of its versions (`decision`),
+    as a link end: live in the namespace that stores it, titled with its own text, of its
+    class."""
     return Resolved(
         address,
         node.namespace,
@@ -769,23 +773,8 @@ def _finding_end(address: str, node: findings.RecordNode) -> Resolved:
         address,
         "live",
         node.title,
-        kind="record",
+        kind=kind,
         source_class=node.source_class,
-    )
-
-
-def _decision_end(address: str, end: decision_ends.DecisionEnd) -> Resolved:
-    """A decision or one of its versions as a link end: live, titled with its outcome,
-    of its record's class."""
-    return Resolved(
-        address,
-        end.namespace,
-        end.namespace,
-        address,
-        "live",
-        end.title,
-        kind="decision",
-        source_class=end.source_class,
     )
 
 
