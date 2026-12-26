@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
-from server.auth.machines import fleet_at_cached, is_machine_subject
+from server.auth.machines import is_machine_subject
 from server.core import audit_label, governance_journal, ifc, label_scope, naming, org_quota, pg
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text as _content_sha256
+from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.core.token_counter import TokenCounter

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import machines, org_view
 from server.auth.jwt import mint_token
+from server.core import instances
 from server.core.errors import BackendUnavailableError
 from server.identity.app import account_admin, admin_account_routes, bot_view
 from server.identity.store import bot_use
@@ -752,7 +753,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(machines, "listed", listed)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(scim, "refuses_auth", refuses)
     monkeypatch.setattr(org_view, "org_wide_view", org_wide_view)
     monkeypatch.setattr(bot_use, "use_in_view", use_in_view)

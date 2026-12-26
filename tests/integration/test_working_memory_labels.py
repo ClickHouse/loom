@@ -31,7 +31,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from server.auth import machines, namespace_labels
+from server.auth import namespace_labels
 from server.core import instances, label_scope, naming, pg
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -86,13 +86,13 @@ async def served(
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     monkeypatch.setattr(instances, "live_replicas_at", every_replica_current)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     # Whether the gate ever opened is put back after, so a later case does not read it as
     # lost.
     monkeypatch.setattr(run_reads._gate_state, "opened", run_reads._gate_state.opened)
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
@@ -103,7 +103,7 @@ async def served(
             transport=transport, base_url="http://test", timeout=60.0
         ) as http:
             yield store, http
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
 

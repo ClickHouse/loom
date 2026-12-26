@@ -28,7 +28,6 @@ from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.delegation import ceiling_role, is_primary
 from server.auth.jwt import AuthInfo
-from server.auth.machines import fleet_at_cached
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
@@ -41,6 +40,7 @@ from server.core import request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
+from server.core.instances import fleet_at_cached
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.request_scope import request_narrowed

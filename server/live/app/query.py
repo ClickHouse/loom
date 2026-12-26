@@ -47,11 +47,10 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, Protocol, cast
 
-from server.auth import machines
 from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.code.domain import units
-from server.core import read_envelope
+from server.core import instances, read_envelope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
@@ -180,7 +179,7 @@ _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=
 # after which a replica that finished its migration is seen. A store refused for the
 # org's handle bytes, or one that failed, answers the same wait: no shorter one is known
 # to free those bytes or bring the store back.
-_UNSTORED_RETRY_S: Final = int(machines.FLEET_CACHE_S)
+_UNSTORED_RETRY_S: Final = int(instances.FLEET_CACHE_S)
 # The call options a reduction leaves out, since it reads the whole result.
 _WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
 # Each reason a live source serves nothing for, and the sentence that names it with the

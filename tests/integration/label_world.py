@@ -246,7 +246,7 @@ def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest_asyncio.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     """A fresh world, served in this process, every replica at this build."""
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.core import instances
     from server.memory.app import run_reads
@@ -270,7 +270,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(instances, "live_replicas_at", at_this_build)
-    monkeypatch.setattr(machines, "fleet_at_cached", at_this_build)
+    monkeypatch.setattr(instances, "fleet_at_cached", at_this_build)
     monkeypatch.setattr(run_reads, "_gate_state", run_reads.GateState())
     monkeypatch.setattr(run_reads_store, "gate_opened", key_absent)
     monkeypatch.setattr(run_reads_store, "note_gate_opened", no_key_write)

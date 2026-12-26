@@ -125,7 +125,7 @@ and audience as an op's row does. An audience-bound token works only where every
 replica reads the claim: until every live replica has applied the audience migration,
 an answer under an audience is refused 503 `OVERLOADED`, reason `rollout_incomplete`,
 with `retry_after_s` 30. The reach read that fact when it was resolved
-(`Reach.recorded`, from `server.auth.machines.fleet_at_cached`), so an answer reads no
+(`Reach.recorded`, from `server.core.instances.fleet_at_cached`), so an answer reads no
 heartbeat of its own. An answer read as the asker waits for nothing.
 `ops.capabilities.assistant_audience` reads `enforced`.
 

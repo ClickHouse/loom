@@ -28,6 +28,7 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 
+from server.core import instances
 from server.identity.domain.credentials import Cursor, credential_id, encode_cursor
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
@@ -46,7 +47,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
     import httpx
 
-    from server.auth import account_lifecycle, machines, revocation
+    from server.auth import account_lifecycle, revocation
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_routes
     from server.knowledge.app.connected_accounts import stop_subjects
@@ -62,7 +63,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
 
     async def stop_without_provider(subjects: list[str], **kw: Any) -> None:
         # A revocation stops its subject's accounts here; no provider is called from a test.
