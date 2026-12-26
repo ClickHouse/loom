@@ -191,6 +191,7 @@
           "effort",
           "namespaces",
           "audience",
+          "live",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -211,6 +212,7 @@
           "effort",
           "namespaces",
           "audience",
+          "live",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -4977,7 +4979,8 @@
           "link_suggestions",
           "coverage_sweep",
           "document_review",
-          "facet_person_grouping"
+          "facet_person_grouping",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",

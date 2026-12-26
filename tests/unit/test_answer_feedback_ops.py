@@ -234,6 +234,19 @@ async def test_a_bot_labels_as_automation(world: World) -> None:
     )
 
 
+async def test_a_stored_label_is_counted_and_a_refused_one_is_not(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counted: list[dict[str, str]] = []
+    monkeypatch.setattr(feedback.metrics, "record_answer_feedback", lambda **kw: counted.append(kw))
+    world.answers(_answer_row())
+    await world.submit(_auth(ASKER), label="wrong")
+    world.readable = {HOME}
+    with pytest.raises(NotFoundError):
+        await world.submit(_auth("bo@example.com"), label="correct")
+    assert counted == [{"label": "wrong", "labeler_kind": "person"}]
+
+
 @pytest.mark.parametrize(
     ("audience", "held"),
     [("group:support-leads", ["group:support-leads"]), ("user:bo@example.com", [])],

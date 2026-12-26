@@ -62,10 +62,12 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
-- while N-1 serves without a document source's tier columns, N answers a
-  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
-  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
-  its inspect answers it (skipped where N-1 carries the migration);
+- N-1 without a document source's tier columns names `tier` and `tier_override_reason`
+  in `ignored_args` on a card write it stores, which leaves the source with no tier; while
+  it serves, N answers a `knowledge.source.update` that sets a tier with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has
+  stopped, N stores the tier and its inspect answers it (skipped where N-1 carries the
+  migration);
 - while N-1 serves without a live source's tier columns, N answers a `live.source.add`
   that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
   before its checklist runs, and N-1 takes the add as it takes one without the tier;
@@ -269,6 +271,10 @@ Then it writes from each build and reads from the other, and checks:
   it serves, N refuses a change of the field with a 503, a 30-second retry and reason
   `rollout_incomplete`, and stores nothing; once it stops, N stores the change (skipped
   where N-1 carries the person grouping migration);
+- a default answer set sent to `namespace.register` on N-1 is named in `ignored_args`
+  and not stored; while N-1 serves, N refuses it with a 503, a 30-second retry and
+  reason `rollout_incomplete`, and serves the namespace with an empty set (skipped where
+  N-1 carries the migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -1313,6 +1319,7 @@ class Scenario:
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
+        self.answer_defaults_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -5657,6 +5664,42 @@ class Scenario:
         finally:
             base.start()
 
+    def answer_defaults_across(self) -> None:
+        """A default answer set on a mixed fleet, on a namespace of its own so that no
+        other scenario reads its registration. N-1 does not know
+        `assistant_default_namespaces`: its `namespace.register` registers the namespace
+        and names the field in `ignored_args`. While N-1 serves, N refuses a
+        `namespace.register` that sets the field with a 503, a 30-second retry and reason
+        `rollout_incomplete`, before it writes, so N serves the namespace with an empty
+        default set. Skipped where N-1 carries the migration: the fleet is then at it."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_namespace_answer_defaults.sql")):
+            print("  skip  default answer set on N-1: N-1 has the column")
+            return
+        scope = {"org": self.org, "namespace": "mixed-answers"}
+        token = mint(self.org, scope["namespace"])
+        register = {
+            **scope,
+            "owner_email": "owner@example.com",
+            "assistant_default_namespaces": ["mixed"],
+        }
+        old = self.call("N-1", "namespace.register", register, token)
+        self.check(
+            "assistant_default_namespaces" in (old.get("ignored_args") or []),
+            "N-1 names a default answer set it does not know in ignored_args",
+        )
+        status, detail = self.answer("N", "namespace.register", register, token=token)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a default answer set with a 503 and a 30-second retry while N-1 serves",
+        )
+        served = self.call("N", "namespace.get", scope, token)
+        self.check(
+            (served.get("found"), served.get("assistant_default_namespaces")) == (True, []),
+            f"N serves no default answer set while N-1 serves ({served})",
+        )
+
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N
         about a shared memory. The result row is written here: the gate's servers reach
@@ -9512,11 +9555,13 @@ class Scenario:
     def source_tier_across(self) -> None:
         """A document source's environment tier on a mixed fleet (rule 855 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
-        a source row drops the tier, so N stores none while N-1 serves. N answers an
-        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
-        retry, the source still with no tier, and once N-1 has stopped stores it and
-        answers it from inspect. The source is retired after the check. A base build that
-        carries the migration is no such replica."""
+        a source row drops the tier, so N stores none while N-1 serves. N-1 does not know
+        `tier` or `tier_override_reason`, and names both in `ignored_args` on a card write
+        it stores, which leaves the source with no tier. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, the source
+        still with no tier, and once N-1 has stopped stores it and answers it from
+        inspect. The source is retired after the check. A base build that carries the
+        migration is no such replica."""
         from server.knowledge.domain.sources import KnowledgeSource, retired
         from server.knowledge.store import sources as sources_store
 
@@ -9540,6 +9585,16 @@ class Scenario:
         named = {**scope, "name": source.name}
         tiered = {**named, "tier": "production"}
         try:
+            card = {
+                **tiered,
+                "tier_override_reason": "a mixed-version gate check",
+                "description": "The team's ferry notes.",
+            }
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                {"tier", "tier_override_reason"} <= set(wrote.get("ignored_args") or []),
+                "N-1 names a source's tier and override reason it does not know in ignored_args",
+            )
             status, detail = self.answer("N", "knowledge.source.update", tiered)
             refused = (status, detail.get("code"), detail.get("retry_after_s"))
             self.check(

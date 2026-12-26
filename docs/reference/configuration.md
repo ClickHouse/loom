@@ -80,7 +80,7 @@ Native assistant admission, tool and model budgets.
 | --- | --- | --- | --- | --- |
 | `LOOM_ASSISTANT_ENABLED` | `bool` | `False` |  | Serve the assistant with its explicitly configured provider; false refuses chat. |
 | `LOOM_ASSISTANT_MAX_STEPS` | `int` | `8` |  | Model turns, including the final answer; tool calls share a separate total bound. |
-| `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer. |
+| `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer: each call of a live.query request counts as one, and so does a request refused before it is sent. |
 | `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` | `int` | `100000` |  | UTF-8 bytes of the complete context, tools and messages included. |
 | `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_CHARS` | `int` | `20000` |  | Characters of provisional answer text allowed across all model turns. |

@@ -21,6 +21,8 @@ from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
+from server.assistant.domain.live_cites import LIVE_OP
+from server.assistant.domain.recoverable import LIVE_LEG
 from server.assistant.domain.steps import Step, step_of
 from server.assistant.domain.timings import untimed
 from server.code.app.history import holds_tracker_records
@@ -28,6 +30,7 @@ from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
+from server.core.read_envelope import LegCoverage
 from server.llm import agent as models
 from server.llm import endpoint_posture
 from server.memory.domain import prompt_fence
@@ -101,6 +104,10 @@ class State:
     # (`Tools.calls_used`), never a repeat or a call after the wrap-up.
     calls: list[CallRecord] = field(default_factory=list)
     calls_used: int = 0
+    # The coverage legs the answer reports that no receipt holds, joined to its reads'
+    # (`searched.coverage_union`): the live sources a `live: false` request left out, then
+    # each live request refused for load, in call order (`CallRecord.leg`).
+    extra_legs: list[LegCoverage] = field(default_factory=list)
     # Whether the answer was asked to finish from what it holds, and the budget that asked
     # (`budgets.WrapTrigger`, '' before); the model turns since whose calls were all or
     # partly refused; the longest model turn with its tool round so far, in loop seconds.
@@ -193,7 +200,7 @@ def _projection(
             _reservation(size, definition) if priced else 0.0,
             settings.assistant_answer_ceiling_usd,
         ),
-        time=budgets.Budget(ttl - (state.ends - now), state.longest_step_s, ttl),
+        time=budgets.time_spent(state.ends, now, ttl, state.longest_step_s),
     )
 
 
@@ -420,6 +427,8 @@ async def _send_checked(
 
 
 def _keep(tools: Tools, state: State, record: CallRecord) -> None:
+    if record.leg is not None:
+        state.extra_legs.append(record.leg)
     if record.outcome in ("ok", "recoverable"):
         ok = record.outcome == "ok"
         state.steps.append(
@@ -594,9 +603,9 @@ async def _tool_turn(
     """The calls of one model turn: checked in call order, those that pass sent together
     (`_send_checked`), then each announced as `loom.tool` and their results appended to
     `messages`, in call order. The first call that would take the tool calls past `share`
-    of their budget is refused with the rest of the turn, and the wrap-up follows the
-    results. A turn whose calls are refused once the answer was wrapping up counts toward
-    switching its tools off."""
+    of their budget, a live request by each of its calls (`Tools.counts`), is refused with
+    the rest of the turn, and the wrap-up follows the results. A turn whose calls are
+    refused once the answer was wrapping up counts toward switching its tools off."""
     wrapped_before = state.wrapped
     if state.spent >= settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError(
@@ -606,8 +615,11 @@ async def _tool_turn(
     pending: budgets.WrapTrigger | None = None
     for call in turn.calls:
         args = _arguments(call, offered, call_ids)
-        one_more = budgets.Budget(tools.calls_used, 1, settings.assistant_max_tool_calls)
-        if not (state.wrapped or pending) and one_more.crosses(share):
+        # A live request counts each of its calls, so one request cannot take the tool
+        # calls past the share unasked.
+        counted = tools.counts(call.name, args)
+        more = budgets.Budget(tools.calls_used, counted, settings.assistant_max_tool_calls)
+        if not (state.wrapped or pending) and more.crosses(share):
             pending = "tool_calls"
         wrapped = state.wrapped or pending is not None
         checked.append(
@@ -712,16 +724,19 @@ async def _mode(
     *,
     reader_digest: str,
     mirrored: bool,
+    live: bool,
 ) -> tuple[context.Plan, frozenset[str], str]:
     """The answer's host plan, the ops it is offered and its system block, as the
     catalogue of its set decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
     instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read over every namespace of the set, home first, as
-    `reader_digest` names the reader, under a token that reads mirrored documents when
-    `mirrored` (`catalogue.read`). Records the catalogue, the mode and the plan's ops on
-    `state`."""
+    could not. With `live`, the live operations its registration cards list
+    (`context.live_offer`) add `live.query` to the roster and their block to the system
+    block (`context.live_block`), and each call of one carries its title. The catalogue is
+    read over every namespace of the set, home first, as `reader_digest` names the reader,
+    under a token that reads mirrored documents when `mirrored` (`catalogue.read`).
+    Records the catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
         tools, tools.members, reader_digest=reader_digest, mirrored=mirrored
     )
@@ -737,6 +752,17 @@ async def _mode(
         plan, roster = context.initial(questions), context.ROSTER
         unread = state.catalogue.failed
         system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
+    # The operations are the set's, never the question's, as the roster is: the cards the
+    # answer's token reads, kept as the catalogue is, so the prefix stays the same.
+    if live and (offer := context.live_offer(state.catalogue.cards, tools.members)):
+        tools.live_titles = {a: t for a, op in offer.items() if (t := context.live_title(op))}
+        roster |= {LIVE_OP}
+        block = context.live_block(
+            offer,
+            context_bytes=settings.assistant_max_context_bytes,
+            nonce_of=prompt_fence.new_nonce,
+        )
+        system = f"{system}\n\n{block}"
     # An op the answer's token is not offered, one its audience's gate refuses, is not
     # planned either.
     plan = [(op, args) for op, args in plan if tools.name_of(op) in tools.operations]
@@ -821,6 +847,10 @@ async def run(
     bound to a `narrowed` audience neither plans nor offers a read that audience's gate
     refuses (`Tools`). `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
+    An answer whose catalogue lists live operations it may run is offered `live.query`
+    too (`_mode`), whose requests never wait past the answer's wrap-up threshold
+    (`Tools.prepare`). Under `live: false` it is not, its searches read no live source
+    and its coverage reports the live sources skipped, as the request filtered them out.
     `options` are the request's: a length hint ends the question, after the cached
     prefix, and the current time ends it after that; its effort, else the deployment's,
     is asked of every model turn on a route that takes one, as is the deployment's
@@ -861,9 +891,19 @@ async def run(
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
     tools = Tools(
-        org, namespace, token, state.run_id, members, narrowed=narrowed, repeat_results=clearing
+        org,
+        namespace,
+        token,
+        state.run_id,
+        members,
+        narrowed=narrowed,
+        repeat_results=clearing,
+        ends=state.ends,
+        live=options.live,
     )
     state.receipts, state.calls = tools.receipts, tools.calls
+    if options.live is False:
+        state.extra_legs.append(LegCoverage(leg=LIVE_LEG, state="skipped", reason="filtered_out"))
     # Its tool results may hold any namespace of its set's text: each turn is judged by
     # them too.
     state.carried.update((org, ns) for ns in tools.members[1:])
@@ -877,6 +917,7 @@ async def run(
         state,
         reader_digest=reader_digest,
         mirrored=reads_mirrors,
+        live=options.live is not False,
     )
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
