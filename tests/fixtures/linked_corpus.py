@@ -2,12 +2,13 @@
 the reads built on them. Generic and synthetic, written in the test's process.
 
 `eng` holds the source `tracker_a`, whose items are stored documents: the issues
-`issue://example/app/1..3` and the changes `change://example/app/10..12`. Each issue
-states a `fixed_by` link to its change, changes 10 and 11 a `backport` link to the next
-one, and each change has a `target_branch` facet. The first issue also references three
-targets `eng` does not hold: `OPS_TARGET`, a document of `ops` found through its lookup
-alias; `MIRROR_TARGET`, a restricted copy a mirror holds the same way; and
-`ENTITY_TARGET`, an entity record of `ops`. The source `tracker_b` of `eng` has five
+`issue://example/app/1..3`, each written a second earlier than the one before it, so a
+listing newest first reads them in order, and the changes `change://example/app/10..12`.
+Each issue states a `fixed_by` link to its change, changes 10 and 11 a `backport` link
+to the next one, and each change has a `target_branch` facet. The first issue also
+references three targets `eng` does not hold: `OPS_TARGET`, a document of `ops` found
+through its lookup alias; `MIRROR_TARGET`, a restricted copy a mirror holds the same way;
+and `ENTITY_TARGET`, an entity record of `ops`. The source `tracker_b` of `eng` has five
 items, each referencing six `legacy://` tickets and the missing `issue://example/app/99`:
 30 links and 5. `reader` reads `eng` and not `ops`; `ops_reader` reads both.
 
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -181,7 +183,13 @@ async def seed(org: str, ch_client: Any, *, version: int) -> Corpus:
     `open_writers` applied."""
     for name in (TRACKER_A, TRACKER_B):
         seed_source(ch_client, org, ENG, name)
-    for uri in (*ISSUES, *CHANGES):
+    now = datetime.now(UTC)
+    for i, uri in enumerate(ISSUES):
+        written = now - timedelta(seconds=i)
+        await _mirrored_copy.document(
+            org, ENG, uri, f"The item {uri}.", title=uri, ingested_at=written
+        )
+    for uri in CHANGES:
         await _mirrored_copy.document(org, ENG, uri, f"The item {uri}.", title=uri)
     await _mirrored_copy.document(org, OPS, OPS_TARGET, "The on-call runbook.", title="Runbook")
     copy = await _mirrored_copy.install(

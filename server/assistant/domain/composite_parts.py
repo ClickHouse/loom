@@ -16,7 +16,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from server.knowledge.domain.composites import ADDRESS_STATES, ANSWERED, PART_OPS, ROW_KINDS
+from server.knowledge.domain.composites import ANSWERED, PART_OPS, ROW_KINDS, linked_nodes
 
 # The part kinds read as the direct read they ran.
 READ_KINDS: Final = frozenset({"search", "fetch"})
@@ -94,19 +94,11 @@ def _holds_text(body: Mapping[str, Any]) -> bool:
 
 def doc_nodes(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The nodes of a usable fetch part's graph that a document citation may name: the
-    items its links reached (past hop 0, the items it read) that still answer (`live` or
-    `revised`), those a later part reads of it (`composites.selected`). A node carries an
-    address and a title, never text, a section or a revision, so an item the fetch read
-    is evidence only as the read: one that holds no text of it is none."""
-    graph = result.get("graph")
-    nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
-    return [
-        node
-        for node in (nodes if isinstance(nodes, list) else ())
-        if isinstance(node, dict)
-        and (node.get("hop") or 0) >= 1
-        and node.get("state") in ADDRESS_STATES
-    ]
+    items a later part reads of it (`composites.linked_nodes`), those its links reached
+    that still answer. A node carries an address and a title, never text, a section or a
+    revision, so an item the fetch read is evidence only as the read: one that holds no
+    text of it is none."""
+    return linked_nodes(result)
 
 
 def row_calls(call: Mapping[str, Any]) -> list[dict[str, Any]]:

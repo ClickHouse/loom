@@ -35,7 +35,7 @@ __all__ = ["application", "drain", "listening", "run", "served", "stores"]
 
 
 @contextlib.asynccontextmanager
-async def _app(
+async def application(
     monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
 ) -> AsyncIterator[HTTPApplication]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
@@ -72,20 +72,11 @@ async def _app(
 
 
 @contextlib.asynccontextmanager
-async def application(
-    monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
-) -> AsyncIterator[HTTPApplication]:
-    """`_app`, which takes the same arguments."""
-    async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
-        yield app
-
-
-@contextlib.asynccontextmanager
 async def served(
     monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
 ) -> AsyncIterator[httpx.AsyncClient]:
-    """A client of `_app`, which takes the same arguments."""
-    async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
+    """A client of `application`, which takes the same arguments."""
+    async with application(monkeypatch, live_hosts=live_hosts, without=without) as app:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield client
@@ -93,9 +84,9 @@ async def served(
 
 @contextlib.asynccontextmanager
 async def listening(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> AsyncIterator[str]:
-    """The base URL of `_app`, which takes the same arguments, on a loopback port the
-    kernel picks, for a client that is another process."""
-    async with _app(monkeypatch, **kw) as app:
+    """The base URL of `application`, which takes the same arguments, on a loopback port
+    the kernel picks, for a client that is another process."""
+    async with application(monkeypatch, **kw) as app:
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
         with socket.create_server(("127.0.0.1", 0)) as bound:
             serving = asyncio.create_task(server.serve(sockets=[bound]))

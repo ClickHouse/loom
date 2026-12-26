@@ -397,26 +397,31 @@ item lacks is `""`, empty or false, and an unverified or help citation carries n
 stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
 same fields.
 
-| Field                       | What it holds                                                 |
-| --------------------------- | ------------------------------------------------------------- |
-| `title`, `link`             | The item's title, and its https link (`""` for none).         |
-| `modified_at`, `created_at` | When it last changed and was created at its source, ISO UTC.  |
-| `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
-| `synced_at`                 | When its source last confirmed the copy current.              |
-| `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
-| `status`                    | Its lifecycle status, as its read served it.                  |
-| `authority`                 | How far readers may rely on its source, as graded.            |
-| `complete`                  | Whether the read covered the item whole.                      |
-| `origin`                    | Where the passage sits in the item: the hit's locator.        |
-| `namespace`                 | The namespace the read found it in.                           |
-| `tags`                      | Its tags, at most 20.                                         |
-| `snippet`                   | The cited passage, else its start, at most 200 characters.    |
-| `sql_digest`                | For an `insights.query` statement: its digest.                |
-| `doc_sets`                  | For an `insights.query` statement: each document set it read. |
-| `operation`                 | For `live`: the operation the call ran, also its `ref`.       |
-| `operation_title`           | For `live`: its title, when the answer offered it; else `""`. |
-| `parameter_digest`          | For `live`: the digest of the operation and its parameters.   |
-| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.   |
+| Field                       | What it holds                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `title`, `link`             | The item's title, and its https link (`""` for none).                           |
+| `modified_at`, `created_at` | When it last changed and was created at its source, ISO UTC.                    |
+| `date`, `date_kind`         | The modified date, else the created one, and which one it is.                   |
+| `synced_at`                 | When its source last confirmed the copy current.                                |
+| `source`, `source_kind`     | The source that wrote the copy, and its kind.                                   |
+| `status`                    | Its lifecycle status, as its read served it.                                    |
+| `authority`                 | How far readers may rely on its source, as graded.                              |
+| `complete`                  | Whether the read covered the item whole.                                        |
+| `origin`                    | Where the passage sits in the item: the hit's locator.                          |
+| `namespace`                 | The namespace the read found it in.                                             |
+| `tags`                      | Its tags, at most 20.                                                           |
+| `snippet`                   | The cited passage, else its start, at most 200 characters.                      |
+| `sql_digest`                | For an `insights.query` statement: its digest.                                  |
+| `doc_sets`                  | For an `insights.query` statement: each document set it read.                   |
+| `operation`                 | For `live`: the operation the call ran, or the composite part, also its `ref`.  |
+| `operation_title`           | For `live`: its title, when the answer offered it; else `""`.                   |
+| `parameter_digest`          | For `live`: the digest of the operation and its parameters, or the composite's. |
+| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.                     |
+
+A live citation of a composite read's part names it `<namespace>/composite/<name>#<part>`
+as its `operation`, and its `parameter_digest` is the composite's approved digest, which
+covers no parameters, so two calls of the composite with different parameters carry the
+same one ([composite reads](#composite-reads-as-evidence)).
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -625,8 +630,10 @@ rest past 8,000 bytes or 8% of `assistant_max_context_bytes`, whichever is small
 measured as the request's JSON holds them, since the description is sent at every turn.
 It lists them in the set's order, so the home namespace's operations come first and are
 never the ones only counted while another namespace's are listed.
-The answer offers `live.query` beside its roster, in corpus mode or not, only when it has
-an operation to offer and its `live` option is not `false`; a failed read offers none.
+The answer offers `live.query` beside its roster, in corpus mode or not, only when its
+`live` option is not `false` and it has an operation to offer or its catalogue holds an
+approved composite read's card ([composite reads](#composite-reads-as-evidence)); a failed
+read offers none.
 The operations are the set's, never the question's, so the tools still lead the prefix
 the provider caches ([prompt caching](#prompt-caching)). Under `live: false` no live
 operation is offered.
@@ -704,11 +711,12 @@ that call.
 
 The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
 marks are added after them, before the receipt is stored, so the receipt and the model
-read the same result: at most 31 characters per call, and a request holds at most
-`live_query_max_calls` calls. A live step reads `Running a live operation`, and a refused
-one `A live query failed` ([steps](#steps)). Live rows stay in the answer's receipts and
-leave only in the model's context and the charts the answer declares over them
-([charts](#charts)); no table, log or ledger row holds them.
+read the same result: at most 31 characters per call and per query or live part of a
+composite call, which holds at most `knowledge_composite_max_parts` parts, and a request
+holds at most `live_query_max_calls` calls. A live step reads `Running a live operation`,
+and a refused one `A live query failed` ([steps](#steps)). Live rows stay in the answer's
+receipts and leave only in the model's context and the charts the answer declares over
+them ([charts](#charts)); no table, log or ledger row holds them.
 
 ### Composite reads as evidence
 
@@ -729,8 +737,11 @@ asker's reach verifies no citation.
 | `query`   | its rows, by the part's own `cite` marker, `[live:<12 hex>]`: the first 12 hex digits of the part's receipt digest, which covers its op, its id, its bound request and its whole result                            |
 | `live`    | its rows, by the part's own `cite` marker, as for `query`                                                                                                                                                          |
 
-A part is matched with no arguments, so a rule that reads a call's arguments (a memory's
-versions, a statement's binding) matches no part. A fetch part read a document only when
+A part is matched with the composite's namespace as its one argument, so a rule that
+reads any other argument of a call (a memory's versions, a statement's binding) matches no
+part, and a hit or document that names no namespace, as a search of one namespace leaves
+its hits, is cited in the composite's: a part reads there unless its declaration names
+another namespace, which its answer does not say. A fetch part read a document only when
 its result holds the document's text (`content`, or a past revision's `passages`): one
 that named `fields` without it, such as one that read the graph alone, read none, as a
 direct fetch that names `fields` reads none. A node of a fetch part's graph carries an

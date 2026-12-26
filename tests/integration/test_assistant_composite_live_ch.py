@@ -65,8 +65,7 @@ from server.transport.mcp_schemas import structured_output_schema
 from tests.fixtures import linked_corpus as corpus
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _mirrored_copy
-from tests.integration._resources import unique_org
-from tests.integration.test_link_target_checks import _as
+from tests.integration._resources import as_caller, unique_org
 from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
 from tests.unit._assistant_script import ScriptedModel, Turn
 
@@ -182,7 +181,7 @@ async def _seed(org: str, ch_client: Any) -> None:
         roles=(Role.ADMIN,),
         is_service_account=True,
     )
-    await _as(admin, lambda: profiles.apply(src, FACETS))
+    await as_caller(admin, lambda: profiles.apply(src, FACETS))
     blockers = [corpus.facet(org, uri, "status", "blocker", version) for uri in BLOCKERS]
     corpus.insert(ch_client, "loom.document_facets", blockers)
 
@@ -449,8 +448,10 @@ async def test_a_release_lead_gets_open_blockers_with_fixes_and_backports_from_o
         },
         SearchOutput,
     )
+    # The corpus dates the first blocker newest, so a listing oldest first, or one whose
+    # date ties fell to its address order, reads them the other way round.
     on_board = _hits(listed)
-    assert sorted(on_board) == sorted(BLOCKERS)
+    assert on_board == list(BLOCKERS)
     assert {a["field"]: a["served"] for a in listed["applied"]}.get("order") == "recent"
 
     # 3. One fetch of the listed blockers with their fixes and the fixes' backports.

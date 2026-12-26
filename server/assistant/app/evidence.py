@@ -80,11 +80,8 @@ def _read(receipt: Receipt) -> bool:
 def _with_parts(receipts: Sequence[Receipt]) -> list[Receipt]:
     """The receipts a memory, document or code citation is matched against: `receipts`,
     each `live.query` one in its place replaced by what each search or fetch part of its
-    composite calls read (`composite_parts.read_bodies`), as a receipt of the op the part
-    ran with no arguments, then the `live.query` ones, whose fetch parts' graph nodes
-    verify a document citation only where no read does (`_graph_nodes`). A part's hits
-    and documents verify a citation as a direct read of its op does, and a rule that reads
-    a call's arguments matches no part. A part that answered nothing holds no body."""
+    composite calls read (`_part_reads`), then the `live.query` ones, whose fetch parts'
+    graph nodes verify a document citation only where no read does (`_graph_nodes`)."""
     reads: list[Receipt] = []
     live: list[Receipt] = []
     for receipt in receipts:
@@ -92,13 +89,25 @@ def _with_parts(receipts: Sequence[Receipt]) -> list[Receipt]:
             reads.append(receipt)
             continue
         live.append(receipt)
-        reads.extend(
-            replace(receipt, op=composite_parts.part_op(part), arguments={}, result=body)
-            for call in composite_parts.composite_calls(receipt.result)
-            for part in composite_parts.usable_parts(call)
-            for body in composite_parts.read_bodies(part)
-        )
+        reads.extend(_part_reads(receipt))
     return [*reads, *live]
+
+
+def _part_reads(receipt: Receipt) -> Iterator[Receipt]:
+    """What each search or fetch part of the composite calls of a `live.query` receipt
+    read (`composite_parts.read_bodies`), each as a receipt of the op the part ran whose
+    one argument is the composite's namespace: a part reads there unless its declaration
+    names another, which its entry does not say, so a hit or document that names no
+    namespace is cited in it. A part's hits and documents verify a citation as a direct
+    read of its op does, and a rule that reads any other argument of a call matches no
+    part. A part that answered nothing holds no body."""
+    for call in composite_parts.composite_calls(receipt.result):
+        named = parse_address(str(call.get("op") or ""))
+        for part in composite_parts.usable_parts(call):
+            op = composite_parts.part_op(part)
+            for body in composite_parts.read_bodies(part):
+                arguments = {"namespace": named[0]} if named else {}
+                yield replace(receipt, op=op, arguments=arguments, result=body)
 
 
 @dataclass(frozen=True)

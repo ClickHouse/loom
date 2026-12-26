@@ -226,7 +226,7 @@
             }
           ],
           "default": null,
-          "description": "Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any.",
+          "description": "Live data in this answer: false offers none; null or true offers the named live operations and approved composite reads of the namespaces it reads, if any.",
           "title": "Live"
         },
         "namespace": {
@@ -478,7 +478,7 @@
             },
             "operation": {
               "default": "",
-              "description": "For live: the operation, as <namespace>/<live source>/<operation>.",
+              "description": "For live: the operation, as <namespace>/<live source>/<operation>; for a part of a composite read, <namespace>/composite/<name>#<part>.",
               "title": "Operation",
               "type": "string"
             },
@@ -504,7 +504,7 @@
             },
             "parameter_digest": {
               "default": "",
-              "description": "For live: the digest of the operation and its bound parameters.",
+              "description": "For live: the digest of the operation and its bound parameters; for a part of a composite read, the composite's approved digest, which covers no parameters.",
               "title": "Parameter Digest",
               "type": "string"
             },

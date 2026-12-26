@@ -90,6 +90,16 @@ def test_a_search_parts_hit_verifies_a_document_citation_as_a_direct_search_does
     assert (other.verified, other.reason) == (False, REASON_TEXT["section_not_returned"])
 
 
+def test_a_search_parts_hit_is_cited_in_the_namespace_of_the_composite() -> None:
+    """A search of one namespace names none on its hits: the citation and the item the
+    record keeps name the composite's namespace, never the answer's home."""
+    text = f"[doc:{BLOCKERS[1]} § Summary]"
+    assert "namespace" not in part_of(RECEIPT, "blockers")["result"]["knowledge"]["results"][1]
+    assert _cited(text).namespace == NAMESPACE
+    (item,) = evidence.cited_items(text, [RECEIPT], home="other", verified={text})
+    assert (item.kind, item.namespace, item.item_key) == ("document", NAMESPACE, BLOCKERS[1])
+
+
 def test_a_fetched_document_verifies_with_its_revision_and_is_an_item_the_record_keeps() -> None:
     text = f"[doc:{BLOCKERS[0]}, revision 3]"
     cited = _cited(text)

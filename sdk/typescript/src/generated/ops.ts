@@ -112,7 +112,7 @@ export interface AssistantAskInput {
   effort?: "" | "low" | "medium" | "high";
   /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only. */
   namespaces?: string[] | null;
-  /** Live data in this answer: false offers no live operation; null or true offers the named live operations of the namespaces it reads, when they hold any. */
+  /** Live data in this answer: false offers none; null or true offers the named live operations and approved composite reads of the namespaces it reads, if any. */
   live?: boolean | null;
   /** Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. */
   charts?: boolean;
@@ -167,11 +167,11 @@ export interface AssistantCitation {
   sql_digest?: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   doc_sets?: CitationDocSet[];
-  /** For live: the operation, as <namespace>/<live source>/<operation>. */
+  /** For live: the operation, as <namespace>/<live source>/<operation>; for a part of a composite read, <namespace>/composite/<name>#<part>. */
   operation?: string;
   /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
   operation_title?: string;
-  /** For live: the digest of the operation and its bound parameters. */
+  /** For live: the digest of the operation and its bound parameters; for a part of a composite read, the composite's approved digest, which covers no parameters. */
   parameter_digest?: string;
   /** For live: when the live source read the rows. */
   fetched_at?: string | null;
