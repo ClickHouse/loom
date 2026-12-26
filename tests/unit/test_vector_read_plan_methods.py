@@ -21,7 +21,8 @@ that every faceted search takes the scan; groups of graph legs other than those 
 audience cut reserves pool slots for; a page too large for any graph read through one;
 coverage that does not name each namespace's path and skip; and a graph namespace that
 cannot serve read otherwise than its fallback says, through clusters no verified
-generation serves, or kept off its graph by a failed read of its clusters.
+generation serves, kept off its graph by a failed read of its clusters, or answered by
+its fallback with no note of why in the request's ledger row.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import Applied, VectorLeg
 from server.core.vectors import patch_parts
@@ -768,12 +769,51 @@ async def test_a_copy_fallback_reads_the_clusters_once_a_generation_is_verified(
     assert _paths(hidden) == {"v": (SCAN, "building")}
 
 
+async def test_each_leg_a_graphs_fallback_answers_is_noted_with_why(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace whose method is `hnsw` and whose graph does not serve the request notes
+    why its fallback answered in the request's ledger row, whatever that fallback reads,
+    a failed graph read included; a graph that serves, a namespace whose method is a scan
+    and a brute-force request note nothing. With every index turned off for the
+    deployment, the fallback answers each graph namespace, as it says, named `disabled`,
+    and reads no clusters."""
+    world.on("b", _method("hnsw", SCAN, "building", fallback="exact"))
+    world.on("v", _method("hnsw", SCAN, "building", generation=3))
+    world.on("h", _method("hnsw"))
+    world.on("e", _method("exact"))
+
+    async def noted(
+        q: HybridSearchQuery, fell: Mapping[str, str] | None = None
+    ) -> tuple[Mapping[str, tuple[str, str | None]], list[str]]:
+        work = request_work.RequestWork()
+        with request_work.bind(work):
+            plan = (await _plan(q)).failed(fell or {})
+            vector_index_read.record(plan)
+        return _paths(plan), work.vector_fallback
+
+    assert await noted(_q("b")) == ({"b": ("exact", "building")}, ["building"])
+    assert await noted(_q("v")) == ({"v": ("ivf", "building")}, ["building"])
+    assert await noted(_q("h"), {"h": vi.SKIP_FAILED}) == (
+        {"h": (SCAN, vi.SKIP_FAILED)},
+        [vi.SKIP_FAILED],
+    )
+    assert await noted(_q("h", "e")) == ({"h": ("hnsw", None), "e": ("exact", None)}, [])
+    assert (await noted(_q("b", brute_force=True)))[1] == []
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    assert await noted(_q("b", "v", "h", "e")) == (
+        {"b": ("exact", None), "v": (SCAN, None), "h": (SCAN, None), "e": ("exact", None)},
+        ["disabled"],
+    )
+
+
 async def test_a_failed_cluster_read_skips_the_clusters_and_keeps_the_graph(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A clustered read that fails skips those clusters for the next searches: the
-    namespace whose graph cannot serve takes the class's scan, and a graph that serves
-    is still read."""
+    """A clustered read that fails skips those clusters for the next searches, apart from
+    the graph: the namespace whose graph cannot serve takes the class's scan, and the one
+    whose graph serves is still read through it, though its clusters failed too."""
     world.on("v", _method("hnsw", SCAN, "building", generation=3))
     world.on("h", _method("hnsw", generation=3))
 
@@ -781,7 +821,8 @@ async def test_a_failed_cluster_read_skips_the_clusters_and_keeps_the_graph(
         raise TimeoutError("clusters")
 
     monkeypatch.setattr(vector_index_read, "_ivf_whole_page", failing)
-    page = await vector_index_read.ivf_page(_q("v"), ("v",), object())  # type: ignore[arg-type]
+    both = ("v", "h")
+    page = await vector_index_read.ivf_page(_q(*both), both, object())  # type: ignore[arg-type]
 
     assert page.hits is None
     assert _paths(await _plan(_q("v", "h"))) == {"v": (SCAN, "building"), "h": ("hnsw", None)}

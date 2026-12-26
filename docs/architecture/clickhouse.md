@@ -1960,12 +1960,20 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | this process saw such a failure or time-out in the last 30 s                             | the scan  | the same               | the same   |
 | both statements returned a whole page                                                    | the index | none                   | no         |
 
-A `brute_force` request names every namespace `requested`, whatever its method. When the
-state read a write shares fails, no namespace's method can be read: the search ranks each
-by its scan and names none in `vector_index_skipped`. The deployment that turned its
-indexes off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) does the same for every
-namespace whose method is `hnsw`; one whose `method` row says `ivf` keeps its clustered
-read.
+"The scan" in the table is the namespace's fallback (`methods.fallback_of`: its
+`fallback/documents` row, else `LOOM_VECTOR_GRAPH_FALLBACK`). Under `copy`, the default,
+it is the class's scan of the coded copy, or the clusters nearest the query once a
+generation of them passed its recall check and the request reads clusters (no filter,
+no withheld source, no rows the caller's label condition leaves out, a page within the
+ceiling), named with the row's reason; a failed read of the clusters skips them for 30 s
+apart from the graph. Under `exact` it is the full-precision scan of `chunks`, which
+also answers a graph read that gives no page. A `brute_force` request names every
+namespace `requested`, whatever its method. When the state read a write shares fails, no
+namespace's method can be read: the search ranks each by its scan and names none in
+`vector_index_skipped`. The deployment that turned its indexes off
+(`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) ranks every namespace whose method is
+`hnsw` by its fallback's scan, the coded copy's or the exact one, and names none; one
+whose `method` row says `ivf` keeps its clustered read.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
@@ -1984,7 +1992,9 @@ pass mark that replica cold and warm it again in the same row write, so only a r
 that warm-up does not reach stays cold. A graph read that still passes
 `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named `cold` in
 `vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
-`out_vector_fallback` on the request's `loom.agent_events` row. `cold` is the plan's
+`out_vector_fallback` on the request's `loom.agent_events` row, as is the reason of every
+other leg of a graph namespace its fallback answered (`disabled` with every index turned
+off), whose share of a day's searches the fallback's dry-run cost reads. `cold` is the plan's
 last reason, decided only for a graph every other row of the table leaves to the read,
 with the cold graphs counted towards the rescoring bound: a graph the request could not
 read when warm keeps that other row's reason. A process one release
@@ -2422,7 +2432,12 @@ rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
 A namespace whose `method` row says `ivf` is read through its coded copy: one candidate
 statement over the clusters nearest the query, codes first, then the keyed read of the
 hits on `chunks` that an index read makes. Below the class's scan threshold
-(`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster.
+(`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster. A
+namespace whose `method` row says `hnsw` has its copy clustered by the same build once
+the copy's `copy/documents` row counts the threshold's rows: its graph serves only once a
+generation of those clusters passed its recall check (`methods.clustered_enough`, status
+phase `clustering`, reason `copy_not_clustered`), and a search its graph cannot serve
+reads them under the `copy` fallback.
 
 **Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,
@@ -2445,7 +2460,11 @@ to the next.
 namespace, after the `hnsw` turns over the same state read and inside the same pass
 budget (`server/knowledge/app/vector_ivf_build.py`). Its `build` row
 (`detail.method = "ivf"`) goes `clustering`, `verifying`, then `ready` or `failed`, or
-waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. Its phases:
+waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. A namespace set to
+`hnsw` keeps the same states and detail in its `clusters` row, since its graph build holds
+the `build` row: every build pass counts that row's slot among the builds in flight, the
+queued builds of both kinds take freed slots oldest first, and the build stops once the
+namespace's method is no longer `hnsw`. Its phases:
 
 | Phase     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2462,8 +2481,8 @@ an hour. A turn stopped between a batch's insert and the delete of its former ro
 before ClickHouse applied that delete, leaves its saved cursor behind rows it moved: the
 next turn reads them again, inserts none whose key the generation's clusters hold
 already, and deletes their former rows. A training stamps its start on the `build` row
-and reads the state again before its sample and before its writes, as a fill batch
-does, and so do the writes that serve or fail a build and the fill's writes of its
+(the `clusters` row of a graph namespace) and reads the state again before its sample and
+before its writes, as a fill batch does, and so do the writes that serve or fail a build and the fill's writes of its
 `copy/documents` row that follow no batch, so an erasure of the namespace waits them out
 and a reset since drops what they would write.
 

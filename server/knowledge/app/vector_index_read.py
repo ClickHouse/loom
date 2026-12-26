@@ -91,15 +91,17 @@ the reader may see in them), its clustered read failed in the last `INDEX_SKIP_S
 (`failed`), or the request reads no clusters (its reason).
 
 **What a graph namespace falls to.** A namespace whose `method` row says `hnsw` and whose
-graph does not serve a request, for any reason above but brute force, is read as its
-fallback says (`methods.fallback_of`: its `fallback` row, else `vector_graph_fallback`):
-`exact` by the full-precision scan, a graph read that gives no page included; `copy`
-through its clusters where a verified generation serves and the request reads clusters
-(as an `ivf` namespace is read, named with the graph's reason), else by the class's
-scan, which ranks its coded copy. A graph read that gives no page under `copy` takes the
-class's scan in that request; the next requests in `INDEX_SKIP_SECONDS` plan the graph
-`cold` or `failed` and read the clusters. A failed read of the clusters skips them for
-as long, apart from the graph (`_cluster_skips`).
+graph does not serve a request, for any reason above but brute force, every index turned
+off for the deployment included, is read as its fallback says (`methods.fallback_of`: its
+`fallback` row, else `vector_graph_fallback`): `exact` by the full-precision scan, a
+graph read that gives no page included; `copy` through its clusters where a verified
+generation serves and the request reads clusters (as an `ivf` namespace is read, named
+with the graph's reason), else by the class's scan, which ranks its coded copy. A graph
+read that gives no page under `copy` takes the class's scan in that request; the next
+requests in `INDEX_SKIP_SECONDS` plan the graph `cold` or `failed` and read the clusters.
+A failed read of the clusters skips them for as long, apart from the graph
+(`_cluster_skips`). Each such leg notes its reason for the request's ledger row
+(`record`), which a dry run of a fallback weighs.
 
 **A namespace is read through its copy** when it is served by a scan (`codes_first` or
 `exact`, by `methods.method_from`, the documents default for a namespace with no
@@ -130,9 +132,9 @@ namespace read through its copy is named as the copy's scan reads, and `brute_fo
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
 
-A search one of whose namespaces read cold notes it for the request's ledger row
-(`request_work.note_vector_fallback`), and the coverage of its documents leg says
-`tier: cold` (`Report.tier`).
+A search one of whose namespaces read cold, or whose graph namespace's fallback answered
+it, notes why for the request's ledger row (`request_work.note_vector_fallback`), and
+the coverage of its documents leg says `tier: cold` for a cold read (`Report.tier`).
 """
 
 from __future__ import annotations
@@ -296,8 +298,9 @@ class LegPlan:
     skipped: str | None = None
     # The namespace is read through its coded copy (`copy_page`), not by its scan.
     copy: bool = False
-    # The scan a copy leg's namespace takes when its copy read gives no page: its own.
-    # None on every other leg, which takes the class's scan.
+    # The scan a copy leg's namespace takes when its copy read gives no page: its own; on
+    # a graph leg whose fallback is `exact`, `exact`. None on every other leg, which takes
+    # the class's scan.
     own_scan: Method | None = None
     # The candidates a graph leg asks for.
     count: int = 0
@@ -315,6 +318,9 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # The namespace's `method` row says `hnsw`: a leg that does not read its graph is
+    # answered by its fallback (`_fallen`), which `record` notes.
+    of_graph: bool = False
 
 
 @dataclass(frozen=True)
@@ -406,7 +412,7 @@ def _scan_method() -> Method:
 def _scanned(leg: LegPlan, reason: str | None) -> LegPlan:
     """`leg` sent to its scan for `reason`: a copy leg's namespace by its own scan, a
     graph or clustered leg's by the class's."""
-    return LegPlan(leg.namespace, leg.own_scan or _scan_method(), reason)
+    return LegPlan(leg.namespace, leg.own_scan or _scan_method(), reason, of_graph=leg.of_graph)
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`, each
@@ -574,7 +580,7 @@ async def plan(
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         full = state.serving == "exact" or class_exact
-        if state.configured == "hnsw" and state.source != "default" and not off:
+        if state.configured == "hnsw" and state.source != "default":
             graphs[ns] = state
             full = full or state.fallback == "exact"
         if q.brute_force:
@@ -613,7 +619,7 @@ async def plan(
             q, ch, legs, graph, clusters, fallen, removals=removals, scan=scan
         )
     for ns, state in graphs.items():
-        legs[ns] = _fallen(q, legs[ns], state, out)
+        legs[ns] = dataclasses.replace(_fallen(q, legs[ns], state, out), of_graph=True)
     if copied:
         ready = {ns: rows for ns, rows in copied.items() if ns not in held}
         legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
@@ -856,9 +862,15 @@ async def _kept_share(
 
 def _through_clusters(q: search.HybridSearchQuery, state: methods.MethodState) -> bool:
     """Whether the fallback of a namespace whose `method` row says `hnsw` may read its
-    clusters: it is `copy`, a verified generation serves (`MethodState.generation`), and
-    the request reads clusters at all (`_clusters_reason`)."""
-    return state.fallback == "copy" and state.generation > 0 and not _clusters_reason(q)
+    clusters: it is `copy`, a verified generation serves (`MethodState.generation`), the
+    request reads clusters at all (`_clusters_reason`), and some index is on: with every
+    one turned off no read routes by centroids (`ivf_routers`), so the copy is scanned."""
+    return (
+        state.fallback == "copy"
+        and state.generation > 0
+        and not _clusters_reason(q)
+        and not budget.switched_off()
+    )
 
 
 def _fallen(
@@ -974,11 +986,13 @@ def record(
     each namespace whose clustered read was clamped (`clamped`). A skip that is no part
     of how the method works is named in `degraded` under `op`, without counting against
     a provider: one namespace's index does not mark the deployment. A namespace that read
-    cold is noted for the request's ledger row. Nothing outside `reporting()`. Memory
-    search's fact leg records here too (`memory_vector_leg.record`): no request runs a
-    document leg and a memory leg under one report."""
-    if any(leg.skipped == vi.SKIP_COLD for leg in plan.legs):
-        request_work.note_vector_fallback(vi.SKIP_COLD)
+    cold, and one whose graph's fallback answered it (`_fell_back`), is noted with why for
+    the request's ledger row, whose share a dry run of a fallback weighs. Nothing else
+    outside `reporting()`. Memory search's fact leg records here too
+    (`memory_vector_leg.record`): no request runs a document leg and a memory leg under
+    one report."""
+    for leg in plan.legs:
+        request_work.note_vector_fallback(_fell_back(leg))
     report = _report.get()
     if report is None:
         return
@@ -997,6 +1011,23 @@ def record(
     skipped = {leg.skipped for leg in plan.legs}
     for reason in sorted(vi.NOTED_SKIPS.intersection(skipped)):
         degradations.partial(op, "vector_index_fallback", reason)
+
+
+# What a graph namespace's fallback answered for with every index turned off for the
+# deployment, where its leg names no skip: the status's word for that phase.
+_GRAPHS_OFF: Final = "disabled"
+
+
+def _fell_back(leg: LegPlan) -> str:
+    """Why a scan or the clusters answered `leg` in place of a graph: `cold`, or the
+    reason of a leg of a namespace whose `method` row says `hnsw` that its graph did not
+    serve (`LegPlan.of_graph`), `_GRAPHS_OFF` where it names none; '' when a graph served
+    it or the request asked for brute force."""
+    if leg.skipped == vi.SKIP_COLD:
+        return vi.SKIP_COLD
+    if not leg.of_graph or leg.method == "hnsw" or leg.skipped == vi.SKIP_REQUESTED:
+        return ""
+    return leg.skipped or _GRAPHS_OFF
 
 
 class GraphPage(NamedTuple):

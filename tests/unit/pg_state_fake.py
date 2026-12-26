@@ -245,14 +245,14 @@ class FakePg:
                 and _pending(self.rows[(o, ns, slot)]["detail"])
             ]
         if sql in (s.FILL_STARTS_ORG, s.FILL_STARTS):
-            org, slot = args[0], args[1]
+            org, slots = args[0], set(args[1])
             names = None if sql == s.FILL_STARTS_ORG else set(args[2])
             now_ms = self.clock() + self.later_ms
             return [
                 {"started": self.rows[k]["detail"][vi.FILL_STARTED_AT], "now_ms": now_ms}
                 for k in keys
                 if k[0] == org
-                and k[2] == slot
+                and k[2] in slots
                 and (names is None or k[1] in names)
                 and vi.FILL_STARTED_AT in self.rows[k]["detail"]
             ]

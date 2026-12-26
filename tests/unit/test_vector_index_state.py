@@ -352,6 +352,7 @@ _BUILD_ROW = (
     "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, written_at) "
     "SELECT {org:String}, {ns:String}, 'build', 'building', {detail:String}, now64(3)"
 )
+_CLUSTERS_ROW = _BUILD_ROW.replace("'build', 'building'", f"'{vi.CLUSTERS}', 'clustering'")
 _FILL_STARTED = "SELECT toString(now64(3, 'UTC') - toIntervalSecond({ago:Int32})) AS t"
 
 
@@ -611,7 +612,8 @@ async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
 def test_the_wait_is_what_is_left_of_the_fill_limit(tmp_path: Path) -> None:
     """On ClickHouse's clock: nothing with no build row, nothing when the last fill
     started longer ago than a fill statement may run, the rest of the limit otherwise,
-    and the whole limit when the fill start cannot be read."""
+    and the whole limit when the fill start cannot be read. A graph namespace's clusters
+    build stamps its starts on its `clusters` row, which is waited out the same way."""
     ch = _Local(tmp_path)
 
     def wait(*namespaces: str) -> float:
@@ -636,6 +638,9 @@ def test_the_wait_is_what_is_left_of_the_fill_limit(tmp_path: Path) -> None:
     assert wait("garbled") == float(vi.FILL_TIME_LIMIT_SECONDS)
     ch.run(_BUILD_ROW, org="other", ns="old", detail=ch.state()[("recent", "build")]["detail"])
     assert wait("old") == 0.0  # another org's build of the same namespace name
+    started = ch.run(_FILL_STARTED, ago=80)[0]["t"]
+    ch.run(_CLUSTERS_ROW, org="o", ns="graph", detail=json.dumps({vi.FILL_STARTED_AT: started}))
+    assert 30.0 <= wait("graph") <= 40.0
 
 
 _METHOD_AHEAD = _METHOD_ROW.replace("toIntervalSecond({at:Int32})", "toIntervalHour({at:Int32})")
@@ -986,8 +991,8 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
     assert await pg_state.org_build_states(bad) == []
     assert await pg_state.build_state("o", bad) == vi.index_state({"org": "o", "namespace": bad})
     assert await pg_state.pending_drops(bad) == []
-    assert await pg_state.fill_wait_seconds(bad, None, slot=vi.BUILD, limit_s=60) == 0.0
-    assert await pg_state.fill_wait_seconds("o", [bad], slot=vi.BUILD, limit_s=60) == 0.0
+    assert await pg_state.fill_wait_seconds(bad, None, slots=(vi.BUILD,), limit_s=60) == 0.0
+    assert await pg_state.fill_wait_seconds("o", [bad], slots=(vi.BUILD,), limit_s=60) == 0.0
     assert await pg_state.read_slots([vi.BUILD], org="o", namespace=bad) == ([], 0)
     await pg_state.write_method(bad, "ns", vi.HNSW, actor="a")
     await pg_state.write_reset("o", [bad], detail="{}", actor="a")

@@ -8,7 +8,10 @@ A defect these fail on: a set that writes no method row, a build that finds noth
 do after the set, a status that says a graph serves while searches scan, a dry run that
 writes or answers no figure, a refusal that writes, a `brute_force` set that leaves
 searches on the index or does not name the scan it resolved to, a partition left behind
-once the method is off, and a scope listed for a call's latency reading.
+once the method is off, a scope listed for a call's latency reading, a fallback set that
+writes no row, writes it twice or is not read back, a cold graph whose `exact` fallback
+is not what ranks its search, and a graph whose copy holds the scan threshold's rows
+read before a generation of its clusters is verified.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -16,7 +19,10 @@ build's turns run in the test's process.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -26,8 +32,10 @@ import pytest
 from server.core.ch import get_client
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
+from server.knowledge.app import vector_copy_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import events_stream
@@ -46,6 +54,8 @@ from tests.integration._vector_search import (
 pytestmark = pytest.mark.oldest_clickhouse
 
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
+# The documents' scan threshold, set at its least for the case that needs a copy past it.
+THRESHOLD, SCAN_ROWS = "vector_method_threshold_documents", 10_000
 
 
 def _rows(answer: dict[str, Any]) -> set[tuple[str, int]]:
@@ -70,6 +80,27 @@ async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
             )
             assert cleared.status_code == 200, cleared.text
             await overrides_adopted()
+
+
+@contextlib.asynccontextmanager
+async def _setting(http: httpx.AsyncClient, name: str, value: Any) -> AsyncIterator[None]:
+    """The deployment's `name` set to `value` on every server process, cleared after."""
+    made = await http.post("/v1/admin/settings.set", json={"name": name, "value": value})
+    assert made.status_code == 200, made.text
+    await overrides_adopted()
+    try:
+        yield
+    finally:
+        cleared = await http.post("/v1/admin/settings.set", json={"name": name, "clear": True})
+        assert cleared.status_code == 200, cleared.text
+        await overrides_adopted()
+
+
+async def _state_read_since(written: float) -> None:
+    """Wait until every server process reads the org's state written at `written`
+    (`time.monotonic()`): none keeps a read past `vi.STATE_CACHE_SECONDS`. A poll would
+    show the state of the one process that answers it, and the server runs several."""
+    await asyncio.sleep(max(0.0, written + vi.STATE_CACHE_SECONDS - time.monotonic()))
 
 
 async def _index_rows(org: str) -> int:
@@ -230,3 +261,94 @@ async def test_a_call_over_its_budget_lists_no_scope(
         ch_client.insert("loom.events", [list(reading.values())], column_names=list(reading))
         status = await ns.op("knowledge.vector_search_status")
     assert [block["scopes"] for block in status["classes"]] == [[]] * len(VECTOR_CLASSES), status
+
+
+async def test_a_fallback_set_alone_is_read_back_and_ranks_a_cold_graph_by_the_exact_scan(
+    http: httpx.AsyncClient, mint_test_token: Any
+) -> None:
+    """A set that names the fallback alone writes it, answers `changed` once, leaves the
+    method and the ready build as they were, and the status reads the word back. Where
+    the namespace's graph is cold, as after a restart, its search is ranked by the
+    full-precision scan, which the answer names, with the rows brute force ranks."""
+    ns = Namespace(http, "vs-fallback", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    query = document_text("herons", "salt marsh")
+    exact = await ns.search(query, brute_force=True)
+    assert (await ns.op("knowledge.vector_search_set", method="hnsw"))["changed"] is True
+    asked = time.monotonic()
+    async with _in_process.stores():
+        await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
+        # Before any search reads the ready build: no process keeps a warm read of it.
+        await _vector_index.restarted(ns.org, NS)
+
+    set_to = await ns.op("knowledge.vector_search_set", fallback="exact")
+    assert (set_to["changed"], set_to["applied"]) == (True, []), set_to
+    chosen = whole_scope(set_to)
+    assert (chosen["configured"], chosen["fallback"]) == ("hnsw", "exact"), set_to
+    again = await ns.op("knowledge.vector_search_set", fallback="exact")
+    assert again["changed"] is False, again
+    async with _in_process.stores():
+        state = await index_state.build_state(DOCUMENT_INDEX, ns.org, NS)
+    assert (state.method, state.build) == (vi.HNSW, vi.READY), state
+    read_back = whole_scope(await ns.op("knowledge.vector_search_status"))
+    assert (read_back["configured"], read_back["fallback"]) == ("hnsw", "exact"), read_back
+
+    await _state_read_since(asked)
+    cold = await ns.search(query, coverage="full")
+    assert cold["vector_index_skipped"] == [{"namespace": NS, "reason": "cold"}], cold
+    vector = [v for leg in cold["coverage"]["legs"] for v in leg.get("vector") or []]
+    assert vector == [{"namespace": NS, "method": "exact", "skipped": "cold"}], vector
+    assert cold["vector_methods"] == ["brute_force"] and "degraded" not in cold
+    assert _rows(cold) == _rows(exact)
+
+
+async def test_a_graph_whose_copy_holds_the_scan_threshold_waits_for_verified_clusters(
+    http: httpx.AsyncClient, mint_test_token: Any
+) -> None:
+    """A namespace whose method is `hnsw` and whose copy, as its count says, holds the
+    scan threshold's rows serves no graph though its build is ready: the status names
+    the phase `clustering` and `copy_not_clustered`, and its searches are ranked by its
+    scan, with the rows brute force ranks. Once its `generation` row names a generation,
+    as the clusters' build writes it after their recall check passed, the graph serves.
+    The copy's row is written as the daily count writes it over that many rows, under a
+    threshold at its least."""
+    ns = Namespace(http, "vs-gate", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    model = added["embedding_model"]
+    query = document_text("herons", "salt marsh")
+    exact = await ns.search(query, brute_force=True)
+    assert (await ns.op("knowledge.vector_search_set", method="hnsw"))["changed"] is True
+    async with _in_process.stores():
+        await _vector_index.build_until_ready(ns.org, NS, model=model)
+        detail = vector_copy_state.counted("", {}, model=model, rows=SCAN_ROWS)
+        await vector_copy_state.write_ready(
+            ns.org, NS, detail, actor=DOCUMENT_INDEX.actor, stamp=(vi.READY_AT,)
+        )
+    counted = time.monotonic()
+
+    async with _setting(http, THRESHOLD, SCAN_ROWS):
+        await _state_read_since(counted)
+        held = whole_scope(await ns.op("knowledge.vector_search_status"))
+        assert (held["configured"], held["phase"]) == ("hnsw", "clustering"), held
+        assert held["reason"] == "copy_not_clustered" and held["serving"] != "hnsw", held
+        scanned = await ns.search(query)
+        assert scanned["vector_methods"] == ["brute_force"], scanned
+        assert scanned["vector_index_skipped"] == [{"namespace": NS, "reason": "building"}]
+        assert _rows(scanned) == _rows(exact)
+
+        async with _in_process.stores():
+            await index_state.write_slot(
+                DOCUMENT_INDEX,
+                ns.org,
+                NS,
+                methods.GENERATION_SLOT,
+                methods.generation_value(1, "a1b2c3d4"),
+                detail="{}",
+                actor=DOCUMENT_INDEX.actor,
+            )
+        await _state_read_since(time.monotonic())
+        through = await ns.search(query)
+        assert through["vector_methods"] == ["hnsw"], through
+        assert through["vector_index_skipped"] == [] and _rows(through) == _rows(exact)
+        served = whole_scope(await ns.op("knowledge.vector_search_status"))
+        assert (served["serving"], served["phase"], served["reason"]) == ("hnsw", "ready", "")

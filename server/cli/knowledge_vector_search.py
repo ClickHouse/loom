@@ -10,7 +10,7 @@ budget. `set` names a method, what a documents scope reads while its graph canno
 fallback's share of the searches and CPU among it; only `--apply` sends the change, and
 only when the server took every field the dry run sent: a server that ignores
 `vector_class` or `scope` would set the documents method in place of the scope asked
-for, and one that ignores `fallback` would change nothing the call asked for. Behind one
+for, and one that ignores `fallback` would store the call without it. Behind one
 load balancer the apply can still reach such a server after another answered the dry
 run, so an apply whose answer ignored either field says where the server applied the
 method instead and exits 1. With `--json` either command prints the op's answer.
@@ -134,9 +134,9 @@ def scope_name(scope: dict[str, Any]) -> str:
 
 def scope_line(scope: dict[str, Any]) -> str:
     """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]][; fallback
-    <f>]`, the fallback on a documents scope. A scope that follows the class default gets
-    no build until its method is set for it, so its line names no phase: the server's
-    sentence below it says why."""
+    <f>]`, the fallback on a documents scope set to `hnsw`, the one method it applies
+    to. A scope that follows the class default gets no build until its method is set for
+    it, so its line names no phase: the server's sentence below it says why."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
@@ -147,7 +147,7 @@ def scope_line(scope: dict[str, Any]) -> str:
     if scope.get("progress") is not None:
         phase += f" {scope['progress']}%"
     line = f"{line}; {phase}"
-    if scope.get("fallback"):
+    if scope.get("fallback") and scope["configured"] == "hnsw":
         line += f"; fallback {scope['fallback']}"
     return line
 
@@ -400,7 +400,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
         _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
         print_notes(applied)
     cls = "documents" if "vector_class" in missed else args.vector_class
-    # A server that ignores only the fallback stored nothing else the call asked for.
+    # A server that ignores only the fallback stored the rest of the call; a retry
+    # changes nothing.
     then = _SET_ELSEWHERE.format(cls=cls) if {"vector_class", "scope"} & set(missed) else None
     return refuse_unapplied(applied, sent, then=then or stored_without(missed)) or 0
 

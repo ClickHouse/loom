@@ -22334,7 +22334,19 @@ in ClickHouse as before.
      rows only once a generation of its clusters passed its recall check. The clusters
      build keeps its progress in the `clusters` row, since the graph build holds the
      `build` row, and names its generation in the `generation` row as for an `ivf`
-     namespace. N-1 reads neither the `clusters` nor the `fallback` row: it serves such a
+     namespace. Such a namespace's graph that served on N-1 has no generation, so N serves
+     it the class's scan of the copy, codes first, from N's first search until its
+     clusters pass their check: answers stay correct, and each search costs CPU in
+     proportion to the copy's rows. Every such build begins in N's first index pass and
+     takes a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and of
+     `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` (1), the queued ones oldest first; one
+     lasts a training, a rewrite of every copy row in batches of 4,096 (about 540 for the
+     default threshold's 2.2 million rows) with at most 8 of its deletes unapplied, and the
+     recall check, and a failed check leaves the scan serving for a day before the build
+     begins again. Operator step for a deployment with such namespaces: before the upgrade
+     raise both bounds so the builds run side by side, keep `LOOM_VECTOR_GRAPH_FALLBACK` at
+     `copy`, the cheaper scan, and lower the bounds once no namespace's status answers
+     reason `copy_not_clustered`. N-1 reads neither the `clusters` nor the `fallback` row: it serves such a
      graph once it is ready and reads the whole copy where the graph cannot serve, which
      answers the same rows more slowly. N files a graph namespace's new copy rows into its
      clusters; N-1's writers put them in the fresh tier, which every clustered read probes

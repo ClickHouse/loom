@@ -88,9 +88,12 @@ from tests.unit.clock_fake import ManualClock
 S = index_state.sql(DOCUMENT_INDEX)
 # The deployment-wide read of the slots the clusters' upkeep reads each pass after the
 # `hnsw` turns (`vector_index_build._after_pass`) when a namespace holds a state row: its
-# `maintenance`, `generation` and `clusters` rows.
+# `maintenance`, `generation` and `clusters` rows. The same statement reads the `clusters`
+# rows of the builds in flight (`build.pass_flights`) and the rows the `ivf` pass reads
+# when a namespace's method is `hnsw` (`vector_ivf_build._PASS_SLOTS`).
 _UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
 _UPKEEP_SLOT_NAMES = {"generation", "maintenance", "clusters"}
+_READ_SLOT_NAMES = _UPKEEP_SLOT_NAMES | {methods.TABLE_SLOT, methods.COPY_SLOT}
 # The times, as ages in seconds, of a ready index whose parts the build moved in twice
 # the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
 _MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}
@@ -471,9 +474,9 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
-        if sql == _UPKEEP_SLOTS and "maintenance" in p["slots"]:
-            assert set(p["slots"]) <= _UPKEEP_SLOT_NAMES
-            return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
+        if sql == _UPKEEP_SLOTS:
+            assert set(p["slots"]) <= _READ_SLOT_NAMES
+            return []  # an `hnsw` build holds none of the clusters' slots
         if sql == repo.LOAD_PROBE_STAGING:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             staged = self.staging.get(scope, [])

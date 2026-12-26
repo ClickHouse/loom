@@ -1143,7 +1143,7 @@ class FillWait(NamedTuple):
 
 
 def _fill_wait(slot: str, limit_s: int) -> FillWait:
-    sql = fill_wait_sql("loom.chunk_vector_state", slot=slot, limit_s=limit_s)
+    sql = fill_wait_sql("loom.chunk_vector_state", slots=(slot,), limit_s=limit_s)
     return FillWait(
         slot,
         limit_s,
@@ -1170,7 +1170,7 @@ async def fill_wait_seconds(
         return 0.0
     if pg.enabled():
         return await pg_state.fill_wait_seconds(
-            org, namespaces, slot=wait.slot, limit_s=wait.limit_s
+            org, namespaces, slots=(wait.slot,), limit_s=wait.limit_s
         )
     client = ch or _default_client()
     with own_write_reads():

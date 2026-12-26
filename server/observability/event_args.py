@@ -1252,8 +1252,8 @@ def request_work_columns(work: Any) -> dict[str, str]:
     time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
-    `out_vector_fallback`, why a vector leg read a scan in place of a graph (`cold`),
-    comma-joined;
+    `out_vector_fallback`, why a vector leg read a namespace's fallback in place of its
+    graph (`cold`, or the read plan's skip reason), comma-joined;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a

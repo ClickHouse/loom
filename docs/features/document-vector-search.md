@@ -234,14 +234,14 @@ reached. Loom logs that once, and a pass that finds its warm-up answered by a re
 its replica list lacks counts its indexes cold under `replica="unread"`.
 
 A graph read that takes longer than `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is cancelled and
-the search is ranked by the scan; that namespace's searches then read its fallback for
-30 seconds in that process. A search the fallback answered for either reason names the
-namespace with `cold` in `vector_index_skipped`, its documents leg's
-`coverage.legs[].tier` is `cold`, and its `loom.agent_events` row carries
-`out_vector_fallback` = `cold`. A search that could not read the graph even were it
-loaded everywhere, such as one past the candidate ceiling or one whose filters keep too
-few of its rows, names that reason instead: `cold` names only a scan the warm-up would
-have spared.
+the search reads its fallback; that namespace's searches then read it for 30 seconds in
+that process. A search the fallback answered for either reason names the namespace with
+`cold` in `vector_index_skipped`, its documents leg's `coverage.legs[].tier` is `cold`,
+and its `loom.agent_events` row carries `out_vector_fallback` = `cold`. A search that
+could not read the graph even were it loaded everywhere, such as one past the candidate
+ceiling or one whose filters keep too few of its rows, names that reason instead in
+`vector_index_skipped` and `out_vector_fallback`, and its tier is not `cold`: `cold`
+names only a scan the warm-up would have spared.
 
 `replicas` in the status names each replica: by host name to a platform administrator,
 and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is
@@ -258,9 +258,10 @@ stays above zero for 15 minutes.
 ### What a search reads while the graph cannot serve
 
 A namespace set to `hnsw` whose graph cannot serve a search reads its fallback: while
-the graph is built, built again after an erasure, cold on a replica or unverified, and
-for a search the graph cannot answer, such as one whose filters keep too few of its rows.
-A search that asks for brute force takes the exact scan whatever the fallback.
+the graph is built, built again after an erasure, cold on a replica or unverified, with
+every index turned off for the deployment, and for a search the graph cannot answer, such
+as one whose filters keep too few of its rows. A search that asks for brute force takes
+the exact scan whatever the fallback.
 
 | Fallback         | A search reads                                                                                                                                                                                                     |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -300,15 +301,20 @@ fallback alone answers the dry run of the method the namespace holds, plus
 row, so a `failed` build is not started again. `changed` is true when the call changed
 the method or the fallback. The cost names the share of the namespace's searches of the
 last day the fallback answered (those whose `loom.agent_events` row carries
-`out_vector_fallback`), their rate, the CPU one search through the fallback takes and the
-product of the three, CPU seconds a second. The CPU is an estimate from the namespace's
-live rows and their width at a provisional scan rate: a codes-first read ranks a
-sixteenth of the bytes, and a read of the clusters only the rows its probes hold.
+`out_vector_fallback`: each search a graph of the namespace did not serve, for any
+reason but brute force, notes why), their rate, the CPU one search through the fallback
+takes and the product of the three, CPU seconds a second. The CPU is an estimate from the
+namespace's live rows and their width at a provisional scan rate: a codes-first read
+ranks a sixteenth of the bytes, and a read of the clusters only the rows its probes hold,
+as many probes as the clusters' recall check settled on, and the rows of no cluster
+yet.
 `source` is `estimated` while the last day holds fewer than 100 searches, `measured`
 after. The dashboard's "When the graph cannot serve" choice (Coded copy or Exact scan)
 shows the cost line before Confirm, and `loom knowledge vector-search status` prints
-`fallback copy` or `fallback exact` on the documents scope's line; the status field is
-`fallback`.
+`fallback copy` or `fallback exact` on the documents scope's line; both show it once the
+namespace is set to `hnsw`, the one method it applies to. The status field is
+`fallback`, which a namespace set to another method also answers and may be set ahead
+of a change to `hnsw`.
 
 A set is refused with 422 `nothing_to_set` when it names neither a method nor a
 fallback, and with 422 `fallback_not_offered` when it names a fallback for any class but
@@ -323,16 +329,26 @@ them, serves its graph only once that copy is clustered and the clusters pass th
 recall check, so a search its graph cannot serve reads the nearest clusters and never
 every row. The index build clusters the copy beside the graph, as it clusters a
 namespace set to `ivf` ([below](#namespaces-read-through-clusters)), in the same build
-slots: it begins once the graph's build has counted half the threshold's rows, and
-trains once the copy holds the threshold's rows. The graph counts only the rows a search
-may see and the copy's count is up to a day old, so the clusters build starts early
-enough for any copy whose rows are not mostly hidden. Until the clusters are verified
+slots: it begins once the copy's daily count reaches the threshold, the same count that
+holds the graph, so every namespace held gets its clusters build. Queued clusters builds
+take freed slots oldest first, beside the `ivf` builds. Until the clusters are verified
 the scan serves, the status answers phase `clustering` and reason `copy_not_clustered`,
 and the fallback reads the whole copy. A namespace below the threshold serves its graph
 once it is ready; its copy is read whole, as one cluster, which ranks as the exact path
 does. Once clustered, the copy's writes file each new row into its cluster, and the
 clusters' upkeep (re-centring after an erasure, splits, the fresh tier) is the same as
 for a namespace set to `ivf`.
+
+A graph that grows past the threshold, or that served before this check existed, is
+held the same way: the scan serves it from the copy's next count until its clusters are
+verified. Each clusters build takes a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` and of
+`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`; it trains, moves every copy row into its
+cluster in batches of 4,096 (about 540 for the default threshold's 2.2 million rows) and
+checks recall, and a failed check leaves the scan serving for a day before the build
+begins again. A deployment that upgrades with several such namespaces raises both bounds
+first, so their builds run side by side, and lowers them once no namespace's status
+answers reason `copy_not_clustered`
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ## Retention
 

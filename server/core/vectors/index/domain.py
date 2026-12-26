@@ -136,6 +136,12 @@ BUILD: Final = "build"
 PURGE: Final = "purge"
 PURGE_DUE: Final = "purge_due"
 SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
+# The row of the clusters build of a document namespace whose method is `hnsw`
+# (`methods.CLUSTERS_SLOT`), whose `build` row is its graph build's.
+CLUSTERS: Final = "clusters"
+# The rows whose fill starts (`FILL_STARTED_AT`) an erasure waits out before it drops or
+# deletes what a build wrote: a graph build's or an `ivf` build's, and a clusters build's.
+FILL_SLOTS: Final = (BUILD, CLUSTERS)
 # The other slots a layered statement writes (`write_slot`), each named as a literal of
 # its statement: `<kind>`, `<kind>/<class>` or `<kind>/<class>/<scope>` (`methods.slot`),
 # where a scope is '' or an id of letters, digits and `_ . : -`, so no name ends a literal.

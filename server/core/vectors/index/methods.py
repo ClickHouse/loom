@@ -614,15 +614,18 @@ async def plan(
     *,
     clear: bool,
     spec: vi.IndexSpec,
+    values: state.SlotValues | None = None,
 ) -> Switch:
     """What setting (class, namespace, scope) to `method` writes, or with `clear`
     clearing its override: the `method` row then holds the word `default`, which
     `method_for` reads as the class default (`method`), a later change of it included.
-    The state is read now, with sequential consistency, so a row another replica wrote
-    a moment ago, a set's own included, is in it; one that cannot be read raises the
-    store's error (`state.fresh_slot_values`). A move away from the graph that serves
-    reads the graph's `build` row now too, for what it keeps of it."""
-    values = await state.fresh_slot_values(spec, org)
+    The state, `values` where the caller read it, is read now, with sequential
+    consistency, so a row another replica wrote a moment ago, a set's own included, is in
+    it; one that cannot be read raises the store's error (`state.fresh_slot_values`). A
+    move away from the graph that serves reads the graph's `build` row now too, for what
+    it keeps of it."""
+    if values is None:
+        values = await state.fresh_slot_values(spec, org)
     current = method_from(values, ns, cls, scope)
     effective: Method = (
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
@@ -706,14 +709,17 @@ async def set_fallback(
     *,
     spec: vi.IndexSpec,
     actor: str,
+    values: state.SlotValues | None = None,
 ) -> bool:
     """Write the scope's `fallback` row, `fallback`, unless it holds that word already,
-    read now with sequential consistency (`state.fresh_slot_values`); whether it was
-    written. No `method` or `build` row is written, so a failed build is not queued
-    again. Its caller waits for `METHOD_SLOTS_MIGRATION` first: a server that predates
-    the slot reads none and ranks a cold graph by its scan."""
+    by the state the caller read (`values`), else read now with sequential consistency
+    (`state.fresh_slot_values`); whether it was written. No `method` or `build` row is
+    written, so a failed build is not queued again. Its caller waits for
+    `METHOD_SLOTS_MIGRATION` first: a server that predates the slot reads none and ranks a
+    cold graph by its scan."""
     name = slot("fallback", cls, scope)
-    values = await state.fresh_slot_values(spec, org)
+    if values is None:
+        values = await state.fresh_slot_values(spec, org)
     if values.get((ns, name), "") == fallback:
         return False
     try:

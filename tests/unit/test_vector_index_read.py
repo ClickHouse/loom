@@ -1456,7 +1456,8 @@ async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
     reason it could not: a page past the candidate ceiling, or label removals or filters
     that keep less than `vector_filter_postfilter_min_share` of its rows. `cold`, from
     the replicas or from a read past its time limit, names only a scan the warm-up would
-    have spared, and only then reaches the ledger and the leg's tier."""
+    have spared, and only then reaches the leg's tier. The ledger notes the reason the
+    graph's fallback answered for, whichever it is."""
     if cause == "unloaded":
         replicas[0] = None
     else:
@@ -1479,9 +1480,8 @@ async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
 
     assert "candidates" not in ch.kinds()
     assert report.vector_index_skipped() == [("docs", reason)]
-    cold = reason == vi.SKIP_COLD
-    assert work.vector_fallback == ([vi.SKIP_COLD] if cold else [])
-    assert (report.tier() == "cold") == cold
+    assert work.vector_fallback == [reason]
+    assert (report.tier() == "cold") == (reason == vi.SKIP_COLD)
 
 
 async def test_a_cold_graph_counts_towards_the_rescoring_bound(clock: ManualClock) -> None:

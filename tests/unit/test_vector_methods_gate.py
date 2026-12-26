@@ -14,8 +14,8 @@ from __future__ import annotations
 import pytest
 
 from server.core.vectors import codes_state
-from server.core.vectors.index import ivf, methods, state
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import ivf, methods, state
 from server.settings import settings
 
 NS = "docs"

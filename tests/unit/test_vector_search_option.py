@@ -1925,6 +1925,25 @@ async def test_a_fallback_alone_on_a_failed_build_writes_its_row_and_queues_noth
     assert (await _set_fallback("exact")).changed is False and world.written == []
 
 
+async def test_a_fallback_alone_reads_the_orgs_state_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of the fallback alone reads the org's state once, with sequential
+    consistency, for its configured method, its plan and its write."""
+    world.indexed(vi.READY)
+    reads: list[str] = []
+    fresh = index_state.fresh_slot_values
+
+    async def counted(spec: Any, org: str) -> Any:
+        reads.append(org)
+        return await fresh(spec, org)
+
+    monkeypatch.setattr(index_state, "fresh_slot_values", counted)
+
+    assert (await _set_fallback("exact")).changed
+    assert reads == [ORG]
+
+
 async def test_a_method_with_a_fallback_writes_both(world: World) -> None:
     world.row["method"] = "codes_first"
     answer = await _set_fallback("exact", method=vi.HNSW)
@@ -2015,6 +2034,19 @@ async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_row
     probed = settings.vector_ivf_probes * settings.vector_ivf_target_cluster_rows
     cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
     assert cost is not None
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(probed) / reference.CODES_SPEEDUP)
+    # The probes the build's recall check raised, and the rows of no cluster, which every
+    # clustered read probes: the upkeep's count once it counted since the training.
+    raised = settings.vector_ivf_probes + 8
+    served = {"probes": raised, "fresh_rows": 1_000, "trained_at": "2026-05-01 00:00:00.000"}
+    counted = {"fresh_rows": 3_000, "counted_at": "2026-05-01 01:00:00.000"}
+    world.generation = [
+        {"slot": methods.GENERATION_SLOT, "value": "2:ab12cd34", "detail": served},
+        {"slot": methods.MAINTENANCE_SLOT, "value": "", "detail": counted},
+    ]
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    probed = raised * settings.vector_ivf_target_cluster_rows + 3_000
     assert cost.cpu_seconds_per_search == pytest.approx(_cpu(probed) / reference.CODES_SPEEDUP)
 
 

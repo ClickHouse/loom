@@ -25,7 +25,8 @@ centroid left computed from a row of the user the retention TTL took, also where
 user has no row left, and an erasure that moves every cluster and, run again, starts
 over, moves again a namespace it ended in, goes on after another writer moved a cluster
 it had moved, or skips a namespace it ended in after another writer moved a cluster
-there.
+there, and a graph namespace's clusters build under way that keeps its generation after
+the erasure of a user who wrote there.
 """
 
 from __future__ import annotations
@@ -889,3 +890,45 @@ async def test_a_reverify_counts_only_the_sagas_a_build_before_the_recentre_ran(
     row["steps_completed"] = ["chunk_terms.erase", "chunk_ivf.delete"]
     assert await hygiene._clusters_left(object(), row, "user", "bob", cut, resume=False) == 1
     assert counted == [ORG]
+
+
+async def test_a_user_erasure_takes_a_graph_namespaces_clusters_build_where_the_user_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose method is `hnsw` keeps its clusters build in its `clusters` row,
+    since its graph build holds the `build` row. Under way there, the build's generation
+    goes with the erasure of a user who wrote a document in it, as an `ivf` build's does:
+    its training may have sampled the user's vectors. The same row of a namespace whose
+    method is no longer `hnsw` is no build, nor is a ready one, nor one where the user
+    wrote nothing."""
+    from server.erasure.app import saga_steps
+
+    async def written(org: str, user_id: str, namespaces: list[str], **_: object) -> list[str]:
+        assert (org, user_id) == (ORG, "bob")
+        return [ns for ns in namespaces if ns != "unwritten"]
+
+    monkeypatch.setattr(saga_steps.memory_steps, "with_documents_of", written)
+    methods_of = {
+        "graph": vi.HNSW,
+        "checked": vi.HNSW,
+        "moved": vi.CODES_FIRST,
+        "settled": vi.HNSW,
+        "unwritten": vi.HNSW,
+    }
+    clusters = {
+        "graph": vi.CLUSTERING,
+        "checked": vi.VERIFYING,
+        "moved": vi.CLUSTERING,
+        "settled": vi.READY,
+        "unwritten": vi.CLUSTERING,
+    }
+    states = [
+        vi.index_state({"org": ORG, "namespace": ns, "method": m, "build": vi.READY})
+        for ns, m in methods_of.items()
+    ]
+    rows = [
+        {"namespace": ns, "slot": methods.CLUSTERS_SLOT, "value": value}
+        for ns, value in clusters.items()
+    ]
+
+    assert await saga_steps._clustered_of(ORG, "bob", (states, rows)) == (["checked", "graph"], [])

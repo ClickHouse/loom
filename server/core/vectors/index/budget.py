@@ -14,18 +14,20 @@ index's pass weighs its builds against the other index's graphs as it read them 
 it began (`Room`), so the two indexes' passes, which run apart, can together pass the
 budget by the graphs one calls ready while the other runs.
 
-The builds in flight are counted over the deployment's `build` rows: a `building` row
-of an index that has never been ready holds a slot, and so does an `ivf` build that is
-`clustering` or `verifying`. Past `vector_index_builds_in_flight`,
-or `vector_index_builds_in_flight_per_org` for its org, a build with no partitions to
-drop waits `queued`. The bound is kept per pass: each index's worker counts the rows it
-read when its pass began, so the passes of the two indexes, which run apart, can each
-take the last slot. A build begun again from partitions that hold copies (of a ready,
-held or failed index) takes no slot, so it can pass the bound too: its drop answers a
-purge or an erasure. `admit` weighs one build against the budget, its org's share and
-the builds in flight at once, for a caller that begins a build itself; the set op asks
-`refusal` alone, since a build that waits for a slot is no refusal. `refusal` receives
-three sums of the ready graphs' figures a spec, never a row of each namespace.
+The builds in flight are counted over the deployment's `build` rows: a `building` row of
+an index that has never been ready holds a slot, and so does an `ivf` build that is
+`clustering` or `verifying`, and the clusters build of a namespace whose method is
+`hnsw` in those states on its `clusters` row (`clusters_in_flight`). Past
+`vector_index_builds_in_flight`, or `vector_index_builds_in_flight_per_org` for its org,
+a build with no partitions to drop waits `queued`. The bound is kept per pass: each
+index's worker counts the rows it read when its pass began, so the passes of the two
+indexes, which run apart, can each take the last slot. A build begun again from
+partitions that hold copies (of a ready, held or failed index) takes no slot, so it can
+pass the bound too: its drop answers a purge or an erasure. `admit` weighs one build
+against the budget, its org's share and the builds in flight at once, for a caller that
+begins a build itself; the set op asks `refusal` alone, since a build that waits for a
+slot is no refusal. `refusal` receives three sums of the ready graphs' figures a spec,
+never a row of each namespace.
 
 The part counts (`part_room`) answer whether more active parts fit one index or coded
 copy table within `vector_index_part_budget` and, on a managed service, the whole
@@ -265,6 +267,13 @@ def in_flight(state: IndexState) -> bool:
     return (
         state.method == vi.HNSW and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
     )
+
+
+def clusters_in_flight(value: str) -> bool:
+    """Whether the clusters build of a namespace whose method is `hnsw` holds a slot, by
+    its `clusters` row's `value`: while it trains, fills or is checked, as an `ivf`
+    build's row does (`in_flight`)."""
+    return value in (vi.CLUSTERING, vi.VERIFYING)
 
 
 def flights(states: Iterable[IndexState]) -> Flights:

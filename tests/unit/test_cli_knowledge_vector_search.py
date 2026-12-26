@@ -12,7 +12,8 @@ a phase printed for a scope no build waits for, an older server's status read as
 namespace with no vectors, a dry run that drops a figure or a warning's setting, a
 fallback-only set that sends a method (which would queue a failed build again), a set
 that names neither sent at all, a server that ignored the fallback sent the change or
-its apply read as a success, and a documents scope line without its fallback.
+its apply read as a success, and a documents scope line set to `hnsw` without its
+fallback, or one set to another method with it.
 """
 
 from __future__ import annotations
@@ -711,7 +712,10 @@ def test_an_apply_that_ignored_the_fallback_is_no_success(
     )
 
 
-def test_a_documents_scope_line_names_its_fallback() -> None:
+def test_a_documents_scope_line_names_its_fallback_where_a_graph_is_set() -> None:
+    """The fallback answers while a graph cannot serve: a scope set to another method
+    reads none, so its line names none."""
     line = cli.scope_line(_scope(configured="hnsw", serving="hnsw", fallback="copy"))
     assert line == "whole namespace: configured hnsw; serving hnsw; ready; fallback copy"
-    assert "fallback" not in cli.scope_line(_scope(fallback=None))
+    assert "fallback" not in cli.scope_line(_scope(configured="hnsw", fallback=None))
+    assert "fallback" not in cli.scope_line(_scope(configured="ivf", fallback="copy"))

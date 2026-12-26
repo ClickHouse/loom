@@ -627,11 +627,36 @@ async def pass_flights(
     refused: list[str] | None,
 ) -> budget.Flights:
     """The builds in flight of the orgs that take work: those the build rows of every
-    index hold (`states`, the plane's, and `others`)."""
+    index hold (`states`, the plane's, and `others`), and the clusters builds of their
+    namespaces whose method is `hnsw` (`_clusters_in_flight`), which no build row holds."""
     every = {**others, plane.spec: states}
-    return budget.flights(
+    found = budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )
+    for spec, held in every.items():
+        for org in await _clusters_in_flight(spec, held):
+            if org_registry.takes_work(org, refused):
+                found.take(org)
+    return found
+
+
+async def _clusters_in_flight(spec: IndexSpec, states: Sequence[IndexState]) -> list[str]:
+    """The org of each clusters build in flight (`budget.clusters_in_flight`) of the
+    spec's namespaces whose method is `hnsw`, in a class whose coded copy is clustered
+    (`methods.SERVED`): its progress is in the namespace's `clusters` row, since the
+    graph build holds the `build` row. Nothing is read for a spec with no such
+    namespace."""
+    cls = graph_class(spec.index_table)
+    graphs = {(s.org, s.namespace) for s in states if s.method == vi.HNSW}
+    if "ivf" not in methods.SERVED[cls] or not graphs:
+        return []
+    rows = await index_state.read_slots(spec, [methods.slot("clusters", cls)])
+    return [
+        str(r["org"])
+        for r in rows
+        if (str(r["org"]), str(r["namespace"])) in graphs
+        and budget.clusters_in_flight(str(r["value"]))
+    ]
 
 
 def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:

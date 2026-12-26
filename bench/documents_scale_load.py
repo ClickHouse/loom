@@ -138,10 +138,9 @@ CLASS_NAMESPACES: Final[dict[ConsumerClass, tuple[str, ...]]] = {
 MCP_OPS: Final = {"loom_search": "search.query", "loom_fetch": "knowledge.get"}
 STREAM_OPS: Final = {"peak": "search.query", "backfill": ds.BULK_ADD}
 AUTH_OFF: Final = "auth is off: consumer-class tiers are not exercised"
-# The restart step: the seconds after the restart whose searches the `restart` row judges,
-# and the p95 they are held to, a plain search's.
+# The restart step: the seconds after the restart whose searches the `restart` row judges
+# (their p95 is held to `RESTART_P95_MS`).
 RESTART_WINDOW_S: Final = 600.0
-RESTART_P95_MS: Final = 1500.0
 
 
 class SetupRefused(Exception):
@@ -420,6 +419,8 @@ MIX: Final[tuple[MixEntry, ...]] = (
     ),
 )
 MIX_BY_NAME: Final = {e.name: e for e in MIX}
+# The p95 the restart step's searches are held to: a plain search's bar.
+RESTART_P95_MS: Final = float(MIX_BY_NAME["search.plain"].p95_ms or 0)
 
 
 def slots(entries: Sequence[MixEntry], arrivals: int, rng: random.Random) -> list[int]:

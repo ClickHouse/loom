@@ -13781,8 +13781,9 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     memory budget holds and the setting that holds it among them, tells the namespace's
     own admin the deployment's graph bytes that a build of the release before recorded
     in a row it failed for the index cache, names a ClickHouse replica's host to anyone
-    but a platform admin, lets a caller below `admin` or a caller of another org set it,
-    answers another org's namespace of the same name with this one's state, or tells a
+    but a platform admin, lets a caller below `admin` or a caller of another org set it
+    or the fallback its graph reads while it cannot serve, answers another org's
+    namespace of the same name with this one's state, its fallback among it, or tells a
     reader of the namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
@@ -13857,7 +13858,11 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     viewed = whole_scope(read.json())
     assert viewed["configured"] == "hnsw", read.text[:300]
     assert viewed["budget_limit"] == "" and viewed["refused"] == {}, read.text[:300]
-    for body in ({"method": "brute_force"}, {"method": "brute_force", "dry_run": True}):
+    for body in (
+        {"method": "brute_force"},
+        {"method": "brute_force", "dry_run": True},
+        {"fallback": "copy"},
+    ):
         below = _post(control_plane_url, reader, change, {**at, **body})
         assert below.status_code == 403, below.text[:300]
         assert below.json()["detail"]["code"] == "AUTH_INSUFFICIENT", below.text[:300]
@@ -13881,6 +13886,18 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     (talks,) = [c for c in labelled.json()["classes"] if c["vector_class"] == "conversations"]
     assert [s["scope"] for s in talks["scopes"]] == ["", "agent#1", "agent#2"], talks
 
+    # Positive control: the namespace's admin sets what its graph reads while it cannot
+    # serve, and reads it back.
+    chose = _post(control_plane_url, owner, change, {**at, "fallback": "exact"})
+    assert chose.status_code == 200 and chose.json()["changed"] is True, chose.text[:300]
+
+    def fallback() -> str:
+        mine = _post(control_plane_url, owner, status, at)
+        assert mine.status_code == 200, mine.text[:300]
+        return str(whole_scope(mine.json())["fallback"])
+
+    assert fallback() == "exact"
+
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["admin"], subject="bob")
     missing = {"org": org, "namespace": f"{ns}-none"}
@@ -13888,6 +13905,8 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         (status, {}),
         (change, {"method": "brute_force"}),
         (change, {"method": "brute_force", "dry_run": True}),
+        (change, {"fallback": "copy"}),
+        (change, {"fallback": "copy", "dry_run": True}),
     )
     for op, body in calls:
         refused = _post(control_plane_url, outsider, op, {**at, **body})
@@ -13945,6 +13964,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         for o in (org, other_org)
     }
     assert stored == {org: [(ns, vi.HNSW)], other_org: []}, stored
+    assert fallback() == "exact"  # nor a fallback row
 
 
 def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(

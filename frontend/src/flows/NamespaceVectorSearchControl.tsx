@@ -327,14 +327,14 @@ type Dry = {
 };
 
 /** A namespace's document vector search method, in the settings dialog: the method of the
- *  whole namespace's documents, what it reads while its graph cannot serve, its state
- *  (with its clusters, for a scope read through them, and one line a ClickHouse replica of
- *  a graph searches can read), the coded copy's progress and each class's default. A pick
- *  of either sends a dry run and shows what the change would cost, the fallback's share
- *  of the searches and CPU among it; only Confirm sends the change, which names the one
- *  picked alone, and Cancel sends nothing. A
- *  namespace with no documents, a server that does not serve the operations and a caller
- *  who may not read the status show `empty`. */
+ *  whole namespace's documents, what it reads while its graph cannot serve (offered once
+ *  the method is the graph index, the one it applies to), its state (with its clusters,
+ *  for a scope read through them, and one line a ClickHouse replica of a graph searches
+ *  can read), the coded copy's progress and each class's default. A pick of either sends
+ *  a dry run and shows what the change would cost, the fallback's share of the searches
+ *  and CPU among it; only Confirm sends the change, which names the one picked alone, and
+ *  Cancel sends nothing. A namespace with no documents, a server that does not serve the
+ *  operations and a caller who may not read the status show `empty`. */
 export function NamespaceVectorSearchControl({
   org,
   namespace,
@@ -477,8 +477,9 @@ export function NamespaceVectorSearchControl({
           </p>
         ))}
       </div>
-      {/* An older server answers no fallback, and takes none. */}
-      {scope.fallback && (
+      {/* The fallback answers while a graph cannot serve, so only a namespace set to the
+          graph index reads it; an older server answers no fallback, and takes none. */}
+      {scope.fallback && scope.configured === "hnsw" && (
         <>
           <Select
             label="When the graph cannot serve"

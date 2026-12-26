@@ -226,11 +226,12 @@ PENDING_DROPS = (
     "SELECT namespace FROM loom.chunk_vector_state "
     f"WHERE org = $1 AND slot = '{RESET}' AND detail @> {_PENDING} ORDER BY namespace"
 )
-# The fill start of each `$2` row of the org that holds one: a row without it waits nothing.
+# The fill start of each row of the slots `$2` of the org that holds one: a row without it
+# waits nothing.
 _FILL_STARTS = (
     f"SELECT detail -> '{FILL_STARTED_AT}' AS started, {_NOW_MS} "
     "FROM loom.chunk_vector_state "
-    f"WHERE org = $1 AND slot = $2 AND detail ? '{FILL_STARTED_AT}'<of>"
+    f"WHERE org = $1 AND slot = ANY($2::text[]) AND detail ? '{FILL_STARTED_AT}'<of>"
 )
 FILL_STARTS_ORG = _FILL_STARTS.replace("<of>", "")
 FILL_STARTS = _FILL_STARTS.replace("<of>", " AND namespace = ANY($3::text[])")
@@ -376,21 +377,21 @@ async def pending_drops(org: str) -> list[str]:
 
 
 async def fill_wait_seconds(
-    org: str, namespaces: Sequence[str] | None, *, slot: str, limit_s: int
+    org: str, namespaces: Sequence[str] | None, *, slots: Sequence[str], limit_s: int
 ) -> float:
     """What is left of `limit_s` since the newest fill start (`FILL_STARTED_AT`) the
-    `slot` rows of these namespaces hold, or of every namespace of the org for None, by
-    Postgres's clock; 0.0 with none inside the limit. A fill start that is no time
+    rows of `slots` of these namespaces hold, or of every namespace of the org for None,
+    by Postgres's clock; 0.0 with none inside the limit. A fill start that is no time
     waits the whole limit."""
     if pg.unstorable(org):
         return 0.0
     if namespaces is None:
-        records = await pg.fetch(FILL_STARTS_ORG, org, slot)
+        records = await pg.fetch(FILL_STARTS_ORG, org, list(slots))
     else:
         names = [n for n in set(namespaces) if not pg.unstorable(n)]
         if not names:
             return 0.0
-        records = await pg.fetch(FILL_STARTS, org, slot, names)
+        records = await pg.fetch(FILL_STARTS, org, list(slots), names)
     if not records:
         return 0.0
     now_ms = int(records[0]["now_ms"])

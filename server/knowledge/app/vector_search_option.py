@@ -80,7 +80,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -417,6 +417,33 @@ async def _graph(
     }
 
 
+def _served(
+    rows: Mapping[str, Mapping[str, Any]],
+) -> tuple[int, Mapping[str, Any], Mapping[str, Any]]:
+    """Of a documents namespace's rows by slot: the generation its `generation` row
+    serves (0 with none), that row's detail and its `maintenance` row's, both empty with
+    no generation."""
+    row = rows.get(methods.GENERATION_SLOT) or {}
+    generation = methods.generation_of(str(row.get("value") or ""))
+    if not generation:
+        return 0, {}, {}
+    return generation, row["detail"], (rows.get(methods.MAINTENANCE_SLOT) or {}).get("detail") or {}
+
+
+def _probed(served: Mapping[str, Any], counted: Mapping[str, Any]) -> tuple[int, int]:
+    """What a clustered read of a serving generation probes, by its `generation` row's
+    detail (`served`) and its `maintenance` row's (`counted`): the clusters, the setting
+    or more where the build's recall check raised them, and the rows of no cluster, which
+    every read probes too, under one key on two rows: the `generation` row's count from
+    its build, or the `maintenance` row's once it counted since that training."""
+    fresh = served.get(FRESH_ROWS)
+    if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
+        vi.stamp_ms(served.get("trained_at")) or 0
+    ):
+        fresh = counted[FRESH_ROWS]
+    return max(settings.vector_ivf_probes, int(served.get("probes") or 0)), int(fresh or 0)
+
+
 async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any]:
     """The fields of the documents whole-namespace scope configured or serving `ivf`:
     its serving generation, as its `generation` row records it, its build's reason (why
@@ -437,18 +464,9 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
             namespace=namespace,
         )
     }
-    row = rows.get(methods.GENERATION_SLOT) or {}
-    generation = methods.generation_of(str(row.get("value") or ""))
-    served = row["detail"] if generation else {}
+    generation, served, counted = _served(rows)
+    probes, fresh = _probed(served, counted)
     upkeep = rows.get(methods.MAINTENANCE_SLOT) or {}
-    counted = (upkeep.get("detail") or {}) if generation else {}
-    # The rows of no cluster, under one key on two rows: the `generation` row's count
-    # from its build, or the `maintenance` row's once it counted since that training.
-    fresh = served.get(FRESH_ROWS)
-    if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
-        vi.stamp_ms(served.get("trained_at")) or 0
-    ):
-        fresh = counted[FRESH_ROWS]
     oldest = (
         (await vector_centroids.generation_span(org, namespace, "documents", ""))[0]
         if generation
@@ -476,7 +494,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
         "recall": _recall(checked.get("recall")),
         "clusters": clusters,
         "generation": generation,
-        "fresh_rows": int(fresh or 0),
+        "fresh_rows": fresh,
         "recentre_due": bool(upkeep.get("value"))
         or int(counted.get(OVERSIZED) or 0) > 0
         or bool(generation and (rows.get(methods.RECENTRE_SLOT) or {}).get("value"))
@@ -485,7 +503,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
         "memory_bytes": (clusters or 0) * docs.dims * reference.CENTROID_BYTES_PER_DIMENSION,
         "ivf": VectorIvfStatus(
             clusters_capped_by=str(served.get(methods.CLUSTERS_CAPPED_BY) or ""),
-            probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0)),
+            probes=probes,
             codes_multiplier=max(
                 settings.vector_ivf_codes_multiplier, int(served.get("codes_multiplier") or 0)
             ),
@@ -937,15 +955,28 @@ async def _fallback_cost(
     org: str, namespace: str, fallback: str, current: methods.MethodState, docs: _Documents
 ) -> reference.FallbackCost | None:
     """What `fallback` costs the documents scope's searches: by its live rows, or under
-    `copy` with a verified generation (`MethodState.generation`) the rows its probes
-    read, and the namespace's searches of the last day; None when they cannot be read."""
+    `copy` with a verified generation (`MethodState.generation`) the rows a clustered
+    read of it probes (`_probed`), and the namespace's searches of the last day; None
+    when they cannot be read."""
     counted = await _read("searches of the last day", repo.fallback_searches(org, namespace))
     if counted is None:
         return None
     searches, fell_back = counted
     read_rows = docs.rows
     if fallback == "copy" and current.generation:
-        read_rows = settings.vector_ivf_probes * settings.vector_ivf_target_cluster_rows
+        held = await _read(
+            "the serving generation",
+            index_state.read_slots(
+                DOCUMENT_INDEX,
+                [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT],
+                org=org,
+                namespace=namespace,
+            ),
+        )
+        if held is None:
+            return None
+        probes, fresh = _probed(*_served({str(r["slot"]): r for r in held})[1:])
+        read_rows = probes * settings.vector_ivf_target_cluster_rows + fresh
     return reference.fallback_cost(
         fallback,
         rows=docs.rows,
@@ -956,15 +987,14 @@ async def _fallback_cost(
     )
 
 
-async def _asked_method(input: VectorSearchSetInput, spec: vi.IndexSpec) -> tuple[Method, bool]:
-    """The method a set asks for, and whether it clears the scope's override: the one it
-    names, or for a set of the fallback alone the scope's configured method as it stands
-    now, whose dry run it answers."""
+def _asked_method(input: VectorSearchSetInput) -> tuple[Method, bool] | None:
+    """The method a set names, and whether it clears the scope's override; None for a
+    set of the fallback alone, which answers the dry run of the scope's configured
+    method (`_configured_method`). Raises the refusal of a method the class or the scope
+    does not take."""
     cls = input.vector_class
     if input.method is None:
-        values = await index_state.fresh_slot_values(spec, input.org)
-        current = methods.method_from(values, input.namespace, cls, input.scope)
-        return current.configured, current.source == "default"
+        return None
     method = rules.resolve(
         input.method, scan=methods.class_scan(cls), default=methods.class_default(cls)
     )
@@ -973,6 +1003,15 @@ async def _asked_method(input: VectorSearchSetInput, spec: vi.IndexSpec) -> tupl
     if text := rules.agent_graph(input.scope, input.method):
         raise ValidationError(text, reason="method_unavailable")
     return method, input.method == vi.DEFAULT
+
+
+def _configured_method(
+    input: VectorSearchSetInput, values: index_state.SlotValues
+) -> tuple[Method, bool]:
+    """The scope's configured method as `values` hold it, and whether it follows the
+    class default."""
+    current = methods.method_from(values, input.namespace, input.vector_class, input.scope)
+    return current.configured, current.source == "default"
 
 
 async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:
@@ -989,9 +1028,15 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
     if input.fallback is not None and cls != "documents":
         raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+    asked = _asked_method(input)
     spec = state_spec(cls)
-    method, clear = await _asked_method(input, spec)
-    change = await methods.plan(org, namespace, cls, scope, method, clear=clear, spec=spec)
+    # One read of the org's state now, with sequential consistency, for the plan and the
+    # fallback's write.
+    values = await index_state.fresh_slot_values(spec, org)
+    method, clear = asked or _configured_method(input, values)
+    change = await methods.plan(
+        org, namespace, cls, scope, method, clear=clear, spec=spec, values=values
+    )
     sets_method = input.method is not None
     reads = await _admin_reads(org, namespace, cls)
     # A cleared override is never refused: no build reads the word `default`.
@@ -1027,7 +1072,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
                 change.value,
             )
         if input.fallback is not None and await methods.set_fallback(
-            org, namespace, cls, scope, input.fallback, spec=spec, actor=actor
+            org, namespace, cls, scope, input.fallback, spec=spec, actor=actor, values=values
         ):
             changed = True
             log.info(

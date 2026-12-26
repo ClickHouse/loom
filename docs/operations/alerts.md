@@ -1243,7 +1243,8 @@ For 15 minutes a ClickHouse replica has not held the graphs of one or more vecto
 indexes a search may read (`loom.vector_index.cold_scopes`, by replica). A search reads
 an index's graphs only while every replica of `LOOM_CH_CLUSTER` has loaded them since it
 started and none of its searches missed them in its vector index cache since, so the
-searches of those namespaces scan their coded copies meanwhile: correct, and slower. The
+searches of those namespaces read their fallback meanwhile, the coded copy unless an
+admin chose the exact scan: correct, and slower. The
 index worker loads each ready index's graphs on every replica in each pass, the cold
 indexes first, until the pass's budget is spent, so a restart or an eviction is cold for
 a pass or two; one that stays cold is a replica that does not finish loading the graphs

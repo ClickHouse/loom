@@ -822,14 +822,20 @@ async def test_no_turn_with_every_index_turned_off(
 async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A namespace whose method is `hnsw` and whose graph build counted half the
-    threshold's rows has its copy clustered and checked by the same build, which keeps
-    its progress in the `clusters` row and leaves the graph build's `build` row alone;
-    the generation is named once it passed its check, and a namespace whose method is no
-    longer `hnsw`, or whose graph counts fewer rows, gets no turn."""
+    """A namespace whose method is `hnsw` and whose copy counts the threshold's rows has
+    its copy clustered and checked by the same build, which keeps its progress in the
+    `clusters` row and leaves the graph build's `build` row alone; the generation is named
+    once it passed its check. The build begins by the copy's count, the one that holds the
+    graph (`methods.clustered_enough`), however few rows the graph counts: a copy of hidden
+    rows the graph leaves out. A namespace whose method is no longer `hnsw`, or whose copy
+    counts fewer rows, gets no turn."""
     w = world()
-    graph = {"reset": w.reset, "model": MODEL, "width": DIM, "rows": BLOBS * PER_BLOB}
+    rows = BLOBS * PER_BLOB
+    assert rows >= settings.vector_method_threshold_documents
+    # The graph counts a tenth of the copy's rows: the others are hidden.
+    graph = {"reset": w.reset, "model": MODEL, "width": DIM, "rows": rows // 10}
     w.build = {"value": vi.READY, "detail": graph, "age_ms": 0}
+    w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL, "total": rows}}
     method = [vi.HNSW]
 
     async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> IndexState:
@@ -868,13 +874,34 @@ async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
     method[0] = "codes_first"
     assert await ivf_build.run_once(now([w.state(method="codes_first")])) == {}
     assert w.writes == []
-    # A graph below half the threshold reads nothing either.
-    half = int(settings.vector_method_threshold_documents * ivf_build.GRAPH_CLUSTERS_SHARE)
-    assert ivf_build._large_graph(w.state(method=vi.HNSW, detail=graph | {"rows": half}))
-    small = graph | {"rows": half - 1}
-    w.build = {"value": vi.READY, "detail": small, "age_ms": 0}
+    # A copy below the threshold, with no clusters build, gets none either.
+    for slot in (methods.CLUSTERS_SLOT, GEN):
+        w.slots.pop(slot, None)
+    w.slots[COPY]["detail"]["total"] = settings.vector_method_threshold_documents - 1
+    method[0] = vi.HNSW
     assert await ivf_build.run_once(now([w.state(method=vi.HNSW)])) == {}
     assert w.writes == []
+
+
+async def test_a_queued_clusters_build_takes_its_place_by_when_it_was_queued(
+    world: Any,
+) -> None:
+    """A graph namespace's clusters build queued before an `ivf` build takes a freed slot
+    first: both are ordered by the time their row stamped when it was queued, and one
+    whose row holds none waits last."""
+    w = world()
+    older, newer = "2026-01-02 03:04:05.000", "2026-01-02 03:09:05.000"
+
+    def queued(at: str | None) -> IndexState:
+        return w.state(build=vi.QUEUED, detail={vi.QUEUED_AT: at} if at else {})
+
+    clusters = ivf_build._clusters_state(
+        {(ORG, NS, methods.CLUSTERS_SLOT): {"value": vi.QUEUED, "detail": {vi.QUEUED_AT: older}}},
+        w.state(method=vi.HNSW),
+    )
+    order = sorted([queued(None), queued(newer), clusters], key=ivf_build._turn_order)
+    assert [s.detail.get(vi.QUEUED_AT) for s in order] == [older, newer, None]
+    assert ivf_build._turn_order(w.state(build=vi.CLUSTERING)) < ivf_build._turn_order(clusters)
 
 
 @pytest.mark.parametrize("value", [vi.QUEUED, vi.VERIFYING, vi.FAILED, vi.READY])
@@ -1368,6 +1395,55 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
     flights = await after.flights()
     assert await after.flights() is flights and read == [["globex"]]
     assert budget.levels()[plane.spec.index_name].queued == 2
+
+
+async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose method is `hnsw` builds its clusters in its `clusters` row, which
+    no build row holds: while it clusters or is checked, it holds a build slot of its org
+    beside the build rows (`build.pass_flights`); a ready one, one of a namespace whose
+    method is another and one of an org that takes no work hold none."""
+    from server.knowledge.app import vector_index_build
+
+    def state(org: str, namespace: str, method: str, value: str = vi.READY) -> IndexState:
+        return IndexState(org, namespace, method, 0, 0, False, value, 0, {}, {})
+
+    states = [
+        state(ORG, "a", vi.HNSW),
+        state(ORG, "b", vi.HNSW),
+        state(ORG, "c", vi.IVF),
+        state("globex", "d", vi.HNSW),
+        state("initech", "e", vi.HNSW, vi.BUILDING),
+    ]
+    rows = {
+        (ORG, "a"): vi.CLUSTERING,
+        (ORG, "b"): vi.READY,
+        (ORG, "c"): vi.VERIFYING,
+        ("globex", "d"): vi.VERIFYING,
+        ("initech", "e"): vi.VERIFYING,
+    }
+    read: list[list[str]] = []
+
+    async def read_slots(spec: Any, slots: list[str], **_: Any) -> list[dict[str, Any]]:
+        read.append(list(slots))
+        return [
+            {"org": o, "namespace": n, "slot": methods.CLUSTERS_SLOT, "value": v}
+            for (o, n), v in rows.items()
+        ]
+
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    plane = vector_index_build.DOCUMENTS
+
+    flights = await build.pass_flights(plane, states, {}, ["globex"])
+
+    assert read == [[methods.CLUSTERS_SLOT]]
+    # acme's clustering graph and initech's graph build, then initech's clusters check
+    assert flights == budget.Flights(3, Counter({ORG: 1, "initech": 2}))
+    # with no namespace whose method is `hnsw`, nothing is read
+    read.clear()
+    flights = await build.pass_flights(plane, [state(ORG, "c", vi.IVF)], {}, [])
+    assert read == [] and flights == budget.Flights()
 
 
 def test_a_batch_of_wide_vectors_holds_fewer_rows() -> None:

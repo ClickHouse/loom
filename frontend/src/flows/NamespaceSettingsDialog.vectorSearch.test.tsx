@@ -6,8 +6,9 @@
  *  sentence under the control. Under the state of a ready graph, one line says what it is
  *  built of, when it was built and last verified, its parts and its dead rows; under that
  *  of a scope read through clusters, one line says what its clusters hold. A documents
- *  scope's choice of what answers while its graph cannot serve sends its own dry run with
- *  that fallback's cost, and its Confirm sends the fallback alone. */
+ *  scope set to the graph index chooses what answers while its graph cannot serve: the
+ *  choice sends its own dry run with that fallback's cost, and its Confirm sends the
+ *  fallback alone. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
@@ -643,6 +644,14 @@ describe("NamespaceSettingsDialog document vector search", () => {
     // A scope whose status holds no fallback, as an older server answers, offers none.
     cleanup();
     await open(answer(SCAN));
+    expect(screen.queryByLabelText(FALLBACK)).toBeNull();
+  });
+
+  // Fails when a scope set to a method that reads no graph offers the choice: its
+  // fallback answers nothing until the method is the graph index.
+  it("offers the fallback only to a scope set to the graph index", async () => {
+    await open(answer({ ...SCAN, fallback: "copy" }));
+    expect(screen.getByLabelText(CONTROL)).toHaveTextContent(COMPRESSED);
     expect(screen.queryByLabelText(FALLBACK)).toBeNull();
   });
 

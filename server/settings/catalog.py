@@ -3546,9 +3546,10 @@ class KnowledgeSettings(BaseModel):
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.
     vector_index_memory_org_share_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
-    # Builds of a vector index that has never been ready running at once in the
-    # deployment, 1 to 32, as each index's pass counts them when it begins; the others
-    # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
+    # Builds of a vector index that has never been ready, or of a coded copy's clusters,
+    # running at once in the deployment, 1 to 32, as each index's pass counts them when it
+    # begins; the others wait as `queued`, oldest first. A rebuild that drops copies of
+    # rows takes no slot.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3616,7 +3617,8 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
+    # which its coded copy is clustered, set to `ivf` or `hnsw`, a graph serves only once
+    # those clusters pass their recall check, and an `ivf` read's probes are cut to it;
     # also the most rows of the coded copies one search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
@@ -3669,7 +3671,8 @@ class KnowledgeSettings(BaseModel):
     # reads no `ivf` namespace's clusters and no namespace's coded copy either.
     vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
     # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
-    # answered by the scan, and that namespace scans for 30 seconds in this process.
+    # answered by the scan, and that namespace reads its fallback for 30 seconds in this
+    # process (`vector_graph_fallback`).
     vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
     # What ranks a document namespace set to `hnsw` while its graph cannot serve a search:
     # `copy`, its coded copy (through its clusters once they are verified), or `exact`, a
