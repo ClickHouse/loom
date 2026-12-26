@@ -1,7 +1,8 @@
 """A gated setting value waits for the fleet: `outbound_hosts_mode=enforce`,
 `outbound_hosts_implicit=false`, a `knowledge_source_max_documents` above 200,000, an
 `erasure_keep_out_max_entries` above 10,000, an `audit_reads_required` other than
-`off` and a `vector_method_default_memory` of `hnsw` are refused at save (409,
+`off`, a `vector_method_default_memory` of `hnsw` and a per-item default narrower than
+`any` are refused at save (409,
 `fleet_not_ready`) while a live process runs a release before the setting's gate
 migration, with nothing stored or audited; an allowed value, a clear and an invalid value
 need no read. `enforce` waits for the listing's migration while the listing is off in the
@@ -18,6 +19,7 @@ import pytest
 
 from server.core import hosts, settings_overrides
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.per_item_scope import LIMITS_MIGRATION
 from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.insights.app import setting_gates, settings_changes
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
@@ -31,6 +33,7 @@ from server.settings import (
     OUTBOUND_HOSTS_ALLOWLIST_SETTING,
     OUTBOUND_HOSTS_IMPLICIT_SETTING,
     OUTBOUND_HOSTS_MODE_SETTING,
+    PER_ITEM_DEFAULT_SETTINGS,
     settings,
 )
 
@@ -59,6 +62,11 @@ GATED = [
     pytest.param(AUDIT_READS_REQUIRED_SETTING, "Bots", RECEIPT_COMMIT_MIGRATION, id="bots"),
     pytest.param(AUDIT_READS_REQUIRED_SETTING, "all", RECEIPT_COMMIT_MIGRATION, id="all"),
     pytest.param(MEMORY_METHOD_DEFAULT_SETTING, "hnsw", KEY_LEG_MIGRATION, id="memory-hnsw"),
+    *(
+        pytest.param(name, limit, LIMITS_MIGRATION, id=f"{name}-{limit}")
+        for name in PER_ITEM_DEFAULT_SETTINGS
+        for limit in ("people", "off")
+    ),
 ]
 
 
@@ -191,6 +199,8 @@ async def test_a_gated_value_saves_once_every_process_runs_its_release(
         (MEMORY_METHOD_DEFAULT_SETTING, None, True),
         (ALLOWLIST, "api.example.com", False),
         ("http_client_timeout_s", 30, False),
+        *((name, "any", False) for name in PER_ITEM_DEFAULT_SETTINGS),
+        *((name, None, True) for name in PER_ITEM_DEFAULT_SETTINGS),
     ],
 )
 async def test_what_an_older_process_handles_alike_needs_no_read(

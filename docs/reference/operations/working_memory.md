@@ -190,7 +190,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 | MCP toolset | Tool | Options not listed |
 | --- | --- | --- |
-| `coding`, `coding+context` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `labels`, `org`, `session_id`, `user_id` |
+| `coding`, `coding+context` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `labels`, `org`, `per_item_outcome`, `session_id`, `user_id` |
 | `atomic`, `all` | `loom_working_memory_set` | `agent`, `derived_from_complete`, `derived_from_run`, `org`, `session_id`, `user_id` |
 
 | Output field | Type | Meaning |

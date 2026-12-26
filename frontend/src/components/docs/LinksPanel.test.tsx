@@ -120,7 +120,7 @@ describe("LinksPanel", () => {
     await openLinks();
     await screen.findByText("Batch price lookups");
     expect(linkReads(fetchMock)).toEqual([
-      { org: "acme", namespace: "team", source_uri: URI, links: {}, fields: ["source_uri"] },
+      { include_per_item: true, org: "acme", namespace: "team", source_uri: URI, links: {}, fields: ["source_uri"] },
     ]);
   });
 
@@ -211,7 +211,7 @@ describe("LinksPanel", () => {
     expect(showMore).toHaveAccessibleDescription("More links");
     await userEvent.click(showMore);
     await screen.findByText("Cart spec");
-    expect(linkReads(fetchMock).at(-1)).toEqual({ ...more.arguments, org: "acme" });
+    expect(linkReads(fetchMock).at(-1)).toEqual({ ...more.arguments, include_per_item: true, org: "acme" });
     expect(rows()).toHaveLength(2);
     expect(screen.queryByText("More links")).toBeNull();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
@@ -257,7 +257,7 @@ describe("LinksPanel", () => {
     expect(showMore).toHaveAccessibleDescription("Stopped at the node limit.");
     await userEvent.click(showMore);
     await screen.findByText("Beta");
-    expect(linkReads(fetchMock).at(-1)).toEqual({ ...call("n1").arguments, org: "acme" });
+    expect(linkReads(fetchMock).at(-1)).toEqual({ ...call("n1").arguments, include_per_item: true, org: "acme" });
     // The page left a cut: its Show more stays, and keeps the focus.
     expect(showMore).toHaveFocus();
     await userEvent.click(showMore);

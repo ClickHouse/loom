@@ -1292,7 +1292,7 @@ describe("LibraryPassages", () => {
     await within(dialog).findByText("Problem report filed");
     // Read and filed where the hit is, at the revision the hit cites.
     expect(sent).toEqual([
-      ["knowledge.get", { org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
+      ["knowledge.get", { include_per_item: true, org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
       [
         "knowledge.reports.submit",
         {

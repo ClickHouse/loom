@@ -3,7 +3,8 @@ op, refuses a call that sets nothing and a namespace that is no collection, writ
 for an unchanged value, and the row it writes carries every other column of the row it
 read; a later `collection.budget_set` keeps the archive under either authority. A changed
 default answer set waits for every live replica once its dry run is past, and a resend of
-the stored set reads no fleet and writes nothing."""
+the stored set reads no fleet and writes nothing. A per-item limit waits for the fleet,
+and MCP refuses it."""
 
 from __future__ import annotations
 
@@ -271,6 +272,59 @@ async def test_a_person_grouping_change_waits_for_the_fleet_and_is_audited(
     assert rows == [("namespace.facet_person_grouping", {"from": "allow", "to": "deny"})]
     out = await h.handle_collection_settings_set(request(facet_person_grouping="deny"))
     assert not out.changed and len(store.writes) == 1 and len(rows) == 1
+
+
+async def test_a_per_item_limit_waits_for_the_fleet_and_is_committed(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a limit is stored before every replica runs the migration that adds its
+    column, which a replica below it never reads, an unchanged value reads the fleet or
+    writes a row, or the write is not committed before the call answers."""
+    from server.core.ch_writes import committed_insert_settings
+    from server.core.errors import OverloadedError
+    from server.core.per_item_scope import LIMITS_MIGRATION
+
+    with pytest.raises(OverloadedError) as refused:
+        await h.handle_collection_settings_set(request(recall_per_item="off"))
+    assert refused.value.extra["reason"] == "rollout_incomplete" and store.writes == []
+
+    reads: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        reads.append(migration)
+        return migration in (namespace_lifecycle.LIFECYCLE_MIGRATION, LIMITS_MIGRATION)
+
+    committed: list[Any] = []
+    write = h.namespace_rows.write
+
+    async def recorded(org: str, rows_: Any, **kw: Any) -> Any:
+        committed.append(kw.get("settings"))
+        return await write(org, rows_, **kw)
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(h.namespace_rows, "write", recorded)
+    out = await h.handle_collection_settings_set(
+        request(recall_per_item="off", bulk_per_item="people")
+    )
+    assert out.changed and (out.recall_per_item, out.bulk_per_item) == ("off", "people")
+    assert (store.writes[-1]["recall_per_item"], store.writes[-1]["bulk_per_item"]) == (
+        "off",
+        "people",
+    )
+    assert committed == [committed_insert_settings()] and LIMITS_MIGRATION in reads
+    reads.clear()
+    out = await h.handle_collection_settings_set(request(recall_per_item="off"))
+    assert not out.changed and len(store.writes) == 1 and LIMITS_MIGRATION not in reads
+    # The deployment's default again: '' is stored.
+    out = await h.handle_collection_settings_set(request(recall_per_item=""))
+    assert out.changed and store.writes[-1]["recall_per_item"] == ""
+
+
+def test_mcp_refuses_a_per_item_limit() -> None:
+    op = {op.name: op for op in ALL_OPERATIONS}["collection.settings_set"]
+    assert op.person_fields is not None
+    sent = request(recall_per_item="off", bulk_per_item="any")
+    assert op.person_fields(sent) == ("recall_per_item", "bulk_per_item")
 
 
 @pytest.fixture

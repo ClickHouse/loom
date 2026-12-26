@@ -109,7 +109,7 @@ describe("declareAppliesTo", () => {
     await declareAppliesTo(ID, CLAIM, { team: "Finance", product: "" });
     expect(calls.map(([op]) => op)).toEqual(["memory.get", "memory.set"]);
     // The namespace-wide row: agent `-`, and no user or session.
-    expect(calls[0][1]).toEqual({ ...ID, agent: "-", memory_key: CLAIM.memory_key });
+    expect(calls[0][1]).toEqual({ ...ID, agent: "-", memory_key: CLAIM.memory_key, include_per_item: true });
     expect(calls[1][1]).toEqual({
       ...ID,
       agent: "-",

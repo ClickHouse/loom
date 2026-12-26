@@ -25,7 +25,10 @@ item's check, and counts nothing. `true` names the collection limits that bound 
 (`clamp`): `bulk_per_item` on a bulk read, `recall_per_item` on a recall read and on any
 read the client marks automatic, none on a dashboard session's read or a person's export
 (`RequestFacts.persons_export`); a scope a limit bounds counts, so its answer reads the
-same whether or not the limit left anything out.
+same whether or not the limit left anything out. A collection's limit (`limit_of`: its
+own, else the deployment default) is `any`, `people` or `off`, and a read the limit
+refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
+answer's entry then names as `clamped` with the limit's name (`note_clamped`).
 
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
@@ -41,7 +44,7 @@ No I/O.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -58,10 +61,30 @@ Sent = bool | Literal["own"] | None
 # personal token), or anyone else (an agent, a bot, a service token).
 CallerKind = Literal["dashboard", "people", "other"]
 
-# The collection limits that may bound a scope that admits per-item content.
+# The collection limits that may bound a scope that admits per-item content, by the name
+# of the collection setting (and of the `loom.namespaces` column) that holds each.
 RECALL_LIMIT: Final = "recall_per_item"
 BULK_LIMIT: Final = "bulk_per_item"
+# In the order an answer names the one that left content out.
+LIMIT_NAMES: Final = (RECALL_LIMIT, BULK_LIMIT)
 FIELD: Final = "include_per_item"
+
+# What a limit lets a clamped read serve: every caller, a person's own calls only (a
+# sign-in, a personal token, or a root token that acts for nobody else), or no caller. A
+# clamp never binds a person's dashboard session, which `admits` lets through all the same.
+Limit = Literal["any", "people", "off"]
+LIMIT_ANY: Final = "any"
+LIMIT_PEOPLE: Final = "people"
+LIMIT_OFF: Final = "off"
+# The values a limit takes, least access first.
+LIMIT_ORDER: Final[tuple[Limit, ...]] = (LIMIT_OFF, LIMIT_PEOPLE, LIMIT_ANY)
+# A collection's own limit as stored and served: '' when it sets none, so the deployment's
+# default applies.
+StoredLimit = Literal["", "any", "people", "off"]
+# schemas/migrations/458_collection_per_item_limits.sql, which adds a collection's limits. A
+# build before it serves per-item content with no limit, so a collection's limit, and a
+# deployment default narrower than `any`, is stored only once every live process runs it.
+LIMITS_MIGRATION: Final = 458
 
 
 class CensusClass(StrEnum):
@@ -174,11 +197,46 @@ def _earlier_client(facts: RequestFacts) -> bool:
     )
 
 
+def served_limit(stored: object) -> StoredLimit:
+    """A collection's stored limit as it is served: '' for none, `off` for a value this
+    build does not know, so an unread word never serves more."""
+    if stored == "":
+        return ""
+    return stored if stored in LIMIT_ORDER else LIMIT_OFF
+
+
+def limit_of(stored: object, default: Limit) -> Limit:
+    """The limit a collection's stored value sets: its own (`served_limit`), else
+    `default`, the deployment's."""
+    return served_limit(stored) or default
+
+
+def admits(limit: str, caller_kind: CallerKind) -> bool:
+    """Whether `limit` lets a clamped read serve per-item content to a caller of
+    `caller_kind`: `any` every caller, `people` a person and a person's dashboard
+    session, `off` the dashboard session alone. Any other value admits as `off`."""
+    if limit == LIMIT_ANY:
+        return True
+    return caller_kind == "dashboard" or (limit == LIMIT_PEOPLE and caller_kind == "people")
+
+
+def refusing(scope: PerItemScope, limits: Mapping[str, Limit]) -> str | None:
+    """The first limit of the scope's clamp, the recall limit before the bulk one, that
+    refuses its caller, given one collection's `limits` by name (`RECALL_LIMIT`,
+    `BULK_LIMIT`); None when every one admits it."""
+    for name in LIMIT_NAMES:
+        if name in scope.clamp and not admits(limits[name], scope.caller_kind):
+            return name
+    return None
+
+
 @dataclass(slots=True)
 class _Bound:
     scope: PerItemScope
     # A read of the request counted what the scope leaves out (`note_left_out`).
     counted: bool = False
+    # The clamp limits that left a collection's per-item content out (`note_clamped`).
+    clamped: set[str] = field(default_factory=set)
     # A count of the request failed (`note_uncounted`).
     uncounted: bool = False
     # What the request left out that the caller's per-item check admits, each once.
@@ -241,6 +299,15 @@ def counting() -> Iterator[None]:
         raise
 
 
+def note_clamped(limit: str) -> None:
+    """Record that `limit`, one of the scope's clamp, left a collection's per-item content
+    out of this request. A read decides it by the collections it reads, never by the items
+    it finds, so the answer's entry names the clamp whether or not anything matched."""
+    held = _bound.get()
+    if held is not None and limit in held.scope.clamp:
+        held.clamped.add(limit)
+
+
 def note_uncounted() -> None:
     """Record that a count of what this request's scope leaves out failed: the answer's
     entry then names no count, since a partial one would read as exact. Nothing when the
@@ -252,16 +319,19 @@ def note_uncounted() -> None:
 
 def applied_entry() -> Applied | None:
     """The answer's `include_per_item` entry: the items and rows the scope served, and the
-    count, None when a count failed (`note_uncounted`). None when the scope does not count
-    or no read of the request counted."""
+    count, None when a count failed (`note_uncounted`); `clamped` with the limit's name
+    when a collection limit left content out (`note_clamped`), the recall limit first.
+    None when the scope does not count or no read of the request counted."""
     held = _bound.get()
     if held is None or not held.counted:
         return None
     scope = held.scope
+    setting = next((n for n in LIMIT_NAMES if n in held.clamped), None)
     return Applied(
         field=FIELD,
         requested=scope.requested,
         served={"items": scope.items.value, "rows": scope.rows.value},
-        reason="left_out",
+        setting=setting,
+        reason="clamped" if setting else "left_out",
         left_out=None if held.uncounted else len(held.left_out),
     )

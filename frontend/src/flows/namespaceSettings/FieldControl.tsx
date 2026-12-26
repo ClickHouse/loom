@@ -60,6 +60,11 @@ export interface FieldControlProps {
   hold: Hold;
 }
 
+// What neither per-item limit binds.
+const UNBOUND =
+  "Neither limit binds a caller's own rows, a question or keyed read an agent makes deliberately, " +
+  "a person's own reads on the dashboard or a person's data export.";
+
 // Help under a row.
 const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   archived_on:
@@ -72,6 +77,13 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   label_person_writes:
     "On: a person's write here carries the label of what their run read, as an agent's does, " +
     "and a personal agent's write that says nothing of where it came from is refused.",
+  recall_per_item:
+    "Binds agents, bots, tokens and the CLI on the recall reads, deliberate or not, and on the reads " +
+    "Loom's clients of this release, or any client that sends the automatic mark, make on their own " +
+    "when they ask for other principals' rows. Another integration's unmarked reads count as deliberate: " +
+    "only its recall reads are bound. An earlier release's integration still recalls the per-item " +
+    `documents its principal may open until it is upgraded. ${UNBOUND}`,
+  bulk_per_item: `Binds agents, bots, tokens and the CLI on every bulk read, deliberate or not. ${UNBOUND}`,
 };
 
 /** One row's control, by its kind. */
@@ -88,10 +100,25 @@ export function FieldControl(props: FieldControlProps) {
       return <OptOutControl {...props} />;
     case "allow_deny":
     case "on_off":
+    case "choice":
       return <ChoiceControl {...props} />;
     case "labels":
       return <LabelSettingsPanel {...props} />;
   }
+}
+
+/** The picks of a row's select, by its kind. */
+function choices(field: SettingField): readonly { value: string; label: string }[] {
+  if (field.control === "choice") return field.options ?? [];
+  if (field.control === "on_off")
+    return [
+      { value: "off", label: "Off" },
+      { value: "on", label: "On" },
+    ];
+  return [
+    { value: "allow", label: "Allow" },
+    { value: "deny", label: DENY_LABELS[field.name] ?? "Deny" },
+  ];
 }
 
 // The deny option of an allow-or-deny row, by field: what denying it refuses.
@@ -99,8 +126,9 @@ const DENY_LABELS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   facet_person_grouping: "Deny: counts and group-by on person facets are refused",
 };
 
-/** An allow-or-deny or an on-or-off row: a select whose pick is the row's draft, sent by
- *  the tab's Save. A row only an admin changes is locked for anyone else, and says so. */
+/** An allow-or-deny, an on-or-off or a choice row: a select whose pick is the row's draft,
+ *  sent by the tab's Save. A row only an admin changes is locked for anyone else, and says
+ *  so. */
 function ChoiceControl({ field, subject, admin, text, edit, disabled }: FieldControlProps) {
   const id = useId();
   const locked = field.adminOnly && !admin;
@@ -115,17 +143,7 @@ function ChoiceControl({ field, subject, admin, text, edit, disabled }: FieldCon
         disabled={disabled || locked}
         triggerProps={described ? { "aria-describedby": described } : undefined}
         onSelect={edit}
-        options={
-          field.control === "on_off"
-            ? [
-                { value: "off", label: "Off" },
-                { value: "on", label: "On" },
-              ]
-            : [
-                { value: "allow", label: "Allow" },
-                { value: "deny", label: DENY_LABELS[field.name] ?? "Deny" },
-              ]
-        }
+        options={[...choices(field)]}
       />
       {hint && (
         <p id={described} className="m-0 mt-1 text-xs text-text-muted">

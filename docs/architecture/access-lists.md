@@ -353,6 +353,39 @@ which program holds it: a program given such a token, or a person's password to 
 reads as that person's dashboard. A token without it, from a CLI login, a service account,
 an agent, a delegation or an earlier server, is no dashboard session.
 
+### Collection limits
+
+A call that sends `true` takes a clamp: the `recall_per_item` limit on a `recall` op or
+an automatic read, and the `bulk_per_item` limit on a `bulk` op, both on an automatic
+`bulk` read. A dashboard session and a person's export take none. Each collection sets
+its own in its directory row (`loom.namespaces`, under the Postgres authority its head),
+and '' reads the deployment's `knowledge_recall_per_item_default` or
+`knowledge_bulk_per_item_default` (`per_item_limits.limits_for`). `any` admits every
+caller, `people` a caller with a person behind its credential (`person_behind`), and `off`
+none; a value the build does not know reads as `off` (`per_item_scope.served_limit`). A
+`read` op called without the automatic mark, such as an agent's own `knowledge.search`,
+takes neither limit. No `bulk` op plans mirrored sources and no stored row carries
+per-item entries yet, so `bulk_per_item` is stored and gated now but binds nothing until
+a bulk read serves per-item rows or documents.
+
+The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
+source whose registering collection sets a limit that refuses the caller is served to no
+one, and a stale one is dropped. A read that counts what it leaves out (`counts_left_out`)
+binds those sources to `left_out_sources` and notes the limit
+(`per_item_scope.note_clamped`), and its entry then answers `reason: "clamped"` with the
+limit in `setting`, the recall limit first. Any other read, such as `memory.stack` or a
+repository's document search, drops them and notes nothing, so it counts nothing and
+answers no entry whether or not a limit refused a collection. It is decided by the sources
+the plan binds, never by a copy, so the answer is the same whether or not a copy matched;
+the count of the left-out sources is the same count as above, of copies the caller's own
+check admits. The limits are read for each plan from a replica that has every change of
+the row and never cached, so a narrowed limit binds from the next plan. A failed read
+serves no copy, notes `mirror_unread` and names no count. The memory stack of
+`context.pack` counts the left-out copies of a plan it serves from, as the document search
+does; a failed count fails that plan, so it serves the admitted collections' copies no
+more than the refused ones, and notes `mirror_unread` when the plan had such copies to
+serve. The rows that carry per-item entries take no clamp yet, since none is stored.
+
 ## The fleet gate
 
 A build before the gate migration reads a list that carries `checked_at` as unread, and
@@ -406,6 +439,18 @@ names it in `ignored_args` and answers no `include_per_item` entry. No row carri
 per-item entries yet, so a mixed fleet serves no more per-item content than either build.
 From the deploy on, neither the knowledge section nor the memory stack of `context.pack`
 serves a mirrored passage to a call that does not send `include_per_item: true`.
+
+A previous build reads no collection limit, so it serves per-item content to a clamped
+call as `any` would. A collection's limit changes only once every live process runs
+`per_item_scope.LIMITS_MIGRATION` (503 `OVERLOADED`, `reason: rollout_incomplete`, retry
+after 30 s), and a deployment default narrower than `any` is refused at save until then
+(409 `fleet_not_ready`, `setting_gates.FLEET_GATED`). A previous build names either limit
+in `ignored_args` of `collection.settings_set`, which the SDKs and the dashboard report as
+not applied; a call that sends only the limits sends no setting it knows, so it refuses
+the call with a 422 and stores nothing. A rollback leaves the columns, which the
+previous build neither reads nor enforces; its writes of a collection's row keep them,
+since each rewrites the whole row it read, so the stored limits bind again once the
+current build serves, with no step for an administrator.
 
 Search and listing hide `org` and `link` copies from the deploy on, without waiting for
 the gate, since the class of a list stored without one is derived on read; a previous

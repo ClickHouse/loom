@@ -394,3 +394,20 @@ describe("with auth off", () => {
     expect(sentWith.filter((a) => a === "")).toHaveLength(3);
   });
 });
+
+describe("a person's per-item reads", () => {
+  it("ask for all the person's access admits on a census read, keep the body's own choice, and leave the snapshot alone", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/memory.list", { org: "o" });
+    await post("/v1/memory.list", { org: "o", include_per_item: false });
+    await post("/v1/namespace.snapshot", { org: "o" });
+    await post("/v1/namespace.get", { org: "o" });
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies).toEqual([
+      { consumer: "loom-ui", include_per_item: true, org: "o" },
+      { consumer: "loom-ui", include_per_item: false, org: "o" },
+      { consumer: "loom-ui", org: "o" },
+      { consumer: "loom-ui", org: "o" },
+    ]);
+  });
+});
