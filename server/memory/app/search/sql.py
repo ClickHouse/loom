@@ -237,7 +237,7 @@ def named_key_sql(q: SearchQuery, key: str, per_key: int) -> tuple[str, dict[str
     names = names_key_sql(q, params, alias="")
     params.update(named_key=key, per_key=per_key, qv=params.pop("q"))
     sql = f"""
-        SELECT {_HIT_COLUMNS}, 1.0 AS strength
+        SELECT {_HIT_COLUMNS}, e.entities AS entities, 1.0 AS strength
         FROM loom.memory_embeddings AS e FINAL
         PREWHERE org = {{org:String}} AND {names} AND memory_key = {{named_key:String}}
         WHERE {" AND ".join(where)}
@@ -252,7 +252,7 @@ def named_gap_sql(q: SearchQuery, source: str) -> str:
     """Read the unpublished documents with the named fact's filters and bindings."""
     where, _ = _build_where(q)
     return f"""
-        SELECT {_HIT_COLUMNS}, 1.0 AS strength
+        SELECT {_HIT_COLUMNS}, e.entities AS entities, 1.0 AS strength
         FROM {source} AS e
         WHERE e.memory_key = {{named_key:String}} AND {" AND ".join(where)}
     """

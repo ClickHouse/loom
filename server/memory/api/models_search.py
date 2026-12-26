@@ -783,10 +783,9 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
-    # The stored memory's entities as the fact leg read them, private and never on the
-    # wire: the type check judges the row by them without reading them again
-    # (`type_check._entities`). () = not read, or the row names none.
-    _row_entities: tuple[str, ...] = ()
+    # The fact or exact key read can be newer than the published entities.
+    # None means unread. An empty tuple means this version has no entities.
+    _row_entities: tuple[str, ...] | None = None
     # The namespace the stored memory is in as the leg read it, private and never on the
     # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
     # read of the row by its key (its head, its receipt, the run's record) takes it. '' =

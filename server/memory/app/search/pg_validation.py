@@ -340,8 +340,14 @@ async def validate(ctx: SearchContext) -> list[Any]:
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
-    # Room for the replaced rows the refill may pass over.
-    tail = ctx.page_tail[: len(page) + sum(map(is_replaced, ctx.page_tail))]
+    # Rejected versions of the same named fact can fill an entire page.
+    # Check the other matches and leave room for ordinary replacements.
+    named = any(h.score_components.get("named_match") for h in page)
+    extra = sum(
+        is_replaced(h) or (named and bool(h.score_components.get("named_match")))
+        for h in ctx.page_tail
+    )
+    tail = ctx.page_tail[: len(page) + extra]
     checked = page + tail
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
     gone_hits = [h for h, s in zip(checked, stale, strict=True) if s]
