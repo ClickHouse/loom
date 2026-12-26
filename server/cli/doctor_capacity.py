@@ -104,7 +104,12 @@ def capacity_checks(
     org: str | None, namespace: str | None, *, check: bool = False
 ) -> list[tuple[str, str, str]]:
     """One requested scope at most; failure is reported without raw database errors.
-    With `check`, the vector method thresholds of `org` (every org's with None) too."""
+    With `check`, the vector method thresholds of `org` (every org's with None) too: an
+    org named without a namespace selects only those, beside the deployment's capacity."""
+    if check and org is not None and namespace is None:
+        if not capacity.org_valid(org):
+            return [("capacity_scope", FAIL, "select one named org")]
+        return _capacity(None, None) + vector_method_checks(org)
     if not capacity.selection_valid(org, namespace):
         return [("capacity_scope", FAIL, "select exactly one named org and namespace")]
     out = _capacity(org, namespace)

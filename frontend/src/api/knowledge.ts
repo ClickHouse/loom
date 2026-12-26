@@ -1869,8 +1869,10 @@ export interface VectorScopeStatus {
   /** The sentence each method is refused with now; an admin's only. */
   refused?: Partial<Record<VectorSearchMethod, string>>;
   warnings?: VectorScopeWarning[];
-  /** What the threshold watch last found of the documents class's whole-namespace scope;
-   *  null on every other scope and while the watch has not listed it. */
+  /** What the threshold watch last found of the scope, for an admin of the namespace: on the
+   *  memory class's namespace-wide scope, the most pressing of the `private`, `shared` and
+   *  `chunks` scopes whose method it sets. Null for a viewer and while the watch has not
+   *  listed the scope. */
   threshold?: VectorScopeThreshold | null;
 }
 

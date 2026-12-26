@@ -271,16 +271,7 @@ async def _loaded(org: str, memory: bool, ch: _CHClient | None) -> dict[str, int
     return {s.namespace: b for s in found if (b := s.loaded_bytes()) is not None}
 
 
-class Estimate(NamedTuple):
-    """What a graph of a scope's rows takes on disk and loaded, and how long its build
-    takes."""
-
-    storage_bytes: int
-    memory_bytes: int
-    build_seconds: int
-
-
-def _estimate(cls: VectorClass, rows: int, dims: int) -> Estimate:
+def _estimate(cls: VectorClass, rows: int, dims: int) -> report.GraphEstimate:
     """A graph of `rows` vectors of `dims` dimensions, as a dry run of `hnsw` figures it
     (`reference.dry_run`) for a scope with no graph yet."""
     scope = reference.Scope(
@@ -309,20 +300,32 @@ def _estimate(cls: VectorClass, rows: int, dims: int) -> Estimate:
         scan_setting=thresholds.setting(cls),
         target_cluster_rows=settings.vector_ivf_target_cluster_rows,
     )
-    return Estimate(dry.storage_bytes, dry.memory_bytes, dry.build_seconds)
+    return report.GraphEstimate(
+        storage_bytes=dry.storage_bytes,
+        memory_bytes=dry.memory_bytes,
+        build_seconds=dry.build_seconds,
+    )
 
 
-def _cost(j: report.Judgement, f: report.ScopeFacts, dims: int) -> dict[str, int] | None:
-    """What a change to the first recommended method takes: a graph's estimate; None
-    for a scan, which builds nothing, and with no recommendation."""
+def _cost(j: report.Judgement, est: report.GraphEstimate) -> dict[str, int] | None:
+    """What a change to the first recommended method takes: the graph's estimate of the
+    scope's rows (`est`); None for a scan, which builds nothing, and with no
+    recommendation."""
     if j.listed and j.recommended and j.recommended[0] == "hnsw":
-        return _estimate(f.cls, f.rows, dims)._asdict()
+        return est.model_dump()
     return None
 
 
-def _prev(rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str) -> report.Prev:
+def _prev(
+    rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str, now: datetime
+) -> report.Prev:
+    """What the scope's slots said before this pass; nothing once they are
+    `report.EXPIRED_S` old, which every reader takes as never evaluated."""
     held = rows.get(store.slot(store.THRESHOLD, cls, scope))
     hurt = rows.get(store.slot(store.NOT_HELPING, cls, scope))
+    written = [r.written_at for r in (held, hurt) if r is not None]
+    if not written or (now - max(written)).total_seconds() >= report.EXPIRED_S:
+        return report.Prev()
     state: report.ReportState = "clear"
     match held.value if held is not None else "":
         case "report":
@@ -362,7 +365,8 @@ class _Judged(NamedTuple):
     facts: report.ScopeFacts
     prev: report.Prev
     judgement: report.Judgement
-    dims: int
+    # A graph of the scope's rows, as a dry run of `hnsw` figures it.
+    estimate: report.GraphEstimate
 
 
 async def run_once(*, ch: _CHClient | None = None) -> dict[str, int]:
@@ -396,6 +400,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
     }
     loaded: dict[tuple[str, bool], dict[str, int]] = {}
     judged: list[_Judged] = []
+    now = utc_now()
     for s in scopes:
         memory = s.cls == "memory"
         found = values[s.org, memory]
@@ -413,8 +418,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         graph = graphs.get((s.cls, s.org, s.namespace, s.scope)) if serving == "hnsw" else None
         rows = graph.rows if graph is not None else s.rows
         n, filtered = reads.get((s.cls, s.org, at.slot_namespace, at.slot_scope), (0, 0))
-        dims = widths[memory]
-        est = _estimate(s.cls, rows, dims)
+        est = _estimate(s.cls, rows, widths[memory])
         loaded_bytes = 0
         if graph is not None:
             if (s.org, memory) not in loaded:
@@ -446,8 +450,8 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             model_bytes=est.memory_bytes,
             rate_source="ledger" if n >= report.MIN_READS else "default",
         )
-        prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope)
-        judged.append(_Judged(s, f, prev, report.judge(f, t, prev), dims))
+        prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope, now)
+        judged.append(_Judged(s, f, prev, report.judge(f, t, prev), est))
     judged = await _withhold_refused(judged, t, widths, ch)
     shares = report.scan_cpu_shares(
         {
@@ -455,7 +459,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             for i, j in enumerate(judged)
         }
     )
-    writes = _writes(judged, shares, slots, utc_now())
+    writes = _writes(judged, shares, slots, now)
     if writes:
         await store.write_slots(writes, ch=ch)
     thresholds.record_levels(_levels(judged))
@@ -505,7 +509,9 @@ def _writes(
         if not _due(held, j, now):
             continue
         detail = json.dumps(
-            _detail(j.facts, verdict, shares[i], j.dims, now), sort_keys=True, separators=(",", ":")
+            _detail(j.facts, verdict, shares[i], j.estimate, now),
+            sort_keys=True,
+            separators=(",", ":"),
         )
         for kind, value in (
             (store.THRESHOLD, verdict.state),
@@ -541,7 +547,11 @@ def _part_of(
 
 
 def _detail(
-    f: report.ScopeFacts, j: report.Judgement, scan_share: float, dims: int, now: datetime
+    f: report.ScopeFacts,
+    j: report.Judgement,
+    scan_share: float,
+    est: report.GraphEstimate,
+    now: datetime,
 ) -> dict[str, Any]:
     """What both of a scope's slots record of the pass. A mirror's method is fixed: it
     carries no recommendation and no cost."""
@@ -564,7 +574,7 @@ def _detail(
         "scope_vectors": f.rows,
         "rate_source": f.rate_source,
         "scan_cpu_share": scan_share,
-        "cost": _cost(j, f, dims),
+        "cost": _cost(j, est),
         "evaluated_at": now.isoformat(),
     }
 

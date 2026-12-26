@@ -22,10 +22,9 @@ with no memory `method` row by the memory default, and `hnsw` there by the scan;
 `exact` memory default also turns the codes-first read of a memory search's main fact
 leg off. No search reads the other classes' defaults.
 
-The documents class's whole-namespace scope also carries, for an admin of the
-namespace, what the threshold watch last found of it (`threshold`): its share of its
-method's threshold, whether its graph helps its searches, and the methods that would
-bring it back under the report share.
+Each scope also carries, for an admin of the namespace, what the threshold watch last
+found of it (`threshold`): its share of its method's threshold, whether its graph helps
+its searches, and the methods that would bring it back under the report share.
 `knowledge.vector_search_report` lists every scope past the report share, or whose graph
 is not helping, ranked by its share of the deployment's scan CPU.
 """
@@ -45,6 +44,7 @@ from server.knowledge.domain.vector_copy import CopyState
 from server.knowledge.domain.vector_method_report import (
     Binding,
     Flag,
+    GraphEstimate,
     GraphRefusal,
     PendingBuild,
     RateSource,
@@ -200,18 +200,6 @@ class ReplicaWarmth(BaseModel):
     warmup_seconds: float | None = None
 
 
-class GraphEstimate(BaseModel):
-    """What an HNSW index of a scope's rows takes."""
-
-    # Bytes the index table adds on disk: the vectors a second time, and the graph.
-    storage_bytes: int
-    # Bytes the graph takes in ClickHouse's vector index cache once loaded: the
-    # allocator's block model of one graph of the scope's rows.
-    memory_bytes: int
-    # Seconds the build takes, at least.
-    build_seconds: int
-
-
 class ScopeThreshold(BaseModel):
     """What the threshold watch last found of a scope."""
 
@@ -332,10 +320,11 @@ class ScopeStatus(BaseModel):
     # size: a deployment state, or clusters over a graph still in place. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
-    # What the threshold watch last found of the documents class's whole-namespace scope,
-    # for an admin of the namespace; null for a viewer, on every other scope, while the
-    # watch has never listed it (it has not evaluated it, or has found it clear each
-    # time), and again once the watch no longer evaluates it.
+    # What the threshold watch last found of the scope, for an admin of the namespace: on
+    # the memory class's namespace-wide scope, the most pressing of the `private`,
+    # `shared` and `chunks` scopes whose method it sets. Null for a viewer, while the
+    # watch has never listed the scope (it has not evaluated it, or has found it clear
+    # each time), and again once the watch no longer evaluates it.
     threshold: ScopeThreshold | None = None
 
 

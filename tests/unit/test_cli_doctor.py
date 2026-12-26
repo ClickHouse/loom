@@ -2068,6 +2068,41 @@ def test_check_needs_capacity_and_runs_with_it(
     assert doctor._cmd_doctor(args) == 0
 
 
+def test_check_with_an_org_alone_checks_that_orgs_scopes(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    vector_report: dict[str, Any],
+) -> None:
+    """`--capacity-org O --check` without a namespace checks O's vector scopes beside the
+    deployment's capacity; a malformed org is refused before any read, and without
+    `--check` an org alone is still no capacity scope."""
+    from server.cli import doctor, doctor_capacity
+    from server.cli.doctor import FAIL
+
+    observed: list[tuple[str | None, str | None]] = []
+
+    def capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
+        observed.append((org, namespace))
+        return []
+
+    monkeypatch.setattr(doctor_capacity, "_capacity", capacity)
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda roles: [])
+    vector_report["entries"] = [_entry("over")]
+    args = argparse.Namespace(
+        check=True, capacity=True, capacity_org="acme", capacity_namespace=None
+    )
+    assert doctor._cmd_doctor(args) == 1
+    assert "past the method threshold: support/memory/shared 105%" in capsys.readouterr().out
+    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    assert doctor_capacity.capacity_checks(" acme", None, check=True) == [
+        ("capacity_scope", FAIL, "select one named org")
+    ]
+    assert doctor_capacity.capacity_checks("acme", None) == [
+        ("capacity_scope", FAIL, "select exactly one named org and namespace")
+    ]
+    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+
+
 def test_check_is_an_option_of_doctor() -> None:
     from server.cli import doctor
 

@@ -260,6 +260,7 @@ async def test_the_slots_are_written_to_each_class_state_table_and_read_back(
         [
             _slot("support", "memory", store.THRESHOLD, "shared", "report", 0.9),
             _slot("support", "memory", store.NOT_HELPING, "shared", "clear", 0.9),
+            _slot("support", "memory", store.THRESHOLD, "private", "report", 0.85),
             _slot("docs", "documents", store.THRESHOLD, "", "over", 1.1),
             _slot("api-main", "code", store.THRESHOLD, "", "report", 0.8),
         ],
@@ -274,17 +275,22 @@ async def test_the_slots_are_written_to_each_class_state_table_and_read_back(
     assert {k: (r.value, r.detail) for k, r in found.items()} == {
         ("support", "threshold/memory/shared"): ("over", {"share": 1.2}),
         ("support", "not_helping/memory/shared"): ("clear", {"share": 0.9}),
+        ("support", "threshold/memory/private"): ("report", {"share": 0.85}),
         ("docs", "threshold/documents/"): ("over", {"share": 1.1}),
         ("api-main", "threshold/code/"): ("report", {"share": 0.8}),
     }
     assert all(r.org == "acme" and r.written_at.tzinfo is not None for r in found.values())
-    assert len(await store.report_slots("acme", ch=ch)) == 4  # type: ignore[arg-type]
+    assert len(await store.report_slots("acme", ch=ch)) == 5  # type: ignore[arg-type]
     assert await store.report_slots("globex", ch=ch) == []  # type: ignore[arg-type]
-    one = await store.scope_slots("acme", "support", "memory", "shared", ch=ch)  # type: ignore[arg-type]
-    assert sorted((r.slot, r.value) for r in one) == [
+    held = await store.class_slots("acme", "support", "memory", ch=ch)  # type: ignore[arg-type]
+    assert sorted((r.slot, r.value) for r in held) == [
         ("not_helping/memory/shared", "clear"),
+        ("threshold/memory/private", "report"),
         ("threshold/memory/shared", "over"),
     ]
+    docs = await store.class_slots("acme", "docs", "documents", ch=ch)  # type: ignore[arg-type]
+    assert [(r.slot, r.value) for r in docs] == [("threshold/documents/", "over")]
+    assert await store.class_slots("acme", "docs", "code", ch=ch) == []  # type: ignore[arg-type]
     stored = await ch.query_all(
         "SELECT namespace, vector_class, actor FROM loom.chunk_vector_state FINAL "
         "WHERE slot != 'method' ORDER BY namespace"

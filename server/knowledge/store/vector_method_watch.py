@@ -225,28 +225,30 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
     return rows
 
 
-async def scope_slots(
-    org: str, namespace: str, cls: VectorClass, scope: str, *, ch: _CHClient | None = None
+async def class_slots(
+    org: str, namespace: str, cls: VectorClass, *, ch: _CHClient | None = None
 ) -> list[SlotRow]:
-    """The threshold and not-helping rows of one scope."""
-    names = [slot(THRESHOLD, cls, scope), slot(NOT_HELPING, cls, scope)]
+    """The threshold and not-helping rows of every scope of `cls` in one namespace."""
+    prefixes = [slot(THRESHOLD, cls, ""), slot(NOT_HELPING, cls, "")]
     table = state_table(cls)
     if table == CHUNK_STATE and index_state.in_postgres(DOCUMENT_INDEX):
-        if pg.unstorable([org, namespace, *names]):
+        if pg.unstorable([org, namespace]):
             return []
         found = await pg.fetch(
             "SELECT org, namespace, slot, value, detail, written_at FROM loom.chunk_vector_state "
-            "WHERE org = $1 AND namespace = $2 AND slot = ANY($3::text[])",
+            "WHERE org = $1 AND namespace = $2 "
+            "AND (starts_with(slot, $3) OR starts_with(slot, $4))",
             org,
             namespace,
-            names,
+            *prefixes,
         )
         return [_slot_row(r) for r in found]
     sql = (
         f"SELECT org, namespace, slot, value, detail, written_at FROM {table} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND slot IN {slots:Array(String)}"
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (startsWith(slot, {held:String}) OR startsWith(slot, {hurt:String}))"
     )
-    params = {"org": org, "ns": namespace, "slots": names}
+    params = {"org": org, "ns": namespace, "held": prefixes[0], "hurt": prefixes[1]}
     return [_slot_row(r) for r in await (ch or _default_client()).query_all(sql, params)]
 
 

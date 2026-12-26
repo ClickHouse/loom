@@ -573,11 +573,14 @@ Where to read it:
   platform admin can read every org at once);
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
-- `loom doctor --capacity --check`, which fails while a scope reads `over`, while the
-  watch's state cannot be read, or when the watch has not completed a pass in 15 minutes,
-  and warns while one is past its report share;
-- `knowledge.vector_search_status`, whose documents whole-namespace scope carries its
-  entry in `threshold` for an admin of the namespace;
+- `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which
+  fails while a scope reads `over`, while the watch's state cannot be read, or when the
+  watch has not completed a pass in 15 minutes, and warns while one is past its report
+  share;
+- `knowledge.vector_search_status`, whose scopes each carry what the watch found of them
+  in `threshold` for an admin of the namespace; the memory class's namespace-wide scope
+  carries the most pressing of the `private`, `shared` and `chunks` scopes whose method it
+  sets;
 - the incidents `vector_method_threshold` and `vector_method_not_helping`
   ([`ops.incidents`](../reference/operations/ops.md#opsincidents)) and the alerts
   [`LoomVectorMethodThreshold`](../operations/alerts.md#loomvectormethodthreshold) and

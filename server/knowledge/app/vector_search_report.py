@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -85,6 +85,8 @@ _STATUS_DETAIL: Final = (
     "rate_source",
     "evaluated_at",
 )
+# How far past its threshold each state is, for `most_pressing`.
+_URGENCY: Final[Mapping[str, int]] = {"clear": 0, "report": 1, "over": 2}
 
 
 class _Held(NamedTuple):
@@ -160,6 +162,16 @@ def scope_threshold(slots: Mapping[str, store.SlotRow]) -> ScopeThreshold | None
         return None
 
 
+def most_pressing(found: Iterable[ScopeThreshold]) -> ScopeThreshold | None:
+    """Of several scopes' findings, the one furthest past its threshold: `over`, then
+    `report`, then not helping, then the larger share; None of none."""
+    return max(
+        found,
+        key=lambda t: (_URGENCY[t.threshold_state], "method_not_helping" in t.flags, t.share),
+        default=None,
+    )
+
+
 async def _labels(orgs: set[str]) -> dict[tuple[str, str], str]:
     """`repository@branch` of each code branch namespace of `orgs`."""
     if not orgs:
@@ -220,10 +232,11 @@ def _after(cursor: str, scope: list[str]) -> RankKey:
 
 
 async def last_pass() -> tuple[datetime | None, bool]:
-    """When the watch last completed a pass, and whether that could be read: an unread
-    status store is named in `degraded` as `watch_unread`."""
+    """When the watch last completed a pass of those the status store keeps, whatever its
+    age, so a stale watch names when it last ran; and whether that could be read: an
+    unread status store is named in `degraded` as `watch_unread`."""
     try:
-        at, _ = await status_store.newest_pass(WATCH, within=timedelta(days=1), counted="scopes")
+        at, _ = await status_store.newest_pass(WATCH, within=status_store.KEPT, counted="scopes")
     except Exception as e:  # noqa: BLE001 — an unread status store is named, never fails the report
         log.warning("vector search report: the watch's passes unread: %s", error_summary(e))
         degradations.partial("knowledge", "watch_unread")

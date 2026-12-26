@@ -769,7 +769,7 @@ async def test_the_threshold_slots_are_written_and_read_back(dsn: str, ch: Any) 
         ("docs", "not_helping/documents/", "documents", watch_store.WATCH_ACTOR),
         ("docs", "threshold/documents/", "documents", watch_store.WATCH_ACTOR),
     ]
-    one = await watch_store.scope_slots(org, "docs", "documents", "")
+    one = await watch_store.class_slots(org, "docs", "documents")
     assert sorted((r.slot, r.value) for r in one) == [
         ("not_helping/documents/", "clear"),
         ("threshold/documents/", "over"),

@@ -23,7 +23,7 @@ from server.core.vectors.index.state import SlotValues
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.domain.vector_method_report import EXPIRED_S
+from server.knowledge.domain.vector_method_report import EXPIRED_S, REWRITE_S
 from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, no_recommendation
 from server.knowledge.store import vector_method_watch as store
 from server.knowledge.workers import vector_method_watch as watch
@@ -208,14 +208,35 @@ def test_a_pass_writes_a_scope_past_the_report_share_and_again_only_on_a_change(
     assert (
         written(world, store.NOT_HELPING)["support", "not_helping/memory/shared"].value == "clear"
     )
-    # Unchanged and fresh: nothing written.
+    # Unchanged and fresh: nothing written, nor just under an hour old.
     world.slots, world.written = world.slot_rows(), []
     assert run(world)["written"] == 0
+    fresh = world.slots
+    world.slots = [r._replace(written_at=r.written_at - _aged(-60)) for r in fresh]
+    assert run(world)["written"] == 0
     # An hour old: written again.
-    world.slots = [
-        r._replace(written_at=datetime.now(UTC) - timedelta(hours=2)) for r in world.slots
-    ]
+    world.slots = [r._replace(written_at=r.written_at - _aged(60)) for r in fresh]
     assert run(world)["written"] == 1
+
+
+def _aged(margin_s: float) -> timedelta:
+    """`REWRITE_S`, the age at which a scope's slots are written again, and `margin_s`."""
+    return timedelta(seconds=REWRITE_S + margin_s)
+
+
+def test_an_expired_slot_holds_no_hysteresis(world: World) -> None:
+    """A slot as old as `EXPIRED_S` reads as never evaluated: a scope at 0.6 of its
+    threshold after it judges `clear`, where a fresh `over` slot would hold it `report`."""
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 642_000, graphed=True)]
+    for age, judged in ((EXPIRED_S - 60, "report"), (EXPIRED_S, "clear")):
+        at = datetime.now(UTC) - timedelta(seconds=age)
+        world.slots = [
+            store.SlotRow("acme", "support", "threshold/memory/shared", "over", {}, at),
+            store.SlotRow("acme", "support", "not_helping/memory/shared", "clear", {}, at),
+        ]
+        world.written = []
+        run(world)
+        assert written(world)["support", "threshold/memory/shared"].value == judged
 
 
 def test_a_listed_scope_the_watch_no_longer_judges_expires(world: World) -> None:
@@ -745,6 +766,19 @@ def test_a_watch_that_has_not_passed_lately_is_stale(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(report_app.status_store, "newest_pass", broken)
     assert asyncio.run(report_app.last_pass()) == (None, False)
+
+
+def test_a_watch_stale_for_days_names_its_last_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newest pass the status store keeps is read whatever its age, so a watch that
+    stopped days ago reads stale with the time it last ran, never as one that never ran."""
+    ran = datetime.now(UTC) - timedelta(days=3)
+
+    async def newest(worker: str, *, within: timedelta, **_: Any) -> tuple[datetime | None, str]:
+        return (ran, "") if datetime.now(UTC) - ran <= within else (None, "")
+
+    monkeypatch.setattr(report_app.status_store, "newest_pass", newest)
+    assert asyncio.run(report_app.last_pass()) == (ran, True)
+    assert report_app.stale(ran)
 
 
 def test_reported_scopes_are_incidents_for_a_caller_that_reads_the_org_whole(

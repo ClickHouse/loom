@@ -1682,13 +1682,20 @@ async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> Non
     assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])
 
 
-def _report_slots(at: Any) -> list[watch_store.SlotRow]:
-    """The namespace's threshold and not-helping rows, written at `at`: reported."""
+def _report_slots(
+    at: Any,
+    cls: str = "documents",
+    scope: str = "",
+    state: str = "report",
+    share: float = 0.85,
+    binding: str = "vector_rows",
+) -> list[watch_store.SlotRow]:
+    """One scope's threshold and not-helping rows, written at `at`: reported."""
     detail = {
-        "vector_class": "documents",
+        "vector_class": cls,
         "serving": "codes_first",
-        "share": 0.85,
-        "binding": "vector_rows",
+        "share": share,
+        "binding": binding,
         "recommended": ["hnsw"],
         "scope_vectors": 1_870_000,
         "projected_p95_ms": 212.5,
@@ -1699,8 +1706,8 @@ def _report_slots(at: Any) -> list[watch_store.SlotRow]:
         "evaluated_at": at.isoformat(),
     }
     return [
-        watch_store.SlotRow(ORG, NS, "threshold/documents/", "report", detail, at),
-        watch_store.SlotRow(ORG, NS, "not_helping/documents/", "clear", detail, at),
+        watch_store.SlotRow(ORG, NS, f"threshold/{cls}/{scope}", state, detail, at),
+        watch_store.SlotRow(ORG, NS, f"not_helping/{cls}/{scope}", "clear", detail, at),
     ]
 
 
@@ -1721,8 +1728,9 @@ async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold(
 
 
 async def test_the_status_carries_the_watchs_report_of_the_namespace(world: World) -> None:
-    """The documents class's whole-namespace scope carries it for an admin; no other
-    scope does."""
+    """Each scope carries what the watch found of it for an admin, from one read of each
+    class's slots: the documents whole-namespace scope its own, and the memory one none
+    while the watch holds none of the memory scopes."""
     world.present = frozenset({"documents", "memory"})
     at = datetime.now(UTC).replace(microsecond=0)
     world.threshold = _report_slots(at)
@@ -1738,6 +1746,30 @@ async def test_the_status_carries_the_watchs_report_of_the_namespace(world: Worl
     assert (held.filtered_share, held.rate_source, held.evaluated_at) == (0.1, "ledger", at)
     assert held.flags == ["method_threshold_passed"]
     assert _scope(answer, "memory").threshold is None
+    assert sorted(world.threshold_read) == ["documents", "memory"]
+
+
+async def test_the_memory_scope_carries_the_most_pressing_of_the_scopes_it_sets(
+    world: World,
+) -> None:
+    """The memory class's namespace-wide scope, whose method its `private`, `shared` and
+    `chunks` scopes read, carries the one furthest past its threshold: the private
+    scope's conflict check here. A derived shadow's, which takes a method of its own, is
+    not among them."""
+    world.present = frozenset({"documents", "memory"})
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = [
+        *_report_slots(at, "memory", "shared", "report", 0.9),
+        *_report_slots(at, "memory", "private", "over", 1.12, "conflict_scan"),
+        *_report_slots(at, "memory", "chunks", "clear", 0.3),
+        *_report_slots(at, "memory", "derived", "over", 1.5),
+    ]
+    answer = await _status()
+    held = _scope(answer, "memory").threshold
+    assert held is not None
+    assert (held.threshold_state, held.share, held.binding) == ("over", 1.12, "conflict_scan")
+    assert held.flags == ["method_threshold_passed"]
+    assert _scope(answer).threshold is None
 
 
 async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World) -> None:
@@ -1748,3 +1780,4 @@ async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World
     degradations.begin()
     assert _scope(await _status()).threshold is None
     assert "knowledge: threshold_unread" not in degradations.current()
+    assert world.threshold_read == []

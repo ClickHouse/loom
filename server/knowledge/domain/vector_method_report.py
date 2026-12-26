@@ -48,6 +48,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from pydantic import BaseModel
+
 from server.core.capacity_class import CONFLICT_P95_MS, TARGETS
 from server.core.vectors.index.classes import Method, VectorClass
 
@@ -90,6 +92,18 @@ REBUILD_BOUND_S: Final = 79_200.0
 # The methods whose share `method_share` measures; a scope serving another is not judged,
 # and `recommend` never names one outside it.
 JUDGED: Final[frozenset[Method]] = frozenset({"exact", "codes_first", "hnsw"})
+
+
+class GraphEstimate(BaseModel):
+    """What an HNSW index of a scope's rows takes."""
+
+    # Bytes the index table adds on disk: the vectors a second time, and the graph.
+    storage_bytes: int
+    # Bytes the graph takes in ClickHouse's vector index cache once loaded: the
+    # allocator's block model of one graph of the scope's rows.
+    memory_bytes: int
+    # Seconds the build takes, at least.
+    build_seconds: int
 
 
 @dataclass(frozen=True)

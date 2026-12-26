@@ -55,13 +55,14 @@ while its class default is a graph or clusters. The class also carries its coded
 (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
-and each scope's refusals, and on the documents class's whole-namespace scope what the
-vector method threshold watch last found of it (`threshold`, from the watch's slots):
-null while the watch has not judged it and, with `degraded` naming `threshold_unread`,
-when its slots cannot be read. Its share of the deployment's scan CPU and its graph
-refusals are an admin's to read, as the report is an org admin's. A viewer's
-(`rules.redact`) holds the sizes of the documents class's whole-namespace scope alone,
-and reads each agent scope as `agent#<n>`.
+and each scope's refusals, and on each scope what the vector method threshold watch last
+found of it (`threshold`, from the watch's slots, one read per class): on the memory
+class's namespace-wide scope, the most pressing of the `private`, `shared` and `chunks`
+scopes whose method it sets; null while the watch has not judged the scope and, with
+`degraded` naming `threshold_unread`, when its slots cannot be read. Its share of the
+deployment's scan CPU and its graph refusals are an admin's to read, as the report is an
+org admin's. A viewer's (`rules.redact`) holds the sizes of the documents class's
+whole-namespace scope alone, and reads each agent scope as `agent#<n>`.
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -153,6 +155,9 @@ _IVF_REASONS: Final = frozenset(
 # The reasons of a graph whose `building` row reports no progress of its own: a build
 # that waits.
 _NOT_BUILDING: Final = frozenset({vi.QUEUED, vi.HELD})
+# The memory scopes the threshold watch judges whose method the namespace-wide memory
+# scope sets.
+_MEMORY_SCOPES: Final = ("private", "shared", "chunks")
 
 
 async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
@@ -165,16 +170,33 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
         return None
 
 
-async def _threshold(org: str, namespace: str) -> ScopeThreshold | None:
-    """What the threshold watch last found of the namespace's whole document scope, from
-    its slots; None, and `degraded` names `threshold_unread`, when they cannot be read."""
+async def _thresholds(org: str, namespace: str, cls: VectorClass) -> dict[str, ScopeThreshold]:
+    """What the threshold watch last found of each scope of `cls` in the namespace, by
+    scope, from one read of the class's slots. The memory class's namespace-wide scope,
+    whose method its `private`, `shared` and `chunks` scopes read, takes the most pressing
+    of theirs. Empty, and `degraded` names `threshold_unread`, when they cannot be read."""
     try:
-        slots = await watch_store.scope_slots(org, namespace, "documents", "")
+        rows = await watch_store.class_slots(org, namespace, cls)
     except Exception as e:  # noqa: BLE001 — unread slots leave the field null, never fail the status
         log.warning("vector search option: threshold slots unreadable: %s", error_summary(e))
         degradations.partial("knowledge", "threshold_unread")
-        return None
-    return vector_search_report.scope_threshold({r.slot.partition("/")[0]: r for r in slots})
+        return {}
+    slots: dict[str, dict[str, watch_store.SlotRow]] = defaultdict(dict)
+    for r in rows:
+        kind, _, rest = r.slot.partition("/")
+        slots[rest.partition("/")[2]][kind] = r  # `<kind>/<class>/<scope>`: a class holds no `/`
+    found = {
+        scope: held
+        for scope, by_kind in slots.items()
+        if (held := vector_search_report.scope_threshold(by_kind)) is not None
+    }
+    if cls == "memory":
+        pressing = vector_search_report.most_pressing(
+            found[s] for s in _MEMORY_SCOPES if s in found
+        )
+        if pressing is not None:
+            found[""] = pressing
+    return found
 
 
 def _platform() -> bool:
@@ -519,10 +541,10 @@ async def _scope(
     *,
     docs: _Documents | None,
     refused: dict[str, str],
-    admin: bool,
+    threshold: ScopeThreshold | None,
 ) -> ScopeStatus:
-    """One scope's status. The documents whole-namespace scope (`docs` given) also
-    reads what its index holds, and for an admin what the threshold watch found of it."""
+    """One scope's status, with what the threshold watch found of it (`threshold`). The
+    documents whole-namespace scope (`docs` given) also reads what its index holds."""
     state = await methods.method_for(org, namespace, cls, scope, spec=state_spec(cls))
     fields: dict[str, Any] = {"reason": state.reason or ""}
     facts: dict[str, Any] = {}
@@ -547,8 +569,6 @@ async def _scope(
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state))
         facts = fields.pop("detail_facts", {})
-        if admin:
-            fields["threshold"] = await _threshold(org, namespace)
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]
@@ -573,6 +593,7 @@ async def _scope(
         detail=detail,
         refused=refused,
         warnings=_kept(state, docs),
+        threshold=threshold,
         **fields,
     )
 
@@ -616,7 +637,8 @@ async def _class(
     """One class's status: its default, and its scopes when `listed` or when it holds a
     scope's state row (`held`): the namespace-wide scope first, then the others in
     order. The documents class reads `_documents` now unless `docs` holds it, and for an
-    admin (`reads`) each method's refusal."""
+    admin (`reads`) each method's refusal; an admin's also reads what the threshold watch
+    found of each scope."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     if cls != "documents":
@@ -648,6 +670,7 @@ async def _class(
         refused = {
             m: text for m in _INDEXED if (text := rules.refusal(facts, m, graph_in_place=graph))
         }
+    watched = await _thresholds(org, namespace, cls) if admin else {}
     for scope in ["", *sorted(held - {""})]:
         whole = docs if not scope else None
         out.scopes.append(
@@ -658,7 +681,7 @@ async def _class(
                 scope,
                 docs=whole,
                 refused=refused if not scope else {},
-                admin=admin,
+                threshold=watched.get(scope),
             )
         )
     if not admin:

@@ -5,15 +5,14 @@ their method's threshold over `knowledge.vector_search_report`.
 
 `status` prints one block per class that holds a scope, each scope on one line with its
 sentence, warnings, clusters, figures, a line per ClickHouse replica of a graph a search
-may read and, on the documents class's whole-namespace scope, what the threshold watch
-last found of it; then the other classes' defaults and the org's use of the memory
-budget. `set` sends a dry run first and prints what the change costs; only `--apply`
-sends the change, and only when the server took every field the dry run sent: a server
-that ignores `vector_class` or `scope` would set the documents method in place of the
-scope asked for. Behind one load balancer the apply can still reach such a server after
-another answered the dry run, so an apply whose answer ignored either field says where
-the server applied the method instead and exits 1. With `--json` each command prints
-the op's answer.
+may read and what the threshold watch last found of it; then the other classes' defaults
+and the org's use of the memory budget. `set` sends a dry run first and prints what the
+change costs; only `--apply` sends the change, and only when the server took every field
+the dry run sent: a server that ignores `vector_class` or `scope` would set the documents
+method in place of the scope asked for. Behind one load balancer the apply can still
+reach such a server after another answered the dry run, so an apply whose answer ignored
+either field says where the server applied the method instead and exits 1. With `--json`
+each command prints the op's answer.
 """
 
 from __future__ import annotations
