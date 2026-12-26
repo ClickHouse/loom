@@ -2677,8 +2677,8 @@ def _apply_body(args: argparse.Namespace, namespace: str) -> dict[str, Any]:
 
 
 def _older_starter(e: ValidationError) -> bool:
-    """Whether a refused starter plan came from a server without starters: it requires
-    `document`."""
+    """Whether a refused starter plan or apply came from a server without starters: it
+    requires `document`. The plan and the apply may reach servers of different builds."""
     errors = (e.detail or {}).get("errors") or ()
     return any(
         err.get("type") == "missing" and list(err.get("loc") or ())[-1:] == ["document"]
@@ -2711,6 +2711,8 @@ async def _apply_file(args: argparse.Namespace, agent: Any) -> int:
     except ValidationError as e:
         if (e.detail or {}).get("reason") == "plan_refused":
             raise _plan_refused(e) from e
+        if args.starter and _older_starter(e):
+            raise _Stop(1, _OLDER_SERVER_STARTERS) from e
         raise
     if args.json:
         print(_dump(answer))

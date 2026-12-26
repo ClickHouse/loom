@@ -18,6 +18,7 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
+import { refusedField } from "../../lib/notApplied";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
 import {
@@ -40,6 +41,12 @@ const STATUSES: ChoiceOption<Status>[] = [
 const NO_CHOICES: Choices = new Map();
 
 const label = (s: OntologyStarter) => `${s.name}@${s.version}`;
+
+/** Whether a server without starters refused a plan or an apply with `starter`: the op is
+ *  absent, or a server a release behind ignores `starter` and refuses the call for the
+ *  `document` it requires, with nothing written. The list, the plan and the apply may each
+ *  reach a server of another build during an upgrade. */
+const noStarters = (err: unknown) => isOpAbsent(err) || refusedField(err, ["document"]) !== null;
 
 /** The version of each starter the listed terms record as their source, the highest
  *  `@v` among `starter:<name>@<v>`. */
@@ -218,6 +225,7 @@ export function StarterDialog({
     if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace });
     return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
   };
+  const unsupported = <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />;
 
   return (
     <Modal
@@ -234,7 +242,7 @@ export function StarterDialog({
         )}
         {listError !== null &&
           (isOpAbsent(listError) ? (
-            <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />
+            unsupported
           ) : (
             <div className="space-y-2">
               <Alert role="alert" state="danger" text={docsText("ui.structure.starter.load_failed")} />
@@ -281,8 +289,8 @@ export function StarterDialog({
           {status}
         </p>
         {planError !== null &&
-          (isOpAbsent(planError) ? (
-            <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />
+          (noStarters(planError) ? (
+            unsupported
           ) : (
             <div className="space-y-2">
               <Alert
@@ -323,14 +331,17 @@ export function StarterDialog({
             ticks={{ off, onChange: setOff }}
           />
         )}
-        {applyError !== null && (
-          <Alert
-            role="alert"
-            state="danger"
-            title={docsText("ui.structure.starter.apply_failed")}
-            text={failure(applyError, false)}
-          />
-        )}
+        {applyError !== null &&
+          (noStarters(applyError) ? (
+            unsupported
+          ) : (
+            <Alert
+              role="alert"
+              state="danger"
+              title={docsText("ui.structure.starter.apply_failed")}
+              text={failure(applyError, false)}
+            />
+          ))}
       </div>
       <ModalFooter>
         {plan && plan.rows.some((r) => r.action === "refused") && (
