@@ -8910,19 +8910,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {
-        "live": "live",
-        "namespaces": "namespaces_read",
-        "audience": "audience",
-        "answer_chars": "",
-        "charts": "",
-        "effort": "",
-        "history": "",
-        "history_budget_chars": "",
-        "include_per_item": "",
-        "question": "",
-        "turn_key": "",
-    },
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read", "audience": "audience"},
     "audit.list": {
         "document": "",
         "document_day": "",
@@ -8960,14 +8948,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {"namespaces": "", "page": "", "audience": "audience"},
-    "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
-    "delegation.consent_link": {
-        "audiences": "audiences",
-        "client_state": "",
-        "code_challenge": "",
-        "platform_user_hint": "",
-        "return_url": "",
+    "decision.record": {
+        "depends_on": "",
+        "due": "people",
+        "evidence": "",
+        "owner": "people",
+        "supersedes": "",
+        "audience": "audience",
     },
+    "delegation.consent_link": {"audiences": "audiences"},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.list": {
         "object_type": "",
@@ -8979,14 +8968,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "facts.traverse": {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"},
     "grants.create": {"field_classes": ""},
     "grants.revoke": {"dry_run": "dry_run"},
-    "insights.query": {
-        "doc_sets": "doc_sets",
-        "audience": "audience",
-        "include_per_item": "",
-        "limit": "",
-        "reply_chars": "",
-        "sql": "",
-    },
+    "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -9106,10 +9088,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
         "audience": "audience",
-        "entries": "",
-        "include_per_item": "",
-        "replace": "",
-        "source_class": "",
     },
     "knowledge.delete": {"expected_revision": "outcome", "audience": "audience"},
     "knowledge.get": {
@@ -9128,28 +9106,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "turns_cursor": "",
         "reply_offset": "",
         "audience": "audience",
-        "fields": "",
-        "include_per_item": "",
-        "include_superseded": "",
-        "known_as_of": "",
-        "reply_chars": "",
-        "reply_item_offset": "",
-        "reply_set": "",
-        "revision": "",
-        "source_uri": "",
     },
-    "knowledge.catalog": {
-        "cursor": "",
-        "audience": "audience",
-        "fields": "",
-        "include_items": "",
-        "include_per_item": "",
-        "kinds": "",
-        "lint": "",
-        "namespaces": "",
-        "reply_chars": "",
-        "sources": "",
-    },
+    "knowledge.catalog": {"cursor": "", "audience": "audience"},
     "knowledge.citations.check": {"include_turns": "", "reply_offset": "", "audience": "audience"},
     "knowledge.grep": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.inspect": {
@@ -9307,33 +9265,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "private": "",
         "stage": "",
         "audience": "audience",
-        "char_limit": "",
-        "citations": "",
-        "classify": "",
-        "clear_expiry": "",
-        "confidence": "",
-        "dry_run": "",
-        "entities": "",
-        "evidence_class": "",
-        "expire_reason": "",
-        "files": "",
-        "if_match_sha256": "",
-        "include_per_item": "",
-        "memory_key": "",
-        "memory_type": "",
-        "on_expire": "",
-        "pinned": "",
-        "proposed": "",
-        "relations": "",
-        "sensitivity": "",
-        "source_class": "",
-        "source_resource_id": "",
-        "source_trace": "",
-        "tags": "",
-        "ttl_seconds": "",
-        "valid_at": "",
-        "valid_to": "",
-        "value": "",
     },
     "memory.update": {"entity_types": ""},
     "memory.update_by_id": {"entity_types": ""},
@@ -9344,10 +9275,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].labels": "labels_applied",
         "entries[].entity_types": "types_resolved",
         "audience": "audience",
-        "contextualize": "",
-        "detect_updates": "",
-        "entries": "",
-        "include_per_item": "",
     },
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
@@ -9388,38 +9315,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "until": "",
         "uri_prefix": "",
         "audience": "audience",
-        "as_of": "",
-        "bodies": "",
-        "body_budget_tokens": "",
-        "brute_force": "",
-        "collapse_sections": "",
-        "coverage": "",
-        "dedupe": "",
-        "fields": "",
-        "format": "",
-        "include_per_item": "",
-        "include_scoped": "",
-        "include_superseded": "",
-        "kinds_first": "",
-        "known_as_of": "",
-        "lexical_weight": "",
-        "literal": "",
-        "live": "",
-        "min_similarity": "",
-        "namespace_scope": "",
-        "narrow_spans": "",
-        "page": "",
-        "prefer": "",
-        "query": "",
-        "recipe": "",
-        "rerank": "",
-        "reviewed_only": "",
-        "rewrite": "",
-        "search_mode": "",
-        "sections": "",
-        "snippet_chars": "",
-        "tags": "",
-        "top_k": "",
     },
     "session.brief_list": {
         "branch": "",
@@ -9454,13 +9349,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
-        "block_key": "",
-        "char_limit": "",
-        "content": "",
     },
     "agents.connected": {"reply_offset": ""},
     "assistant.feedback.list": {"audience": "audience"},
-    "assistant.feedback.submit": {"label": "", "note": ""},
     "blacklist.list": {"reply_offset": "", "audience": "audience"},
     "calibration.get": {"reply_offset": ""},
     "code.agent_sessions": {"reply_offset": ""},
@@ -9537,17 +9428,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.outcome": {"audience": "audience"},
     "decision.pr_block": {"reply_offset": "", "audience": "audience"},
     "decision.review_queue": {"reply_offset": "", "audience": "audience"},
-    "delegation.list": {
-        "reply_offset": "",
-        "bot": "",
-        "cursor": "",
-        "limit": "",
-        "person": "",
-        "reply_chars": "",
-        "reply_item_offset": "",
-        "reply_set": "",
-        "scope": "",
-    },
+    "delegation.list": {"reply_offset": ""},
     "entity.decide": {"audience": "audience"},
     "entity.history": {"reply_offset": "", "audience": "audience"},
     "entity.suggestions": {"audience": "audience"},
@@ -9564,23 +9445,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "help.get": {"reply_offset": ""},
     "help.search": {"reply_offset": ""},
     "hypothesis.record": {"audience": "audience"},
-    "identity.members_in": {
-        "reply_offset": "",
-        "group": "",
-        "persons": "",
-        "reply_chars": "",
-        "reply_item_offset": "",
-        "reply_set": "",
-    },
+    "identity.members_in": {"reply_offset": ""},
     "inbox.list": {"reply_offset": "", "audience": "audience"},
     "inbox.policy_list": {"reply_offset": ""},
     "inbox.register": {"audience": "audience"},
-    "insights.catalog": {
-        "reply_offset": "",
-        "reply_chars": "",
-        "reply_item_offset": "",
-        "reply_set": "",
-    },
+    "insights.catalog": {"reply_offset": ""},
     "insights.sql_access": {"reply_offset": ""},
     "instance.bundle.get_part": {"audience": "audience"},
     "knowledge.composite.list": {"reply_offset": ""},
@@ -9605,22 +9474,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.legal_hold.release": {"audience": "audience"},
     "knowledge.legal_hold.update": {"audience": "audience"},
     "knowledge.links.audit": {"audience": "audience"},
-    "knowledge.query": {
-        "reply_offset": "",
-        "audience": "audience",
-        "aggregates": "",
-        "datasets": "",
-        "group_by": "",
-        "include_per_item": "",
-        "joins": "",
-        "limit": "",
-        "order_by": "",
-        "reply_chars": "",
-        "reply_item_offset": "",
-        "reply_set": "",
-        "select": "",
-        "where": "",
-    },
+    "knowledge.query": {"reply_offset": "", "audience": "audience"},
     "knowledge.reads": {"reply_offset": ""},
     "knowledge.reports.get": {"reply_offset": "", "audience": "audience"},
     "knowledge.reports.list": {"reply_offset": "", "audience": "audience"},
@@ -9639,20 +9493,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.suites.get": {"audience": "audience"},
     "learnings.list": {"reply_offset": "", "audience": "audience"},
     "learnings.quality": {"reply_offset": ""},
-    "live.query": {
-        "audience": "audience",
-        "calls": "",
-        "deadline_ms": "",
-        "format": "",
-        "handle": "",
-        "handle_ttl_s": "",
-        "include_per_item": "",
-        "limit": "",
-        "max_age_s": "",
-        "offset": "",
-        "reduce": "",
-        "reply_chars": "",
-    },
+    "live.query": {"audience": "audience"},
     "live.source.approve": {"audience": "audience"},
     "live.source.check": {"audience": "audience"},
     "live.source.list": {"reply_offset": "", "audience": "audience"},
@@ -9764,16 +9605,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "skill.list": {"reply_offset": "", "audience": "audience"},
     "skill.save": {"audience": "audience"},
     "skill.usage": {"reply_offset": ""},
-    "stewardship.get": {
-        "reply_offset": "",
-        "audience": "audience",
-        "include_per_item": "",
-        "reply_chars": "",
-        "reply_item_offset": "",
-        "reply_set": "",
-        "target_key": "",
-        "target_kind": "",
-    },
+    "stewardship.get": {"reply_offset": "", "audience": "audience"},
     "stewardship.list": {"reply_offset": "", "audience": "audience"},
     "stewardship.review": {"audience": "audience"},
     "task.accept": {"audience": "audience"},
@@ -12499,6 +12331,16 @@ class CheckSummaryView(TypedDict, total=False):
 
 
 class DecisionRow(TypedDict, total=False):
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
     confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
@@ -12515,7 +12357,6 @@ class DecisionRow(TypedDict, total=False):
     outcome: NotRequired[str]
     alternatives: NotRequired[list[str]]
     confidence: NotRequired[Optional[float]]
-    decision_maker: NotRequired[str]
     run_id: NotRequired[str]
     realized_outcome: NotRequired[str]
     success: NotRequired[Optional[bool]]
@@ -19600,6 +19441,9 @@ class DecisionRecordInput(TypedDict, total=False):
     confidence: NotRequired[float]
     stage: NotRequired[Literal["decided", "proposed"]]
     decision_maker: NotRequired[str]
+    owner: NotRequired[str]
+    due: NotRequired[Optional[str]]
+    evidence: NotRequired[list["EvidenceRef"]]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
     depends_on: NotRequired[list[str]]
@@ -19611,6 +19455,15 @@ class DecisionRecordInput(TypedDict, total=False):
     answered_via: NotRequired[str]
     supersedes: NotRequired[list[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class EvidenceRef(TypedDict, total=False):
+    "A stored meeting or chat turn that states who decided, who carries the decision out"
+
+    namespace: NotRequired[str]
+    source_uri: Required[str]
+    turn: NotRequired[Optional[int]]
+    offset_ms: NotRequired[Optional[int]]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -19629,6 +19482,9 @@ class DecisionRecordBody(TypedDict, total=False):
     confidence: NotRequired[float]
     stage: NotRequired[Literal["decided", "proposed"]]
     decision_maker: NotRequired[str]
+    owner: NotRequired[str]
+    due: NotRequired[Optional[str]]
+    evidence: NotRequired[list["EvidenceRef"]]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
     depends_on: NotRequired[list[str]]
@@ -19659,7 +19515,9 @@ class DecisionRecordOutput(TypedDict, total=False):
     supersedes_skipped: NotRequired[list["SupersedeSkipped"]]
     resting_documents: NotRequired[list["RestingDocumentOut"]]
     resting_documents_total: NotRequired[int]
+    people: NotRequired["DecisionPeopleOut"]
     ignored_args: NotRequired[list[str]]
+    degraded: NotRequired[list[str]]
     next: NotRequired[str]
 
 
@@ -19697,6 +19555,22 @@ class SupersedeSkipped(TypedDict, total=False):
     key: Required[str]
     reason: Required[Literal["unknown", "same_key", "not_permitted"]]
     message: Required[str]
+
+
+class DecisionPeopleOut(TypedDict, total=False):
+    "Who decided, who carries the decision out and when it is due, as a write stored"
+
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    unlinked: NotRequired[list[str]]
 
 
 class DecisionReviewInput(TypedDict, total=False):
@@ -19803,6 +19677,16 @@ class DecisionReviewQueueOutput(TypedDict, total=False):
 
 
 class QueueRow(TypedDict, total=False):
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
     confirmation: NotRequired["Confirmation"]
     check_flags: NotRequired[list["CheckFlagOut"]]
@@ -35224,6 +35108,16 @@ class MemoryGetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]
@@ -37346,6 +37240,16 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     version_text: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_address: NotRequired[Optional[str]]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_address: NotRequired[Optional[str]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
     confirmation: NotRequired[Optional["Confirmation"]]
     check_flags: NotRequired[Optional[list["CheckFlagOut"]]]

@@ -51,6 +51,7 @@ from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
+    DecisionPeopleOptional,
     DecisionTrustOptional,
     QuoteOut,
     ReviewEntry,
@@ -257,6 +258,7 @@ class MemoryGetOutput(
     CodeStateOptional,
     DependenciesOptional,
     DecisionTrustOptional,
+    DecisionPeopleOptional,
     KindStateOptional,
     PrivateNoteOptional,
     AudienceEcho,
@@ -1781,6 +1783,7 @@ class MemoryGetByIdOutput(
     PastTimeItem,
     CodeStateOptional,
     DecisionTrustOptional,
+    DecisionPeopleOptional,
     KindStateOptional,
     AudienceEcho,
     _MemoryVersionOutput,

@@ -1754,6 +1754,9 @@ type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
 // DecisionPartOut is a model used by Loom operations.
 type DecisionPartOut = wire.DecisionPartOut
 
+// DecisionPeopleOut is a model used by Loom operations.
+type DecisionPeopleOut = wire.DecisionPeopleOut
+
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput = wire.DecisionPrBlockInput
 
@@ -2152,6 +2155,9 @@ type EvidenceDigest = wire.EvidenceDigest
 
 // EvidenceEdge is a model used by Loom operations.
 type EvidenceEdge = wire.EvidenceEdge
+
+// EvidenceRef is a model used by Loom operations.
+type EvidenceRef = wire.EvidenceRef
 
 // ExampleResult is a model used by Loom operations.
 type ExampleResult = wire.ExampleResult
@@ -16878,7 +16884,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}, {"answer_chars", ""}, {"charts", ""}, {"effort", ""}, {"history", ""}, {"history_budget_chars", ""}, {"include_per_item", ""}, {"question", ""}, {"turn_key", ""}},
+	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16889,15 +16895,15 @@ var appliedFieldOperations = map[string][]appliedField{
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
-	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}, {"audience", "audience"}},
-	"delegation.consent_link":                {{"audiences", "audiences"}, {"client_state", ""}, {"code_challenge", ""}, {"platform_user_hint", ""}, {"return_url", ""}},
+	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
+	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.list":                             {{"object_type", ""}, {"subject_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"facts.related":                          {{"neighbor_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"facts.traverse":                         {{"closure", ""}, {"node_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"grants.create":                          {{"field_classes", ""}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
-	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}, {"include_per_item", ""}, {"limit", ""}, {"reply_chars", ""}, {"sql", ""}},
+	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
@@ -16910,10 +16916,10 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"profile", ""}, {"dry_run", ""}, {"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
 	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
-	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}, {"entries", ""}, {"include_per_item", ""}, {"replace", ""}, {"source_class", ""}},
+	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}, {"audience", "audience"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"explain", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"links", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}, {"fields", ""}, {"include_per_item", ""}, {"include_superseded", ""}, {"known_as_of", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"revision", ""}, {"source_uri", ""}},
-	"knowledge.catalog":                      {{"cursor", ""}, {"audience", "audience"}, {"fields", ""}, {"include_items", ""}, {"include_per_item", ""}, {"kinds", ""}, {"lint", ""}, {"namespaces", ""}, {"reply_chars", ""}, {"sources", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"explain", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"links", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"knowledge.catalog":                      {{"cursor", ""}, {"audience", "audience"}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.inspect":                      {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16940,17 +16946,17 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
-	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}, {"char_limit", ""}, {"citations", ""}, {"classify", ""}, {"clear_expiry", ""}, {"confidence", ""}, {"dry_run", ""}, {"entities", ""}, {"evidence_class", ""}, {"expire_reason", ""}, {"files", ""}, {"if_match_sha256", ""}, {"include_per_item", ""}, {"memory_key", ""}, {"memory_type", ""}, {"on_expire", ""}, {"pinned", ""}, {"proposed", ""}, {"relations", ""}, {"sensitivity", ""}, {"source_class", ""}, {"source_resource_id", ""}, {"source_trace", ""}, {"tags", ""}, {"ttl_seconds", ""}, {"valid_at", ""}, {"valid_to", ""}, {"value", ""}},
+	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.update":                          {{"entity_types", ""}},
 	"memory.update_by_id":                    {{"entity_types", ""}},
-	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}, {"contextualize", ""}, {"detect_updates", ""}, {"entries", ""}, {"include_per_item", ""}},
+	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"run.begin":                              {{"parent_run", "parent_run"}},
-	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"entity_type", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}, {"as_of", ""}, {"bodies", ""}, {"body_budget_tokens", ""}, {"brute_force", ""}, {"collapse_sections", ""}, {"coverage", ""}, {"dedupe", ""}, {"fields", ""}, {"format", ""}, {"include_per_item", ""}, {"include_scoped", ""}, {"include_superseded", ""}, {"kinds_first", ""}, {"known_as_of", ""}, {"lexical_weight", ""}, {"literal", ""}, {"live", ""}, {"min_similarity", ""}, {"namespace_scope", ""}, {"narrow_spans", ""}, {"page", ""}, {"prefer", ""}, {"query", ""}, {"recipe", ""}, {"rerank", ""}, {"reviewed_only", ""}, {"rewrite", ""}, {"search_mode", ""}, {"sections", ""}, {"snippet_chars", ""}, {"tags", ""}, {"top_k", ""}},
+	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"entity_type", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"stewardship.assign":                     {{"dry_run", "dry_run"}, {"audience", "audience"}},
@@ -16960,10 +16966,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"tracker.source.set_mapping":             {{"allow_address_ids", "store"}, {"store", "store"}, {"store_spec", "store"}},
 	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"block_key", ""}, {"char_limit", ""}, {"content", ""}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.feedback.list":                {{"audience", "audience"}},
-	"assistant.feedback.submit":              {{"label", ""}, {"note", ""}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"calibration.get":                        {{"reply_offset", ""}},
 	"code.agent_sessions":                    {{"reply_offset", ""}},
@@ -17040,7 +17045,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"decision.outcome":                       {{"audience", "audience"}},
 	"decision.pr_block":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"decision.review_queue":                  {{"reply_offset", ""}, {"audience", "audience"}},
-	"delegation.list":                        {{"reply_offset", ""}, {"bot", ""}, {"cursor", ""}, {"limit", ""}, {"person", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"scope", ""}},
+	"delegation.list":                        {{"reply_offset", ""}},
 	"entity.decide":                          {{"audience", "audience"}},
 	"entity.history":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"entity.suggestions":                     {{"audience", "audience"}},
@@ -17057,11 +17062,11 @@ var appliedFieldOperations = map[string][]appliedField{
 	"help.get":                               {{"reply_offset", ""}},
 	"help.search":                            {{"reply_offset", ""}},
 	"hypothesis.record":                      {{"audience", "audience"}},
-	"identity.members_in":                    {{"reply_offset", ""}, {"group", ""}, {"persons", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}},
+	"identity.members_in":                    {{"reply_offset", ""}},
 	"inbox.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"inbox.policy_list":                      {{"reply_offset", ""}},
 	"inbox.register":                         {{"audience", "audience"}},
-	"insights.catalog":                       {{"reply_offset", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}},
+	"insights.catalog":                       {{"reply_offset", ""}},
 	"insights.sql_access":                    {{"reply_offset", ""}},
 	"instance.bundle.get_part":               {{"audience", "audience"}},
 	"knowledge.composite.list":               {{"reply_offset", ""}},
@@ -17086,7 +17091,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.legal_hold.release":           {{"audience", "audience"}},
 	"knowledge.legal_hold.update":            {{"audience", "audience"}},
 	"knowledge.links.audit":                  {{"audience", "audience"}},
-	"knowledge.query":                        {{"reply_offset", ""}, {"audience", "audience"}, {"aggregates", ""}, {"datasets", ""}, {"group_by", ""}, {"include_per_item", ""}, {"joins", ""}, {"limit", ""}, {"order_by", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"select", ""}, {"where", ""}},
+	"knowledge.query":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.reads":                        {{"reply_offset", ""}},
 	"knowledge.reports.get":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.reports.list":                 {{"reply_offset", ""}, {"audience", "audience"}},
@@ -17105,7 +17110,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.suites.get":                   {{"audience", "audience"}},
 	"learnings.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"learnings.quality":                      {{"reply_offset", ""}},
-	"live.query":                             {{"audience", "audience"}, {"calls", ""}, {"deadline_ms", ""}, {"format", ""}, {"handle", ""}, {"handle_ttl_s", ""}, {"include_per_item", ""}, {"limit", ""}, {"max_age_s", ""}, {"offset", ""}, {"reduce", ""}, {"reply_chars", ""}},
+	"live.query":                             {{"audience", "audience"}},
 	"live.source.approve":                    {{"audience", "audience"}},
 	"live.source.check":                      {{"audience", "audience"}},
 	"live.source.list":                       {{"reply_offset", ""}, {"audience", "audience"}},
@@ -17217,7 +17222,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"skill.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"skill.save":                             {{"audience", "audience"}},
 	"skill.usage":                            {{"reply_offset", ""}},
-	"stewardship.get":                        {{"reply_offset", ""}, {"audience", "audience"}, {"include_per_item", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"target_key", ""}, {"target_kind", ""}},
+	"stewardship.get":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.list":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.review":                     {{"audience", "audience"}},
 	"task.accept":                            {{"audience", "audience"}},

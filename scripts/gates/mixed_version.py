@@ -406,6 +406,11 @@ Then it writes from each build and reads from the other, and checks:
   with a default method for every vector class; and a `brute_force` set through N
   writes its row over the `ivf` one, after which N-1 still searches by the scan (the
   base build's checks skipped where it has no vector search method);
+- a `decision.record` naming an owner is served by a base build without the people
+  fields, which stores no owner and names it in `ignored_args`; while a base build
+  without the person erasure's decision migration serves, N refuses it with a 503
+  `rollout_incomplete` and records one naming no owner, and beside a base build that
+  carries it N stores the owner `asserted`, which an outcome N-1 records keeps;
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
@@ -1362,6 +1367,7 @@ class Scenario:
         self.windows_across()
         self.vector_methods_across()
         self.decision_schema_across()
+        self.decision_people_across()
         self.withheld_copy_across()
         self.private_channels_across()
         self.assignment_preview_unknown_to_base()
@@ -7133,6 +7139,72 @@ class Scenario:
         self.check(
             len(schemas) == 1 and {"answered_via", "addressed_to", "question_id"} <= names,
             "N adds the provenance fields to the decision schema N-1 registered",
+        )
+
+    def decision_people_across(self) -> None:
+        """The people fields of `decision.record` beside N-1 (rule 537). A base build
+        without them stores no owner and names it in `ignored_args`. N writes people keys
+        only once every live server judges them in a person erasure: while a base build
+        without that migration serves, N refuses a record naming an owner 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry, writing nothing, and records one
+        naming none. Beside a base build that carries it, N stores the owner `asserted`,
+        and N-1's `decision.outcome` of that record keeps the owner and its basis, which
+        N reads on the record as `memory.chain`'s seed."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        decision = {
+            **scope,
+            "agent": "gate",
+            "category": "release",
+            "reasoning": "One person signs off each step of the export.",
+            "outcome": "ship the export behind a flag",
+        }
+        owned = {**decision, "owner": "Ana Ruiz"}
+
+        def answered(label: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return self.call(label, op, body)
+            except AssertionError as e:
+                print(f"  {e}")
+                return {}
+
+        base = self.builds["N-1"].tree
+        models = base / "server" / "memory" / "api" / "models_decision.py"
+        if models.is_file() and "class EvidenceRef" in models.read_text():
+            print("  skip  N-1 ignores an owner: it has the people fields")
+        else:
+            old = answered("N-1", "decision.record", {**owned, "scenario": "who ships on N-1"})
+            self.check(
+                "owner" in (old.get("ignored_args") or [])
+                and "owner" not in (old.get("people") or {}),
+                "N-1 stores no owner and names it in ignored_args",
+            )
+        if not any((base / "schemas" / "migrations").glob("*_person_decision_versions_gate.sql")):
+            status, detail = self.answer("N", "decision.record", {**owned, "scenario": "who ships"})
+            self.check(
+                (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+                == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                "N refuses an owner with a 503 OVERLOADED rollout_incomplete and a 30-second "
+                "retry while N-1 serves",
+            )
+            plain = answered("N", "decision.record", {**decision, "scenario": "which flag"})
+            self.check(bool(plain.get("memory_key")), "N records a decision naming no owner")
+            return
+        recorded = answered("N", "decision.record", {**owned, "scenario": "who ships"})
+        people = recorded.get("people") or {}
+        self.check(
+            (people.get("owner"), people.get("owner_basis")) == ("Ana Ruiz", "asserted"),
+            "N stores the owner asserted beside N-1",
+        )
+        key = recorded.get("memory_key", "")
+        answered(
+            "N-1", "decision.outcome", {**scope, "memory_key": key, "realized_outcome": "shipped"}
+        )
+        why = {**scope, "memory_key": key, "direction": "why", "depth": 1}
+        seed = answered("N", "memory.chain", why).get("seed_decision") or {}
+        self.check(
+            (seed.get("realized_outcome"), seed.get("owner"), seed.get("owner_basis"))
+            == ("shipped", "Ana Ruiz", "asserted"),
+            "an outcome N-1 records keeps the owner N stored",
         )
 
     def withheld_copy_across(self) -> None:
