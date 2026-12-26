@@ -864,7 +864,10 @@ order. On the second hop, the walk can rank on a sample even when several
 sites call the same neighbor. Every sampled page reports `partial` with the
 sampling reason.
 The walk reads callers and callees concurrently only when both per-symbol
-limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
+limits fit its remaining site budget. It looks up each symbol's source extent
+once per walk. Before scoring, it reads the live file records for both hops
+in one batch and checks each extent against its file's revision and line count.
+It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
 whichever is shorter. A truncated batch, exceeded budget, failed read, stale binding
