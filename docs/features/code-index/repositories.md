@@ -429,7 +429,7 @@ branch has from the index it is added from:
   remote cannot be read by.
 - `depends_on` names the namespaces the entry's code calls into, each once and at most as
   many as one lookup reads (`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`, 8 at most); a longer
-  list is refused.
+  list is refused, the one a branch takes from its index included.
 - `scip_extra_producers` and `scip_ts_projects` name further compiler tiers and the
   TypeScript projects of a tree whose root is not one.
 - `org_readable` lets every member of the org read the index; a restricted index is

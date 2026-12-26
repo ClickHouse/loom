@@ -2090,8 +2090,9 @@ def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> 
     for field in ("forge", "scip_extra_producers", "scip_ts_projects"):
         if (value := getattr(input, field)) is not None:
             columns[field] = _stripped(value) if field == "scip_ts_projects" else value
-    if input.depends_on is not None:
-        columns["depends_on"] = _dependencies(input.depends_on)
+    # The index's own list too: the deployment's cap may be lower than when it was stored.
+    named = columns.get("depends_on") if input.depends_on is None else input.depends_on
+    columns["depends_on"] = _dependencies(named or [])
     columns["org_readable"] = int(input.org_readable)
     columns["trunk"] = int(input.trunk)
     return {**rules, "columns": columns}

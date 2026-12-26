@@ -354,7 +354,8 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
         else:
             from server.code.store.index import CodeRepo
 
-            set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+            async with _one_read():
+                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale

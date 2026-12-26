@@ -782,3 +782,66 @@ async def test_a_dependency_list_the_reader_refuses_is_refused(
         assert len(_registered(plane)) == 1 and written == []
         await _each([*most, *most])
     assert [r["depends_on"] for r in _registered(plane)[1:]] == [most, most] and written == [most]
+
+
+async def test_a_branch_add_checks_the_dependency_list_it_inherits(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: the deployment's cap is lowered below the list the index has.
+    Fails where a branch that names none stores it all the same."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG, repo="acme/widgets", branch="main", depends_on=["code-a", "code-b"]
+        )
+    )
+    plane.ch.heads["code-widgets"] = "a" * 40
+    monkeypatch.setattr(settings, "code_search_fanout_max_namespaces", 1)
+    call = {"org": ORG, "namespace": "code-widgets", "branch": "dev"}
+    with pytest.raises(ValidationError, match="depends_on: 2 namespaces exceed"):
+        await admin.handle_code_repo_add_branch(CodeRepoAddBranchInput(**call))
+    assert len(_registered(plane)) == 1
+    await admin.handle_code_repo_add_branch(CodeRepoAddBranchInput(**call, depends_on=["code-a"]))
+    assert _registered(plane)[1]["depends_on"] == ["code-a"]
+
+
+async def test_registry_reads_publish_in_the_order_they_began(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first read has its rows when a later write is read by the second. Fails where the
+    first publishes after the second, so the process serves the entry from before the write."""
+    import asyncio
+
+    from server.code.domain.index.repos import registry_repos
+    from server.code.store.index import CodeRepo
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    stored = {
+        "org": "acme",
+        "namespace": "code-widgets",
+        "repo": "acme/widgets",
+        "active": True,
+        "row_kind": "page",
+        "depends_on": ["code-a"],
+    }
+    copied, release = asyncio.Event(), asyncio.Event()
+
+    async def rows(_self: Any) -> list[dict[str, Any]]:
+        read = [dict(stored)]
+        if not copied.is_set():
+            copied.set()
+            await release.wait()
+        return read
+
+    monkeypatch.setattr(CodeRepo, "registry_rows", rows)
+    first = asyncio.create_task(reg.read_registry())
+    await copied.wait()
+    stored["depends_on"] = ["code-b"]
+    second = asyncio.create_task(reg.read_registry())
+    await asyncio.sleep(0.05)
+    release.set()
+    try:
+        assert await asyncio.gather(first, second) == [True, True]
+        assert [c.depends_on for c in registry_repos()] == [("code-b",)]
+    finally:
+        reg.reset_for_tests()
