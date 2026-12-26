@@ -17685,6 +17685,67 @@ export interface KnowledgeSuitesAddDraftOutput {
   case_id: string;
 }
 
+export interface GoldDecisionIn {
+  ref: string;
+  support: SpanIn[];
+  maker?: SpanIn | null;
+  owner?: SpanIn | null;
+  due?: string | null;
+  same_as?: PointerIn[];
+}
+
+export interface SpanIn {
+  turn?: number;
+  start?: number;
+  end?: number;
+}
+
+export interface PointerIn {
+  item_id: string;
+  span: SpanIn;
+}
+
+export interface KnowledgeSuitesDecisionLabelInput {
+  org: string;
+  namespace: string;
+  task_id?: string;
+  action: "list" | "claim" | "get" | "label" | "adjudicate" | "release";
+  item_kind?: "labelling" | "precision";
+  count?: number;
+  limit?: number;
+  cursor?: string;
+  item_id?: string;
+  decisions?: GoldDecisionIn[];
+  revisions?: Record<string, number>;
+  if_version?: number;
+}
+
+export interface LabelItemOut {
+  item_id: string;
+  item_kind: "precision" | "labelling";
+  origin: "meeting" | "chat" | "email" | "issue" | "document";
+  namespace: string;
+  access: "namespace" | "per_item";
+  source_uri: string;
+  revision: number;
+  set_id: string;
+  memory_id?: string;
+  memory_key?: string;
+  state: "claimed" | "labelled" | "agreed" | "needs_adjudication" | "adjudicated" | "reviewed" | "drifted";
+  turns?: number;
+  label?: GoldDecisionIn[];
+  label_version?: number;
+  other_labels?: GoldDecisionIn[][];
+}
+
+export interface KnowledgeSuitesDecisionLabelOutput {
+  task_id?: string;
+  task_state: "open" | "closed" | "none";
+  items?: LabelItemOut[];
+  none_left?: boolean;
+  next_cursor?: string;
+}
+
 export interface SampleRuleIn {
   origins?: Array<"meeting" | "chat" | "email" | "issue" | "document">;
   precision_per_origin?: number;
@@ -17711,6 +17772,9 @@ export interface OriginProgress {
   precision_drawn?: number;
   documents_drawn?: number;
   linked_drawn?: number;
+  claimed?: number;
+  labelled_twice?: number;
+  adjudicated?: number;
   left?: number;
   short?: number;
 }
@@ -31006,6 +31070,7 @@ export type OpName =
   | "knowledge.source.worker_resources"
   | "knowledge.source.worker_unlink"
   | "knowledge.suites.add_draft"
+  | "knowledge.suites.decision_label"
   | "knowledge.suites.decision_sample"
   | "knowledge.suites.dismiss_drafts"
   | "knowledge.suites.get"
@@ -31628,6 +31693,7 @@ export interface OpMap {
   "knowledge.source.worker_resources": { input: KnowledgeSourceWorkerResourcesInput; output: KnowledgeSourceWorkerResourcesOutput };
   "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
   "knowledge.suites.add_draft": { input: KnowledgeSuitesAddDraftInput; output: KnowledgeSuitesAddDraftOutput };
+  "knowledge.suites.decision_label": { input: KnowledgeSuitesDecisionLabelInput; output: KnowledgeSuitesDecisionLabelOutput };
   "knowledge.suites.decision_sample": { input: KnowledgeSuitesDecisionSampleInput; output: KnowledgeSuitesDecisionSampleOutput };
   "knowledge.suites.dismiss_drafts": { input: KnowledgeSuitesDismissDraftsInput; output: KnowledgeSuitesDismissDraftsOutput };
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
@@ -32250,6 +32316,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_resources", group: "knowledge", method: "sourceWorkerResources", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.add_draft", group: "knowledge", method: "suitesAddDraft", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.decision_label", group: "knowledge", method: "suitesDecisionLabel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.suites.decision_sample", group: "knowledge", method: "suitesDecisionSample", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.suites.dismiss_drafts", group: "knowledge", method: "suitesDismissDrafts", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },

@@ -1160,6 +1160,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.suites.add_draft": ("sdk_method",),
+    "knowledge.suites.decision_label": ("sdk_method",),
     "knowledge.suites.decision_sample": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
         "sdk_method",
