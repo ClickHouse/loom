@@ -1306,17 +1306,17 @@ export function MemoryInspector({
   };
   // The memory version's row in History, on screen below the decision versions.
   const memoryVersionRow = (versionText: string) =>
-    [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-history-row]") ?? [])].find((el) =>
-      (el.dataset.historyRow ?? "").endsWith(`:${versionText}`),
+    [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-memory-version]") ?? [])].find(
+      (el) => el.dataset.memoryVersion === versionText,
     ) ?? null;
-  // Brings a memory version's row in History into view; null while History lists no rows:
-  // for a key with one version, and at a chosen time.
+  // Brings a memory version's row in History into view and focuses it; null while History
+  // lists no rows: for a key with one version, and at a chosen time.
   const openMemoryVersion =
     !timeChosen(pastTime) && history !== null && (history.length > 1 || historyCursor !== null)
       ? (versionText: string) => {
           const row = memoryVersionRow(versionText);
           row?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-          row?.focus();
+          row?.focus({ preventScroll: true });
         }
       : null;
 
@@ -2799,7 +2799,14 @@ export function MemoryInspector({
                         const amended = !h.tombstoned_at && h.amend === true;
                         const redaction = redactionLine(h.redaction_reason);
                         return (
-                          <div key={rowId} className="rounded-md bg-surface-2 overflow-hidden">
+                          // The row, not its button, takes the focus from a decision
+                          // version's link: the current row's button is disabled.
+                          <div
+                            key={rowId}
+                            tabIndex={-1}
+                            data-memory-version={h.version_text}
+                            className="rounded-md bg-surface-2 overflow-hidden"
+                          >
                             {h.version_text && (
                               // The space under the 16 px box keeps the row's button out of its
                               // 24 px target.

@@ -13,11 +13,9 @@ import {
   type DecisionProposedRevision,
   type DecisionQuote,
 } from "../api";
+import type { MinedOrigin } from "../lib/decisionWords";
 import type { LowConfidenceSpan } from "../lib/discussion";
 import type { WorklistEntry } from "./assistant";
-
-/** An origin a decision is mined from: every `DecisionOrigin` but `recorded`. */
-export type MinedOrigin = Exclude<DecisionOrigin, "recorded">;
 
 /** What a decision waits for, as the queue's `kind` filter names it: a pending proposed
  *  revision, a mined decision no person confirmed, an owner or decision maker no person

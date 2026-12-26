@@ -34,10 +34,17 @@ function markWrong(place: string): string {
 /** The origins a decision is mined from: a meeting, a chat, an email thread, an issue's
  *  discussion or another document. Every one of them waits in the Review queue's Decisions
  *  tab until a person confirms it. */
-export const MINED_ORIGINS: readonly DecisionOrigin[] = ["meeting", "chat", "email", "issue", "document"];
+export const MINED_ORIGINS = [
+  "meeting",
+  "chat",
+  "email",
+  "issue",
+  "document",
+] as const satisfies readonly DecisionOrigin[];
+export type MinedOrigin = (typeof MINED_ORIGINS)[number];
 
 export function isMined(origin: DecisionOrigin | null | undefined): boolean {
-  return !!origin && MINED_ORIGINS.includes(origin);
+  return MINED_ORIGINS.some((mined) => mined === origin);
 }
 
 /** The origins of a decision a discussion made: a meeting, a chat, an email thread or an

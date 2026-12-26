@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
-import { versionLabel } from "../lib/pastTimeWords";
+import { CURRENT_LABEL, compareLabel, versionLabel } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { MemoryInspector } from "./MemoryInspector";
@@ -107,6 +107,29 @@ const person: WhoAmI = {
   namespaces: ["team"],
 };
 const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
+// Two memory versions of the decision, newest first, as History lists them.
+const memoryVersion = (version: number, written_at: string) => ({
+  version,
+  version_text: String(version),
+  value: "Ship the beta on Friday.",
+  created_at: "2026-11-03T15:00:00Z",
+  written_at,
+  tombstoned_at: null,
+  redacted_at: null,
+  source_trace: "",
+});
+const MEMORY_VERSIONS = [memoryVersion(4, "2026-11-04T09:00:00Z"), memoryVersion(3, "2026-11-03T15:00:00Z")];
+const decisionVersion = (memory_versions: string[]) => ({
+  version_id: "v1",
+  said_at: "2026-11-03 14:12:00",
+  current: true,
+  superseded: false,
+  statement: "Ship the beta on Friday.",
+  changed_by: "worker:knowledge-source-sync",
+  lineage: [],
+  memory_versions,
+  source_gone: false,
+});
 const UNCONFIRMED: DecisionConfirmation = {
   state: "unconfirmed",
   by: [],
@@ -269,6 +292,8 @@ describe("MemoryInspector decision trust", () => {
     expect(screen.getByText("Proposed revision from Beta sync, said Nov 5, 2026")).toBeInTheDocument();
     // A confirmed decision with a pending revision waits: its label links to the queue.
     expect(screen.getByRole("link", { name: /review it in the Review queue/ })).toBeInTheDocument();
+    // The revision came with the decision: no second read. The accept reads it again.
+    expect(getMemory).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
     const dialog = await screen.findByRole("dialog", { name: "Accept the proposed revision" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Accept" }));
@@ -293,31 +318,9 @@ describe("MemoryInspector decision trust", () => {
   });
 
   it("lists the decision's versions first inside its one History section", async () => {
-    const memoryVersion = (version: number, written_at: string) => ({
-      version,
-      version_text: String(version),
-      value: "Ship the beta on Friday.",
-      created_at: "2026-11-03T15:00:00Z",
-      written_at,
-      tombstoned_at: null,
-      redacted_at: null,
-      source_trace: "",
-    });
     vi.mocked(memoryHistory).mockResolvedValueOnce({
-      rows: [memoryVersion(4, "2026-11-04T09:00:00Z"), memoryVersion(3, "2026-11-03T15:00:00Z")],
-      decision_versions: [
-        {
-          version_id: "v1",
-          said_at: "2026-11-03 14:12:00",
-          current: true,
-          superseded: false,
-          statement: "Ship the beta on Friday.",
-          changed_by: "worker:knowledge-source-sync",
-          lineage: [],
-          memory_versions: ["3"],
-          source_gone: false,
-        },
-      ],
+      rows: MEMORY_VERSIONS,
+      decision_versions: [decisionVersion(["3"])],
     });
     await open();
     await userEvent.click(screen.getByRole("button", { name: "History" }));
@@ -332,6 +335,25 @@ describe("MemoryInspector decision trust", () => {
     const label = versionLabel({ written_at: "2026-11-03T15:00:00Z" }, false);
     expect(screen.getByRole("button", { name: `Memory version of ${label}` })).toBeInTheDocument();
     expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  });
+
+  // Fails if a link leaves the focus on itself: the current row's button is disabled and
+  // takes none.
+  it("moves the focus to the memory version's row in History, the current row too", async () => {
+    vi.mocked(memoryHistory).mockResolvedValueOnce({
+      rows: MEMORY_VERSIONS,
+      decision_versions: [decisionVersion(["4", "3"])],
+    });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    // The focused row holds that version's Compare box.
+    const focusedRow = () => within(document.activeElement as HTMLElement);
+    const label = versionLabel({ written_at: "2026-11-03T15:00:00Z" }, false);
+    await userEvent.click(await screen.findByRole("button", { name: `Memory version of ${label}` }));
+    expect(focusedRow().getByRole("checkbox", { name: compareLabel(label) })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Current memory version" }));
+    expect(focusedRow().getByRole("checkbox", { name: compareLabel(CURRENT_LABEL) })).toBeInTheDocument();
+    expect(focusedRow().queryByRole("checkbox", { name: compareLabel(label) })).toBeNull();
   });
 
   it("shows no decision versions, and no line that says none were recorded, when the read names none", async () => {

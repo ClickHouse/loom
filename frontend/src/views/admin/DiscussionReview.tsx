@@ -8,7 +8,6 @@ import {
   type DecisionEntries,
   listDecisionEntries,
   listReviewQueue,
-  type MinedOrigin,
   type QueueQuote,
   type QueueRow,
   type ReviewQueueFilters,
@@ -31,7 +30,7 @@ import { Chip } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { toastError } from "../../components/Toast";
 import { type FlagSpan, flagSpans } from "../../lib/checkFlags";
-import { ORIGIN_WORDS } from "../../lib/decisionWords";
+import { ORIGIN_WORDS, type MinedOrigin } from "../../lib/decisionWords";
 import { listTimeTitle, SENSITIVE_LABEL, utcDate } from "../../lib/format";
 import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect } from "../../lib/hooks";

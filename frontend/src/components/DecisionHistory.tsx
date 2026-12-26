@@ -1,5 +1,6 @@
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
 import type { DecisionOrigin } from "../api";
 import type { DecisionVersion, DecisionVersionSource } from "../api/admin";
 import { ORIGIN_WORDS, changedByWords } from "../lib/decisionWords";
@@ -172,14 +173,9 @@ function MemoryVersions({
       {versions.length === 0 && <span>{NO_MEMORY_VERSION}</span>}
       {labelled.map(({ m, label }) =>
         label === null ? null : onOpen ? (
-          <button
-            key={m}
-            type="button"
-            className="underline decoration-dotted hover:text-text"
-            onClick={() => onOpen(m)}
-          >
+          <Link key={m} component="button" type="button" size="sm" onClick={() => onOpen(m)}>
             {memoryVersionLink(label)}
-          </button>
+          </Link>
         ) : (
           <span key={m}>{memoryVersionLink(label)}</span>
         ),
