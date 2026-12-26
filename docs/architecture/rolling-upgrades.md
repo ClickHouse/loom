@@ -22290,6 +22290,26 @@ in ClickHouse as before.
      `tests/unit/test_doctor_rollback.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
 
+917. **A decision is mined with removals only once every live build keeps them on its
+     record** (`457_decision_removals_gate.sql`, no statement;
+     `DECISION_REMOVALS_MIGRATION` in `server/memory/domain/decision_schema.py`). N writes
+     a decision's record and its field rows with the removals its row carries, so a record
+     read leaves the record out as it leaves out the row. N-1 writes them with none: its
+     rewrite of a decision N mined with removals (`decision.outcome`, a review,
+     `decision.record` or its own miner) keeps the removals on the row, which takes those
+     of the version it replaces, and writes a record that every reader of the namespace
+     reads. So until `machines.fleet_at` says every live process runs migration 457
+     (`decision_gates.removals_ready`), N's miner answers a document whose decisions would
+     carry removals with 503 `OVERLOADED`, reason `rollout_incomplete`, before any chunk
+     read or model call (`ExtractReport.label_wait`): `loom decisions extract` exits 1,
+     and the source sync stops the source's turn, counts no try and tries the document
+     again on a later pass. A document whose decisions carry no removal is mined as
+     before. **Rollback**: below the migration the rows and records N wrote stay, and N-1
+     reads them by their label columns; N-1's rewrite of such a decision writes the new
+     record version without the removals. `tests/unit/test_decision_gates.py` checks the
+     gate and ties the constant to the file, and `tests/unit/test_decision_extract.py`
+     checks that the miner waits for it; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

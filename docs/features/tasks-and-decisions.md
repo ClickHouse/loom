@@ -1138,9 +1138,10 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
     goes in with `--into repo`. A document in the trunk itself gets untagged rows, read there by every editor.
   - `--into repo` (the default for a document in a code namespace): the repository's trunk code namespace, where every
     reader of the repository gets the row before an edit. `source_resource_id` still cites the document in its own
-    namespace; there is no per-document access, so a repository reader who cannot read the document's namespace sees
-    the row's decision but is refused the document it cites. The rows are the trunk's: erasing the document's namespace
-    leaves them, and `memory.delete` in the trunk removes them.
+    namespace. A document outside the trunk is mined there only when every reader of the trunk reads its namespace
+    anyway (**Labels** below): a namespace of the trunk's default label, one granted to the public, or one everyone in
+    the org reads (granted to everyone, or an org-readable code namespace). The rows are the trunk's: erasing the
+    document's namespace leaves them, and `memory.delete` in the trunk removes them.
   - **Tags**: under `--into source` for a document outside the trunk, a row of the extractor's that the run keeps as it
     is (pinned, attested or with a recorded outcome, still stated or not judged, or one the retire step keeps because it
     is still stated or was not judged), and a row it tags `source-changed`, gains the `repo:<id>` tag by a tags-only
@@ -1166,6 +1167,17 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
     - `--into source` for a document in another repository's code namespace (its rows would link to the named
       repository's code and be read in the other's);
     - the repositories added from the dashboard could not be read.
+
+- **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
+  ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
+  default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
+  Postgres memory authority a record read judges the record by its row, and the record history carries no removals
+  yet). A decision the document still states whose row lacks one of them is revised with it the next time the document
+  is mined: a new revision the source sync mines, or a run of this command. When the label names a namespace (the
+  document's own label does, or the document is outside the namespace the rows go to and not every reader there reads
+  its namespace), nothing is mined and the run exits 1 before any model call, since a decision is stored only where
+  every reader of its namespace may read it. Nor is a document of an access mirror mined. A decision that would carry
+  removals also waits, the run exiting 1 before any model call, until every live build keeps them on its record.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a

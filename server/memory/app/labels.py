@@ -38,6 +38,10 @@ no person alone (`withheld`, with its writer identity's kept entry) or refuses i
 answer says which (`row_fields`, `per_item_applied`). A revision keeps the items of the
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
 live build reads and erases such rows (`per_item_ready`).
+
+A derivation leg, a worker or step that writes rows built from stored rows for no request,
+labels them through `derive_label`, from what each source row passes on
+(`server.workers.derivation_census.DERIVATION_LEGS`).
 """
 
 from __future__ import annotations
@@ -306,6 +310,23 @@ class Declares(Protocol):
 
     @property
     def derived_from_run(self) -> str: ...
+
+
+class SourceRef(Protocol):
+    """A stored row a derived row is built from, as `derive_label` reads it: a memory row
+    or a document head, with its namespace and label columns."""
+
+    @property
+    def namespace(self) -> str: ...
+
+    @property
+    def input_namespaces(self) -> Sequence[str]: ...
+
+    @property
+    def label_set_id(self) -> int: ...
+
+    @property
+    def reach_removed(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -1562,19 +1583,20 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
     caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's, its
     `WriteContext`, under its writer rules. A copy rule's copy is its owner's, the person on
     whose standing the rule runs (their subject): it is labelled as that person's
-    `memory.copy_to` would be. A writer with no principal behind it, a context with none
-    bound or an empty subject, labels the copy as a bot's, which names the source. Either
-    way the target's facts are read as the writer's `memory.set` reads them. A person's own
-    reach stands in for what it reads where the target does not label people's writes, so
-    the source namespace itself stays out of a person's copy there; every other copy passes
-    it on as a read of it does (`run_reads.served_entries`). What a reader of the row needs
-    beside it always travels: the source's default label and everything `src` carries
-    (`evidence_of`). Raises 422 `label_too_wide` or `derived_from_mirror` for a label that
-    cannot be stored, `derived_from_mirror` too for a row whose label carries items, which a
-    copy does not carry; 503 `derivation_pending` when the label state cannot be read, and
-    503 `rollout_incomplete` until every build stores what the label needs. The writer rule
-    and kind go on the call's ledger row, as `label_for_write` puts them. With auth off the
-    one user reads every namespace, so no copy is labelled, as no write is."""
+    `memory.copy_to` would be. A copy with no principal behind its writer, a context with
+    none bound or an empty subject, is derived from `src` as a derivation leg's row is
+    (`derive_label`), which names the source. Either way the target's facts are read as
+    the writer's `memory.set` reads them. A person's own reach stands in for what it reads
+    where the target does not label people's writes, so the source namespace itself stays
+    out of a person's copy there; every other copy passes it on as a read of it does
+    (`run_reads.served_entries`). What a reader of the row needs beside it always travels:
+    the source's default label and everything `src` carries (`evidence_of`). Raises 422
+    `label_too_wide` or `derived_from_mirror` for a label that cannot be stored,
+    `derived_from_mirror` too for a row whose label carries items, which a copy does not
+    carry; 503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. The writer rule and
+    kind go on the call's ledger row, as `label_for_write` puts them. With auth off the one
+    user reads every namespace, so no copy is labelled, as no write is."""
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
     p: Principal | None = None
@@ -1593,7 +1615,9 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
             delegator="",
         )
         person = writer
-    by_person = p is not None and p.rule == "person"
+    if p is None:
+        return await derive_label(org, target, (src,))
+    by_person = p.rule == "person"
     source = naming.target_of(str(src.namespace))
     if (await revised_row(org, src)).items:
         raise DerivedFromMirrorError(UNCARRIED_ITEMS_TEXT, namespaces=())
@@ -1612,11 +1636,59 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
     out = rules.compute(
         Evidence(derived_from=items, derived_from_given=True),
         facts,
-        "bot" if p is None else p.rule,
-        "workload" if p is None else p.kind,
+        p.rule,
+        p.kind,
         max_namespaces=limit,
-        family="" if p is None else p.family,
+        family=p.family,
     )
+    return await _stored(out, limit)
+
+
+async def derive_label(org: str, target: str, sources: Sequence[SourceRef]) -> LabelSet:
+    """The label of a row a derivation leg writes into `target` from the stored rows
+    `sources` (document heads, memory rows), under the removal rules that hold for `target`
+    now: the one label computation every worker-side leg reaches
+    (`server.workers.derivation_census.DERIVATION_LEGS`). A leg answers no request, so it
+    has no run, token or item evidence: each source passes on the entries of its namespace
+    with its default label's, and everything it carries (`evidence_of`), as a bot's write
+    citing it would. A removal a source carries, lapsed or not, stays in the label or in
+    its removals. Raises 422 `derived_from_mirror` for a source in an access mirror or one
+    whose label carries items, which a derived row does not carry, and `label_too_wide`;
+    503 `derivation_pending` when the label state cannot be read, and 503
+    `rollout_incomplete` until every build stores what the label needs. Within a request,
+    the writer rule and kind go on its ledger row. With auth off the one user reads every
+    namespace, so no derived row is labelled, as no write is."""
+    if not settings.auth_actually_required():
+        return LabelSet((), (), "person", "person")
+    revised = await asyncio.gather(*(revised_row(org, src) for src in sources))
+    if any(r.items for r in revised):
+        raise DerivedFromMirrorError(UNCARRIED_ITEMS_TEXT, namespaces=())
+    homes = sorted({r.home for r in revised})
+    try:
+        known = await run_reads.label_state(org, homes)
+        served = {entry_text(e) for e in run_reads.served_entries(known, homes)}
+        evidence = tuple(sorted(served.union(*map(evidence_of, sources))))
+        names = {entry_namespace(e) for e in evidence if not is_person_entry(e)}
+        facts = await _target_facts(org, target, names, "", person_reads=False)
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    limit = int(settings.write_label_max_namespaces)
+    out = rules.compute(
+        Evidence(derived_from=evidence, derived_from_given=True),
+        facts,
+        "bot",
+        "workload",
+        max_namespaces=limit,
+        family="",
+    )
+    return await _stored(out, limit)
+
+
+async def _stored(out: LabelSet | Refusal, limit: int) -> LabelSet:
+    """A copy's or a derived row's computed label, once it can be stored: the 422 its
+    refusal answers, or 503 `rollout_incomplete` until every live build stores a label
+    that names a namespace or serves one that drops one. Its writer rule and kind go on
+    the call's ledger row."""
     if isinstance(out, Refusal):
         raise _refused(out, limit)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (

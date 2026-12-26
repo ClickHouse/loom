@@ -2088,9 +2088,12 @@ async def known_documents(
     return known
 
 
-async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Read an ordinary document for mining without preparing a mirror leg."""
-    return _get_output(await _ordinary_get_row(input), input.source_uri)
+async def ordinary_read(input: KnowledgeGetInput) -> tuple[KnowledgeGetOutput, DocumentRow | None]:
+    """Read an ordinary document for mining without preparing a mirror leg: the answer,
+    and the row it serves (None for none), whose label columns label what is mined from
+    it."""
+    row = await _ordinary_get_row(input)
+    return _get_output(row, input.source_uri), row
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:

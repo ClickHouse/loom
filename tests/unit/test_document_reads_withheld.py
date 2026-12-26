@@ -134,7 +134,8 @@ async def test_a_withheld_copy_answers_as_a_missing_document(store: Store, uri: 
     assert not absent.found
     served = await document_reads.handle_knowledge_get(get(uri))
     assert _as_absent(served, uri) == absent.model_dump()
-    mined = await document_reads.ordinary_get(get(uri))
+    mined, head = await document_reads.ordinary_read(get(uri))
+    assert head is None
     # the mining read serves no drafts; to a writer, knowledge.get answers an empty list
     assert _as_absent(mined, uri) == absent.model_dump() | {"drafts": None}
     assert await document_reads.document_copy(ORG, NS, uri, publish=False) is None

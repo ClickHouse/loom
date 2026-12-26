@@ -4837,7 +4837,12 @@ document written by a turn that failed or was stopped is mined on a later pass, 
 one synced while no extraction ran. The rows go to the source's namespace, each citing
 its document in `source_resource_id`, written through `decision.record` as agent
 `loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
-transport would write.
+transport would write. A decision carries the removals its document's label passes on,
+and a document whose label names a namespace is not mined
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it waits as a
+document whose extraction fails. One whose label cannot be stored yet (a live build that
+does not keep a decision's removals) or read stops the source's turn and is tried again on
+a later pass, with no failed try counted.
 
 A source added with a shared credential is mined unless its `mine_decisions` is off.
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on

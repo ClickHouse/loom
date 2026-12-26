@@ -563,6 +563,7 @@ def test_the_journal_files() -> None:
         "452_namespace_decision_categories.sql",
         "453_ontology_files.sql",
         "454_per_item_write_gate.sql",
+        "457_decision_removals_gate.sql",
     ]
 
 

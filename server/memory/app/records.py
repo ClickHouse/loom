@@ -715,20 +715,25 @@ async def write_record(
     *,
     retire_unless_live: bool = False,
     raise_pending: bool = True,
+    removals: Sequence[str] = (),
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
-    record that names no stated field keeps its writer's stated status.
+    record that names no stated field keeps its writer's stated status. `removals`: those
+    its writer's row at the key carries (`reach_removed`), stored on the record and its
+    field rows, so a read that leaves the row out leaves the record out too.
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
-    and both flags apply there alone. `retire_unless_live` retires the record in that
-    transaction when its writer has no live row of the kind at the key, which the output's
-    `_retired` says; the decision and kind record ops set it, since they write the record
-    after their row. A send that fails after the commit raises PublicationPending, unless
-    `raise_pending` is False: then the write answers its record and the publish loop sends
-    the job. On ClickHouse a write that sends `if_record_version` holds the key's record
-    lock from its read of the active record to its insert, so two writers that sent the
-    same version cannot both pass the check."""
+    and both flags apply there alone. A Postgres head holds no label column: its reads
+    judge a record by its writer's row (`pg_records`), so `removals` applies to ClickHouse
+    alone. `retire_unless_live` retires the record in that transaction when its writer has
+    no live row of the kind at the key, which the output's `_retired` says; the decision
+    and kind record ops set it, since they write the record after their row. A send that
+    fails after the commit raises PublicationPending, unless `raise_pending` is False: then
+    the write answers its record and the publish loop sends the job. On ClickHouse a write
+    that sends `if_record_version` holds the key's record lock from its read of the active
+    record to its insert, so two writers that sent the same version cannot both pass the
+    check."""
     schema_id, field_defs, field_map, link_json = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -760,6 +765,7 @@ async def write_record(
         field_map=field_map,
         memory_key=memory_key,
         key_source=key_source,
+        removals=removals,
     )
     if input.if_record_version is None or not memory_key:
         return await _linked(await write(), finding)
@@ -778,10 +784,11 @@ async def _write_in_clickhouse(
     field_map: dict[str, dict[str, Any]],
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
+    removals: Sequence[str],
 ) -> MemoryRecordWriteOutput:
     """`write_record` on ClickHouse: the record folded onto the key's active record it is
     served, and every active record of the key under its target and the target's derived
-    shadow superseded."""
+    shadow superseded; the record and its field rows carry `removals`."""
     ch = get_client()
     pair: Pair[ActiveRecord] | None = None
     if memory_key:
@@ -843,6 +850,7 @@ async def _write_in_clickhouse(
                     ch=ch,
                 )
 
+    removed = {"reach_removed": list(removals)} if removals else {}
     with traced("records.insert"):
         await get_client().insert(
             "loom.memory_records",
@@ -858,6 +866,7 @@ async def _write_in_clickhouse(
                     now=now,
                     source_class=fold.source_class,
                 )
+                | removed
             ],
         )
     request_work.note_accepted()
@@ -866,7 +875,7 @@ async def _write_in_clickhouse(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
     with traced("records.fields"):
-        await get_client().insert("loom.memory_record_fields", rows)
+        await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     if fold.conflict_rows:
         with traced("records.conflicts"):
             await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)

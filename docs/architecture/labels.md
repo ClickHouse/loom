@@ -840,7 +840,8 @@ copy rule's run writes over no live version but its own copy. A copy whose label
 be stored is refused with the label rule's reason (`label_too_wide`,
 `derived_from_mirror`), the copy rule's refused item for a run. A copy whose writer has
 no principal behind it, a caller with none bound to the request or a rule whose owner
-names no subject, is labelled as a bot's, which names the source.
+names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
+(`labels.derive_label`), which names the source.
 A copy does not carry items, so a source row whose label carries them is never copied:
 422 `derived_from_mirror`, with no namespace named.
 
@@ -1245,6 +1246,67 @@ account of its label:
   ([Derived rows](#derived-rows)).
 
 A new op, worker or insert fails the census until it is classified.
+
+## Derivation legs
+
+A derivation leg is a worker, or a step of one, that writes rows built from stored rows
+for no request. Each is a row of `DERIVATION_LEGS` in `server/workers/derivation_census.py`
+that names the function the leg enters at and how its rows are labelled:
+
+- `labels`: each row's label is computed before the row is written, by
+  `labels.derive_label` (or `labels.label_for_write` where a request is bound). It takes
+  the target namespace and the stored rows the row draws on, and labels the row as a
+  bot's write citing them: each source namespace's entries and its default label's, every
+  entry of a source's label and the holder of every removal it carries, judged under the
+  target's facts. The target itself drops out, so a row derived within its sources'
+  namespace carries removals only, and one derived into another namespace names the
+  sources'. A source whose label carries items refuses (`derived_from_mirror`), since each
+  item is read through its own access list, and label state that cannot be read refuses
+  as `derivation_pending`. A copy rule's copy is labelled as its owner's copy
+  (`labels.label_for_copy`, [above](#lapsed-removals)), which counts as the computation too; a
+  copy with no principal behind its writer is labelled by `labels.derive_label`.
+- `skips_mirror_documents`: a `labels` leg that also leaves a document of an access mirror
+  out before its label (`naming.is_mirror_name`). Decision mining is one: each decision is
+  labelled from the document's served row into the namespace the decisions go to. A
+  decision whose label drops namespaces stores the removals on its row, after their
+  removal entries, and on its record and the record's field rows, which a read then
+  leaves out as it leaves out the row. Under the Postgres memory authority a record head
+  holds no label column: a live record read judges a record by its writer's row
+  (`pg_records`), and the record history served from ClickHouse carries no removals yet.
+  A decision the document still states is revised, the next time the document is mined,
+  when its row lacks one of those removals; a row the run leaves as it is (pinned,
+  attested, edited or restored by a person, or with a recorded outcome) keeps the label
+  columns it has. When the label names a namespace (the document's own label does, or the
+  decisions go to another namespace whose readers do not all read the document's),
+  nothing is mined and the run reports why: a decision's record is kept only beside its
+  writer's row in the namespace itself, so a decision stored in the derived shadow would
+  lose its record. A label that cannot be stored yet (`rollout_incomplete`) or read
+  (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and
+  so do removals until every live build keeps them on a decision's record
+  (`decision_gates.removals_ready`, migration 457 with no statement): an older build's
+  rewrite of the decision would write its record without them. The source sync then stops the source's
+  turn, tries the document again on a later pass and counts no failed try.
+- `carries`: the rows carry the label columns of the rows they were built from
+  (`labels.removals_of`, `labels.joined`).
+- `skips_shadow`: the leg leaves out every shadow row and every row that carries removals
+  (`labels.derive_from`, `summary_sources.verified_summary_batch`), so its rows need none.
+- `no_content`: the leg writes no row of a labelled or dependent table.
+
+`tests/unit/test_derivation_legs.py` walks each leg's calls from its function through the
+server's own functions, at most six calls deep, and fails when the leg's rule does not
+hold before its first write of a labelled or dependent row. A write is a statement that
+inserts into such a table (`_insert_sites`), in the function, in a function nested in it
+or held in a module constant it names, or a call of a write entry that stores the row its
+caller gives it (`memory.set`'s, `decision.record`'s, a kind row's or a record's, and the
+memory insert), unless the call is a dry run. The walk fails on a `labels` leg that
+reaches no label computation, or reaches it only after the write, a
+`skips_mirror_documents` leg whose mirror check does not come before its label, and a leg
+of another rule that reaches the computation, whose rule is then `labels`. A worker's leg
+takes a rule its census rule allows (`labels` or `carries` for `union`, `skips_shadow`
+for `skips_shadow`), and every `union` or `skips_shadow` worker of the census has a leg. A
+walk from each worker's pass, twelve calls deep, finds a write only for a worker whose
+census rule is not `no_content`, and every insert under a `workers` package is in a leg's
+walk or is a carry the census lists.
 
 ## Derived rows
 

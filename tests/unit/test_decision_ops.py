@@ -205,9 +205,10 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
+        calls.setdefault("removals", []).append(list(removals))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
@@ -227,6 +228,8 @@ def env(monkeypatch):
             ch.proposed.discard(inp.memory_key)
         mid = f"mem-{inp.memory_key}"
         row = {"memory_id": mid, "source_class": inp.source_class or "asserted"}
+        if inp._label is not None:
+            row["reach_removed"] = list(inp._label.reach_removed)
         return SimpleNamespace(version=1, memory_id=mid, _row=row)
 
     async def fake_link(inp):
@@ -372,6 +375,28 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     # second write for the same scenario: schema not re-registered, prior reported
     again = asyncio.run(h.handle_decision_record(record_input(outcome="hotfix forward")))
     assert again.superseded_prior is True and len(calls["schema"]) == 1
+
+
+def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
+    """Fails when a decision derived for no request is written without the label its
+    sources pass on, which the row write stores with its removal entries, with a record
+    that lacks the row's removals, or under a label that names a namespace, whose readers
+    its record would reach."""
+    from server.memory.domain.labels import LabelSet
+
+    _ch, calls, h = env
+    label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    asyncio.run(h.handle_decision_record(record_input(), label=label))
+    assert calls["set"][0]._label == label
+    # The record is read as its row is.
+    assert calls["removals"] == [["k#3:default_label"]]
+    with pytest.raises(ValueError, match="names a namespace"):
+        asyncio.run(
+            h.handle_decision_record(
+                record_input(), label=LabelSet(("r#2",), (), "bot", "workload")
+            )
+        )
+    assert len(calls["set"]) == 1
 
 
 @pytest.mark.parametrize("postgres", [False, True])

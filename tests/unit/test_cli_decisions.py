@@ -345,11 +345,14 @@ def _extract_copy(
 ) -> tuple[int, str, list[str]]:
     """`loom decisions extract` of a stored copy at `uri` with `metadata`, `source` the
     source its `source_name` names: the exit code, what it printed to stderr, and the chunk
-    reads. No model is called: a run that reads the chunks finds none."""
+    reads. No model is called: a run that reads the chunks finds none, and its decisions
+    would carry no label."""
     from types import SimpleNamespace
 
     from server.erasure.app import speaker_saga
     from server.knowledge.app import document_reads
+    from server.memory.app import labels
+    from server.memory.domain.labels import LabelSet
     from server.knowledge.store import sources as source_store
 
     parser = argparse.ArgumentParser()
@@ -361,10 +364,12 @@ def _extract_copy(
     async def may(org: str, namespace: str, role: Any) -> bool:
         return True
 
-    async def get(body: Any) -> Any:
-        return SimpleNamespace(
+    async def read(body: Any) -> tuple[Any, Any]:
+        doc = SimpleNamespace(
             found=True, metadata=metadata, content="# Plan", title="Plan", tags=[], revision=1
         )
+        head = SimpleNamespace(namespace="docs", input_namespaces=[], reach_removed=[])
+        return doc, head
 
     async def chunks(org: str, namespace: str, uri: str) -> list[Any]:
         chunk_reads.append(uri)
@@ -376,13 +381,17 @@ def _extract_copy(
     async def no_saga(*_: Any) -> None:
         return None
 
+    async def unlabelled(*_: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "workload")
+
     monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
     monkeypatch.setattr(decision_extract, "_may", may)
     monkeypatch.setattr(repo_scope, "repo_trunk", lambda org, repo: (TRUNK, "repo:abc"))
-    monkeypatch.setattr(document_reads, "ordinary_get", get)
+    monkeypatch.setattr(document_reads, "ordinary_read", read)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     monkeypatch.setattr(source_store, "get_source", get_source)
     monkeypatch.setattr(speaker_saga, "after_mined", no_saga)
+    monkeypatch.setattr(labels, "derive_label", unlabelled)
     monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
     code = cli._cmd_extract(args)
     return code, capsys.readouterr().err, chunk_reads

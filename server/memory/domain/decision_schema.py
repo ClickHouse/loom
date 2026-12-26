@@ -51,6 +51,12 @@ DECISION_LINEAGE_MIGRATION: Final = 298
 # the key's revision; a record carries one only once every live replica runs it
 # (tests/unit/test_decision_gates.py).
 DECISION_REVISION_MIGRATION: Final = 449
+# The migration after which every live replica writes a decision's record and field rows
+# with the removals its row carries: a decision is mined with the removals its document
+# passes on only once every live replica runs it, since an older build's rewrite of the
+# decision keeps them on the row and writes its record without them
+# (tests/unit/test_decision_gates.py).
+DECISION_REMOVALS_MIGRATION: Final = 457
 # The tag on a decision read back from a merged pull request's description.
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.

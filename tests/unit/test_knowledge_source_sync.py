@@ -2949,6 +2949,36 @@ def test_a_held_namespace_waits_out_its_hold_with_no_try_counted(world: _World) 
 
 
 @pytest.mark.usefixtures("mined")
+def test_a_document_whose_decisions_label_waits_counts_no_try(world: _World) -> None:
+    """Fails when a document whose decisions' label can be neither stored nor read yet (a
+    live build that does not keep its removals) counts a failed try, past whose passes the
+    revision would be settled unmined until the document is written again; or when the
+    source's turn goes on to its other documents, which wait for the same fleet or org and
+    would each take a document of the pass's budget."""
+    from server.auth import machines
+    from server.memory.app.decision_extract import ExtractReport
+
+    wait = machines.rollout_refusal()
+    world.mine_answer = lambda uri: ExtractReport(
+        uri, False, error="could not label its decisions", label_wait=wait
+    )
+    _two_docs(world)
+    passes = failures.GIVE_UP_PASSES + 1
+    for _ in range(passes):
+        result = asyncio.run(source_sync.run_sync())
+        assert (result.failed, result.unextracted, result.extract_deferred) == (0, 0, 1)
+    # Each pass tried the first document alone, and gave up on neither.
+    assert [uri for uri, _, _ in world.mined] == [DOC1] * passes
+    detail = _detail(world)
+    assert (detail["pending_extract"], detail["extract_waits"], detail["mined"]) == (2, {}, {})
+    assert detail["extract_error"] == "label:rollout_incomplete"
+    # Once the label can be stored, both are mined.
+    world.mine_answer = None
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["pending_extract"] == 0
+
+
+@pytest.mark.usefixtures("mined")
 def test_a_hold_on_every_org_stops_the_leg(world: _World) -> None:
     from server.llm import customer
     from server.memory.app.decision_extract import ExtractReport
