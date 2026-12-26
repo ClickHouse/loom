@@ -156,8 +156,9 @@ the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one th
 answered.
 
 The JSON column names a field by its path, so it cannot hold an object that gives one path
-two values, such as `{"a.b": 1, "a": {"b": 2}}`. Such a value is stored in the row's text
-alone and every op serves it as written. Its JSON column holds `{}`.
+two values, such as `{"a.b": 1, "a": {"b": 2}}`, or a value and members, such as
+`{"a": 1, "a.b": 2}`. Such a value is stored in the row's text alone and every op serves it
+as written. Its JSON column holds `{}`.
 
 An op reads the object from the row's text. Three reads take it from the row's JSON column
 instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`

@@ -1591,7 +1591,6 @@ async def _write_revision(
         held=behind.held,
     )
     duplicate_of_id, status_cols = status_columns(conflict_result)
-    # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
     memory_row = memory_repo.build_memory_version_row(

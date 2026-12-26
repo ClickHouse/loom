@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import tracemalloc
 from typing import Any
 
 import pytest
@@ -185,7 +186,7 @@ def test_a_cut_copy_of_a_model_keeps_its_fields_set_and_private_attributes() -> 
     assert kept.model_dump(exclude_unset=True) == {"value": [[None]]}
 
 
-# Whether the JSON column refuses each object: two of its members have one path.
+# Whether each object gives one path two values, or a value and members.
 _PATHS: list[tuple[dict[str, Any], bool]] = [
     ({"a.b": 1, "a": {"b": 2}}, True),
     ({"a": {"b": 1}, "a.b": 1}, True),
@@ -195,23 +196,27 @@ _PATHS: list[tuple[dict[str, Any], bool]] = [
     ({"list": [{"a.b": 1, "a": {"b": 2}}]}, True),
     ({"list": [[1, {"a.b": 1, "a": {"b": 2}}]]}, True),
     ({"a": {"": 2}, "a.": 3}, True),
+    ({"a": 1, "a.b": 2}, True),
+    ({"a.b.c": 1, "a": {"b": [2]}}, True),
     ({"a.b": None, "a": {"b": 2}}, False),
+    ({"a": {"b": 2}, "a.b": None}, False),
+    ({"a": None, "a.b": 2}, False),
     ({"a.b": {}, "a": {"b": 2}}, False),
-    ({"a.b": {"c": 1}, "a": {"b": 2}}, False),
+    ({"a.b": {"c": 1}, "a": {"b": 2}}, True),
     ({"a.b": {"c": 1}, "a": {"b": {"d": 2}}}, False),
-    ({"a": 1, "a.b": 2}, False),
+    ({"a.b": 1, "a.c": 2, "a": {"d": 3}}, False),
     ({"list": [{"a.b": 1}, {"a": {"b": 2}}], "b": 1}, False),
     ({"b": 1, "a": {"b": 1}, "list": [{"b": 1}]}, False),
 ]
 
 
-@pytest.mark.parametrize(("value", "refused"), _PATHS, ids=lambda v: json.dumps(v))
+@pytest.mark.parametrize(("value", "repeats"), _PATHS, ids=lambda v: json.dumps(v))
 def test_an_object_that_gives_one_path_two_values_stays_out_of_the_json_column(
-    value: dict[str, Any], refused: bool
+    value: dict[str, Any], repeats: bool
 ) -> None:
-    assert repeats_a_path(value) is refused
+    assert repeats_a_path(value) is repeats
     text = json.dumps(value)
-    assert json_column(value, text) == ("{}" if refused else text)
+    assert json_column(value, text) == ("{}" if repeats else text)
 
 
 def test_a_value_that_is_no_object_has_an_empty_json_column() -> None:
@@ -219,22 +224,48 @@ def test_a_value_that_is_no_object_has_an_empty_json_column() -> None:
         assert json_column(value, json.dumps(value)) == "{}"
 
 
+def test_a_long_key_is_not_copied_for_each_member_under_it() -> None:
+    """Fails when the walk builds each member's whole path: 2,000 members under a key of
+    256 KiB would take 500 MB."""
+    value = {"k" * 2**18: {str(at): at for at in range(2_000)}}
+    tracemalloc.start()
+    try:
+        assert not repeats_a_path(value)
+        assert tracemalloc.get_traced_memory()[1] < 2**22
+    finally:
+        tracemalloc.stop()
+
+
+def _values(value: Any) -> int:
+    """How many values an object holds that the JSON column keeps."""
+    if isinstance(value, dict):
+        return sum(map(_values, value.values()))
+    if isinstance(value, list):
+        return 1 + sum(map(_values, value))
+    return int(value is not None)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_json_column_refuses_the_objects_that_repeat_a_path() -> None:
+def test_the_json_column_loses_a_value_only_of_an_object_that_repeats_a_path() -> None:
     """Fails when ClickHouse reads a path otherwise than `repeats_a_path` does: an object it
-    refuses fails its whole insert, and one kept out for nothing leaves the SQL views blank."""
+    refuses fails its whole insert, one it renders with a value missing is served so, and
+    one kept out for nothing leaves the SQL views blank."""
     setup = ["CREATE TABLE loom.kept (at UInt8, held JSON) ENGINE = Memory"]
-    accepted = [v for v, refused in _PATHS if not refused]
+    # One insert, so an object finds the paths of the ones before it in the column.
+    accepted = [v for v, repeats in _PATHS if not repeats]
     rows = ", ".join(f"({at}, '{json.dumps(v)}')" for at, v in enumerate(accepted))
-    [row] = run(
-        [*setup, f"INSERT INTO loom.kept VALUES {rows}"], "SELECT count() AS n FROM loom.kept"
-    )
-    assert int(row["n"]) == len(accepted)
-    # One call for all: a cast that refuses its object gives NULL.
-    refused = [json.dumps(v) for v, bad in _PATHS if bad]
-    texts = ", ".join(f"'{t}'" for t in refused)
     kept = run(
-        [],
-        f"SELECT accurateCastOrNull(t, 'JSON') IS NOT NULL AS kept FROM (SELECT arrayJoin([{texts}]) AS t)",
+        [*setup, f"INSERT INTO loom.kept VALUES {rows}"],
+        "SELECT toString(held) AS held FROM loom.kept ORDER BY at",
     )
-    assert [int(r["kept"]) for r in kept] == [0] * len(refused)
+    assert [_values(json.loads(r["held"])) for r in kept] == [_values(v) for v in accepted]
+    # One call for all: a cast that refuses its object gives NULL.
+    repeating = [v for v, repeats in _PATHS if repeats]
+    texts = ", ".join(f"'{json.dumps(v)}'" for v in repeating)
+    held = run(
+        [],
+        "SELECT ifNull(toString(accurateCastOrNull(t, 'JSON')), 'null') AS held"
+        f" FROM (SELECT arrayJoin([{texts}]) AS t)",
+    )
+    for value, row in zip(repeating, held, strict=True):
+        assert _values(json.loads(row["held"])) < _values(value), (value, row)

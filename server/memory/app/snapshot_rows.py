@@ -43,7 +43,13 @@ from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
 from server.memory.store import pg_memory, protection_gate, refusals
 from server.memory.store.lifecycle import hear_new_rows
-from server.memory.store.rows import KeyInNamespace, identity_key, key_in_namespace
+from server.memory.store.rows import (
+    KeyInNamespace,
+    identity_key,
+    json_column,
+    key_in_namespace,
+    parse_memory_value,
+)
 from server.settings import settings
 
 
@@ -466,7 +472,12 @@ def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if sha not in ("", "0") and not is_content_hash(sha):
             raise ValidationError("content_sha256 is not 64 lowercase hex characters")
         refuse_unreadable_value(r["value"], memory_id=r["memory_id"], memory_key=r["memory_key"])
-        _json_object(r.get("value_json"), memory_id=r["memory_id"], memory_key=r["memory_key"])
+        r["value_json"] = _json_object(
+            r.get("value_json"),
+            value=r["value"],
+            memory_id=r["memory_id"],
+            memory_key=r["memory_key"],
+        )
         for col, v in r.items():
             if isinstance(v, datetime) and not fits_datetime_column(v):
                 raise ValidationError(f"{col} is outside 1970-2106, which loom.memory cannot hold")
@@ -516,12 +527,13 @@ def _nested_too_deep(memory_id: str, memory_key: str, column: str) -> Validation
     )
 
 
-def _json_object(value: Any, *, memory_id: str, memory_key: str) -> None:
-    """The JSON column holds an object, the value's own text for an object value, so it
-    nests no deeper than a value, and one that does is refused naming its memory; NaN and
-    Infinity are not JSON to it."""
+def _json_object(column: Any, *, value: str, memory_id: str, memory_key: str) -> str:
+    """The text the JSON column stores for `column`. It holds an object, the value's own
+    text for an object value, so it nests no deeper than a value, and one that does is
+    refused naming its memory; NaN and Infinity are not JSON to it. An object the column
+    cannot hold (`json_column`) is stored in `value` alone, which has to hold one."""
     try:
-        parsed = json.loads(value, parse_constant=_not_json)
+        parsed = json.loads(column, parse_constant=_not_json)
     except RecursionError:
         raise _nested_too_deep(memory_id, memory_key, "value_json") from None
     except ValueError:
@@ -530,6 +542,10 @@ def _json_object(value: Any, *, memory_id: str, memory_key: str) -> None:
         raise ValidationError("value_json is not a JSON object")
     if nests_past(parsed, MAX_NESTING):
         raise _nested_too_deep(memory_id, memory_key, "value_json")
+    stored = json_column(parsed, column)
+    if stored != column and not isinstance(parse_memory_value(value), dict):
+        raise ValidationError("value_json gives one path two values, and value holds no object")
+    return stored
 
 
 def _not_json(token: str) -> Any:

@@ -539,8 +539,9 @@ def _carried_json(row: Any, rendered: str) -> str:
 
 def json_column(value: Any, text: str) -> str:
     """The `value_json` of a row that stores `value`, whose stored text is `text`: the text
-    of an object, and `{}` for any other value and for an object the column refuses
-    (`repeats_a_path`). Reads serve a row whose column is `{}` from its text."""
+    of an object, and `{}` for any other value and for an object the column refuses or
+    renders with a value missing (`repeats_a_path`). Reads serve a row whose column is `{}`
+    from its text."""
     return text if isinstance(value, dict) and not repeats_a_path(value) else "{}"
 
 
