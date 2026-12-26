@@ -299,6 +299,7 @@ admin sets. **Control** is the dashboard page, then its tab, that makes the chan
 | `machine_identities` | bot widened | — | a platform admin runs `loom bot create --replace` with the bot's settings (`/v1/admin/bots.create`) | no |
 | `namespace_grants` | access granted | — | a namespace admin grants it again from the namespace's members (`grants.create`) | no |
 | `namespace_invites` | invitation opened | — | a namespace admin invites again (`grants.invite`) | no |
+| `namespace_label_settings` | label settings widened access | — | an admin uses `namespace.register` for a namespace or `collection.settings_set` for a collection. An org admin must preview and confirm changes to `default_label` or `working_for` | no |
 | `namespaces` | namespace opened, or a limit of it raised | — | a namespace admin sets it again in the namespace's settings (`namespace.register`) | no |
 | `org_admins` | org admin added | — | an org admin adds the admin again (`org.admin.add`) | no |
 | `org_retention` | org retention lengthened | — | an org admin sets it again (`org.set_retention`) | no |
