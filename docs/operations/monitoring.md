@@ -205,11 +205,13 @@ to `bots` or `all` on a two-replica self-hosted ClickHouse, which refuses every 
 covers while one replica is down, or set while a live process may run a release that
 ignores it. `WARN` with their sentences while any holds, `PASS`
 otherwise ([required receipts](../architecture/read-receipts.md#required-receipts)).
-`vector_copy` counts the namespaces holding document vectors of the serving model by the
-state of their coded copy, `N of M namespaces ready (backfilling x, queued y)`: `WARN`
-while any copy is not ready, since searches of that namespace still rescore from
-`loom.chunks`, and `PASS` once every one is
-([the copy back-fill](upgrades.md#the-document-vector-copy-back-fill)).
+`vector_copy` reads `complete` once the migration ledger records
+`chunk_vectors_in_copy.sql`, from which every document chunk's vector but an access
+mirror's and a derived shadow's is stored in its coded copy alone. Before that
+migration it counts the namespaces holding document vectors of the serving model whose
+copy is ready, `N of M namespaces ready`: `WARN` while any is not, since the migration
+refuses until every one is, and `PASS` once every one is
+([document vectors stored in the coded copy](upgrades.md#document-vectors-stored-in-the-coded-copy)).
 `last_restore` reads the last restore `loom reconcile --apply` recorded for each store:
 `WARN` while one missed its recovery target and no governance backup completed after it,
 naming its store, time and first reason, as the `restore_recovery_target` readiness check

@@ -1268,6 +1268,7 @@ jobs:
           pytest -q
           tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
+          tests/integration/test_provider_copy_twin_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
@@ -2457,6 +2458,7 @@ jobs:
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
           tests/integration/test_chunk_ivf_rows.py
+          tests/integration/test_chunk_vector_writes.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_instance_export_shadows_pg.py

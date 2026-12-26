@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.repo_base import _CHClient, _default_client
-from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES
+from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES, VECTOR_IN_COPY
 from server.insights.store.provider_staging import (
     _ORDINAL,
     SourceSchema,
@@ -15,10 +15,15 @@ from server.insights.store.provider_staging import (
     completion_marker,
 )
 from server.insights.store.provider_target import _identity, _target, target_marker, updated_fields
+from server.knowledge.domain import vector_copy
 from server.memory.domain.sensitivity import reads_high
 
 
-def _vector_checks(schema: SourceSchema, columns: list[str]) -> str:
+def _vector_checks(table: str, schema: SourceSchema, columns: list[str]) -> str:
+    """A target row whose vectors are not of the new model and width. A row of a table
+    whose vector may be in its copy (`VECTOR_IN_COPY`) may hold none beside its width
+    where its namespace's copy holds it (`vector_copy.drops_vector`): the copy's own
+    verification counts those (`provider_copy_twin.verify_copy_twin`)."""
     checks = ["t.embedding_model != {model:String}"]
     active = "isNull(s.tombstoned_at)" if "tombstoned_at" in schema.columns else "1"
     for column in columns:
@@ -37,17 +42,30 @@ def _vector_checks(schema: SourceSchema, columns: list[str]) -> str:
             "memory_key_embedding_dim" if column == "memory_key_embedding" else "embedding_dim"
         )
         if dimension in schema.columns:
-            checks.append(f"t.{_identifier(dimension)} != length({vector})")
+            width = f"t.{_identifier(dimension)} != length({vector})"
+            if table in VECTOR_IN_COPY:
+                copied = f"empty({vector}) AND NOT {vector_copy.keeps_vector_sql('t.namespace')}"
+                width = f"({width} AND NOT ({copied}))"
+            checks.append(width)
     return " OR ".join(checks)
 
 
-def _emptied(schema: SourceSchema, columns: list[str]) -> str:
+def _emptied(table: str, schema: SourceSchema, columns: list[str]) -> str:
     """A live row staged without a vector whose source holds a real one. An all-zero
     source is a placeholder (vectors/placeholders.py) and rebuilds empty, as in
-    provider_rebuild_batch._inputs."""
+    provider_rebuild_batch._inputs. A row of a table whose vector may be in its copy
+    (`VECTOR_IN_COPY`) holds one wherever its `embedding_dim` is positive, its own
+    column empty or not, and its target row was staged without one only where its width
+    is 0 too: a positive width beside an empty column is a vector its copy holds."""
     active = "isNull(s.tombstoned_at)" if "tombstoned_at" in schema.columns else "1"
+    held, staged = (
+        (" OR s.embedding_dim > 0", " AND t.embedding_dim = 0")
+        if table in VECTOR_IN_COPY
+        else ("", "")
+    )
     return " OR ".join(
-        f"(empty(t.{_identifier(c)}) AND arrayExists(x -> x != 0, s.{_identifier(c)}) AND {active})"
+        f"(empty(t.{_identifier(c)}){staged}"
+        f" AND (arrayExists(x -> x != 0, s.{_identifier(c)}){held}) AND {active})"
         for c in columns
     )
 
@@ -156,8 +174,8 @@ async def verify_reembedded_target(
         )
         or "0"
     )
-    vector_checks = _vector_checks(schema, vectors)
-    emptied = _emptied(schema, vectors)
+    vector_checks = _vector_checks(names.table, schema, vectors)
+    emptied = _emptied(names.table, schema, vectors)
     joined = (
         f"loom.{names.snapshot} AS s FULL OUTER JOIN "
         f"(SELECT * FROM loom.{names.target} FINAL) AS t ON s.{_ORDINAL} = t.{_ORDINAL}"

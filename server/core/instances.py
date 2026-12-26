@@ -439,7 +439,16 @@ def live_rows() -> list[dict[str, Any]]:
 
 def every_row_at(rows: Iterable[Mapping[str, Any]], migration: int) -> bool:
     """Whether the process of each live row runs `migration` or later."""
-    return all(int(r["schema_version"] or 0) >= migration for r in rows)
+    return not any(_below(r, migration) for r in rows)
+
+
+def rows_below(rows: Iterable[Mapping[str, Any]], migration: int) -> list[Mapping[str, Any]]:
+    """The live rows whose process runs a migration before `migration`."""
+    return [r for r in rows if _below(r, migration)]
+
+
+def _below(row: Mapping[str, Any], migration: int) -> bool:
+    return int(row["schema_version"] or 0) < migration
 
 
 def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | None = None) -> bool:

@@ -267,29 +267,57 @@ def _served_text_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _no_vector_copy_state() -> Iterator[None]:
-    """A chunk write asks whether every replica runs the vector copy's migration, reading
-    the replica list where its process holds none, and when not, whether its namespace's
-    copy has started. A unit test has no replica list and no connected client: here the
-    gate is closed, no copy has started, both with no read, and the process has not seen
-    the gate open. A test of the gate replaces them with
-    `monkeypatch.setattr(chunk_writes, "_replicas_at_copy", ...)` and `"_copy_slot"`.
-    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+def _vectors_kept_in_chunks() -> Iterator[None]:
+    """A chunk write asks whether every replica of every deployment stores no chunk vector
+    (`chunk_writes.vectors_dropped`), reading the heartbeats: a unit test has none, so here
+    the answer is no, with no read. A test of the gate replaces
+    `chunk_writes.vectors_dropped`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.knowledge.app import chunk_writes
 
-    async def closed() -> bool:
+    async def kept() -> bool:
         return False
 
-    async def not_started(org: str, namespace: str) -> str:
-        return ""
-
-    real = chunk_writes._replicas_at_copy, chunk_writes._copy_slot
-    chunk_writes._replicas_at_copy = closed  # type: ignore[assignment]
-    chunk_writes._copy_slot = not_started  # type: ignore[assignment]
-    chunk_writes._copy_seen_open = False
+    real = chunk_writes.vectors_dropped
+    chunk_writes.vectors_dropped = kept  # type: ignore[assignment]
     yield
-    chunk_writes._replicas_at_copy, chunk_writes._copy_slot = real  # type: ignore[assignment]
-    chunk_writes._copy_seen_open = False
+    chunk_writes.vectors_dropped = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _copy_rows_need_a_client(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every chunk write inserts its copy rows first (`chunk_writes.insert_chunks`), on the
+    store's default client. A unit test has no ClickHouse there, so here that insert is
+    dropped, with no statement, unless the test is marked `copy_rows` and installs the
+    client it reads them from. An insert on a client its caller passes always runs. A test
+    of the insert itself replaces `vector_copy.insert_copy_rows`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.store import vector_copy
+
+    real = vector_copy.insert_copy_rows
+    if not request.node.get_closest_marker("copy_rows"):
+
+        async def insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+            if ch is not None:
+                await real(rows, ch=ch)
+
+        vector_copy.insert_copy_rows = insert  # type: ignore[assignment]
+    yield
+    vector_copy.insert_copy_rows = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _copy_count_not_due() -> Iterator[None]:
+    """The index worker's pass counts the live chunk rows of every namespace whose vectors
+    are in the copy once a day, the first time in a process's first pass
+    (`vector_copy_state.run_once`): here it is never due, so no test's statements depend
+    on which test of the process ran a pass first. A test of the count calls
+    `vector_copy_state.reset()`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import vector_copy_state
+
+    due = vector_copy_state._due
+    vector_copy_state._due = math.inf
+    yield
+    vector_copy_state._due = due
 
 
 @pytest.fixture(autouse=True)

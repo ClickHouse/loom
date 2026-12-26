@@ -317,6 +317,7 @@ markers = [
   "file_rows_fence: a unit test that takes the file-rows fence of a code_files insert or a watermark move (off by default in unit)",
   "rows_lease: a unit test that takes a compiler tier's rows lease of an entry in the lease store (in process memory by default in unit)",
   "address_history: a unit test that runs the record and the read of the person address history (off by default in unit)",
+  "copy_rows: a unit test whose chunk writes insert their copy rows on the client it installs (dropped by default in unit)",
 ]
 
 [tool.mypy]
