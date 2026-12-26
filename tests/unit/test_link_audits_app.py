@@ -1313,35 +1313,29 @@ async def test_an_end_is_masked_by_where_it_is_stored_for_the_admin_alone_too_an
         B: whole[B].model_copy(update={"title": MASKED}),
         C: whole[C],
     }
-    field_masking._MIRROR_OWNERS.clear()
-    try:
-        alone = await link_audits.handle_knowledge_links_audit(sample)
-        assert to_ends(alone) == whole
-        assert {
-            s.owner.address: (s.owner.title, s.span and s.span.text) for s in alone.samples
-        } == {
-            A: ("Login fails", "OPS-7"),
-            B: ("Export stalls", "OPS-8"),
-            C: ("Sync lags", "OPS-9"),
-        }
-        # The admin alone, an admin of the source's namespace only: the grants it holds
-        # where the ends are stored list no class.
-        with monkeypatch.context() as own:
-            own.setattr(authz, "row_reach", admin_of_the_source_alone)
-            narrower = await link_audits.handle_knowledge_links_audit(sample)
-        assert to_ends(narrower) == masked and rest(narrower) == rest(alone)
-        requests = await requests_with_another_party(
-            monkeypatch, "knowledge.links.audit", org=ORG, namespace=NS
-        )
-        people = [(auth, bound) for auth, bound in requests if not process_caller(auth)]
-        assert len(people) >= 2
-        for auth, bound in people:
-            with acting_as(auth), reach.bound(bound), over_http():
-                seen = await link_audits.handle_knowledge_links_audit(sample)
-            assert to_ends(seen) == masked and rest(seen) == rest(alone)
-            assert "ci@git.example" not in seen.model_dump_json()
-    finally:
-        field_masking._MIRROR_OWNERS.clear()
+    alone = await link_audits.handle_knowledge_links_audit(sample)
+    assert to_ends(alone) == whole
+    assert {s.owner.address: (s.owner.title, s.span and s.span.text) for s in alone.samples} == {
+        A: ("Login fails", "OPS-7"),
+        B: ("Export stalls", "OPS-8"),
+        C: ("Sync lags", "OPS-9"),
+    }
+    # The admin alone, an admin of the source's namespace only: the grants it holds
+    # where the ends are stored list no class.
+    with monkeypatch.context() as own:
+        own.setattr(authz, "row_reach", admin_of_the_source_alone)
+        narrower = await link_audits.handle_knowledge_links_audit(sample)
+    assert to_ends(narrower) == masked and rest(narrower) == rest(alone)
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.links.audit", org=ORG, namespace=NS
+    )
+    people = [(auth, bound) for auth, bound in requests if not process_caller(auth)]
+    assert len(people) >= 2
+    for auth, bound in people:
+        with acting_as(auth), reach.bound(bound), over_http():
+            seen = await link_audits.handle_knowledge_links_audit(sample)
+        assert to_ends(seen) == masked and rest(seen) == rest(alone)
+        assert "ci@git.example" not in seen.model_dump_json()
 
 
 async def test_the_arms_keep_the_hour_of_the_first_draw(
