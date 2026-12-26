@@ -10211,7 +10211,7 @@ export interface TextCitation {
   quoted?: boolean;
   /** `resolved`, `unresolved`, `stale` or `quote_not_found`. */
   state: "resolved" | "unresolved" | "stale" | "quote_not_found";
-  /** Why it is not `resolved`; empty when it is. */
+  /** Why it is `unresolved` or `stale`; empty otherwise. */
   reason?: string;
 }
 

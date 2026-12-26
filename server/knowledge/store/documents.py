@@ -1635,7 +1635,7 @@ LIMIT {LINK_CANDIDATES} BY source_link
 LIMIT {{n:UInt32}}"""
 
 
-async def uris_by_link(
+async def live_uris_by_link(
     org: str,
     namespace: str,
     links: list[str],
@@ -1644,11 +1644,12 @@ async def uris_by_link(
     ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
     """The live documents whose current source link is one of `links`, up to
-    `LINK_CANDIDATES` addresses per link; a link no document carries is absent. Candidates
-    only: a caller confirms each through `revision_heads`. The namespace's own rows the
-    request's label scope admits are read, not its shadow's, as that head read reads.
-    Raises `LinkScanTooLarge` when the statement would read more than
-    `knowledge_citation_link_rows_read` rows.
+    `LINK_CANDIDATES` addresses per link; a link no document carries is absent. Unlike
+    `source_documents.uris_by_link`, which finds superseded versions too, it reads heads
+    alone. Candidates only: a caller confirms each through `revision_heads`. The
+    namespace's own rows the request's label scope admits are read, not its shadow's, as
+    that head read reads. Raises `LinkScanTooLarge` when the statement would read more
+    than `knowledge_citation_link_rows_read` rows.
 
     `own_write` is as in `revision_heads`: under the ClickHouse authority the statement
     reads with sequential consistency. Under the Postgres authority it reads without, as

@@ -58,7 +58,7 @@ from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
-    from server.knowledge.store.documents import DocumentRow
+    from server.knowledge.store.documents import DocumentRow, RevisionHead
 
 OP = "knowledge.citations.check"
 
@@ -317,8 +317,7 @@ async def _identified(
             _unchecked(answers, "unreadable", (p.index for p in pending))
             continue
         listed = keys_that_fit(p.ref.key for p in pending)
-        served = await copy_freshness.served(org, ns, listed)
-        heads = await documents_repo.revision_heads(org, ns, served, own_write=True)
+        heads = await served_revision_heads(org, ns, listed)
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -469,6 +468,17 @@ def keys_that_fit(keys: Iterable[str]) -> dict[str, None]:
             sent += cost
             listed[key] = None
     return listed
+
+
+async def served_revision_heads(
+    org: str, namespace: str, addresses: Iterable[str]
+) -> dict[str, RevisionHead]:
+    """The live head of each of `addresses` a read of `namespace` serves; an address that
+    holds nothing, that the read withholds (`copy_freshness.served`) or whose head the
+    request's label condition leaves out (`revision_heads`) is absent. The read sees the
+    caller's own acknowledged write."""
+    served = await copy_freshness.served(org, namespace, addresses)
+    return await documents_repo.revision_heads(org, namespace, served, own_write=True)
 
 
 def _verdicts(

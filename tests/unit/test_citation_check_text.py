@@ -85,7 +85,7 @@ def test_markers_with_and_without_quotes_are_found_in_text_order() -> None:
         ("doc", "guides/b.md", "keep every pinned row always"),
     ]
     assert found[0].section == ("Setup",)
-    assert (found[1].version, found[3].revision, found[0].revision) == ("12", 3, None)
+    assert (found[1].version, found[3].revision, found[0].revision) == ("12", "3", "")
     # Offsets are exact: each span is the marker as written.
     assert [text[c.start : c.end] for c in found] == [
         '[doc:guides/a.md § Setup | "run the installer as an admin"]',
@@ -108,6 +108,33 @@ def test_bare_links_are_found_trimmed_and_once() -> None:
         # A link inside a marker is the marker's address, not a second citation.
         ("doc", "[doc:https://example.com/kept]", "https://example.com/kept"),
     ]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "see `LINK` here",
+        "see **LINK** here",
+        "see *LINK*, then",
+        "see _LINK_ here",
+        "see ~~LINK~~.",
+        "“LINK”, then",
+        "«LINK»",
+        "LINK。",
+        "LINK，next",
+        "（LINK）",
+        "LINK|next",
+        "LINK{x}",
+        "LINK^2",
+        "LINK\\x",
+    ],
+)
+def test_a_link_in_code_emphasis_or_prose_marks_reads_as_the_bare_address(written: str) -> None:
+    """A backtick, a character no URL holds, a typographic quote and full-width
+    punctuation end a link; emphasis marks after it are trimmed with the punctuation."""
+    text = written.replace("LINK", "https://example.com/page")
+    [link] = extract(text)
+    assert link.ref == "https://example.com/page" == text[link.start : link.end]
 
 
 def test_offsets_count_code_points() -> None:
@@ -190,9 +217,9 @@ def test_a_long_run_of_whitespace_between_a_markers_parts_still_reads() -> None:
         f"[help:b.md{gap}§{gap}Notes{gap}] [memory:k@v3{gap}]"
     )
     assert [(c.kind, c.ref, c.section, c.revision, c.quote) for c in extract(text)] == [
-        ("doc", "a.md", ("Setup",), 2, QUOTE),
-        ("help", "b.md", ("Notes",), None, ""),
-        ("memory", "k", (), None, ""),
+        ("doc", "a.md", ("Setup",), "2", QUOTE),
+        ("help", "b.md", ("Notes",), "", ""),
+        ("memory", "k", (), "", ""),
     ]
 
 
@@ -316,6 +343,22 @@ async def test_documents_resolve_go_stale_or_go_missing(
     [heads] = ch.statements(HEADS_SQL)
     assert heads.params["uris"] == ["guides/a.md", "guides/b.md", "gone.md"]
     assert ch.statements(TEXT_SQL) == [] and ch.statements(LINK_SQL) == []
+
+
+async def test_a_document_revision_no_row_carries_reads_nothing(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revision written in digits other than ASCII ones, or past 2**64, names nothing,
+    as a memory version does: it answers as one never written, with no read, though the
+    address holds revision 1."""
+    docs.put("guides/a.md")
+    ch = docs.install(monkeypatch)
+    text = f"[doc:guides/a.md, revision \u0661] [doc:guides/a.md, revision {2**64}]"
+    assert await _check(text) == [
+        ("guides/a.md", "unresolved", "missing"),
+        ("guides/a.md", "unresolved", "missing"),
+    ]
+    assert ch.statements(HEADS_SQL) == []
 
 
 async def test_a_quote_is_compared_folded_against_the_live_text(

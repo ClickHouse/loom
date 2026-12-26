@@ -9958,15 +9958,19 @@ stand in the draft:
 - `[memory:<key>@v<version>]`, the key and the `version_text` a memory read returned;
 - `[live:<digest>]`, the start of a `live.query` receipt digest;
 - any of the three with `| "<quote>"` before its closing bracket;
-- a bare `http` or `https` link outside every marker, its trailing punctuation left out;
-  a link written twice is answered once;
+- a bare `http` or `https` link outside every marker, its trailing punctuation and
+  Markdown emphasis marks (`*`, `_`, `~`) left out; a link written twice is answered
+  once;
 - `[help:<page>]`, `[code:<path>:<line>]` and a fenced `sql` block, which are found and
   not checked.
 
 A marker stays on one line. An address, a section, a memory key and a path hold no
 square bracket, so a marker left open is not a citation and the next marker is found on
-its own. A bare link ends at the first space, quote, square or angle bracket or
-parenthesis, and runs to at most 2,048 characters after its scheme: a link whose path
+its own. A bare link ends at the first space, quote, square or angle bracket,
+parenthesis or backtick, at a character no URL holds (`{`, `}`, `|`, `\`, `^`), and at a
+typographic quote or a full-width punctuation mark or bracket, such as `”` or `。`. So a
+link in a code span, in emphasis or before a full-width full stop reads as the bare
+address. A link runs to at most 2,048 characters after its scheme: a link whose path
 holds parentheses, such as `https://example.com/wiki/Retention_(policy)`, is read up to
 its `(`, so cite that document by its address in a `[doc:...]` marker.
 
@@ -9989,18 +9993,18 @@ upgrades](../architecture/rolling-upgrades.md)).
 | `quote_not_found` | It holds the cited source, and the source's text does not hold the quote.                                                       |
 | `unresolved`      | Nothing confirmed the citation; `reason` says why.                                                                              |
 
-| `reason`                                        | Why a citation is `unresolved`                                                                                                                                                                     |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `missing`                                       | The namespace holds no live document at the address, no live document carries the link, or the user's memory key held nothing at that version. An address the caller cannot read answers the same. |
-| `over_budget`                                   | A link that is no document's address, when the lookup by source link passed its row bound; or, as in the structured form, an address past what one check reads.                                    |
-| `quote_length`                                  | The quote is under 20 or over 600 characters once whitespace, case and markup are folded, as written and as the text it encodes. Nothing is read for it.                                           |
-| `kind_not_checked`                              | A help, code or sql citation, or a memory citation of a chunk (`chunk:` key), which keeps no version history.                                                                                      |
-| `live_not_retained`                             | A live citation: Loom keeps no live result to check it against.                                                                                                                                    |
-| `withheld`                                      | The memory version's text matches a deletion and is not served.                                                                                                                                    |
-| `policy`                                        | A [history policy](tasks-and-decisions.md#history-policies) refuses the `memory.get` read of the cited version, as it would refuse that call made directly. Nothing is read.                       |
-| `pending`                                       | The key's version history has not caught up with its newest write yet: check again later.                                                                                                          |
-| `redacted`, `withdrawn`, `not_retained`         | What `memory.get` answers for the cited version; any other verdict it answers is passed on the same way.                                                                                           |
-| `too_large`, `revision_not_recorded`, and so on | A quoted document citation, as the [structured form](#why-a-citation-is-unchecked) answers it.                                                                                                     |
+| `reason`                                        | Why a citation is `unresolved`                                                                                                                                                                                                                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `missing`                                       | The namespace holds no live document at the address, no live document carries the link, or the user's memory key held nothing at that version. An address the caller cannot read answers the same, and so does a revision or version written in digits other than ASCII ones or past 2^64. |
+| `over_budget`                                   | A link that is no document's address, when the lookup by source link passed its row bound; or, as in the structured form, an address past what one check reads.                                                                                                                            |
+| `quote_length`                                  | The quote is under 20 or over 600 characters once whitespace, case and markup are folded, as written and as the text it encodes. Nothing is read for it.                                                                                                                                   |
+| `kind_not_checked`                              | A help, code or sql citation, or a memory citation of a chunk (`chunk:` key), which keeps no version history.                                                                                                                                                                              |
+| `live_not_retained`                             | A live citation: Loom keeps no live result to check it against.                                                                                                                                                                                                                            |
+| `withheld`                                      | The memory version's text matches a deletion and is not served.                                                                                                                                                                                                                            |
+| `policy`                                        | A [history policy](tasks-and-decisions.md#history-policies) refuses the `memory.get` read of the cited version, as it would refuse that call made directly. Nothing is read.                                                                                                               |
+| `pending`                                       | The key's version history has not caught up with its newest write yet: check again later.                                                                                                                                                                                                  |
+| `redacted`, `withdrawn`, `not_retained`         | What `memory.get` answers for the cited version; any other verdict it answers is passed on the same way.                                                                                                                                                                                   |
+| `too_large`, `revision_not_recorded`, and so on | A quoted document citation, as the [structured form](#why-a-citation-is-unchecked) answers it.                                                                                                                                                                                             |
 
 **Documents and links.** One read takes the head of every cited address and every link:
 a link that is a document's address resolves there. The links left are looked up by the

@@ -14,16 +14,21 @@ from server.assistant.domain.citations import Citation, parse_spans
 
 TextKind = Literal["doc", "memory", "live", "link", "help", "code", "sql"]
 
-# A bare link runs to the first space, quote, bracket or parenthesis, so a Markdown link's
-# target and an autolink's `<...>` end where the link does, and takes at most
+# Marks of prose that no link holds: typographic quotes, and the full-width punctuation
+# and brackets of CJK text, which may follow a link with no space between.
+_PROSE_MARKS = "“”‘’«»。、，：；！？（）「」『』【】"
+# A bare link runs to the first space, quote, bracket, parenthesis, backtick, character
+# no URI holds (RFC 3986) or mark of `_PROSE_MARKS`, so a Markdown link's target, an
+# autolink's `<...>` and a code span end where the link does, and takes at most
 # `_LINK_CHARS` characters after its scheme.
 _LINK_CHARS = 2048
-_LINK = re.compile(rf"https?://[^\s<>\"'\[\]()]{{1,{_LINK_CHARS}}}")
+_LINK = re.compile(rf"https?://[^\s<>\"'`{{}}|\\^\[\](){_PROSE_MARKS}]{{1,{_LINK_CHARS}}}")
 # The longest `ref` a draft yields: a link's; a marker's address or path runs to 2,048
 # characters at most (`server.assistant.domain.citations`).
 MAX_REF_CHARS = len("https://") + _LINK_CHARS
-# Punctuation that ends the sentence a link stands in, not the link.
-_TRAILING = ".,;:!?"
+# Punctuation that ends the sentence a link stands in, and the Markdown emphasis marks
+# around it, not the link.
+_TRAILING = ".,;:!?*_~"
 
 
 @dataclass(frozen=True)
@@ -37,8 +42,8 @@ class DraftCitation:
     end: int
     ref: str
     section: tuple[str, ...] = ()
-    # The revision a doc citation names; None when it names none.
-    revision: int | None = None
+    # The revision a doc citation names, in decimal; empty when it names none.
+    revision: str = ""
     # The version a memory citation names, in decimal.
     version: str = ""
     quote: str = ""
@@ -51,7 +56,7 @@ def _of_marker(start: int, end: int, c: Citation) -> DraftCitation:
         end=end,
         ref=c.digest if c.kind == "live" else c.ref,
         section=c.section,
-        revision=int(c.revision) if c.revision else None,
+        revision=c.revision,
         version=c.version,
         quote=c.quote,
     )

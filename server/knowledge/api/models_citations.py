@@ -271,7 +271,9 @@ class TextCitation(BaseModel):
     state: CitationState = Field(
         description="`resolved`, `unresolved`, `stale` or `quote_not_found`."
     )
-    reason: str = Field(default="", description="Why it is not `resolved`; empty when it is.")
+    reason: str = Field(
+        default="", description="Why it is `unresolved` or `stale`; empty otherwise."
+    )
 
 
 class KnowledgeCitationsCheckOutput(AudienceEcho):

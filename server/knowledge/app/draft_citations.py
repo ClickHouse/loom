@@ -15,7 +15,7 @@ nothing. No source text is returned and nothing is stored.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from itertools import chain
 
 from server.assistant.domain.citation_fields import read_text
@@ -29,13 +29,16 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
     TextCitation,
 )
-from server.knowledge.app import copy_freshness
-from server.knowledge.app.citations import VERDICTS, check_citations, keys_that_fit
+from server.knowledge.app.citations import (
+    VERDICTS,
+    check_citations,
+    keys_that_fit,
+    served_revision_heads,
+)
 from server.knowledge.domain import draft_citations
 from server.knowledge.domain.citations import CITATION_STATES, CitationState
 from server.knowledge.domain.draft_citations import DraftCitation
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store.documents import RevisionHead
 from server.memory.api.models_common import version_number
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
 from server.memory.app.handlers import handle_memory_get
@@ -128,15 +131,20 @@ def _decided_by_input(c: DraftCitation) -> _Answer | None:
         return ("unresolved", "live_not_retained")
     if c.quote and not quotes.quote_forms(c.quote):
         return ("unresolved", "quote_length")
-    if c.kind == "memory" and c.ref.startswith("chunk:"):
-        # A chunk keeps no version history to read the cited version from.
-        return ("unresolved", "kind_not_checked")
     if c.kind == "memory":
-        try:
-            # A version memory.get refuses (non-ASCII digits, past 2**64) names nothing.
-            version_number(c.version)
-        except ValueError:
-            return _MISSING
+        if c.ref.startswith("chunk:"):
+            # A chunk keeps no version history to read the cited version from.
+            return ("unresolved", "kind_not_checked")
+        named = c.version
+    else:
+        named = c.revision
+    try:
+        # A version or revision in non-ASCII digits or past 2**64 names nothing, as
+        # memory.get refuses such a version.
+        if named:
+            version_number(named)
+    except ValueError:
+        return _MISSING
     return None
 
 
@@ -156,17 +164,19 @@ async def _documents(
     if not docs and not links:
         return False
     listed = keys_that_fit(chain((c.ref for _, c in docs), (c.ref for _, c in links)))
-    heads = await _heads(org, namespace, listed)
+    heads = await served_revision_heads(org, namespace, listed)
     # The links no document's address answers: looked up by the documents' source links.
     unmatched = [c.ref for _, c in links if c.ref not in heads]
     looked_up = keys_that_fit(unmatched)
     try:
-        by_link = await documents_repo.uris_by_link(org, namespace, list(looked_up), own_write=True)
+        by_link = await documents_repo.live_uris_by_link(
+            org, namespace, list(looked_up), own_write=True
+        )
         overflowed = False
     except documents_repo.LinkScanTooLarge:
         by_link, overflowed = {}, True
     candidates = keys_that_fit(u for u in chain.from_iterable(by_link.values()) if u not in heads)
-    heads.update(await _heads(org, namespace, candidates))
+    heads.update(await served_revision_heads(org, namespace, candidates))
 
     for n, c in links:
         named = by_link.get(c.ref, [])
@@ -190,7 +200,7 @@ async def _documents(
             answers[n] = _OVER_BUDGET
         elif head is None:
             answers[n] = _MISSING
-        elif c.revision is not None and c.revision != head.revision:
+        elif c.revision and version_number(c.revision) != head.revision:
             answers[n] = ("stale", "superseded")
         elif not c.quote:
             answers[n] = _RESOLVED
@@ -203,14 +213,6 @@ async def _documents(
             assert answer.state is not None  # check_citations sets every answer's
             answers[n] = (answer.state, answer.reason)
     return bool(looked_up)
-
-
-async def _heads(org: str, namespace: str, addresses: Iterable[str]) -> dict[str, RevisionHead]:
-    """The live head of each address a read of the namespace serves; an address that
-    holds nothing, that the read leaves out or whose head the request's label condition
-    leaves out (`revision_heads`) is absent."""
-    served = await copy_freshness.served(org, namespace, addresses)
-    return await documents_repo.revision_heads(org, namespace, served, own_write=True)
 
 
 async def _memories(
