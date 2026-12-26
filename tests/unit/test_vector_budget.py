@@ -30,6 +30,7 @@ from server.core.vectors.index.classes import CLASS_INDEXES
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.settings import settings
+from tests.unit import clickhouse_local
 
 ROOT = Path(__file__).resolve().parents[2]
 MiB = 1 << 20
@@ -451,11 +452,44 @@ async def test_an_unread_part_count_raises() -> None:
         await budget.part_room("chunk_vectors", 1, ch=ch)  # type: ignore[arg-type]
 
 
+def _graph_rows(scopes: str) -> str:
+    """An insert of one row into each (org, namespace) of `scopes`, SQL tuples."""
+    return (
+        "INSERT INTO loom.chunk_vectors_2 (org, namespace, embedding_model, source_uri, "
+        "embedding) SELECT s.1, s.2, 'm', 'doc://a', arrayWithConstant(3072, toBFloat16(1)) "
+        f"FROM (SELECT arrayJoin([{scopes}]) AS s)"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_an_orgs_parts_are_those_of_its_own_partitions_whatever_its_name(
+    tmp_path: Path,
+) -> None:
+    """`ORG_PARTS` counts the active parts of a graph table, as schema.sql defines it,
+    whose partition leads with the org: never another org's whose name begins with it,
+    and an org named with a quote, a comma or a backslash has its own."""
+    clickhouse_local.run(
+        [
+            "USE loom",
+            clickhouse_local.ddl("chunk_vectors_2"),
+            _graph_rows("('acme', 'a'), ('acme', 'b'), ('acme2', 'a'), ('o\\'x', 'a')"),
+            _graph_rows("('o,x', 'a'), ('o\\\\x', 'a'), ('acme', 'a')"),
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    expected = {"acme": 3, "acme2": 1, "o'x": 1, "o,x": 1, "o\\x": 1, "ac": 0, "o": 0}
+    for org, parts in expected.items():
+        params = {"table": "chunk_vectors_2", "org": org}
+        found = clickhouse_local.run(["USE loom"], budget.ORG_PARTS, params, path=tmp_path)
+        assert [int(r["parts"]) for r in found] == [parts], org
+
+
 def test_every_index_spec_is_counted_by_the_budget() -> None:
     """Every `IndexSpec(...)` constructed under server/ is in `INDEX_SPECS`, whose
     graphs the budget sums: the document and memory indexes, and the one constructor of
-    the class indexes (`classes.CLASS_INDEXES`). Its table and its staging table are
-    ones the schema declares an index on."""
+    the class indexes (`classes.CLASS_INDEXES`). Its graph tables and its staging table
+    are ones the schema declares an index on."""
     built = Counter()
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -467,7 +501,11 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
         "server/core/vectors/index/classes.py": 1,
     }
     assert INDEX_SPECS == (DOCUMENT_INDEX, MEMORY_INDEX, *CLASS_INDEXES.values())
-    names = (*(s.index_name for s in INDEX_SPECS), *(s.staging_name for s in INDEX_SPECS))
+    names = (
+        *(s.index_name for s in INDEX_SPECS),
+        *(s.staging_name for s in INDEX_SPECS),
+        *(t.removeprefix("loom.") for s in INDEX_SPECS for t in s.tables[1:]),
+    )
     assert sorted(names) == sorted(INDEX_TABLES)
 
 

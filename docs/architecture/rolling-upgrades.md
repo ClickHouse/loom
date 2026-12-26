@@ -22432,6 +22432,45 @@ in ClickHouse as before.
      `tests/unit/test_put_batch_failure_class.py` and
      `tests/unit/test_sdk_push_session.py` hold the classes.
 
+922. **A document index is placed in one of four graph tables within a part budget**
+     (`458_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
+     columns, keys and index of `loom.chunk_vectors`; `IndexSpec.tables_migration`; the
+     `graph/documents` slot of `chunk_vector_state`; the live settings
+     `vector_index_tables_per_class` and `vector_index_parts_per_org_max`): N places a
+     namespace's index, when a build begins it from nothing, in the graph table with the
+     fewest active parts under `vector_index_part_budget`, records the table in the
+     namespace's `graph/documents` slot, and its writers, build, searches, retention pass,
+     index sweep and erasure use that table. N-1 knows `loom.chunk_vectors` alone: it
+     neither writes, reads, expires nor erases a row of the other tables, and ignores the
+     slot. So while `loom.instances` holds a live process below migration 458, N places
+     every first build in the first table with no part count read and writes no slot
+     row, and every index is where N-1 reads it; once none is live, N places new indexes
+     in the others, and an index already placed, with or without a slot row, keeps its
+     table. Once none is live, N also holds a first build before it starts while every
+     table offered is at the part budget, and refuses `hnsw` with the part budget's
+     sentence. N-1 does neither. While a process below 458 is live, N holds no such build
+     either: N-1 reads a `held` row as a build that holds partitions, and with no model
+     in it would begin it at once as stale, past `vector_index_builds_in_flight`. N names
+     `table` and `part_budget` in the vector search status, which N-1 does not answer.
+     Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
+     `brute_force` every namespace whose status names another table than
+     `chunk_vectors`, which a move off a graph names while that graph serves, and every
+     namespace whose build is held for the part budget (its `build` row `held` with the
+     reason `vector_index_parts`), wait until each state reads `off`, which drops a
+     placed index's partitions in every graph table, before any N-1 process starts, and
+     keep each on `brute_force` until every process runs N again. N-1 would search a
+     placed namespace's index in `loom.chunk_vectors`, and N, after it, in the table its
+     slot names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and
+     N-1 would begin every held build at once, on tables already at the part budget.
+     `vector_index_tables_per_class` at `1` releases no held build: the build still
+     counts the parts of the one table offered, which held it already
+     ([rollback](../operations/upgrades.md#rollback)).
+     `tests/unit/test_vector_index_placement.py` checks the gate, that below it no build
+     is held and no slot is written, and that `IndexSpec.tables_migration` names the
+     migration that creates the tables; `tests/unit/test_vector_index_worker.py` checks
+     that a first build below it at the part budget begins in the first table; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

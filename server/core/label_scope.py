@@ -1855,6 +1855,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.shared": _PROMOTED,
         "loom.shared_versions": _PROMOTED,
         "loom.chunk_vectors": _INDEX_COPY,
+        "loom.chunk_vectors_2": _INDEX_COPY,
+        "loom.chunk_vectors_3": _INDEX_COPY,
+        "loom.chunk_vectors_4": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
         # A build's copies before it moves them into the index table; no search reads them.
         "loom.chunk_vectors_staging": _INDEX_COPY,

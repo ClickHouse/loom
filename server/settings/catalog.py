@@ -3552,8 +3552,18 @@ class KnowledgeSettings(BaseModel):
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
     # Active parts one vector index or coded copy table may take, 10 to 10,000; on a
     # managed service, whose part limit counts every table, the service's active parts
-    # within 4 times this. A clustered copy gets partitions of its own only within it.
+    # within 4 times this. A clustered copy gets partitions of its own only within it. A
+    # new graph build is placed in its class's table with the most room under it, and is
+    # held while every table is at it; past 80% of it a table is reported. Inserts are
+    # never refused for it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
+    # How many of a vector class's graph tables, 1 to 4, new graph builds are placed in:
+    # the class's first tables. A namespace placed in a table stays there.
+    vector_index_tables_per_class: Annotated[int, LIVE] = Field(default=4, ge=1, le=4)
+    # Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold
+    # in a graph table: a new graph build of an org past it in every table is held.
+    # 1.0 = no per-org share.
+    vector_index_parts_per_org_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Live chunks from which a graph of a namespace's documents pays off: below it a scan
     # is as fast, and a dry run of `hnsw` warns `below_min_size`.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
@@ -8837,9 +8847,9 @@ class StorageSettings(BaseModel):
     # thread's title, metadata and run_id are deleted too, once unchanged for this long
     # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
-    # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
-    # use: a table TTL deletes rows a hold keeps.
+    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and the document
+    # index tables) are kept; 0 = forever. Leave it unset while legal holds are in use: a
+    # table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.

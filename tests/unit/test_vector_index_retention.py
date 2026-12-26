@@ -253,9 +253,11 @@ def test_the_build_copies_no_chunk_past_its_expiry_and_counts_the_rows_left(
         run(["USE loom"], _CHUNK, {"uri": uri, "age": age}, path=tmp_path)
     run(["USE loom"], _INDEXED, {"uri": "doc://old"}, path=tmp_path)
 
-    expiring = repo._WALK_READS.of(False, 7)
+    expiring = repo.WALK_READS.of(DOCUMENT_INDEX.index_table, 7)
     assert _n(tmp_path, expiring.missing, **_RANGE, days=7) == 2
-    assert _n(tmp_path, repo.MISSING, **_RANGE) == 2  # the old one's row is there already
+    assert (
+        _n(tmp_path, repo.WALK_READS.of(DOCUMENT_INDEX.index_table).missing, **_RANGE) == 2
+    )  # the old one's row is there already
     run(["USE loom"], expiring.fill, {**_RANGE, "days": 7, "rows": 9}, path=tmp_path)
     (indexed,) = run(
         ["USE loom"], "SELECT groupArray(source_uri) AS uris FROM chunk_vectors", path=tmp_path
@@ -281,12 +283,17 @@ def test_the_build_copies_no_chunk_past_its_expiry_and_counts_the_rows_left(
         (row,) = run(["USE loom"], sql, {**span, **expiry}, path=tmp_path)
         return {k: int(v) for k, v in row.items()}
 
-    expiring_counts = repo._COUNTS[False, True]
+    expiring_counts = repo.COUNTS[DOCUMENT_INDEX.index_table, False, True]
     within = counted(expiring_counts, days=7, grace=4 * 86400)
     assert within == {"n": 3, "keys": 3, "dead": 0, "expired": 0}
     past = counted(expiring_counts, days=7, grace=3600)
     assert past == {"n": 3, "keys": 3, "dead": 0, "expired": 1}
-    assert counted(repo.COUNTS) == {"n": 3, "keys": 3, "dead": 1, "expired": 0}
+    assert counted(repo.COUNTS[DOCUMENT_INDEX.index_table, False, False]) == {
+        "n": 3,
+        "keys": 3,
+        "dead": 1,
+        "expired": 0,
+    }
 
 
 @needs_clickhouse
@@ -307,17 +314,30 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     )
     expiry = {"days": 7, "grace": 3600}
     memory_upto = ("~", "", "", "", "")
-    for store, after, upto in (
-        (repo, "doc://", "doc://z"),
-        (memory_repo, memory_repo._cursor(""), memory_upto),
+    tails = (False, True)
+    for spec, walks, counts, after, upto in (
+        (
+            DOCUMENT_INDEX,
+            repo.WALK_READS,
+            [repo.COUNTS[DOCUMENT_INDEX.index_table, tail, True] for tail in tails],
+            "doc://",
+            "doc://z",
+        ),
+        (
+            MEMORY_INDEX,
+            memory_repo._WALK_READS,
+            [memory_repo._COUNTS[tail, True] for tail in tails],
+            memory_repo._cursor(""),
+            memory_upto,
+        ),
     ):
         span = {**_SCOPE, "dim": 3072, "after": after, "upto": upto, **expiry}
-        for staged in (False, True):
-            reads = store._WALK_READS.of(staged, 7)
+        for table in (spec.index_table, spec.staging_table):
+            reads = walks.of(table, 7)
             run(["USE loom"], reads.missing, span, path=tmp_path)
             run(["USE loom"], reads.fill, {**span, "rows": 1}, path=tmp_path)
-        for tail in (False, True):
-            counted = run(["USE loom"], store._COUNTS[tail, True], span, path=tmp_path)
+        for sql in counts:
+            counted = run(["USE loom"], sql, span, path=tmp_path)
             assert [int(counted[0]["expired"])] == [0]
 
 
@@ -333,9 +353,19 @@ def test_a_restore_fills_no_index_row_of_a_chunk_past_its_expiry(tmp_path: Path)
 
     for uri in ("doc://fresh", "doc://old"):
         fill = {**restored, "uri": uri, "days": 7}
-        run(["USE loom"], repo.FILL_VERSIONS_UNEXPIRED, fill, path=tmp_path)
+        run(
+            ["USE loom"],
+            repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired,
+            fill,
+            path=tmp_path,
+        )
     assert run(["USE loom"], uris, path=tmp_path) == [{"uris": ["doc://fresh"]}]
-    run(["USE loom"], repo.FILL_VERSIONS, {**restored, "uri": "doc://old"}, path=tmp_path)
+    run(
+        ["USE loom"],
+        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
+        {**restored, "uri": "doc://old"},
+        path=tmp_path,
+    )
     assert run(["USE loom"], uris, path=tmp_path) == [{"uris": ["doc://fresh", "doc://old"]}]
 
 
@@ -440,7 +470,7 @@ def test_a_part_the_swap_moves_in_keeps_its_expiry_for_the_index_tables_ttl_merg
         run(["USE loom"], _CHUNK, {"uri": uri, "age": age}, path=tmp_path)
     (built,) = run(["USE loom", _graphed(staged), _graphed(bare)], _part(staged), path=tmp_path)
     swaps = [
-        staging.replace_sql(DOCUMENT_INDEX),
+        staging.replace_sql(DOCUMENT_INDEX, DOCUMENT_INDEX.index_table),
         f"ALTER TABLE loom.{control} REPLACE PARTITION ID {{pid:String}} FROM loom.{bare}",
     ]
     moved = run(["USE loom", *swaps], _part(index), {"pid": built["partition_id"]}, path=tmp_path)
@@ -496,7 +526,9 @@ async def test_on_the_index_table_the_chunks_clause_leaves_rows_and_graphs_to_th
     assert int(recalculated["rows"]) == 2 and int(built["graph"]) > 0
     assert recalculated["graph"] == built["graph"]
     scope = {"org": "o", "idx": ["docs"], "model": "m", "c": 10, "q": [0.1] * 3072}
-    plan = await ch.query_all(f"EXPLAIN indexes = 1 {repo.CANDIDATES}", scope)
+    plan = await ch.query_all(
+        f"EXPLAIN indexes = 1 {repo.CANDIDATES[DOCUMENT_INDEX.index_table]}", scope
+    )
     assert any(row["explain"].endswith("Name: embedding_hnsw") for row in plan)
 
     await ch.execute("OPTIMIZE TABLE loom.chunk_vectors FINAL")

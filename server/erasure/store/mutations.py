@@ -197,7 +197,11 @@ def count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
 DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
+    # The document index's graph tables, each holding copies of `chunks` rows.
     "loom.chunk_vectors": "doc",
+    "loom.chunk_vectors_2": "doc",
+    "loom.chunk_vectors_3": "doc",
+    "loom.chunk_vectors_4": "doc",
     # The staging table a build of that index fills: the same copies, and a held
     # document's rows the build refilled after the drop are no residue there either.
     "loom.chunk_vectors_staging": "doc",

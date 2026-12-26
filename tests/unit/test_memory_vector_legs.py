@@ -107,7 +107,7 @@ def test_a_walk_counts_and_fills_both_legs_of_each_head(staged: bool) -> None:
     walk takes a key row of every head whose key vector has the build's width, in the
     count and the fill alike: a fill of other legs than its count could leave rows out
     as the cursor moves on."""
-    reads = repo._reads(staged)
+    reads = repo._WALK_READS.of(MEMORY_INDEX.staging_table if staged else MEMORY_INDEX.index_table)
     legs = "arrayFilter(l -> l = 'value' OR (memory_key_embedding_dim = {dim:UInt16}"
     for sql in (reads.missing, reads.fill):
         assert legs in sql and "AS leg_name" in sql

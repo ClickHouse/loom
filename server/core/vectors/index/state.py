@@ -35,7 +35,9 @@ cannot read them reads no index.
 
 `request_reset`, `request_reset_every_index` and `request_restore_reset` are the writers
 of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_within` of the
-`purge_due` slot.
+`purge_due` slot. The index build writes the `build` slot, and the graph slot once, when
+it places a namespace's index in one of its class's graph tables (`write_graph_slot`); a
+write copies its index rows into the table that slot names (`copy_tables`).
 
 With the vector index memory budget at 0 every index is turned off for the deployment:
 every org reads as having no indexed namespace (`budget.switched_off`), and no state
@@ -103,6 +105,9 @@ from server.core.vectors.index.domain import (
     row_move,
     slot_value,
     writable_slot,
+)
+from server.core.vectors.index.domain import (
+    copy_tables as copy_tables_in,
 )
 from server.core.vectors.index.domain import (
     indexed_namespaces as indexed_in,
@@ -235,8 +240,9 @@ class StateSql(NamedTuple):
     # The same over every namespace of the org: a fill statement of a namespace that
     # holds no row of an erased user yet may have read that user's rows.
     fill_wait_org: str
-    # One row per namespace that holds a state row: the newest row of each slot, and
-    # every age the build decides on, computed from ClickHouse's own clock. Of every
+    # One row per namespace that holds a state row: the newest row of each slot, the
+    # graph table its graph slot names (`placed`), and every age the build decides on,
+    # computed from ClickHouse's own clock. Of every
     # namespace of the deployment (the build is one worker for every org), of one, and
     # of every namespace of one org (what a search reads before it trusts an index).
     build_states: str
@@ -258,6 +264,11 @@ class StateSql(NamedTuple):
     # `due_at` still to come when sooner, on ClickHouse's clock, so a writer that read
     # the state before another wrote a sooner close never pushes that window later.
     write_purge_due: str
+    # The graph slot of every namespace of the deployment that holds one
+    # (`IndexSpec.graph_slot`), and the namespace's row of it, newer than the one it
+    # holds.
+    graph_slots: str
+    write_graph_slot: str
 
 
 @functools.cache
@@ -275,6 +286,7 @@ def sql(spec: IndexSpec) -> StateSql:
         f"anyIf(detail, slot = '{BUILD}') AS build_detail, "
         f"anyIf(age_ms, slot = '{BUILD}') AS build_age_ms, "
         f"anyIf(written_at, slot = '{BUILD}') AS build_written_at, "
+        f"anyIf(value, slot = '{spec.graph_slot}') AS placed, "
         f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}') AS reset_reason, "
         f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
         "AS purge_age_ms, "
@@ -374,6 +386,15 @@ def sql(spec: IndexSpec) -> StateSql:
             "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC') AS held_due "
             f"FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{PURGE_DUE}')"
+        ),
+        graph_slots=(
+            f"SELECT org, namespace, value FROM {t} FINAL WHERE slot = '{spec.graph_slot}' "
+            "ORDER BY org, namespace"
+        ),
+        write_graph_slot=(
+            f"INSERT INTO {t} {_STATE_COLUMNS} "
+            f"SELECT {{org:String}}, {{ns:String}}, '{spec.graph_slot}', {{value:String}}, "
+            f"'{{}}', {{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", spec.graph_slot)
         ),
     )
 
@@ -744,6 +765,45 @@ async def clear_slots(
             )
 
 
+async def graph_slots(
+    spec: IndexSpec, *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """The value of the graph slot (`IndexSpec.graph_slot`) of every namespace of the
+    deployment that holds one, by (org, namespace): the graph table its index was
+    placed in. A namespace with no row is absent; its index is in `spec.index_table`.
+    Postgres's read reaches each through the namespace's `method` row, which every
+    placed index's namespace holds (`pg_state.GRAPH_SLOTS`)."""
+    if in_postgres(spec):
+        rows = await pg_state.graph_slots()
+    else:
+        rows = await (ch or _default_client()).query_all(sql(spec).graph_slots)
+    return {(str(r["org"]), str(r["namespace"])): str(r["value"] or "") for r in rows}
+
+
+async def write_graph_slot(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    table: str,
+    *,
+    actor: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """The namespace's graph slot row naming `table`, newer than the one it holds; none
+    for a derived shadow (`_refuse_shadow`). Only the index build writes it, once, when
+    it places a namespace's index (`server/core/vectors/index/placement.py`)."""
+    _refuse_shadow(namespace)
+    value = spec.checked_table(table)
+    if in_postgres(spec):
+        await pg_state.write_graph_slot(org, namespace, value, actor=actor)
+        return
+    await (ch or _default_client()).execute(
+        sql(spec).write_graph_slot,
+        params={"org": org, "ns": namespace, "value": value, "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
 def _refuse_shadow(namespace: str) -> None:
     """A derived shadow is searched by scan and never indexed, clustered or copied: with no
     state, no index, cluster or copy holds one of its rows, so none mixes into its
@@ -805,6 +865,7 @@ class SlotValues(dict[tuple[str, str], str]):
 class _State:
     """What one read of an org's state holds."""
 
+    spec: IndexSpec
     rows: list[dict[str, Any]]
     indexed: frozenset[str]  # the namespaces whose index takes rows (`indexed_in`)
     width: int  # the declared index's vector width; 0 with no such namespace or index
@@ -837,6 +898,12 @@ class _State:
             for r in self.rows
             if (model := r.get("model"))
         }
+
+    @functools.cached_property
+    def copied(self) -> Mapping[str, str]:
+        """The graph table a write copies each namespace's index rows into
+        (`domain.copy_tables`), built at the first write of this read."""
+        return copy_tables_in(self.spec, self.rows) if self.indexed else {}
 
 
 class Verified(NamedTuple):
@@ -902,7 +969,7 @@ async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
         rows = await read_state(spec, org)
     indexed = indexed_in(rows)
     width = await declared_width(spec) if indexed else 0
-    state = _State(rows, indexed, width)
+    state = _State(spec, rows, indexed, width)
     if _forgets.get((spec, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
@@ -968,14 +1035,15 @@ async def slot_vectors(spec: IndexSpec, org: str) -> dict[tuple[str, str], SlotV
     return None if state is None else state.vectors
 
 
-async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
-    """The namespaces of `org` whose index takes rows: method `hnsw`, or a `build` row
-    that keeps a graph serving (`domain.indexed_namespaces`); none when the state is
-    unreadable or the index is turned off for the deployment."""
+async def copy_tables(spec: IndexSpec, org: str) -> Mapping[str, str]:
+    """The graph table a write copies each namespace's index rows into, of the
+    namespaces of `org` whose method is `hnsw` and whose build has begun, or whose move
+    keeps its graph serving (`domain.copy_tables`); none when the state is unreadable or
+    the index is turned off for the deployment."""
     if switched_off():
-        return frozenset()
+        return {}
     state = await _state(spec, org)
-    return frozenset() if state is None else state.indexed
+    return {} if state is None else state.copied
 
 
 async def index_targets(spec: IndexSpec, org: str) -> dict[str, tuple[str, int]]:

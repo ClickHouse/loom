@@ -4,9 +4,12 @@ process wrote, and every replica's document reads and cache misses."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from server.core.vectors.index import budget as index_budget
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES
 from server.observability import otel_probes
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -343,3 +346,67 @@ def test_the_cold_and_timeout_gauges_export_each_replica_and_index() -> None:
         }
     finally:
         warm.reset()
+
+
+class _Parts:
+    """A probe client that answers the graph tables' active parts, the migrations
+    ledger's engine and every table's active parts."""
+
+    def __init__(self, tables: list[tuple[str, int]], engine: str) -> None:
+        self.tables, self.engine = tables, engine
+        self.sent: list[tuple[str, dict[str, object]]] = []
+
+    def query(self, sql: str, parameters: dict[str, object] | None = None) -> SimpleNamespace:
+        self.sent.append((sql, dict(parameters or {})))
+        if sql == otel_probes._VECTOR_PARTS_SQL:
+            return SimpleNamespace(result_rows=self.tables)
+        if sql == otel_probes._LEDGER_ENGINE_SQL:
+            return SimpleNamespace(result_rows=[(self.engine,)])
+        assert sql == index_budget.SERVICE_PARTS
+        return SimpleNamespace(result_rows=[(9_000,)])
+
+
+def test_the_parts_probe_exports_every_graph_table_and_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One series per graph table of every class, a table with no active part at 0, and
+    the part budget; the service's parts only on a managed service, read in Loom's
+    database as the build reads them."""
+    client = _Parts([("chunk_vectors", 1_900), ("chunk_vectors_3", 12)], "ReplicatedMergeTree")
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+
+    got = otel_probes._probe_vector_parts()
+
+    assert client.sent[0][1] == {"tables": list(otel_probes._GRAPH_TABLES)}
+    assert "currentDatabase()" not in otel_probes._LEDGER_ENGINE_SQL
+    assert [sql for sql, _ in client.sent][1:] == [otel_probes._LEDGER_ENGINE_SQL]
+    assert got["vector_parts"] == [
+        (1_900.0, {"table": "chunk_vectors"}),
+        (0.0, {"table": "chunk_vectors_2"}),
+        (12.0, {"table": "chunk_vectors_3"}),
+        (0.0, {"table": "chunk_vectors_4"}),
+        (0.0, {"table": "memory_vectors"}),
+        *((0.0, {"table": f"{cls}_hnsw"}) for cls in SHARED_GRAPH_CLASSES),
+    ]
+    assert got["vector_part_budget"] == [(2_500.0, {})]
+    assert got["vector_service_parts"] == []
+
+    client.engine = "SharedMergeTree"
+    assert otel_probes._probe_vector_parts()["vector_service_parts"] == [(9_000.0, {})]
+
+
+def test_the_cache_probe_reads_every_document_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The document reads count a read of any of the class's graph tables, named in
+    Loom's database as the query log names them."""
+    sent: list[Any] = []
+
+    class _Log(_QueryLog):
+        def query(self, sql: str, *_: object, **kw: Any) -> SimpleNamespace:
+            sent.append(kw.get("parameters"))
+            return super().query(sql)
+
+    _probe(monkeypatch, _Log(), "")
+    (params,) = sent
+    graphs = ["chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4"]
+    assert params["graphs"] == [f"{otel_probes.database()}.{t}" for t in graphs]

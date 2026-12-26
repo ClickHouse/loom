@@ -24,7 +24,7 @@ from tests.unit.sql_strings import Literal, literals
 # `loom` or a replacement field (a command's configured database, `{quoted(database)}`);
 # the table is a name, or the replacement field that names it, as written.
 _MUTATION_RE = re.compile(
-    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>[A-Za-z_]+|\{[^{}]+\})"
+    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>\w+|\{[^{}]+\})"
     r"|\{(?P<field>\w+(?:\.\w+)?)\})\s+"
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b"
 )
@@ -225,6 +225,11 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse stops searching the graph of a part that holds a deleted row. The
         # drop is done when the statement returns; nothing waits on system.mutations.
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
+        # The same for the other document graph tables, one of which holds a namespace's
+        # index once its build placed it there.
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_2", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_3", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_4", "DROP PARTITION"): 1,
         # The same for the memory index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
         # And for the staging table of each, which a build fills before it moves the
@@ -1635,7 +1640,7 @@ GOVERNANCE_PATHS = (
 
 def test_governance_adds_no_in_place_path() -> None:
     """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
-    retention restamp's stamp rewrite, the redaction's scrubs and the index and staging
+    retention restamp's stamp rewrite, the redaction's scrubs and the graph and staging
     partitions an erasure drops are the only ones."""
     paths = sorted(
         path
@@ -1672,6 +1677,9 @@ def test_governance_adds_no_in_place_path() -> None:
                     ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION")
                     for table in (
                         "chunk_vectors",
+                        "chunk_vectors_2",
+                        "chunk_vectors_3",
+                        "chunk_vectors_4",
                         "memory_vectors",
                         "chunk_vectors_staging",
                         "memory_vectors_staging",

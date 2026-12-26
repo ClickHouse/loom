@@ -1245,8 +1245,13 @@ _CENSUS: tuple[Substrate, ...] = (
     # the chunk's identity. Its step drops whole partitions, so every row of a namespace
     # in scope leaves, and any row counts.
     Substrate("loom.chunk_vectors", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
+    # The three other graph tables of that index, which a namespace's index is placed in
+    # in place of the first: the same copies, dropped by the same step.
+    Substrate("loom.chunk_vectors_2", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
+    Substrate("loom.chunk_vectors_3", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
+    Substrate("loom.chunk_vectors_4", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
     # The staging table a build of that index fills and checks before it moves the parts
-    # in: the same copies, dropped by the same step before the index table.
+    # in: the same copies, dropped by the same step before the graph tables.
     Substrate("loom.chunk_vectors_staging", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
     # The index table for memory search vectors: a copy of each indexed search
     # document's vector under its identity, scope, key and version. Its step drops whole
@@ -1512,8 +1517,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # method or state word, counters, version ids and a cursor that is a copy of a
     # `loom.chunks` key; no chunk text and no vector.
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
-    # reset requests there; not counted. The step's census rows are `loom.chunk_vectors`
-    # and its staging table.
+    # reset requests there; not counted. The step's census rows are the four document
+    # graph tables and their staging table.
     # Under the Postgres authority the state is Postgres's (`pg_vector_state.delete`
     # deletes a namespace's) and this step deletes the rows the ClickHouse table holds.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),

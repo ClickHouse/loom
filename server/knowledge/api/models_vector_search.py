@@ -184,6 +184,22 @@ class ReplicaWarmth(BaseModel):
     warmup_seconds: float | None = None
 
 
+class VectorPartBudget(BaseModel):
+    """The active parts of the index table that holds, or would hold, the namespace's
+    index, against the part budget. A platform admin's read alone: the figures are the
+    deployment's."""
+
+    # The index table, named without its database.
+    table: str
+    # Its active parts, on the ClickHouse replica that answered.
+    parts: int
+    # vector_index_part_budget: the active parts one index table may take.
+    budget: int
+    # The share, 0 and up, of the org's allowance in that table its partitions' parts
+    # take: they over vector_index_parts_per_org_max times the budget.
+    share: float
+
+
 class ScopeStatus(BaseModel):
     """One scope's method and the state of its index. A viewer reads the sizes of the
     documents class's whole-namespace scope only."""
@@ -248,6 +264,14 @@ class ScopeStatus(BaseModel):
     # may read, which searches read only while every replica holds it: the documents
     # class's whole-namespace scope configured hnsw; empty otherwise.
     replicas: list[ReplicaWarmth] = Field(default_factory=list)
+    # The index table the graph is in, named without its database: the documents class's
+    # whole-namespace scope configured hnsw, or moving off it while its graph serves;
+    # null otherwise.
+    table: str | None = None
+    # The part figures of that table, or for a namespace not placed yet of the table it
+    # would take, or of the one with the most room while its build is held; null for
+    # anyone but a platform admin, for a scope not configured hnsw, and when unread.
+    part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's
@@ -281,7 +305,9 @@ class OrgBudget(BaseModel):
     # The org's loaded bytes over its share of the memory budget; null while the budget
     # is switched off (vector_index_memory_budget_bytes is 0).
     memory_share: float | None = None
-    # The org's index parts over its part allowance; null where it is not counted.
+    # The org's active parts in the index table the namespace's document index is in,
+    # over its allowance there (vector_index_parts_per_org_max times
+    # vector_index_part_budget); null before the index is placed, and when unread.
     parts_share: float | None = None
 
 

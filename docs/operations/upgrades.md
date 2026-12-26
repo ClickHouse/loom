@@ -3577,10 +3577,40 @@ and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md)
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
 needs no step: that build reads its own namespace caps, ignores the budget's settings,
 and begins every `queued` or `held` build again under its cache check (rule 507). A
-build held under the budget may then be built, or fail for the cache, there. Before
-rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
-above 0, set it to 0 on every running process and wait until the table carries no TTL
-(rule 231):
+build held under the budget may then be built, or fail for the cache, there.
+
+Before rolling back below migration 458, set `vector_index_tables_per_class` to `1`.
+Then set to `brute_force` every document namespace whose
+`loom knowledge vector-search status` names an index table other than `chunk_vectors`,
+one configured `hnsw` or one whose move off its graph keeps that graph serving, and
+every one whose build is held for the part budget: its status reads `held` with the
+`budget_limit` `vector_index_part_budget` or `vector_index_parts_per_org_max`, and the
+query below lists them all. Wait until each one's state reads `off` before any
+process of the build before starts, and keep it on `brute_force` until the newer build
+serves alone. The build before searches and erases every index in `chunk_vectors`
+alone, and reads a build held before it was placed as one that holds partitions: it
+would begin every such build at once, past `vector_index_builds_in_flight`, on tables
+already at the part budget. `vector_index_tables_per_class` at `1` releases no held
+build: the build still counts the parts of the one table offered, which held it already
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 922).
+
+```sql
+SELECT org, namespace FROM loom.chunk_vector_state FINAL
+WHERE slot = 'build' AND value = 'held'
+  AND JSONExtractString(detail, 'reason') = 'vector_index_parts';
+```
+
+Under the Postgres authority the document index's state is in Postgres: run this there
+in its place:
+
+```sql
+SELECT org, namespace FROM loom.chunk_vector_state
+WHERE slot = 'build' AND value = 'held' AND detail->>'reason' = 'vector_index_parts';
+```
+
+Before rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while
+it is above 0, set it to 0 on every running process and wait until the table carries no
+TTL (rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables

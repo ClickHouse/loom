@@ -220,6 +220,9 @@ _DOCUMENTS = frozenset(
         "loom.documents",
         "loom.chunks",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
         "loom.chunk_terms",
         "loom.chunk_ivf",
         "pg:loom.knowledge_heads",
@@ -574,6 +577,9 @@ _PATHS: dict[str, PathRule] = {
         frozenset(
             {
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.memory_vectors",
                 "loom.chunk_vectors_staging",
                 "loom.memory_vectors_staging",
@@ -726,6 +732,9 @@ _PATHS: dict[str, PathRule] = {
             {
                 "loom.chunks",
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.chunk_terms",
                 "loom.chunk_ivf",
                 "loom.discussion_turns",
@@ -815,7 +824,7 @@ _PATHS: dict[str, PathRule] = {
             "and a namespace's own before the worker writes them again after a reset"
         ),
     ),
-    # Every partition drop of a vector index build, of an index table or its staging
+    # Every partition drop of a vector index build, of a graph table or its staging
     # table, and its sweep's delete of a build row, the document index's, the memory
     # index's and each vector class's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
@@ -823,6 +832,9 @@ _PATHS: dict[str, PathRule] = {
         frozenset(
             {
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.memory_vectors",
                 "loom.chunk_vectors_staging",
                 "loom.memory_vectors_staging",

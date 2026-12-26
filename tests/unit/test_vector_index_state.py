@@ -150,6 +150,18 @@ def test_each_slot_has_its_writers() -> None:
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
     assert writing == {PG_STORE}
+    # The graph slot, which names the graph table a namespace's index was placed in: the
+    # placement alone writes it, through core's state module.
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_graph_slot\(")
+    assert {
+        path
+        for path, text in sources.items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    } == {"server/core/vectors/index/placement.py", STORE}
+    assert DOCUMENT_INDEX.graph_slot == pg_state.GRAPH_SLOT == "graph/documents"
     inserts = {
         S.write_method: vi.METHOD,
         S.write_unset_methods: vi.METHOD,
@@ -158,6 +170,7 @@ def test_each_slot_has_its_writers() -> None:
         S.write_build: vi.BUILD,
         S.write_purge: vi.PURGE,
         S.write_purge_due: vi.PURGE_DUE,
+        S.write_graph_slot: DOCUMENT_INDEX.graph_slot,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
@@ -178,6 +191,7 @@ def test_each_slot_has_its_writers() -> None:
         pg_state.WRITE_BUILD: vi.BUILD,
         pg_state.WRITE_PURGE: vi.PURGE,
         pg_state.WRITE_PURGE_DUE: vi.PURGE_DUE,
+        pg_state.WRITE_GRAPH_SLOT: pg_state.GRAPH_SLOT,
     }
     statements = {
         v
@@ -496,8 +510,15 @@ def test_the_index_columns_are_listed_once() -> None:
     stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
     assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
     assert repo._COPIED == ", ".join(stamped)
-    copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
-    given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    copies = (
+        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
+        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired,
+    )
+    given = (
+        repo.COPIES[DOCUMENT_INDEX.index_table].revision,
+        repo.COPIES[DOCUMENT_INDEX.index_table].revision_shown,
+        repo.COPIES[DOCUMENT_INDEX.index_table].revisions,
+    )
     for statement in (*copies, *given):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
     for statement in given:
@@ -597,13 +618,13 @@ async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
             detail=detail,
         )
     read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
 
     db = FakePg().install(monkeypatch)
     for org, ns, slot, value, detail in rows:
         db.put(org, ns, slot, value, json.loads(detail))
     read = await index_state.read_state(DOCUMENT_INDEX, "o")
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
     assert db.statements() == [pg_state.STATE]
 
 
@@ -1082,7 +1103,7 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
 ) -> None:
     """Postgres's read of an org's state returns namespace, slot and value: every caller of
     the document index's cached or fresh rows (the state, the indexed namespaces, the
-    pending drop and a purge request's method check) answers on them as on ClickHouse's
+    pending drop, a purge request's method check and the tables a write copies into) answers on them as on ClickHouse's
     rows, which also hold each detail and version."""
     full = [
         {"namespace": "a", "slot": vi.METHOD, "value": vi.HNSW},
@@ -1102,7 +1123,7 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     narrow = [{k: r[k] for k in ("namespace", "slot", "value")} for r in full]
 
     async def answers(rows: list[dict[str, Any]]) -> Any:
-        state = index_state._State(rows, vi.indexed_namespaces(rows), 0)
+        state = index_state._State(DOCUMENT_INDEX, rows, vi.indexed_namespaces(rows), 0)
 
         async def cached(spec: Any, org: str, *, fresh: bool = False) -> index_state._State:
             return state
@@ -1110,13 +1131,16 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
         monkeypatch.setattr(index_state, "_state", cached)
         drops = {ns: vi.drop_to_come(rows, ns) for ns in "abcdef"}
         purges = {ns: await index_state._has_method(DOCUMENT_INDEX, "o", ns) for ns in "abcdef"}
-        return state.indexed, state.values, drops, purges
+        return state.indexed, state.values, drops, purges, state.copied
 
     got = await answers(narrow)
     assert got == await answers(full)
     assert got[2] == dict.fromkeys("abcdef", False) | {"b": True}
     # a purge request is written for a namespace with a method row
     assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
+    # a write copies index rows for the namespace whose method is `hnsw` and whose build
+    # has begun
+    assert got[4] == {"a": DOCUMENT_INDEX.index_table}
 
 
 def test_only_the_memory_index_reads_the_build_targets() -> None:

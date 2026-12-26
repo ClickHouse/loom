@@ -41,6 +41,11 @@ EMBEDDING_SURFACES = (
     # index of one width. It gets no twin and no re-embedding: publication empties it
     # and declares its index for the new width.
     EmbeddingSurface("chunk_vectors", "embedding", "derive_index"),
+    # The three other graph tables of that index, which a namespace's index is placed
+    # in in place of the first: the same copies, emptied and declared with it.
+    EmbeddingSurface("chunk_vectors_2", "embedding", "derive_index"),
+    EmbeddingSurface("chunk_vectors_3", "embedding", "derive_index"),
+    EmbeddingSurface("chunk_vectors_4", "embedding", "derive_index"),
     # The staging table a build of that index fills before it moves the parts in: the
     # index table's structure, emptied and declared for the new width with it. A build
     # in flight begins again under the new model.

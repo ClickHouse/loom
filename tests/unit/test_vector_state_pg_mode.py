@@ -141,6 +141,40 @@ async def test_the_document_index_state_is_postgres_s_alone(ch: RecordingCH, db:
     assert await index_state.pending_drops(DOCUMENT_INDEX, ORG) == []
 
 
+async def test_the_graph_slot_is_read_with_the_build_states_through_the_method_rows(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """The build's state reads name each namespace's graph table from its graph slot
+    in the same statement, and the graph slots' own read, as both reach the slot,
+    reaches it from the namespace's `method` row: the slot is outside the partial
+    index's predicate, so a read of it alone would read every row. Fails on a separate
+    statement for the slot, or on a slot read with no `method` row to reach it."""
+    placed = DOCUMENT_INDEX.tables[2]
+    db.put(ORG, "a", vi.METHOD, vi.HNSW)
+    db.put(ORG, "a", vi.BUILD, vi.READY)
+    db.put(ORG, "a", pg_state.GRAPH_SLOT, placed)
+    db.put(ORG, "b", pg_state.GRAPH_SLOT, DOCUMENT_INDEX.tables[1])  # no `method` row
+
+    assert [(s.namespace, s.placed) for s in await index_state.build_states(DOCUMENT_INDEX)] == [
+        ("a", placed)
+    ]
+    assert (await index_state.build_state(DOCUMENT_INDEX, ORG, "a")).placed == placed
+    org = await index_state.org_build_states(DOCUMENT_INDEX, ORG)
+    assert [s.placed for s in org] == [placed]
+    assert await index_state.graph_slots(DOCUMENT_INDEX) == {(ORG, "a"): placed}
+    assert db.statements() == [
+        pg_state.BUILD_STATES,
+        pg_state.BUILD_STATE,
+        pg_state.ORG_BUILD_STATES,
+        pg_state.GRAPH_SLOTS,
+    ]
+    method_rows = (
+        f"IN (SELECT org, namespace FROM loom.chunk_vector_state WHERE slot = '{vi.METHOD}'"
+    )
+    assert all(method_rows in sql for sql in db.statements())
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
 async def test_the_memory_index_state_stays_in_clickhouse(ch: RecordingCH, db: FakePg) -> None:
     """Under the Postgres authority the memory index's state, which ClickHouse keeps in
     both modes, sends ClickHouse's statements and no Postgres one, its purge request
@@ -211,7 +245,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
 ) -> None:
     """With the ClickHouse authority each document state statement is ClickHouse's
     joined one, and no Postgres call is made by core's state module, the postings'
-    store, the erasure's fill wait, the orphan read, the build row's sweep or the
+    store, the erasure's fill wait, the indexed namespaces' read, the build row's sweep or the
     boot's one-time steps."""
     await _every_statement(DOCUMENT_INDEX)
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == _in_order(DOCUMENT_INDEX)
@@ -235,7 +269,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
         terms_store.WRITE_TERMS,
         terms_store.WRITE_TERMS_RESET,
         steps_memory.TERMS_FILL.of_org,
-        repo.INDEXED_NAMED,
+        repo.INDEXED,
     ]
     ch.calls.clear()
     await saga_steps.delete_chunk_vector_build_row(ORG, "a")
@@ -281,7 +315,7 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
 
     monkeypatch.setattr(target, name, holding)
     before = asyncio.gather(
-        index_state.indexed_namespaces(DOCUMENT_INDEX, ORG),
+        index_state.slot_values(DOCUMENT_INDEX, ORG),
         index_state.verified_states(DOCUMENT_INDEX, ORG),
     )
     for _ in range(5):
@@ -298,7 +332,8 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
 
 
 async def _reads_hnsw() -> None:
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == {"a"}
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values[("a", vi.METHOD)] == vi.HNSW
     verified = await index_state.verified_states(DOCUMENT_INDEX, ORG)
     assert verified is not None and verified.states["a"].method == vi.HNSW
 
@@ -352,24 +387,27 @@ async def test_a_graph_a_build_keeps_serving_is_read_and_counted_from_postgres(
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 
-async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
+async def test_an_indexed_namespace_holds_a_method_when_postgres_holds_its_row(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The partitions are read from ClickHouse first, then the method rows from
-    Postgres: a namespace with a method keeps its partitions; one without, or one
-    whose name Postgres cannot store, is an orphan. Fails on a read of ClickHouse's
-    state table, or on the Postgres read first, which would miss a method written
-    between the two."""
+    Postgres: a namespace with a method is flagged so and keeps its partitions; one
+    without, or one whose name Postgres cannot store, is not, and the sweep drops it.
+    Fails on a read of ClickHouse's state table, or on the Postgres read first, which
+    would miss a method written between the two."""
     db.put(ORG, "kept", vi.METHOD, vi.HNSW)
     db.put(ORG, "postings", terms.TERMS, terms.COMPLETE)
     order: list[str] = []
+    # One row per graph table that holds the namespace: an orphan in two tables is one.
+    first, second = repo._TABLES[:2]
     indexed = [
-        {"org": ORG, "namespace": "kept"},
-        {"org": ORG, "namespace": "postings"},
-        {"org": ORG, "namespace": "bad\x00name"},
-        {"org": "other", "namespace": "kept"},
+        {"graph": first, "org": ORG, "namespace": "kept"},
+        {"graph": first, "org": ORG, "namespace": "postings"},
+        {"graph": second, "org": ORG, "namespace": "postings"},
+        {"graph": first, "org": ORG, "namespace": "bad\x00name"},
+        {"graph": second, "org": "other", "namespace": "kept"},
     ]
-    ch.on(repo.INDEXED, lambda *_: order.append("clickhouse") or indexed)
+    ch.on(repo.INDEXED_GRAPHS, lambda *_: order.append("clickhouse") or indexed)
     fetch = db.fetch
 
     async def logged(sql: str, *args: Any) -> list[Any]:
@@ -378,14 +416,15 @@ async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
 
     monkeypatch.setattr(pg, "fetch", logged)
     found = await repo.indexed()
-    assert list(found.items()) == [
-        ((ORG, "bad\x00name"), False),
-        ((ORG, "kept"), True),
-        ((ORG, "postings"), False),
-        (("other", "kept"), False),
+    assert found == [
+        (first, ORG, "kept", True),
+        (first, ORG, "postings", False),
+        (second, ORG, "postings", False),
+        (first, ORG, "bad\x00name", False),
+        (second, "other", "kept", False),
     ]
     assert order == ["clickhouse", "postgres"]
-    assert [st.sql for st in ch.calls] == [repo.INDEXED]
+    assert [st.sql for st in ch.calls] == [repo.INDEXED_GRAPHS]
     assert db.statements() == [pg_state.SLOT_ROWS]
 
 

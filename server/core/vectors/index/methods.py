@@ -54,7 +54,7 @@ Memory's write-time conflict check reads `method_for` to pick its candidate read
 memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
 The document read plan (`vector_index_read.plan`) reads the org's slots once and ranks
 each namespace of a search by `method_from` over them. A build begins only for a
-namespace whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so both
+namespace whose `method` row says `hnsw` (`domain.indexed_namespaces`) or `ivf`, so both
 rank a scope whose `hnsw` or `ivf` is the class default by its scan.
 """
 
@@ -77,6 +77,7 @@ from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     Method,
     VectorClass,
+    placed_table,
     scanned_columns,
 )
 from server.settings import settings
@@ -184,7 +185,7 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
     """The slot name of (kind, class, scope). The namespace-wide scope keeps the bare
     names (`method`, `build`, `reset`, ...), in the class's own state table; every other
     scope is `<kind>/<class>/<scope>`; `table`, `copy` and `upgrade` are
-    `<kind>/<class>`."""
+    `<kind>/<class>`. The graph slot is `domain.graph_slot`'s."""
     if kind in _CLASS_KINDS:
         return f"{kind}/{cls}"
     if not scope:
@@ -286,7 +287,7 @@ class MethodState:
     source: Source
     # Why `serving` differs from what the stored row asked for; None when it does not.
     reason: Reason | None
-    # The graph table a scope serving `hnsw` reads; None otherwise.
+    # The graph table a scope serving `hnsw` reads (`classes.placed_table`); None otherwise.
     table: str | None = None
     # The centroid generation an `ivf` scope reads; 0 otherwise, and for an `ivf` scope
     # read as one cluster.
@@ -381,7 +382,9 @@ def method_from(
         phase=phase,
         source=source,
         reason=reason,
-        table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
+        table=placed_table(cls, values.get((ns, vi.graph_slot(cls)), ""))
+        if serving == "hnsw"
+        else None,
         generation=generation,
     )
 

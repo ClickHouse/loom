@@ -34,6 +34,7 @@ from server.core.vectors.index import budget, build, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.observability import otel_probes
 from server.settings import settings
@@ -174,8 +175,10 @@ def _state(
     built_for: int | None,
     method: str = vi.HNSW,
     org: str = "acme",
+    placed: str = "",
 ) -> IndexState:
-    """A scope's state, its build begun for the reset `built_for`, or for none (`off`)."""
+    """A scope's state, its build begun for the reset `built_for`, or for none (`off`),
+    its index in the graph table `placed` names."""
     return IndexState(
         org=org,
         namespace=ns,
@@ -187,6 +190,7 @@ def _state(
         build_age_ms=0,
         detail={} if built_for is None else {"reset": built_for},
         ages_ms={},
+        placed=placed,
     )
 
 
@@ -697,27 +701,32 @@ def test_each_build_pass_resumes_from_the_cursor_the_one_before_left(
 
 
 class _Store:
-    """A class's index store: one stored vector per scope, its graph load, its estimate."""
+    """A class's index store: one stored vector per scope, its graph load, its estimate,
+    and the graph table each read named."""
 
     def __init__(self, *, estimate: int = 10, load_error: Exception | None = None) -> None:
         self.estimate, self.load_error = estimate, load_error
+        self.tables: list[str] = []
 
-    async def stored_key(self, org: str, namespace: str, *, model: str) -> str:
+    async def stored_key(self, org: str, namespace: str, *, model: str, table: str) -> str:
+        self.tables.append(table)
         return "key-1"
 
-    async def warm(self, org: str, namespace: str, **_: Any) -> dict[str, float]:
+    async def warm(self, org: str, namespace: str, *, table: str, **_: Any) -> dict[str, float]:
+        self.tables.append(table)
         if self.load_error is not None:
             raise self.load_error
         return {}
 
-    async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]:
+    async def parts(self, org: str, namespace: str, *, model: str, table: str) -> dict[str, int]:
+        self.tables.append(table)
         return {"estimate": self.estimate}
 
 
 def _warm_planes(store: _Store, model: Any = lambda: "model-1") -> dict[str, Any]:
     return {
         "documents": SimpleNamespace(
-            spec=SimpleNamespace(name="documents"), store=store, hooks=SimpleNamespace(model=model)
+            spec=DOCUMENT_INDEX, store=store, hooks=SimpleNamespace(model=model)
         )
     }
 
@@ -726,7 +735,7 @@ def _warm_planes(store: _Store, model: Any = lambda: "model-1") -> dict[str, Any
 def ready_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
     async def build_states(_spec: Any) -> list[IndexState]:
         return [
-            _state("docs", vi.READY, reset=1, built_for=1),
+            _state("docs", vi.READY, reset=1, built_for=1, placed=DOCUMENT_INDEX.tables[1]),
             _state("off", vi.READY, reset=1, built_for=1, method=vi.BRUTE_FORCE),
         ]
 
@@ -734,8 +743,11 @@ def ready_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_warm_up_loads_each_ready_hnsw_scope_and_times_it(ready_scopes: None) -> None:
-    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store()), float("inf"), []))
+    store = _Store()
+    warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(store), float("inf"), []))
     assert list(warm) == ["documents:acme/docs"] and graphs
+    # each read is of the graph table the scope's index was placed in
+    assert store.tables == [DOCUMENT_INDEX.tables[1]] * 3
 
 
 def test_a_graph_that_does_not_load_is_not_restored(
@@ -956,7 +968,7 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
         return 0
 
     async def build_states(spec: Any) -> list[IndexState]:
-        seen.append((spec.name, statement_timeout_var.get()))
+        seen.append((spec.vector_class, statement_timeout_var.get()))
         return [_state("docs", vi.READY, reset=1, built_for=1)]
 
     monkeypatch.setattr(restore, "reconcile", reconcile)

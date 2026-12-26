@@ -44,6 +44,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
+from server.erasure.store.steps_held import vector_rows_sql
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.vector_copy import CopyRows
@@ -430,16 +431,17 @@ def _version_pairs(versions: Mapping[str, Sequence[int]]) -> list[tuple[str, int
 async def versions_with_vectors(
     org: str, namespace: str, versions: Mapping[str, Sequence[int]], *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether a chunk of one of the documents' `versions` has a vector copy, which the
-    document index's rebuild drops once its chunks are gone."""
+    """Whether a chunk of one of the documents' `versions` has a vector copy in a graph
+    table, whichever one the namespace's index was placed in, which the document index's
+    rebuild drops once its chunks are gone."""
     client = ch or _default_client()
+    where = f"org = {{org:String}} AND {NS_EQ} AND (source_uri, doc_version) IN {_PAIRS}"
     for part in chunks(_version_pairs(versions)):
         rows = await client.query_all(
-            "SELECT count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            f"AND {NS_EQ} AND (source_uri, doc_version) IN {_PAIRS}",
+            f"SELECT 1 FROM ({vector_rows_sql('source_uri', where)}) LIMIT 1",
             {"org": org, "ns": namespace, "pairs": list(part)},
         )
-        if rows and int(rows[0]["n"]):
+        if rows:
             return True
     return False
 

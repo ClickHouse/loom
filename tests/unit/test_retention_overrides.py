@@ -126,7 +126,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 13
+    assert len(out) == 16
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -237,6 +237,9 @@ def test_namespace_retention_preserves_audit_rows() -> None:
         "loom.agent_events_private",
         "loom.chunk_ivf",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
         "loom.chunk_vectors_staging",
         "loom.chunks",
         "loom.conversations",
@@ -325,7 +328,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to thirteen tables and leaves audit rows alone."""
+    """Namespace retention applies to sixteen tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -335,7 +338,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 13
+    assert n == 16
 
 
 @pytest.mark.asyncio
@@ -696,6 +699,9 @@ _UNTIERED = (
     "loom.memory_vectors_staging",
     "loom.chunk_ivf",
     "loom.chunk_vectors",
+    "loom.chunk_vectors_2",
+    "loom.chunk_vectors_3",
+    "loom.chunk_vectors_4",
     "loom.chunk_vectors_staging",
 )
 
@@ -719,6 +725,9 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         "memory_vectors": "memory_embeddings",
         "memory_vectors_staging": "memory_embeddings",
         "chunk_vectors": "chunks",
+        "chunk_vectors_2": "chunks",
+        "chunk_vectors_3": "chunks",
+        "chunk_vectors_4": "chunks",
         "chunk_vectors_staging": "chunks",
         "read_receipts_private": "read_receipts",
         "chunk_ivf": "chunks",
@@ -742,6 +751,9 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
                 "loom.chunks",
                 "loom.chunk_ivf",
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.chunk_vectors_staging",
             ],
         }.get(source, [target.table])

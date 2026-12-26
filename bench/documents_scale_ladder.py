@@ -1151,6 +1151,16 @@ def _landed(
         time.sleep(1)
 
 
+def knowledge_tables() -> tuple[str, ...]:
+    """The ClickHouse tables of the documents and their chunks, without the database: the
+    documents, the chunks, the coded copy and every document graph table, any of which
+    may hold a namespace's index."""
+    from server.core.vectors.index.classes import graph_tables
+
+    graphs = tuple(t.removeprefix("loom.") for t in graph_tables("documents"))
+    return ("documents", "chunks", "chunk_ivf", *graphs)
+
+
 def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any]:
     """The stores' bytes, read while they hold `namespace` alone (`postgres-bytes` runs with
     `namespace-erasure`): Postgres's document heads (heap, TOAST and indexes) a head, with
@@ -1161,7 +1171,7 @@ def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any
     them, which are the earlier point's."""
     db = stores.loom_db
     out: dict[str, Any] = {}
-    tables = ("documents", "chunks", "chunk_ivf", "chunk_vectors")
+    tables = knowledge_tables()
     if final:
         for table in tables:
             stores.ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
@@ -1190,7 +1200,7 @@ def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any
         )
         for table in ("documents", "chunks")
     }
-    chunk_bytes = sum(int(parts.get(t, 0)) for t in ("chunks", "chunk_ivf", "chunk_vectors"))
+    chunk_bytes = sum(int(parts.get(t, 0)) for t in tables if t != "documents")
     out["clickhouse_bytes"] = {t: int(v) for t, v in parts.items()}
     out["clickhouse_bytes_per_doc"] = round(
         int(parts.get("documents", 0)) / max(1, counts["documents"])
@@ -1295,7 +1305,7 @@ def own_residue(stores: Stores, namespace: str | None) -> dict[str, int]:
     db = stores.loom_db
     scope = "org = {org:String}" + (" AND namespace = {ns:String}" if namespace else "")
     out: dict[str, int] = {}
-    for table in ("documents", "chunks", "chunk_ivf", "chunk_vectors"):
+    for table in knowledge_tables():
         out[table] = int(
             stores.ch.query(
                 f"SELECT count() FROM {db}.{table} WHERE {scope}",

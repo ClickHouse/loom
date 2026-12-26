@@ -18419,6 +18419,8 @@ export interface ScopeStatus {
   built_at?: string | null;
   verified_at?: string | null;
   replicas?: ReplicaWarmth[];
+  table?: string | null;
+  part_budget?: VectorPartBudget | null;
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
@@ -18429,6 +18431,13 @@ export interface ReplicaWarmth {
   warm: boolean;
   warmed_at?: string | null;
   warmup_seconds?: number | null;
+}
+
+export interface VectorPartBudget {
+  table: string;
+  parts: number;
+  budget: number;
+  share: number;
 }
 
 export interface VectorIvfStatus {

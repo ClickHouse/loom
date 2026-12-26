@@ -96,16 +96,17 @@ _OPS_SELECT: Final = "query_kind = 'Select' AND NOT startsWith(log_comment, 'wor
 OPS_READ: Final = f"type = 'QueryFinish' AND {_OPS_SELECT}"
 # A read's misses of the vector index cache, as `system.query_log` counts them.
 CACHE_MISSES: Final = "ProfileEvents['VectorSimilarityIndexCacheMisses']"
-# The replicas whose ops reads of a table missed the vector index cache in the last
-# `{s}` seconds: reads that finished, and reads that failed while they ran, among them a
-# graph read ClickHouse cancelled at its time limit while it loaded the graph.
+# The replicas whose ops reads of one of an index's graph tables missed the vector index
+# cache in the last `{s}` seconds: reads that finished, and reads that failed while they
+# ran, among them a graph read ClickHouse cancelled at its time limit while it loaded the
+# graph.
 EVICTED_SQL: Final = "SELECT DISTINCT replica FROM {replicas} SETTINGS skip_unavailable_shards = 1"
 _MISSES: Final = (
     "SELECT hostName() AS replica FROM system.query_log "
     "WHERE event_date >= toDate(now() - INTERVAL {s:UInt32} SECOND) "
     "AND event_time > now() - INTERVAL {s:UInt32} SECOND "
     f"AND type IN ('QueryFinish', 'ExceptionWhileProcessing') AND {_OPS_SELECT} "
-    f"AND has(tables, {{table:String}}) AND {CACHE_MISSES} > 0"
+    f"AND hasAny(tables, {{tables:Array(String)}}) AND {CACHE_MISSES} > 0"
 )
 # The build's warm-up read of an index: `{replicas}` runs a store's candidate read of a
 # stored vector on each replica (`warm_up`), which loads the namespace's graphs there,
@@ -331,22 +332,22 @@ def warmed(
 
 
 async def evicted_replicas(
-    table: str, *, seconds: int, ch: _Reader | None = None
+    tables: Sequence[str], *, seconds: int, ch: _Reader | None = None
 ) -> frozenset[str]:
-    """The replicas whose ops reads of `table` (`loom.`-qualified) missed the vector index
-    cache in the last `seconds`; none when the log could not be read, which leaves each
-    replica as its warm-up finds it."""
-    db, name = split_table(table)
+    """The replicas whose ops reads of one of `tables` (an index's graph tables,
+    `loom.`-qualified) missed the vector index cache in the last `seconds`; none when
+    the log could not be read, which leaves each replica as its warm-up finds it."""
+    named = [".".join(split_table(table)) for table in tables]
     try:
         rows = await on_every_replica(
             ch or _default_client(),
             EVICTED_SQL,
             _MISSES,
-            {"s": seconds, "table": f"{db}.{name}"},
+            {"s": seconds, "tables": named},
             settings={"max_execution_time": _LOG_SECONDS},
         )
     except Exception as e:  # noqa: BLE001 — an unread log marks nothing cold; a slow read still is
-        log.warning("vector index cache misses of %s unread: %s", table, error_summary(e))
+        log.warning("vector index cache misses of %s unread: %s", tables[0], error_summary(e))
         return frozenset()
     return frozenset(str(r["replica"]) for r in rows)
 

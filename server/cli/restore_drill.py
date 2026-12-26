@@ -463,9 +463,10 @@ async def warm_up(
                     continue
                 scope = scope_id(cls, s)
                 start = time.monotonic()
+                table = plane.spec.table_of(s.placed)
                 try:
-                    await build.keep_loaded(store, s.org, s.namespace, model=model)
-                    parts = await store.parts(s.org, s.namespace, model=model)
+                    await build.keep_loaded(store, s.org, s.namespace, model=model, table=table)
+                    parts = await store.parts(s.org, s.namespace, model=model, table=table)
                 except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
                     print(
                         f"loom restore-drill: the graphs of {scope} did not load: "

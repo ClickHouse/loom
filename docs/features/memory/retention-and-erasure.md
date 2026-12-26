@@ -320,7 +320,8 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 chunks search finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
 The vector index tables follow their source rows: `memory_vectors` takes the window of
-`memory_embeddings`, and `chunk_vectors` that of `chunks`, each with its staging table,
+`memory_embeddings`, and the document graph tables (`chunk_vectors` and the three a
+namespace's index can be placed in) that of `chunks`, each with its staging table,
 the same namespace overrides and no warm tier. An index row carries its source row's
 `created_at`, so it expires at the same instant. The index build copies no row past its
 expiry, and builds a namespace's index again when its hourly audit finds rows a TTL

@@ -131,7 +131,7 @@ def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under() -> None:
             "SYSTEM STOP TTL MERGES loom.memory_vectors_staging",
             "SYSTEM STOP TTL MERGES loom.memory_vectors",
             _ROW,
-            staging.replace_sql(MEMORY_INDEX),
+            staging.replace_sql(MEMORY_INDEX, MEMORY_INDEX.index_table),
         ],
         _MOVED,
         {"pid": pid["partition_id"]},

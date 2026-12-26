@@ -154,6 +154,9 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
             for cls in ("code", "conversations", "entities", "tracker", "other")
             for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
         ),
+        "chunk_vectors_2",
+        "chunk_vectors_3",
+        "chunk_vectors_4",
     )
 
 

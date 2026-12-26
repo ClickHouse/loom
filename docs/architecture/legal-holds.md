@@ -919,15 +919,15 @@ that name the person's entity records, a held document's included. Its plan is r
 records, which the step deletes last, so a release leg would have nothing left to find the held
 links by ([entity identity](entity-identity.md#erasure)). The held document and its text stay.
 
-**The index.** No statement deletes a row of `loom.chunk_vectors` or of its build's
-staging table, `loom.chunk_vectors_staging`: each is partitioned by namespace and carries
-an HNSW index. A held namespace's partitions of both are dropped and the build refills
-them from the chunks the hold kept (`rebuild_document_index`), with the index state kept;
-an unheld namespace's index is dropped with its state as before. The census leaves out a
-held document's rows of both tables, which a build may have refilled before it counts. A
-release runner asks for the index rebuild when either table holds a vector of its
-documents, and its residue counts neither: the rebuild drops both, and the count after it
-reads both.
+**The index.** No statement deletes a row of a document graph table (`loom.chunk_vectors`
+and the three beside it) or of their build's staging table, `loom.chunk_vectors_staging`:
+each is partitioned by namespace and carries an HNSW index. A held namespace's partitions
+of them are dropped and the build refills them from the chunks the hold kept
+(`rebuild_document_index`), with the index state kept; an unheld namespace's index is
+dropped with its state as before. The census leaves out a held document's rows of each,
+which a build may have refilled before it counts. A release runner asks for the index
+rebuild when any of them holds a vector of its documents, and its residue counts none: the
+rebuild drops them all, and the count after it reads them all.
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds

@@ -63,6 +63,7 @@ from server.core.vectors.index.domain import (
     IndexState,
     build_rows,
     fill_wait_ms,
+    graph_slot,
     index_state,
     writable_slot,
 )
@@ -95,6 +96,10 @@ WRITE_UNSET_METHODS = (
     + "ON CONFLICT (org, namespace, slot) DO NOTHING"
 )
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
+# The document index's graph slot (`IndexSpec.graph_slot`), whose row holds the graph
+# table the index build placed the namespace's index in, written once.
+GRAPH_SLOT = graph_slot("documents")
+WRITE_GRAPH_SLOT = _INSERT + f"VALUES ($1, $2, '{GRAPH_SLOT}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
 WRITE_RESET = (
     _INSERT
@@ -215,10 +220,19 @@ _ROW = f"org, namespace, slot, value, detail, {_WRITTEN_MS}, {_NOW_MS}"
 # The index's slots, through the partial index that holds no postings row: the list is the
 # index's predicate, in its order.
 _INDEX_SLOTS = ", ".join(f"'{slot}'" for slot in (METHOD, RESET, BUILD, PURGE, PURGE_DUE))
-_BUILD_ROWS = (
-    f"SELECT {_ROW} FROM loom.chunk_vector_state "
-    f"WHERE slot IN ({_INDEX_SLOTS})<of> ORDER BY org, namespace"
+# The graph slot rows of the namespaces that hold a `method` row, each found by its primary
+# key from a `method` row the partial index holds: the slot is outside the index's
+# predicate, and a read of it alone would read every row.
+_GRAPH_ROWS = (
+    f"SELECT {_ROW} FROM loom.chunk_vector_state WHERE slot = '{GRAPH_SLOT}' "
+    "AND (org, namespace) IN (SELECT org, namespace FROM loom.chunk_vector_state "
+    f"WHERE slot = '{METHOD}'<of>)"
 )
+_BUILD_ROWS = (
+    f"SELECT {_ROW} FROM loom.chunk_vector_state WHERE slot IN ({_INDEX_SLOTS})<of> "
+    f"UNION ALL {_GRAPH_ROWS} ORDER BY org, namespace"
+)
+GRAPH_SLOTS = _GRAPH_ROWS.replace("<of>", "")
 BUILD_STATES = _BUILD_ROWS.replace("<of>", "")
 ORG_BUILD_STATES = _BUILD_ROWS.replace("<of>", " AND org = $1")
 BUILD_STATE = _BUILD_ROWS.replace("<of>", " AND org = $1 AND namespace = $2")
@@ -427,6 +441,12 @@ async def read_slots(
     return _raw(await pg.fetch(NAMESPACE_SLOT_ROWS, list(slots), sample, org, namespace))
 
 
+async def graph_slots() -> list[dict[str, Any]]:
+    """The graph slot row of every namespace that holds one and a `method` row, as every
+    namespace whose index the build placed does (`GRAPH_SLOTS`)."""
+    return _raw(await pg.fetch(GRAPH_SLOTS))[0]
+
+
 async def models_holding(slot: str, value: str) -> list[dict[str, Any]]:
     """The org, namespace and detail's `model` of every `slot` row of the deployment
     that holds `value`."""
@@ -449,6 +469,13 @@ async def write_unset_methods(
     if not names or pg.unstorable(org):
         return
     await pg.execute(WRITE_UNSET_METHODS, org, names, value, encoded(detail), _actor(actor))
+
+
+async def write_graph_slot(org: str, namespace: str, table: str, *, actor: str) -> None:
+    """The namespace's graph slot row, naming the graph table `table` and no detail."""
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(WRITE_GRAPH_SLOT, org, namespace, table, _actor(actor))
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:

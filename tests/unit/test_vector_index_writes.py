@@ -16,6 +16,7 @@ tests/integration/test_vector_index_writes.py.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -60,6 +61,7 @@ class _CH:
     ) -> None:
         self.state, self.failing, self.width = state, failing, width
         self.partitions: list[str] = []
+        self.partitions_in = "loom.chunk_vectors"  # the graph table that holds them
         self.state_after_partitions: list[dict[str, Any]] | Exception | None = None
         self.state_reads: list[bool] = []
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
@@ -80,7 +82,8 @@ class _CH:
         if "_partition_id" in sql:
             if self.state_after_partitions is not None:
                 self.state = self.state_after_partitions
-            return [{"partition_id": p, "n": 3} for p in self.partitions]
+            held = f"FROM {self.partitions_in} " in sql
+            return [{"partition_id": p, "n": 3} for p in self.partitions] if held else []
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
@@ -118,6 +121,16 @@ class _CH:
 
 def _method(namespace: str, value: str = vi.HNSW) -> dict[str, Any]:
     return {"namespace": namespace, "slot": "method", "value": value, "detail": "{}"}
+
+
+def _build(namespace: str, value: str = vi.READY, **detail: Any) -> dict[str, Any]:
+    return {"namespace": namespace, "slot": "build", "value": value, "detail": json.dumps(detail)}
+
+
+def _index(namespace: str, build: str = vi.READY, **detail: Any) -> list[dict[str, Any]]:
+    """The state rows of a namespace whose method is `hnsw` and whose build has begun:
+    a write copies its index rows."""
+    return [_method(namespace), _build(namespace, build, **detail)]
 
 
 def _chunk(namespace: str = "docs", idx: int = 0, **over: Any) -> dict[str, Any]:
@@ -158,7 +171,7 @@ async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
     """A namespace whose method is `hnsw` gets the index row first, in an insert that
     leaves the graph to a merge; the row is the chunk's key, identity, vector and time,
     which its expiry counts from."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     rows = [_chunk(idx=0), _chunk(idx=1)]
 
     assert await chunk_writes.insert_chunks(rows) == 2  # type: ignore[arg-type]
@@ -188,10 +201,27 @@ async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
     assert ch.rows["loom.chunks"] == rows
 
 
+async def test_each_namespaces_index_rows_go_to_the_table_its_slot_names(install: Any) -> None:
+    """A namespace placed in another graph table gets its index rows there, one insert
+    a table, and one with no slot gets them in the first table. No part count is read:
+    a write is never refused for the part budget."""
+    placed = {"namespace": "docs", "slot": DOCUMENT_INDEX.graph_slot, "detail": "{}"}
+    ch = install(
+        _CH([*_index("docs"), *_index("notes"), placed | {"value": DOCUMENT_INDEX.tables[2]}])
+    )
+
+    await chunk_writes.insert_chunks([_chunk("docs"), _chunk("notes"), _chunk("docs", 1)])  # type: ignore[list-item]
+
+    assert ch.writes() == ["loom.chunk_vectors", "loom.chunk_vectors_3", "loom.chunks"]
+    assert [r["namespace"] for r in ch.rows["loom.chunk_vectors_3"]] == ["docs", "docs"]
+    assert [r["namespace"] for r in ch.rows["loom.chunk_vectors"]] == ["notes"]
+    assert not any("system.parts" in text for _, text, _, _ in ch.calls)
+
+
 async def test_a_failed_index_insert_fails_the_write_and_no_chunk_is_inserted(
     install: Any,
 ) -> None:
-    ch = install(_CH([_method("docs")], failing="loom.chunk_vectors"))
+    ch = install(_CH(_index("docs"), failing="loom.chunk_vectors"))
     with pytest.raises(BackendUnavailableError) as refused:
         await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
     assert refused.value.status_code == 503
@@ -221,11 +251,84 @@ async def test_a_namespace_without_the_method_inserts_chunks_only(install: Any) 
     assert [c[1] for c in ch.calls if c[0] == "read"] == [S.state]
 
 
+@pytest.mark.parametrize(
+    "build",
+    [
+        [],
+        [_build("docs", vi.OFF)],
+        [_build("docs", vi.QUEUED, limit="vector_index_builds_in_flight")],
+        [_build("docs", vi.HELD, reason=vi.REASON_PARTS, limit="vector_index_part_budget")],
+        # the same row as the Postgres authority's read gives it, its reason selected
+        [{**_build("docs", vi.HELD), "reason": vi.REASON_PARTS}],
+    ],
+)
+async def test_a_namespace_whose_build_has_not_begun_takes_no_index_row(
+    install: Any, build: list[dict[str, Any]]
+) -> None:
+    """A namespace whose method is `hnsw` and whose build has not begun (no build row,
+    `off`, `queued`, or held before it was placed in a graph table) gets its chunks
+    alone: no graph table takes a row, so a held build adds no partition to any. Its
+    build drops the namespace's partitions when it begins and copies what was written
+    before. A slot row naming a table changes nothing."""
+    placed = {"namespace": "docs", "slot": DOCUMENT_INDEX.graph_slot, "detail": "{}"}
+    ch = install(_CH([_method("docs"), placed | {"value": DOCUMENT_INDEX.tables[1]}, *build]))
+
+    await chunk_writes.insert_chunks([_chunk(), _chunk(idx=1)])  # type: ignore[list-item]
+
+    assert ch.writes() == ["loom.chunks"]
+    assert await index_state.copy_tables(DOCUMENT_INDEX, "o") == {}
+
+
+@pytest.mark.parametrize("build", [vi.QUEUED, vi.VERIFYING, vi.FAILED])
+async def test_a_move_that_keeps_its_graph_serving_writes_into_the_table_it_is_in(
+    install: Any, build: str
+) -> None:
+    """A move off `hnsw` keeps the graph serving until its check passes
+    (`domain.move_of`): its writes go on taking index rows, in the graph table its slot
+    names, though its `method` row is no longer `hnsw`. Once the move keeps no graph,
+    the scan serves and no index row is written."""
+    placed = {"namespace": "docs", "slot": DOCUMENT_INDEX.graph_slot, "detail": "{}"}
+    move = {"method": vi.EXACT, vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 2}}
+    state = [_method("docs", vi.EXACT), placed | {"value": DOCUMENT_INDEX.tables[1]}]
+    ch = install(_CH([*state, _build("docs", build, **move)]))
+
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+
+    assert ch.writes() == ["loom.chunk_vectors_2", "loom.chunks"]
+
+    unserved = {"method": vi.EXACT, vi.SERVING: vi.BRUTE_FORCE}
+    ch = install(_CH([*state, _build("docs", build, **unserved)]))
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    assert ch.writes() == ["loom.chunks"]
+
+
+@pytest.mark.parametrize(
+    ("build", "detail"),
+    [
+        (vi.BUILDING, {}),
+        (vi.READY, {}),
+        (vi.FAILED, {}),
+        (vi.HELD, {"reason": vi.REASON_BUDGET, "limit": "vector_index_memory_budget_bytes"}),
+        (vi.HELD, {"limit": "vector_index_builds_in_flight"}),
+    ],
+)
+async def test_a_namespace_whose_build_has_begun_takes_its_index_rows(
+    install: Any, build: str, detail: dict[str, Any]
+) -> None:
+    """A build that has begun holds partitions, held for memory or a slot after it
+    began included: a write copies the namespace's index rows into its table."""
+    ch = install(_CH(_index("docs", build, **detail)))
+
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+
+    assert ch.writes() == ["loom.chunk_vectors", "loom.chunks"]
+
+
 async def test_rows_of_another_model_or_width_get_no_index_row(install: Any) -> None:
     """A partition holds one model, and a part that holds a vector of another width
     than the index's cannot be merged into a part with a graph: such a chunk is written
     without an index row."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     rows = [
         _chunk(idx=0),
         _chunk(idx=1, embedding_model="older-model"),
@@ -238,7 +341,7 @@ async def test_rows_of_another_model_or_width_get_no_index_row(install: Any) -> 
     assert len(ch.rows["loom.chunks"]) == 5
 
     # a batch with no row the index holds issues no index insert
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     await chunk_writes.insert_chunks([_chunk(embedding_model="older-model")])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"]
 
@@ -251,19 +354,22 @@ async def test_an_index_declared_for_another_width_gets_no_row(install: Any) -> 
     move = dict(revision=3, upto_version=9, to_namespace="docs", to_version=11, to_revision=4)
     at = datetime(2026, 1, 2, 3, 4, 5)
 
-    ch = install(_CH([_method("docs")], width=WIDTH * 2))
+    ch = install(_CH(_index("docs"), width=WIDTH * 2))
     await chunk_writes.insert_chunks([_chunk(idx=0), _chunk(idx=1)])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"] and len(ch.rows["loom.chunks"]) == 2
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
     await chunk_writes.unretire("o", "docs", "doc://a", [5], at)
     dims = [c[2]["dim"] for c in ch.calls if "INSERT INTO loom.chunk_vectors" in c[1]]
     assert dims == [WIDTH * 2, WIDTH * 2]
-    for statement in (vector_index_repo.COPY_REVISION, vector_index_repo.FILL_VERSIONS):
+    for statement in (
+        vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].revision,
+        vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
+    ):
         # the vector is the copy row's, of the declared width
         assert "embedding_dim = {dim:UInt16}" in statement
         assert "length(c.embedding) = k.embedding_dim" in statement
 
-    ch = install(_CH([_method("docs")], width=0))
+    ch = install(_CH(_index("docs"), width=0))
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
     await chunk_writes.unretire("o", "docs", "doc://a", [5], at)
@@ -273,7 +379,7 @@ async def test_an_index_declared_for_another_width_gets_no_row(install: Any) -> 
 async def test_the_declared_width_is_read_with_the_state_and_kept_as_long(install: Any) -> None:
     """One read of the declared index per org and cache period, whatever number of
     writes: the move's copy and the restore's fill carry the width it returned."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     move = dict(revision=3, upto_version=9, to_namespace="docs", to_version=11, to_revision=4)
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
     ch.width = WIDTH * 2  # declared again since: not read before the cache period ends
@@ -295,14 +401,14 @@ async def test_a_move_copies_the_index_rows_first(
         return {key: retention_stamp.Stamp(30, 90, 7, 0.0) for key in keys if key[1] == "dst"}
 
     monkeypatch.setattr(retention_stamp, "stamps", stamps)
-    ch = install(_CH([_method("dst")]))
+    ch = install(_CH(_index("dst")))
     move = dict(revision=3, upto_version=9, to_namespace="dst", to_version=11, to_revision=4)
 
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
 
     assert ch.writes() == ["loom.chunk_vectors", "loom.chunks"]
     kind, sql, params, settings = ch.executed()[0]
-    assert sql == vector_index_repo.COPY_REVISION
+    assert sql == vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].revision
     assert sql.startswith("INSERT INTO loom.chunk_vectors ") and " FROM loom.chunk_ivf " in sql
     # one row a chunk, the newest ingestion's: the choice is the statement's
     assert " ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx) AS k " in sql
@@ -327,12 +433,12 @@ async def test_a_move_copies_the_index_rows_first(
     assert (chunk_copy[2]["rd"], chunk_copy[2]["ord"], chunk_copy[2]["wd"]) == (30, 90, 7)
 
     # the place it leaves has the method, the place it goes has not: chunks only
-    ch = install(_CH([_method("src")]))
+    ch = install(_CH(_index("src")))
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
     assert ch.writes() == ["loom.chunks"]
 
     # a failed index copy fails the move's copy before any chunk is copied
-    ch = install(_CH([_method("dst")], failing="INSERT INTO loom.chunk_vectors"))
+    ch = install(_CH(_index("dst"), failing="INSERT INTO loom.chunk_vectors"))
     with pytest.raises(BackendUnavailableError, match="could not be written"):
         await chunk_writes.copy_revision("o", "src", "doc://a", **move)
     assert ch.writes() == ["loom.chunk_vectors"]
@@ -343,7 +449,7 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
     whatever the copied rows held, then the chunks with the flags read by `chunk_idx`:
     a chunk the flags do not name is written hidden. The count of what landed reads
     the copy's version only, so a copy into its own namespace is not counted twice."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     flags = chunks_repo.ChunkFlags(
         idx=(0, 1, 2), reason=("", "css_hidden", ""), passage=("", "p" * 64, ""), hidden=(0, 1, 0)
     )
@@ -353,7 +459,7 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
 
     assert ch.writes() == ["loom.chunk_vectors", "loom.chunks"]
     index, chunks = ch.executed()
-    assert index[1] == vector_index_repo.COPY_REVISION_SHOWN
+    assert index[1] == vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].revision_shown
     assert "has({shown:Array(UInt32)}, chunk_idx)" in index[1] and "hidden = 0" not in index[1]
     assert index[2]["shown"] == [0, 2]
     assert (
@@ -371,10 +477,13 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
     assert "countIf(namespace = {to_ns:String} AND doc_version = {to_v:UInt64}) AS there" in count
 
     # a move carries no flags: the copied rows' own flag decides the index rows
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **copy)
     index, chunks = ch.executed()
-    assert index[1] == vector_index_repo.COPY_REVISION and "shown" not in index[2]
+    assert (
+        index[1] == vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].revision
+        and "shown" not in index[2]
+    )
     assert "f_idx" not in chunks[2] and "indexOf" not in chunks[1]
 
 
@@ -392,14 +501,18 @@ async def test_a_restore_fills_the_index_rows_before_it_unretires(
         return dict.fromkeys(scopes, days)
 
     monkeypatch.setattr(retention_stamp, "index_ttl_days", index_ttl_days)
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     at = datetime(2026, 1, 2, 3, 4, 5)
 
     await chunk_writes.unretire("o", "docs", "doc://a", [5, 6], at)
 
     assert ch.writes() == ["loom.chunk_vectors", "DELETE"]
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
-    fill = vector_index_repo.FILL_VERSIONS_UNEXPIRED if days else vector_index_repo.FILL_VERSIONS
+    fill = (
+        vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired
+        if days
+        else vector_index_repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions
+    )
     assert sql == fill
     assert settings["materialize_skip_indexes_on_insert"] == 0
     assert params == {
@@ -416,7 +529,7 @@ async def test_a_restore_fills_the_index_rows_before_it_unretires(
     assert "doc_superseded_at IS NULL" in sql
 
     # a failed fill leaves the version retired
-    ch = install(_CH([_method("docs")], failing="INSERT INTO loom.chunk_vectors"))
+    ch = install(_CH(_index("docs"), failing="INSERT INTO loom.chunk_vectors"))
     with pytest.raises(BackendUnavailableError, match="could not be written"):
         await chunk_writes.unretire("o", "docs", "doc://a", [5], at)
     assert ch.writes() == ["loom.chunk_vectors"]
@@ -434,12 +547,12 @@ async def test_an_unreadable_state_writes_no_index_row(install: Any) -> None:
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"]
 
-    ch.state = [_method("docs")]
+    ch.state = _index("docs")
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks", "loom.chunk_vectors", "loom.chunks"]
 
     # a client that has not connected is as unreadable
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     ch._client = None  # type: ignore[assignment]
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
     assert ch.writes() == ["loom.chunks"]
@@ -448,7 +561,7 @@ async def test_an_unreadable_state_writes_no_index_row(install: Any) -> None:
 async def test_an_index_insert_names_the_batchs_own_org(install: Any) -> None:
     """The state is read for the org of the batch's rows, and another org's `hnsw`
     namespace of the same name turns nothing on."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     await chunk_writes.insert_chunks([_chunk(org="other-org")])  # type: ignore[list-item]
     state_read = next(c for c in ch.calls if c[0] == "read")
     assert state_read[2] == {"org": "other-org"}
@@ -456,7 +569,7 @@ async def test_an_index_insert_names_the_batchs_own_org(install: Any) -> None:
 
 
 async def test_a_reset_after_an_erasure_is_written_only_where_an_index_is(install: Any) -> None:
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     await chunk_writes.reset_after_erasure("o", "plain")
     assert ch.writes() == []
     await chunk_writes.reset_after_erasure("o", "docs")
@@ -474,7 +587,7 @@ async def test_a_reset_after_an_erasure_is_written_only_where_an_index_is(instal
     assert ch.writes() == ["loom.chunk_vector_state"]
 
     # a request that cannot be written is logged: the write it follows keeps its answer
-    ch = install(_CH([_method("docs")], failing="INSERT INTO loom.chunk_vector_state"))
+    ch = install(_CH(_index("docs"), failing="INSERT INTO loom.chunk_vector_state"))
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == ["loom.chunk_vector_state"]
 
@@ -485,11 +598,9 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     """A namespace erasure deletes the state rows, and a method can be turned off: a
     write that held the older state put its index rows in first, and no rebuild would
     remove them. The state is read again, not taken from the cache, and where the
-    namespace has no index its partitions of the index table are dropped."""
-    ch = install(_CH([_method("docs")]))
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset(
-        {"docs"}
-    )  # cached
+    namespace has no index its partitions of every graph table are dropped."""
+    ch = install(_CH(_index("docs")))
+    assert await index_state.copy_tables(DOCUMENT_INDEX, "o") == {"docs": "loom.chunk_vectors"}
     ch.state, ch.partitions = [], ["0af3"]  # the erasure deleted the namespace's state
 
     await chunk_writes.reset_after_erasure("o", "docs")
@@ -498,10 +609,11 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
     assert sql.startswith("ALTER TABLE loom.chunk_vectors DROP PARTITION ID ")
     assert params == {"partition_id": "0af3"}
-    partitions_read = next(c for c in ch.calls if "_partition_id" in c[1])
-    assert partitions_read[2] == {"org": "o", "ns": "docs"}  # the namespace's own, no other
+    partitions_read = [c for c in ch.calls if "_partition_id" in c[1]]
+    assert len(partitions_read) == len(DOCUMENT_INDEX.tables)
+    assert all(c[2] == {"org": "o", "ns": "docs"} for c in partitions_read)  # its own, no other
     # what it read is what the next write is served
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
+    assert await index_state.copy_tables(DOCUMENT_INDEX, "o") == {}
 
     # a method that was turned off, once the build has dropped the index and written
     # `off`, the same; a namespace that holds no row, no statement
@@ -526,7 +638,7 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
 
     # the other way: a method the cache has not seen yet takes the reset, and no drop
     ch = install(_CH([]))
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
+    assert await index_state.copy_tables(DOCUMENT_INDEX, "o") == {}
     ch.state, ch.partitions = [_method("docs")], ["0af3"]
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == ["loom.chunk_vector_state"]
@@ -620,7 +732,7 @@ async def test_state_writes_and_an_erased_writes_state_read_are_sequentially_con
     on the state as it is now: both hold across replicas only while the read sees a
     row another replica wrote. The cached read a chunk batch makes does not pay for
     that."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
     assert ch.state_reads == [False]
     await chunk_writes.reset_after_erasure("o", "docs")
@@ -632,7 +744,7 @@ async def test_state_writes_and_an_erased_writes_state_read_are_sequentially_con
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.state_reads == [True, True]
 
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_index("docs")))
     await index_state.request_reset_every_index(DOCUMENT_INDEX, vi.RESET_REEMBED, actor="p")
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
     assert sql == S.write_reset_every_index

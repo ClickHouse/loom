@@ -86,6 +86,12 @@ def test_other_scopes_are_qualified() -> None:
     assert methods.slot("build", "memory", "private") == "build/memory/private"
     assert methods.slot("method", "documents", "feature/x") == "method/documents/feature/x"
     assert methods.slot("table", "documents") == "table/documents"
+    # The slot of the graph table an index is placed in is another than the copy's band
+    # row, `table/<class>`, and no scope's slot of any kind.
+    assert DOCUMENT_INDEX.graph_slot == "graph/documents" != methods.TABLE_SLOT
+    for cls in classes.VECTOR_CLASSES:
+        assert vi.graph_slot(cls) == f"graph/{cls}"
+        assert all(vi.graph_slot(cls) != methods.slot(k, cls) for k in get_args(methods.SlotKind))
     assert methods.slot("copy", "memory", "private") == "copy/memory"
 
 
@@ -236,7 +242,10 @@ async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
     elif reason:
         build["detail"] = json.dumps({"reason": reason})
     read = state._State(
-        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
+        DOCUMENT_INDEX,
+        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build],
+        frozenset({NS}),
+        0,
     )
 
     async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
@@ -266,7 +275,7 @@ def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str
         scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})
     method = {"slot": vi.METHOD, "value": vi.HNSW}
     rows = [{"namespace": NS, **method}, {"namespace": "other", **method}, serving, scanning]
-    read = state._State(rows, frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS, "other"}), 0)
     assert read.values.serving_graphs == {(NS, vi.BUILD)}
 
     found = methods.method_from(read.values, NS, "documents")
@@ -295,7 +304,7 @@ def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
     loads = json.loads
     monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
 
-    read = state._State(rows, frozenset({NS}), 0)
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS}), 0)
 
     assert read.values.serving_graphs == frozenset() and parsed == []
 
@@ -317,7 +326,7 @@ def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None
         kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
         admin["detail"] = "{}"
         build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
-    read = state._State([kept, admin, build], frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, [kept, admin, build], frozenset({NS, "other"}), 0)
     assert read.values.by_upgrade == {(NS, vi.METHOD)}
 
     found = methods.method_from(read.values, NS, "documents")
@@ -402,7 +411,7 @@ def test_a_move_serves_the_method_it_moves_from_until_its_check_passes(store: st
         {"namespace": "done", **method, "value": vi.IVF},
         _moved(store, "done", vi.READY, vi.IVF, vi.IVF),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
 
     def served(ns: str) -> tuple[object, ...]:
         found = methods.method_from(values, ns, "documents")
@@ -424,7 +433,7 @@ def test_a_move_from_a_graph_it_keeps_no_figures_of_serves_the_scan(store: str) 
         {"namespace": NS, "slot": vi.METHOD, "value": vi.EXACT},
         _moved(store, NS, vi.QUEUED, vi.EXACT, vi.HNSW, graph=False),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
     found = methods.method_from(values, NS, "documents")
     scan = methods.class_scan("documents")
     assert (found.serving, found.phase, found.reason, found.table) == (
@@ -455,7 +464,7 @@ def test_a_move_of_another_scope_or_a_target_already_serving_is_none() -> None:
         {"namespace": "scanned", "slot": vi.METHOD, "value": vi.IVF},
         _moved("clickhouse", "scanned", vi.FAILED, vi.IVF, vi.BRUTE_FORCE),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
     assert methods.method_from(values, NS, "code").serving == "codes_first"
     assert (NS, "build/code/") not in values.moves and ("again", vi.BUILD) not in values.moves
     again = methods.method_from(values, "again", "documents")

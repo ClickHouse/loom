@@ -1,8 +1,12 @@
-"""The erasure step of loom.chunk_vectors and its staging table, through a stub client.
+"""The erasure step of the document graph tables (loom.chunk_vectors and the three a
+namespace's index can be placed in instead) and their staging table, through a stub
+client.
 
 A defect these fail on: a drop ClickHouse refuses above its size limit, a caller's
 value rendered into the statement, a user erasure that leaves a namespace holding the
-user's vectors in either table, a staging partition dropped after the index table's,
+user's vectors in any of the tables, a graph table the step does not read, a graph
+table list that differs from the class's, a staging partition dropped after the index
+table's,
 a row deleted one by one (which stops the graph of its part), an
 `ALTER` issued against an empty table, a drop with no reset request before or after
 it, a drop inside a fill statement's time limit, a user erasure that reads which
@@ -28,6 +32,7 @@ from server.core import leases
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
@@ -39,6 +44,7 @@ from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.workers import registry
 
 S = index_state.sql(DOCUMENT_INDEX)
@@ -134,13 +140,51 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     found = asyncio.run(steps.namespaces_of_user("o", "alice", ch=ch))
     assert found == ["alices", "building", "shared"]
     # The staging table first: a build's swap and its staging drop between the two
-    # reads leave the rows in the index table, which the second read finds.
+    # reads leave the rows in a graph table, which the second read finds.
     assert [sql for sql, _ in ch.reads] == [steps.STAGING_USER_NAMESPACES, steps.USER_NAMESPACES]
-    assert steps.USER_NAMESPACES == (
-        "SELECT DISTINCT namespace FROM loom.chunk_vectors "
-        "WHERE org = {org:String} AND user_id = {uid:String} ORDER BY namespace"
-    )
+    # One read over every graph table, whichever one a namespace's index was placed in.
+    assert steps.USER_NAMESPACES.startswith("SELECT DISTINCT namespace FROM (SELECT namespace ")
+    assert steps.USER_NAMESPACES.endswith(") ORDER BY namespace")
+    for table in steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]:
+        assert (
+            f"SELECT namespace FROM {table} WHERE org = {{org:String}} AND user_id = {{uid:String}}"
+            in steps.USER_NAMESPACES
+        )
     assert [params for _, params in ch.reads] == [{"org": "o", "uid": "alice"}] * 2
+
+
+def test_every_graph_table_of_each_index_has_its_own_drop() -> None:
+    """The step drops in every graph table the vector class names, each by its own
+    statement, the inventory's literals; an index is named by its first graph table."""
+    assert set(steps.GRAPH_TABLES_OF) == {
+        DOCUMENT_INDEX.index_table,
+        MEMORY_INDEX.index_table,
+        *(spec.index_table for spec in CLASS_INDEXES.values()),
+    }
+    assert steps.GRAPH_TABLES_OF[DOCUMENT_INDEX.index_table] == DOCUMENT_INDEX.tables
+    for first, graphs in steps.GRAPH_TABLES_OF.items():
+        assert graphs[0] == first
+        for table in graphs:
+            assert steps._DROPS[table].startswith(f"ALTER TABLE {table} DROP PARTITION ID ")
+
+
+def test_a_namespace_erasure_reads_and_drops_in_every_graph_table() -> None:
+    """The namespace's partitions are dropped in whichever graph tables hold them: the
+    staging table's first, then each graph table's, each read under the scope."""
+
+    class _Placed(_StubCH):
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
+            self.reads.append((sql, params or {}))
+            held = "FROM loom.chunk_vectors_3 " in sql or "FROM loom.chunk_vectors " in sql
+            return [{"partition_id": _A, "n": 2}] if held else []
+
+    ch = _Placed([])
+    assert asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch)) == 4
+    read = [sql.split(" FROM ", 1)[1].split()[0] for sql, _ in ch.reads]
+    assert read == [steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]]
+    assert [sql for sql, _ in ch.executed] == [steps.DROP_PARTITION, steps.DROP_PARTITION_3]
 
 
 def test_an_empty_table_issues_no_alter() -> None:
@@ -194,6 +238,9 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
     for scope in ("namespace", "user_id"):
         assert erasure_census.step_owners(scope)["chunk_vectors.drop"] == (
             "loom.chunk_vectors",
+            "loom.chunk_vectors_2",
+            "loom.chunk_vectors_3",
+            "loom.chunk_vectors_4",
             "loom.chunk_vectors_staging",
         )
         assert erasure_census.steps_to_reopen({"loom.chunk_vectors": 1}, scope) == {
@@ -209,8 +256,9 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
 
 class _SagaCH:
     """The client a saga step reads and writes through: the user's namespaces, the
-    pending drops, the wait, one partition per namespace in the index table and one per
-    namespace a build fills (`staged`) in the staging table; every call in order."""
+    pending drops, the wait, one partition per namespace in the graph table `placed`
+    and one per namespace a build fills (`staged`) in the staging table; every call in
+    order, the reads of the other graph tables apart."""
 
     def __init__(
         self,
@@ -224,7 +272,10 @@ class _SagaCH:
     ) -> None:
         self.user, self.pending, self.wait_ms, self.state = user, pending, wait_ms, state
         self.org_wait_ms, self.staged = org_wait_ms, staged
+        self.placed = steps.CHUNK_TABLE
         self.events: list[tuple[str, dict[str, Any]]] = []
+        # The graph tables read that hold none of the namespaces.
+        self.empty_reads: list[str] = []
         # The reads of the wait over every namespace of the org, kept apart.
         self.org_waits: list[dict[str, Any]] = []
 
@@ -237,6 +288,10 @@ class _SagaCH:
             return [{"namespace": ns} for ns in self.pending]
         assert sql.startswith("SELECT _partition_id AS partition_id"), sql
         staging = steps.CHUNK_STAGING in sql
+        (table,) = [t for t in steps._DROPS if f"FROM {t} " in sql]
+        if not staging and table != self.placed:
+            self.empty_reads.append(table)
+            return []
         self.events.append(("staging_partitions" if staging else "partitions", dict(params)))
         scope = params["ns"] if isinstance(params["ns"], list) else [params["ns"]]
         held = [ns for ns in scope if ns in self.staged] if staging else scope
@@ -255,7 +310,7 @@ class _SagaCH:
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
         kind = {
             S.write_reset: "reset",
-            steps.DROP_PARTITION: "drop",
+            steps._DROPS[self.placed]: "drop",
             steps.STAGING_DROP_PARTITION: "staging_drop",
         }[sql]
         self.events.append((kind, dict(params or {})))
@@ -336,6 +391,18 @@ async def test_a_namespace_whose_build_holds_the_user_drops_its_staging_rows_fir
         "reset",
     ]
     assert ch.events[0][1]["ns"] == ["building"]
+
+
+async def test_a_namespace_placed_in_another_graph_table_is_dropped_there(saga: Any) -> None:
+    """A namespace whose index was placed in another graph table is found and dropped
+    there, and every other graph table is read for it."""
+    ch, _, sleep = saga(_SagaCH(user=["shared"]))
+    ch.placed = "loom.chunk_vectors_4"
+
+    assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 2
+
+    assert ch.order() == ["reset", "staging_partitions", "partitions", "drop", "reset"]
+    assert ch.empty_reads == ["loom.chunk_vectors", "loom.chunk_vectors_2", "loom.chunk_vectors_3"]
 
 
 async def test_a_user_with_no_vector_and_no_pending_drop_writes_nothing(saga: Any) -> None:

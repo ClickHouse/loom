@@ -215,9 +215,14 @@ class FakePg:
                 if o == args[0]
                 for row in [self.rows[(o, ns, slot)]]
             ]
+        # The graph slot rows of the namespaces that hold a `method` row.
+        graphs = [k for k in keys if k[2] == s.GRAPH_SLOT and (*k[:2], vi.METHOD) in self.rows]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
-            return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
+            held = [k for k in keys if k[2] in build] + graphs
+            return self._raw([k for k in held if k[: len(scope)] == scope])
+        if sql == s.GRAPH_SLOTS:
+            return self._raw(graphs)
         if sql == s.GRAPH_BYTES_HELD:
             # A ready graph, one catching up, and a graph a build or a move to another
             # method keeps serving, at the figure that graph's build recorded.

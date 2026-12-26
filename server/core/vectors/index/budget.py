@@ -27,10 +27,14 @@ the builds in flight at once, for a caller that begins a build itself; the set o
 `refusal` alone, since a build that waits for a slot is no refusal. `refusal` receives
 three sums of the ready graphs' figures a spec, never a row of each namespace.
 
-The part counts (`part_room`) answer whether more active parts fit one index or coded
-copy table within `vector_index_part_budget` and, on a managed service, the whole
-service. A clustered copy's band, the 8 partitions of its own, is allocated by them
-(`allocate_band`).
+The part counts answer whether more active parts fit one index or coded copy table
+within `vector_index_part_budget` and, on a managed service, the whole service
+(`part_room`), how many parts one org's partitions hold in a graph table (`org_parts`),
+and which graph table a new build is placed in
+(`server/core/vectors/index/placement.py`). A clustered copy's band, the 8 partitions of
+its own, is allocated by them (`allocate_band`). A table the build counts at 80% of the
+part budget or more is logged once a process (`note_parts`). No insert reads them: a
+write is never refused for the part budget.
 
 Fail closed: a budget or a part count that cannot be read raises, and the caller builds
 nothing.
@@ -120,6 +124,33 @@ BANDED_PARTITIONS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND toUInt32OrZero(partition_id) >= {first:UInt32}"
 )
+# The active parts of a graph table that hold an org's partitions, matched on the parts'
+# own rows: a partition is one (org, namespace, model) and its `partition` text is the
+# tuple's, so the org's begin with the text of the tuple (org, '') less its closing `'')`,
+# `('acme',`, the org quoted as ClickHouse quotes the key. No row of the graph table is
+# read, where a filter on its `org` column reads every granule of the org's partitions.
+ORG_PARTS = (
+    "WITH toString(tuple({org:String}, '')) AS org_head "
+    "SELECT count() AS parts FROM system.parts WHERE database = currentDatabase() "
+    "AND table = {table:String} AND active "
+    "AND startsWith(partition, substring(org_head, 1, length(org_head) - 3))"
+)
+# The share of vector_index_part_budget at which a graph table is logged as near it.
+# not a setting: the alert on the parts gauge uses the same share
+PARTS_NEAR_SHARE: Final = 0.8
+# The planning time, in milliseconds, of a one-namespace graph read of a table that holds
+# vector_index_part_budget's default in active parts, as ClickHouse counts it
+# (`QueryPlanOptimizeMicroseconds`): what the default rests on, and the bound
+# tests/integration/test_vector_index_part_budget.py holds a read to.
+# not a setting: a measured figure, which no deployment tunes
+PLANNING_MS_ESTIMATE: Final = 15
+# The seconds a replica takes to load a graph table that holds vector_index_part_budget's
+# default in active parts, each with its graph, as it loads every table after a restart:
+# what the default rests on, and the bound the same test holds an `ATTACH` of such a
+# table to. A restarted replica's graphs read as cold until a build pass warms them, so
+# its searches scan meanwhile (`server/core/vectors/index/warm.py`).
+# not a setting: a measured figure, which no deployment tunes
+LOAD_SECONDS_ESTIMATE: Final = 10
 
 # A graph's place in the budget: (index table, org, namespace).
 GraphKey = tuple[str, str, str]
@@ -476,19 +507,63 @@ async def service_parts(*, ch: _CHClient | None = None) -> int:
 _managed: bool | None = None
 
 
+def managed_engine(engine: str) -> bool:
+    """Whether a migrations ledger of engine `engine` is a managed service's: a Shared
+    table."""
+    return engine.startswith("Shared")
+
+
 async def managed_service(*, ch: _CHClient | None = None) -> bool:
-    """Whether the deployment runs on a managed service: its migrations ledger is a
-    Shared table. Read once for the process; raises when unread."""
+    """Whether the deployment runs on a managed service (`managed_engine`). Read once for
+    the process; raises when unread."""
     global _managed
     if _managed is None:
         row = await (ch or _default_client()).query_one(LEDGER_ENGINE_SQL)
-        _managed = str((row or {}).get("engine") or "").startswith("Shared")
+        _managed = managed_engine(str((row or {}).get("engine") or ""))
     return _managed
 
 
 def service_part_budget() -> int:
     """The active parts a managed service may hold across every table."""
     return settings.vector_index_part_budget * MANAGED_TABLES
+
+
+async def table_parts(spec: IndexSpec, table: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts of `table`, one of the spec's graph tables (`parts_used`).
+    Raises when unread."""
+    return await parts_used(spec.checked_table(table).removeprefix("loom."), ch=ch)
+
+
+# The graph tables the build last counted at or past `PARTS_NEAR_SHARE` of the budget: a
+# table is logged once when it crosses it, and again only after it fell back under.
+_NEAR: set[str] = set()
+
+
+def note_parts(parts: Mapping[str, int]) -> None:
+    """Log a warning naming each graph table of `parts` (table -> active parts, as the
+    build counted them to place an index) first counted at or past `PARTS_NEAR_SHARE`
+    of vector_index_part_budget, with its parts and the budget; once a process until the
+    table falls back under."""
+    limit = settings.vector_index_part_budget
+    for table, n in parts.items():
+        if n < PARTS_NEAR_SHARE * limit:
+            _NEAR.discard(table)
+        elif table not in _NEAR:
+            _NEAR.add(table)
+            log.warning(
+                "vector index table %s near its part budget: %s of %s active parts",
+                table,
+                n,
+                limit,
+            )
+
+
+async def org_parts(spec: IndexSpec, table: str, org: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts of `table`, one of the spec's graph tables, that hold the org's
+    partitions. Raises when unread."""
+    name = spec.checked_table(table).removeprefix("loom.")
+    row = await (ch or _default_client()).query_one(ORG_PARTS, {"table": name, "org": org})
+    return int((row or {}).get("parts") or 0)
 
 
 async def part_room(table: str, extra: int, *, ch: _CHClient | None = None) -> str | None:
@@ -596,3 +671,4 @@ def reset_levels() -> None:
     with _DISAGREED_LOCK:
         _DISAGREED.clear()
     _managed = None
+    _NEAR.clear()

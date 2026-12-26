@@ -177,6 +177,20 @@ def ivf_line(scope: dict[str, Any]) -> list[str]:
     return ["ivf: " + ", ".join(parts)]
 
 
+def _table_line(scope: dict[str, Any]) -> str:
+    """The index table the scope's index is in, with its active parts against the part
+    budget and the org's share of them where the server reports them (to a platform
+    admin); '' when it names no table, as a server one release behind does not."""
+    table, figures = scope.get("table"), scope.get("part_budget")
+    if not figures:
+        return f"Index table: {table}." if table else ""
+    held = f"{figures['parts']:,} of {figures['budget']:,} parts"
+    share = f"your organization holds {figures['share']:.0%} of its share"
+    if table:
+        return f"Index table: {table} ({held}; {share})."
+    return f"Index table: not placed yet; {figures['table']} holds {held}; {share}."
+
+
 def _replica_line(replica: dict[str, Any]) -> str:
     """One replica of a graph's scope: the graph serves searches only once every replica
     holds it."""
@@ -212,8 +226,10 @@ def _class_block(block: dict[str, Any]) -> list[str]:
         lines.append("  " + scope_line(scope))
         notes = [scope["detail"]] if scope.get("detail") else []
         notes += [w["text"] for w in scope.get("warnings") or []]
+        table = _table_line(scope)
         replicas = [_replica_line(r) for r in scope.get("replicas") or []]
-        lines += ["    " + line for line in notes + ivf_line(scope) + _figures(scope) + replicas]
+        figures = ivf_line(scope) + _figures(scope) + ([table] if table else [])
+        lines += ["    " + line for line in notes + figures + replicas]
     return lines
 
 

@@ -31,8 +31,8 @@ tests:
               job: loom/loom.loom
               index: chunk_vectors
             exp_annotations:
-              summary: "Vector index builds are held for the vector index memory budget"
-              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving."
+              summary: "Vector index builds are held, or a vector graph table nears its part budget"
+              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, the graphs already counted passed the budget, every graph table of a class is at vector_index_part_budget, or one graph table holds 80% of that budget in active parts. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving, and every insert still succeeds."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
       - eval_time: 70m
         alertname: LoomVectorIndexBudget
@@ -57,8 +57,34 @@ tests:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: "Vector index builds are held for the vector index memory budget"
-              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving."
+              summary: "Vector index builds are held, or a vector graph table nears its part budget"
+              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, the graphs already counted passed the budget, every graph table of a class is at vector_index_part_budget, or one graph table holds 80% of that budget in active parts. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving, and every insert still succeeds."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
+  - name: a graph table at 80% of the part budget fires for that table, one under it fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_parts{job="loom/loom.loom",instance="loom-workers-0:7",table="chunk_vectors"}
+        values: 1900x40
+      - series: loom_vector_index_parts{job="loom/loom.loom",instance="loom-workers-0:7",table="chunk_vectors_2"}
+        values: 1000x5 2000x35
+      - series: loom_vector_index_part_budget{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 2500x40
+      - series: loom_vector_index_builds_waiting{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",state="held"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomVectorIndexBudget
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomVectorIndexBudget
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              table: chunk_vectors_2
+            exp_annotations:
+              summary: "Vector index builds are held, or a vector graph table nears its part budget"
+              description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, the graphs already counted passed the budget, every graph table of a class is at vector_index_part_budget, or one graph table holds 80% of that budget in active parts. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving, and every insert still succeeds."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexbudget
   - name: a queue that stays six hours fires for its index, one that empties fires nothing
     interval: 1m

@@ -95,10 +95,16 @@ def test_only_the_candidate_read_sends_a_vector_index_setting() -> None:
     """A table with no vector-similarity index is read with none of the index's search
     settings: only the index domain names one, and the candidate statement keeps the
     shape ClickHouse reads a graph for."""
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from server.knowledge.store import vector_index as repo
 
-    assert repo.CANDIDATES.endswith("ORDER BY distance ASC LIMIT {c:UInt32}")
-    assert "WHERE org = {org:String} AND namespace IN {idx:Array(String)} " in repo.CANDIDATES
+    assert repo.CANDIDATES[DOCUMENT_INDEX.index_table].endswith(
+        "ORDER BY distance ASC LIMIT {c:UInt32}"
+    )
+    assert (
+        "WHERE org = {org:String} AND namespace IN {idx:Array(String)} "
+        in repo.CANDIDATES[DOCUMENT_INDEX.index_table]
+    )
     holders = {
         path.relative_to(ROOT).as_posix()
         for path in sorted((ROOT / "server").rglob("*.py"))

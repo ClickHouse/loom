@@ -391,35 +391,30 @@ SCOPE_ROWS = (
 GRAPH_ROWS = f"SELECT count() + countIf({_KEY_WIDTH}) AS n FROM {_SOURCE} AND {_INDEXABLE}"
 
 
-# The build's statements that read or fill the index table, and those of its staging
-# table, and the same in a namespace whose rows expire: a walk's read of missing rows
-# and its fill leave out the heads past their expiry (`_reads`).
-_INDEX_READS: Final = staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE)
-_STAGING_READS: Final = staging.BuildReads(
-    _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
-)
+# The build's statements that read or fill one table, by table, the index table or its
+# staging table, and the same in a namespace whose rows expire: a walk's read of missing
+# rows and its fill leave out the heads past their expiry.
+_BUILD_READS: Final = {
+    _INDEX: staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    _STAGING: staging.BuildReads(
+        _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+    ),
+}
 _WALK_READS: Final = staging.WalkReads(
-    {False: _INDEX_READS, True: _STAGING_READS},
+    _BUILD_READS,
     {
-        staged: reads._replace(missing=_missing(reads.table, True), fill=_fill(reads.table, True))
-        for staged, reads in ((False, _INDEX_READS), (True, _STAGING_READS))
+        table: reads._replace(missing=_missing(table, True), fill=_fill(table, True))
+        for table, reads in _BUILD_READS.items()
     },
 )
 
 
-def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
-    """The build's statements on the staging table with `staged`, else the index table's,
-    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
-    return _WALK_READS.of(staged, days)
-
-
 # The namespaces that hold a row of the index table, each with whether it holds a
 # `method` row.
-INDEXED_NAMED = (
-    "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
-    f"loom.memory_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM "
-    "(SELECT org, namespace FROM loom.memory_vectors GROUP BY org, namespace) "
-    "ORDER BY org, namespace"
+INDEXED = (
+    "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace "
+    f"FROM loom.memory_vector_state FINAL WHERE slot = '{METHOD}') AS method "
+    "FROM loom.memory_vectors GROUP BY org, namespace ORDER BY org, namespace"
 )
 
 
@@ -528,16 +523,16 @@ async def missing(
     dim: int,
     after: str,
     upto: str,
-    staged: bool = False,
+    table: str,
     days: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """The index rows a range lacks, or rows of the staging table with `staged`: each
-    servable head's value row, and its key row for a key vector of the width; in a
+    """The index rows a range lacks in `table`, the index table or its staging table:
+    each servable head's value row, and its key row for a key vector of the width; in a
     namespace whose rows expire `days` after their `created_at`, those of heads not past
     it."""
     rows = await (ch or _default_client()).query_all(
-        _reads(staged, days).missing,
+        _WALK_READS.of(table, days).missing,
         _range_params(org, namespace, model, dim, after, upto, days),
         settings=SOURCE_SETTINGS,
     )
@@ -553,18 +548,18 @@ async def fill(
     after: str,
     upto: str,
     rows: int,
-    staged: bool = False,
+    table: str,
     days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
-    """Copy at most `rows` of those index rows into the index table, or the staging
-    table with `staged`, inside ClickHouse: no vector passes through the process, and
-    the part is written without its graph. The statement runs at the `background`
-    traffic class's priority, below every read a request makes."""
+    """Copy at most `rows` of those index rows into `table`, the index table or its
+    staging table, inside ClickHouse: no vector passes through the process, and the part
+    is written without its graph. The statement runs at the `background` traffic class's
+    priority, below every read a request makes."""
     params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _reads(staged, days).fill,
+            _WALK_READS.of(table, days).fill,
             params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -579,12 +574,13 @@ async def counts(
     upto: str | None,
     days: int = 0,
     grace_s: int = 0,
+    table: str,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """The index rows of the cursors after `after` up to `upto`, or of every cursor
-    after `after` for None: how many (`n`), their distinct keys (`keys`), the dead rows
-    among them (`dead`) and, in a namespace whose rows expire `days` after their
-    `created_at`, those past it by `grace_s` too (`expired`)."""
+    """The rows of the index table `table` of the cursors after `after` up to `upto`,
+    or of every cursor after `after` for None: how many (`n`), their distinct keys
+    (`keys`), the dead rows among them (`dead`) and, in a namespace whose rows expire
+    `days` after their `created_at`, those past it by `grace_s` too (`expired`)."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -594,6 +590,7 @@ async def counts(
     }
     if upto is not None:
         params["upto"] = _cursor(upto)
+    MEMORY_INDEX.checked_table(table)
     with statement_timeout(FILL_TIME_LIMIT_SECONDS):
         rows = await (ch or _default_client()).query_all(
             _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS
@@ -602,30 +599,29 @@ async def counts(
 
 
 async def _scopes(
-    org: str, namespace: str, model: str, staged: bool, ch: _CHClient
+    org: str, namespace: str, model: str, table: str, ch: _CHClient
 ) -> dict[str, str]:
-    """The scope of each of the namespace's partitions of `model` in the index table, or
-    the staging table with `staged`, by partition id, read under the namespace's own
+    """The scope of each of the namespace's partitions of `model` in `table`, the index
+    table or its staging table, by partition id, read under the namespace's own
     predicate and checked to be hexadecimal before it names a partition."""
-    reads = _reads(staged)
     rows = await ch.query_all(
-        reads.partition_ids, params={"org": org, "ns": namespace, "model": model}
+        _WALK_READS.of(table).partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
     scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
-    staging.checked_ids(reads.table, scopes)
+    staging.checked_ids(table, scopes)
     return scopes
 
 
 async def partition_ids(
-    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
 ) -> list[str]:
-    """The ids of the namespace's partitions of `model` in the index table, or the
-    staging table with `staged`: one per scope."""
-    return sorted(await _scopes(org, namespace, model, staged, ch or _default_client()))
+    """The ids of the namespace's partitions of `model` in `table`, the index table or
+    its staging table: one per scope."""
+    return sorted(await _scopes(org, namespace, model, table, ch or _default_client()))
 
 
 async def parts(
-    org: str, namespace: str, *, model: str, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The index's active parts on the replica that answers: how many (`parts`), their
     rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`),
@@ -634,7 +630,7 @@ async def parts(
     are read under the namespace's own predicate and checked to be hexadecimal before
     they name a partition."""
     ch = ch or _default_client()
-    scopes = await _scopes(org, namespace, model, False, ch)
+    scopes = await _scopes(org, namespace, model, MEMORY_INDEX.checked_table(table), ch)
     names = ("parts", "n", "estimate", "disk_bytes")
     out: dict[str, Any] = dict.fromkeys(names, 0)
     out["part_rows"] = []
@@ -670,12 +666,12 @@ def _key(row: dict[str, Any]) -> Key:
 
 
 async def stored_key(
-    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
 ) -> Key | None:
-    """The key of one stored vector of the index, or of the staging table with
-    `staged`; None when it holds none."""
+    """The key of one stored vector of the namespace in `table`, the index table or its
+    staging table; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _reads(staged).sample_one, {"org": org, "ns": namespace, "model": model}
+        _WALK_READS.of(table).sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 
@@ -732,12 +728,14 @@ async def warm(
     count: int,
     candidate_list: int,
     seconds: int,
+    table: str,
     ch: _CHClient | None = None,
 ) -> dict[str, float]:
-    """Load the graphs of every partition of the namespace on every replica with a
-    candidate read of the stored vector of the key `of`; each replica that returned
-    candidates, with its clock's time then. A replica that does not answer is left out
-    (`skip_unavailable_shards`). The read has `seconds`."""
+    """Load the graphs of every partition of the namespace in the index table `table`
+    on every replica with a candidate read of the stored vector of the key `of`; each
+    replica that returned candidates, with its clock's time then. A replica that does
+    not answer is left out (`skip_unavailable_shards`). The read has `seconds`."""
+    MEMORY_INDEX.checked_table(table)
     with statement_timeout(seconds):
         return await warm_replicas.warm_up(
             ch or _default_client(),
@@ -903,8 +901,9 @@ async def staging_exact_neighbours(
     return _distances(rows)
 
 
-async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
-    """Every (org, namespace) that holds a row of the index table, in order, and whether
-    it holds a `method` row."""
-    rows = await (ch or _default_client()).query_all(INDEXED_NAMED)
-    return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
+async def indexed(*, ch: _CHClient | None = None) -> list[tuple[str, str, str, bool]]:
+    """Each (index table, org, namespace) where the index table holds a row of the
+    namespace, and whether the namespace holds a `method` row: a method written before
+    the read keeps its namespace's partitions. The memory index has one graph table."""
+    rows = await (ch or _default_client()).query_all(INDEXED)
+    return [(_INDEX, str(r["org"]), str(r["namespace"]), bool(r["method"])) for r in rows]

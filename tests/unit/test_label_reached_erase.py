@@ -36,6 +36,7 @@ from server.erasure.app import handlers, hold_waits, label_reach, saga_steps
 from server.erasure.store import steps_labels
 from server.erasure.store.steps_labels import ReachedDocument
 from server.knowledge.app import legal_holds
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import labels
 from server.memory.app.labels import Reached
 from server.memory.store import label_sets
@@ -44,6 +45,8 @@ from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE
 
 BEFORE = 50
+# The real read of a taken version's vector copies, which `versions_taken` replaces.
+_VERSIONS_WITH_VECTORS = steps_labels.versions_with_vectors
 
 
 @pytest.fixture
@@ -831,7 +834,10 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
         clickhouse_local.ddl("chunk_terms"),
         clickhouse_local.view("chunk_terms_mv"),
         clickhouse_local.ddl_less_vector_codec("chunk_ivf"),
-        clickhouse_local.ddl_less_vector_codec("chunk_vectors"),
+        *(
+            clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
+            for t in DOCUMENT_INDEX.tables
+        ),
         clickhouse_local.ddl("document_parses"),
         *(clickhouse_local.ddl(t) for t in _PURGED),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, revision, "
@@ -1232,7 +1238,6 @@ async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_r
     since a rerun no longer finds the documents erased before it, where a refused request
     leaves the page's own error raised."""
     from server.erasure.domain.held_scope import FilterOverflow
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
     runs: list[list[str]] = []
     purges: list[str] = []
@@ -1414,6 +1419,41 @@ async def test_a_taken_versions_rows_go_in_order_their_documents_rows_last(
     await label_reach._erase_versions("acme", "e", "c~derived", {"doc": (1,)}, sleep=seen["sleep"])
     # A derived shadow has no copy: only a row found there moves a cluster.
     assert seen["copies"][0][1]["whole"] == ()
+
+
+async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(
+    versions_taken: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of a taken version's vector copies looks in the first graph
+    table alone: a namespace whose index was placed in another holds its copies there,
+    and with no rebuild noted they would stay after the step."""
+    from server.erasure.store.steps_held import GRAPH_TABLES
+
+    class _Placed:
+        """A namespace whose index is in the third graph table."""
+
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, dict[str, Any]]] = []
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            self.sent.append((sql, dict(params or {})))
+            return [{"source_uri": "doc"}] if f"FROM {GRAPH_TABLES[2]} WHERE" in sql else []
+
+    ch = _Placed()
+    monkeypatch.setattr(steps_labels, "versions_with_vectors", _VERSIONS_WITH_VECTORS)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    with hold_waits.index_due() as due:
+        await label_reach._erase_versions(
+            "acme", "e", "c", {"doc": (1,)}, sleep=versions_taken["sleep"]
+        )
+    assert due == {"c"}
+    ((sql, params),) = ch.sent
+    for table in GRAPH_TABLES:
+        assert (
+            f"FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            "AND (source_uri, doc_version) IN {pairs:Array(Tuple(String, UInt64))}"
+        ) in sql
+    assert params == {"org": "acme", "ns": "c", "pairs": [("doc", 1)]}
 
 
 async def test_the_revision_purges_take_the_purges_own_address_bound(

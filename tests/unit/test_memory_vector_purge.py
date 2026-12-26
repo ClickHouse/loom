@@ -54,7 +54,7 @@ def _on(monkeypatch: pytest.MonkeyPatch):
 
 def _cached(*rows: dict[str, Any]) -> None:
     """The org's state as this process last read it."""
-    state = index_state._State(list(rows), frozenset(), 0)
+    state = index_state._State(MEMORY_INDEX, list(rows), frozenset(), 0)
     index_state._cache[(MEMORY_INDEX, "o")] = (math.inf, state)
 
 

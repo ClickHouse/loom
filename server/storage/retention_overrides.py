@@ -36,9 +36,9 @@ in `loom.memory_vectors`, which carry the source row's `created_at`; they have n
 warm tier either. It reaches the index build's staging table the same way: the parts a
 build moves into `loom.memory_vectors` keep the TTL they were written under. The
 chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
-way, with no warm tier, and their copies in `loom.chunk_vectors` and its staging table
-(`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive their expiry
-by the time a TTL merge may take to remove them (`ttl_days`).
+way, with no warm tier, and their copies in the four document graph tables and their
+staging table (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive
+their expiry by the time a TTL merge may take to remove them (`ttl_days`).
 """
 
 from __future__ import annotations
@@ -56,6 +56,7 @@ from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index.classes import graph_tables
 from server.settings import settings
 from server.storage import retention_state
 from server.storage.retention_state import RETENTION, WARM, Hold
@@ -163,14 +164,12 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_chunks_days,
         lambda s: 0,
     ),
-    # The document vector index's copy of each chunk's vector, and its staging table, as
-    # the memory index's are of the search documents': the chunk's `created_at`, the same
-    # window and namespace overrides, no warm tier.
-    RetentionTarget(
-        "loom.chunk_vectors",
-        "created_at",
-        lambda s: s.retention_chunks_days,
-        lambda s: 0,
+    # The document vector index's copy of each chunk's vector, in each of its graph
+    # tables, and its staging table, as the memory index's are of the search documents':
+    # the chunk's `created_at`, the same window and namespace overrides, no warm tier.
+    *(
+        RetentionTarget(table, "created_at", lambda s: s.retention_chunks_days, lambda s: 0)
+        for table in graph_tables("documents")
     ),
     RetentionTarget(
         "loom.chunk_vectors_staging",
@@ -222,7 +221,7 @@ _NO_WARM_TIER = (
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
     "loom.chunk_ivf",
-    "loom.chunk_vectors",
+    *graph_tables("documents"),
     "loom.chunk_vectors_staging",
 )
 
@@ -242,7 +241,7 @@ _PG_HELD = (
 _CHUNK_TABLES = (
     "loom.chunks",
     "loom.chunk_ivf",
-    "loom.chunk_vectors",
+    *graph_tables("documents"),
     "loom.chunk_vectors_staging",
 )
 

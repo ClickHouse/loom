@@ -32,7 +32,7 @@ named with the reason:
 
 A namespace whose `hnsw` or `ivf` is the class default, with no `method` row, is ranked
 by its scan with no reason: a build begins only for a namespace whose `method` row names
-the method (`state.indexed_namespaces` for `hnsw`), so no graph or clusters are planned
+the method (`domain.indexed_namespaces` for `hnsw`), so no graph or clusters are planned
 for it.
 
 A graph read under filters, or under removals the count says hide rows, asks for
@@ -52,7 +52,9 @@ row. A filter is never put on the graph's own statement, which would turn the in
 off.
 
 **The read.** The candidate statement returns the nearest index rows of a group of graph
-namespaces with their exact distances, each flagged when its version is retired. The
+namespaces with their exact distances, each flagged when its version is retired. A
+group's namespaces are in one graph table (`MethodState.table`), so the namespaces of
+each graph table are read by one statement of their own, the groups at once. The
 process drops the flagged rows and a key's second row and reads the nearest keys from
 `loom.chunks` under the leg's scope: the page and some spare keys, divided by the share
 of rows the plan expects the filters to keep, and once more the rest of the candidates
@@ -131,7 +133,7 @@ import contextvars
 import dataclasses
 import logging
 import math
-from collections.abc import Awaitable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -304,6 +306,8 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # The graph table a graph leg reads: the one the namespace's index is in.
+    table: str = DOCUMENT_INDEX.index_table
 
 
 @dataclass(frozen=True)
@@ -337,11 +341,11 @@ class Plan:
         return {method: tuple(names) for method, names in out.items()}
 
     def graph_groups(self) -> list[tuple[LegPlan, ...]]:
-        """The graph legs by the read they share, one page read each (`page`): those that
-        ask for one count and fall back with one reason."""
-        groups: dict[tuple[int, str | None], list[LegPlan]] = {}
+        """The graph legs by the read they share, one page read each (`page`): those of
+        one graph table that ask for one count and fall back with one reason."""
+        groups: dict[tuple[int, str | None, str], list[LegPlan]] = {}
         for leg in self.graph():
-            groups.setdefault((leg.count, leg.fallback), []).append(leg)
+            groups.setdefault((leg.count, leg.fallback, leg.table), []).append(leg)
         return [tuple(legs) for legs in groups.values()]
 
     def routed(self) -> dict[Method, tuple[str, ...]]:
@@ -545,7 +549,8 @@ async def plan(
     # read and one warning, and serves each namespace its scan.
     values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
     legs: dict[str, LegPlan] = {}
-    graph: list[str] = []
+    # The namespaces whose graph may serve, each with the graph table it is in.
+    graph: dict[str, str] = {}
     clusters: list[str] = []
     # The namespaces served by a scan, each with whether that scan reads full precision:
     # those whose copy read may serve in place of their scan.
@@ -571,7 +576,7 @@ async def plan(
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)
         else:
-            graph.append(ns)
+            graph[ns] = state.table or DOCUMENT_INDEX.index_table
     # The state read above: an unreadable one serves no copy, and is not read again.
     copied = (
         await copy_totals(q.org, exact_scan, model=q.embedding_model)
@@ -609,7 +614,7 @@ async def plan(
 
 async def _graph_legs(
     q: search.HybridSearchQuery,
-    graph: list[str],
+    graph: Mapping[str, str],
     ch: search._CHClient,
     held: frozenset[str],
     reps: Sequence[warm.ReplicaStart] | None,
@@ -617,10 +622,11 @@ async def _graph_legs(
     *,
     scan: Method,
 ) -> list[LegPlan]:
-    """The legs of the namespaces whose graph serves: those the plan reads through it,
-    under the request's filters and the label removals of `scope` or none, and those it
-    sends to `scan`. `held` names the namespaces holding a withheld copy, and `reps` the
-    replicas that must all hold a graph for it to be read."""
+    """The legs of the namespaces whose graph serves, each named with its graph table:
+    those the plan reads through it, under the request's filters and the label removals
+    of `scope` or none, and those it sends to `scan`. `held` names the namespaces holding
+    a withheld copy, and `reps` the replicas that must all hold a graph for it to be
+    read."""
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]
@@ -636,7 +642,9 @@ async def _graph_legs(
             for ns, state in kept.items()
         ),
     )
-    read = [leg for leg in legs if leg.method == "hnsw"]
+    read = [
+        dataclasses.replace(leg, table=graph[leg.namespace]) for leg in legs if leg.method == "hnsw"
+    ]
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
@@ -654,7 +662,7 @@ async def _graph_legs(
 
 def _refused(
     q: search.HybridSearchQuery,
-    graph: list[str],
+    graph: Collection[str],
     verified: index_state.Verified,
     held: frozenset[str],
     *,
@@ -1007,6 +1015,7 @@ async def _whole_page(
             count=count,
             candidate_list=max(settings.vector_hnsw_ef_search, count),
             seconds=settings.vector_index_read_timeout_ms / 1000,
+            table=legs[0].table,
             ch=ch,
         )
     except Exception as e:
@@ -1096,15 +1105,15 @@ async def page(
     keys_only: bool = False,
 ) -> GraphPage:
     """The request's page over the plan's graph legs: for each group of legs that ask
-    for one count, the top-K live chunks by cosine distance, then by key. `keys_only`
-    reads each chunk's key and distance alone, no text (`search.cut_hit`), under the scope
-    of a read that counts the chunks and serves none, whatever the state of their copies
-    (`search.cut_where`). A group whose read failed or gave no whole page falls to its
-    scan as `failed`, and one whose graph read passed `vector_index_read_timeout_ms` as
-    `cold`: the process then skips those namespaces' indexes for `INDEX_SKIP_SECONDS`,
-    for the same reason. A filtered group whose page stays short at the ceiling, or for
-    which the rescoring bound allows no refill, falls with its legs' `fallback`, and its
-    indexes are read again."""
+    for one count of one graph table, the top-K live chunks by cosine distance, then by
+    key. `keys_only` reads each chunk's key and distance alone, no text
+    (`search.cut_hit`), under the scope of a read that counts the chunks and serves none,
+    whatever the state of their copies (`search.cut_where`). A group whose read failed
+    or gave no whole page falls to its scan as `failed`, and one whose graph read passed
+    `vector_index_read_timeout_ms` as `cold`: the process then skips those namespaces'
+    indexes for `INDEX_SKIP_SECONDS`, for the same reason. A filtered group whose page
+    stays short at the ceiling, or for which the rescoring bound allows no refill, falls
+    with its legs' `fallback`, and its indexes are read again."""
     groups = plan.graph_groups()
     reads = await asyncio.gather(*(_group_page(q, legs, ch, keys_only) for legs in groups))
     hits: list[search.ChunkHit] = []
