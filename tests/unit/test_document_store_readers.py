@@ -375,8 +375,11 @@ APPLIES = frozenset(
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.declassify.Reader.admits",
+        "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "memory.app.labelled_list._derived",
         "tracker.app.loom_gate.read_scope",
     }
 )
@@ -550,6 +553,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
+    # a declassify's move of a document whose label emptied, read by its head
+    "knowledge.app.move.relabel": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
@@ -849,7 +854,18 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/chunk_vector_clear.py": "text",
     "server/knowledge/workers/retired_purge.py": "text",
+    # A declassify and the labelled lists name the document table to tell a row's kind;
+    # their statements are the store's below.
+    "server/memory/app/declassify.py": "text",
+    "server/memory/app/declassify_places.py": "text",
+    "server/memory/app/labelled_list.py": "text",
     "server/memory/store/curator.py": "count",
+    # A declassify's selection, the lists' pages and a Declared complete write's head serve
+    # a document's title only when `Reader.admits` finds its address served; a cited
+    # document's head is read only for the addresses `_derived` kept. A confirm reads the
+    # heads it rewrites, and the counts, runs and label sets name no document.
+    "server/memory/store/declassify.py": "writer, count, "
+    "through: memory.app.declassify.Reader.admits, through: memory.app.labelled_list._derived",
     # The decision cascade reads whether each edge's document is stored live, a withheld
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.

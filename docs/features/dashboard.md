@@ -3646,8 +3646,10 @@ of the namespaces the reader administers, newest first, 50 a page. It shows to a
 to an admin of any namespace of the org, whichever namespace is picked, and to nobody else. The
 filters are labelled by what they match: **Namespace** (every namespace the reader administers
 by default), **Reader (exact principal)**, **Person (as reader, person read for or audience)**,
-**Bot**, **Source**, **Item kind** with **Item key**, and **Request id**; **Apply filters** sends
-them. The window is the page's **Time window**. The table always shows the time, namespace,
+**Bot**, **Source**, **Item kind** with **Item key**, **Request id** and **Run id**; **Apply
+filters** sends them. An address with `?run_id=` opens the tab filtered by that run, as a
+labelled output's **Reads of this run** link does, and the address follows the run filter
+applied. The window is the page's **Time window**. The table always shows the time, namespace,
 operation and item, and of the source, leg, credential, bot, reader, person read for and
 audience columns only those that hold a value on the query's first page; the choice holds
 across **Next** and **Previous** until a filter or the window changes. A row's **Open request**
@@ -3902,6 +3904,32 @@ The To decide tabs, in order:
   opens there on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
+- **Labelled outputs**: the rows an agent derived from namespaces that some readers of
+  their target cannot read, which stay hidden from those readers until they are
+  declassified ([labels](../architecture/labels.md#labelled-outputs)). It is offered to a
+  caller whose `/v1/whoami` answers `declassifies: true` (it holds the declassify role of a
+  namespace a label names, or answers for a target that holds derived rows or asks for
+  review), and to the namespace's admin, under **Browse** while nothing waits for their
+  review. Its count is one `namespace.worklist` read of the `labelled_output` kind, which
+  the rail's badge adds to the Review queue count; on a namespace that holds no memory,
+  such as a collection, it is the page's one tab, and the rail lists Review queue there
+  for such a caller alone. **Waiting for review** lists the runs whose rows wait, each
+  opening the dry run of that run's rows, or of its Declared complete writes with **Mark
+  reviewed**. Under it, **Rows** and **Removal lapsed** list a label namespace's rows,
+  each with its cited items and how many it cites that the caller cannot read, and
+  **Declared complete** and **External content** list a target's writes, with a target
+  admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
+  of its label whose declassify role the caller holds, and **Mark reviewed** marks its
+  run's writes reviewed, those made in no run included. A row written in a run links
+  **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered by that
+  run, for a caller that tab is shown to. A row whose label names a namespace the caller
+  does not read shows how many in place of its title.
+  **Declassify** opens the dry run (`governance.declassify`): its count, the titles the
+  caller reads, the rest grouped, and the namespaces dropped; the confirm sends the dry
+  run's hash, and a selection that changed since is refused, read again and shown with
+  "The selection changed; review the new count before confirming." A run with more rows
+  than one call takes (`declassify_rows_max`) is declassified in parts: the dialog takes a
+  written-from and written-before time and dry-runs the run's rows written in that range.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, misleading memories, evidence that changed, stale document
   sections, team vocabulary terms and verifications, overdue stewardship reviews, suite

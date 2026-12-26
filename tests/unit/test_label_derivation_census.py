@@ -217,6 +217,10 @@ NOT_STORING: dict[str, str] = {
     "erasure.suppressions_list": _READS,
     "erasure.suppressions_remove": "removes a speaker suppression, no labelled table",
     "extraction_policy.set": "stores an extraction policy, no labelled table",
+    "governance.declassify": (
+        "rewrites the rows it selects with their label narrowed by the namespaces it drops; "
+        "its reason goes to the audit row alone"
+    ),
     "grants.accept_invite": _GRANTS,
     "grants.create": _GRANTS,
     "grants.invite": _GRANTS,
