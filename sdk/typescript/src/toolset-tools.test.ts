@@ -74,6 +74,24 @@ describe("ToolsetTools compactPaths", () => {
     expect(compactPaths).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts reordered members and keeps the original receipt", async () => {
+    const reversed = JSON.stringify(Object.fromEntries(Object.entries(answer).reverse()));
+    const tools = endpoint(toolResult(answer, reversed)).agent().tools({}, { toolset: "context" });
+    const compactPaths = vi.fn();
+    expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe("src/z@1/a+b.ts\na/$name_2.py");
+    expect(compactPaths).toHaveBeenCalledExactlyOnceWith(reversed);
+  });
+
+  it.each(['{"retrieval_risk":"high",' + text.slice(1), text.replace('"path":', '"path":"conflict","path":')])(
+    "does not shorten conflicting members (%#)",
+    async (ambiguous) => {
+      const tools = endpoint(toolResult(answer, ambiguous)).agent().tools({}, { toolset: "context" });
+      const compactPaths = vi.fn();
+      expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe(ambiguous);
+      expect(compactPaths).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps the follow-up after the paths through loom_op and awaits receipt storage", async () => {
     const note = "More hits with bodies=auto.";
     const paths = ["x", "y", "z", ".gitignore", "a".repeat(1024)];

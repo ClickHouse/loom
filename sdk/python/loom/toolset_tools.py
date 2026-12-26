@@ -100,9 +100,13 @@ def _path_lines(answer: dict[str, Any], text: str) -> str | None:
         ):
             return None
         lines.append(path)
-    # A fence, coverage line or warning can occur in the text alone.
+    # No allowed key or value contains a colon. An extra member separator
+    # catches duplicate keys that a JSON decoder would silently collapse.
+    expected = canonical_json(answer)
+    if text.count(":") != expected.count(":"):
+        return None
     try:
-        if canonical_json(json.loads(text)) != canonical_json(answer):
+        if canonical_json(json.loads(text)) != expected:
             return None
     except (ValueError, RecursionError):
         return None

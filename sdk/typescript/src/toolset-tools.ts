@@ -341,12 +341,6 @@ function pathLines(result: Record<string, unknown>, answer: Record<string, unkno
   if (!Array.isArray(content) || content.length !== 1) return;
   const block = content[0];
   if (block?.type !== "text" || block.text !== text || Object.keys(block).length !== 2) return;
-  try {
-    if (JSON.stringify(JSON.parse(text)) !== JSON.stringify(structuredContent)) return;
-  } catch {
-    return;
-  }
-
   const { results, retrieval_risk, retrieval_confidence, as_of, trace_run_id, note, ...extra } = answer;
   const commit = onlyField(as_of, "commit");
   if (
@@ -378,6 +372,15 @@ function pathLines(result: Record<string, unknown>, answer: Record<string, unkno
     )
       return;
     paths.add(path);
+  }
+  // No allowed key or value contains a colon. An extra member separator
+  // catches duplicate keys that a JSON decoder would silently collapse.
+  const expected = canonicalJson(structuredContent);
+  if (text.split(":").length !== expected.split(":").length) return;
+  try {
+    if (canonicalJson(JSON.parse(text)) !== expected) return;
+  } catch {
+    return;
   }
   return note ? [...paths, note].join("\n") : [...paths].join("\n");
 }

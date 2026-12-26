@@ -941,7 +941,7 @@ async def test_compact_paths_hands_the_host_the_exact_receipt_before_returning(d
             assert compact == "src/a.py\nlib/b.ts\nMore hits with bodies=auto."
         assert saved == [text, text]
         answer.pop("note")
-        text = json.dumps(answer)
+        text = json.dumps(dict(reversed(list(answer.items()))))
         assert await tools.execute(name, args, compact_paths=store) == "src/a.py\nlib/b.ts"
         assert saved[-1] == text
     await agent.close()
@@ -1003,6 +1003,8 @@ async def test_path_receipts_never_hide_qualifications_or_other_tool_results():
         for reply in (
             _result(answer, text, error=True),
             _result(answer, "warning\n" + text),
+            _result(answer, '{"retrieval_risk":"high",' + text[1:]),
+            _result(answer, text.replace('"path":', '"path":"conflict","path":', 1)),
             _result(answer, text) | {"_meta": {"reason": "unknown"}},
             _result(answer, text) | {"isError": None},
             _result(answer, text)
