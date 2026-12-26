@@ -507,7 +507,8 @@ def exposure_from_state(state: Mapping[str, Any]) -> Exposure:
     """A workspace source's exposure as its sync state tells it (`exposure_tree`): the
     pages its reading knows (`child_pages`) but those found gone or unread, the pages an
     exclusion keeps out and what sits under them left out, and its data sources. Complete
-    once a whole reading of the workspace has ended with nothing left out (`Traversal`)."""
+    while the latest reading of the whole workspace (`Traversal`) has ended with nothing
+    left out: once another starts, the exposure is incomplete until that one ends."""
     pages: dict[str, str] = {}
     excluded: set[str] = set()
     for page_id, value in stored_map(state.get(CHILD_PAGES)).items():

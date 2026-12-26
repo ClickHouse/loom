@@ -6639,19 +6639,19 @@ A person's own source is read by its owner alone and is offered no path.
   state knows (`child_pages`, `data_sources`), each with the pages under it at any depth.
   A page found gone or unread counts nowhere, and so does a page an exclusion keeps out
   and what sits under it; a page whose chain of holders leaves what was read, or loops,
-  counts under no root (`other`). The exposure is complete once a whole generation has
-  ended with nothing left out. A page root is titled as its stored copy
-  (`sources.copy_titles`). A data source or database root is titled as the store
-  answers it, one request each for the first 20 (`EXPOSURE_TITLE_READS`); one the store
-  answers not found or refused, which the state holds until the sync next opens it,
-  stays untitled. A source that names its pages and databases exposes those, uncounted.
-  At most 200 roots are named, the largest first, and the rest counted
-  (`kinds.EXPOSURE_ROOTS_MAX`). What an acknowledgement confirms is a digest of every
-  root's id, named or not, and the narrower flags (`Exposure.hash_parts`): the page
-  counts, and so which roots are named, are shown, not confirmed, so a page added
-  between the two does not refuse it. A reading that stopped short confirms only that
-  it did, not its roots: which roots a bounded reading reaches moves with each page
-  added or edited.
+  counts under no root (`other`). The exposure is complete while the latest generation
+  has ended with nothing left out: once another starts, it is incomplete until that one
+  ends. A page root is titled as its stored copy (`sources.copy_titles`). A data source
+  or database root is titled as the store answers it, one request each for the first 20
+  (`EXPOSURE_TITLE_READS`); one the store answers not found or refused, which the state
+  holds until the sync next opens it, stays untitled. A source that names its pages and
+  databases exposes those, uncounted. At most 200 roots are named, the largest first,
+  and the rest counted (`kinds.EXPOSURE_ROOTS_MAX`). What an acknowledgement confirms is
+  a digest of every root's id, named or not, and the narrower flags
+  (`Exposure.hash_parts`): the page counts, and so which roots are named, are shown, not
+  confirmed, so a page added between the two does not refuse it. A reading that stopped
+  short confirms only that it did, not its roots: which roots a bounded reading reaches
+  moves with each page added or edited.
 - **A source being added** (`notion_paths.preview`) is read from the search before
   anything is stored: its data sources, then its pages, at most 20 result pages in all
   (`EXPOSURE_PREVIEW_PAGES`), with the source's exclusions judged on what the search
@@ -6660,15 +6660,21 @@ A person's own source is read by its owner alone and is offered no path.
   hold pages it keeps out; an excluded data source keeps out its rows either way. A page
   whose parents the preview did not reach counts under no root. The preview is complete
   only when both searches ended inside the bound and no result page said the store left
-  results out; it reads on past such a page, so its counts hold what the bound let in.
+  results out; it reads on past such a page, so its counts hold what the bound let in. A
+  source that names its pages and databases previews those, uncounted, each titled as
+  the store answers it, one request each for the first 20.
 - **A person's own listing** (`notion_paths.list_for`) is every page the search lists to
   that person's account, at the address the sync writes and with its last edit; a page
   the search answers without its link is read for it, and a page in the trash or
   archived is left out. A result page that says the store left results out fails the
-  listing, as a failed request does, so a listing that ends holds every page the person
-  opens. `lookup` answers whether the account opens a page now, a page the store answers
-  not found or refused, or in the trash or archived, being one the person cannot open.
-  `fetch` composes a page the account opens as the sync composes its copy
+  listing, as a failed request does. The search lists the latest edit first, so a page
+  edited while the listing reads moves ahead of where it stands: once the search ends,
+  the listing reads it again from its head back to its own start, less the settle
+  margin, and lists a page it met twice once. A listing that ends holds every page the
+  person opened throughout, but one edited again while that last round reads, which the
+  next listing holds. `lookup` answers whether the account opens a page now, a page the
+  store answers not found or refused, or in the trash or archived, being one the person
+  cannot open. `fetch` composes a page the account opens as the sync composes its copy
   (`kinds.notion.page_document`) without writing it. It raises not found for a page
   `lookup` answers no for; for a page the sync writes no copy of
   (`source_sync_notion.unwritten`) it raises `NoText` when the page holds no text and
