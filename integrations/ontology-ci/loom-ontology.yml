@@ -2,8 +2,9 @@
 # vocabulary as a loom-ontology/1 file. README.md next to this file has the setup:
 # set LOOM_REF, LOOM_VERSION, ONTOLOGY_PATH and LOOM_NAMESPACE first.
 #
-#   plan   a pull request: what merging it would apply, as one comment on the pull
-#          request; a refused term or an unresolved conflict fails the check
+#   plan   a pull request into the default branch: what merging it would apply, as one
+#          comment on the pull request; a refused term or an unresolved conflict fails the
+#          check
 #   apply  a push to the default branch, or Run workflow with take_file or keep_loom:
 #          applies the file and records the commit, one run at a time
 #
@@ -15,8 +16,9 @@ name: loom-ontology
 
 on:
   pull_request:
-    # edited: a resolution line pasted into the body plans again. No paths filter: a
-    # required check that never runs waits forever, so the job says the file is unchanged.
+    # edited: a resolution line pasted into the body, or a new base branch, plans again. No
+    # paths or branches filter: a required check that never runs waits forever, so the job
+    # says why it plans nothing.
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main] # set to your default branch
@@ -43,7 +45,6 @@ env:
   LOOM_VERSION: "" # the clickhouse-loom release of LOOM_REF, such as 1.5.0
   LOOM_BASE_URL: ${{ vars.LOOM_BASE_URL }}
   ONTOLOGY_PATH: ontology.yaml
-  LOOM_SCOPE: namespace # org: the org's vocabulary, applied on push only
   LOOM_NAMESPACE: "" # the namespace whose vocabulary the file is
   ONTOLOGY_PRUNE: "false" # true: an apply also retires the terms the file drops
   RENDER: .loom/integrations/ontology-ci/render.py
@@ -67,9 +68,12 @@ jobs:
       pull-requests: write # the plan comment
     env:
       PR: ${{ github.event.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      MARKER: "<!-- loom-ontology -->"
     steps:
       - name: require-config
         run: |
@@ -81,34 +85,45 @@ jobs:
             echo "::error::LOOM_VERSION must be a clickhouse-loom release such as 1.5.0 (got '$LOOM_VERSION')"
             exit 2
           fi
-          if [ "$LOOM_SCOPE" != org ] && { [ "$LOOM_SCOPE" != namespace ] || [ -z "$LOOM_NAMESPACE" ]; }; then
-            echo "::error::set LOOM_SCOPE to namespace with a LOOM_NAMESPACE, or to org"
+          if [ -z "$LOOM_NAMESPACE" ]; then
+            echo "::error::set LOOM_NAMESPACE, the namespace whose vocabulary the file is"
             exit 2
           fi
       # The pull request's merge commit: the file as merging it would apply it.
       - name: checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: gate
         id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Against the merge base, so a later change on the default branch plans nothing here.
-          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- "$ONTOLOGY_PATH"; then
-            echo "$ONTOLOGY_PATH is unchanged in this pull request." >> "$GITHUB_STEP_SUMMARY"
+          # Only a push to the default branch applies the file. The diff is against the merge
+          # base, so a later change on the default branch plans nothing here.
+          if [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            said="This pull request does not merge into $DEFAULT_BRANCH, so no plan: only a push to $DEFAULT_BRANCH applies the file."
+          elif git diff --quiet "$BASE_SHA...$HEAD_SHA" -- "$ONTOLOGY_PATH"; then
+            said="$ONTOLOGY_PATH is unchanged in this pull request."
           elif [ "$FORK" = true ]; then
             echo "Pull requests from forks get no secrets, so no plan." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$LOOM_SCOPE" = org ]; then
-            # Planning the org's vocabulary needs an org admin token, which no
-            # repository secret may hold.
-            echo "Org vocabulary: no plan on pull requests (it needs an org admin token); the push job plans and applies in the loom-ontology environment." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           else
             echo "plan=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$said" >> "$GITHUB_STEP_SUMMARY"
+          # An earlier plan comment would still show its conflicts: it now says why there is none.
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq "$OWN_COMMENT")
+          if [ -n "$ids" ]; then
+            printf '%s\n%s\n' "$MARKER" "$said" > "$RUNNER_TEMP/comment.md"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
+              -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
           fi
       - name: checkout-loom
         if: steps.gate.outputs.plan == 'true'
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.LOOM_REPO }}
           ref: ${{ env.LOOM_REF }}
@@ -122,12 +137,11 @@ jobs:
           "$RUNNER_TEMP/loom-venv/bin/pip" install --quiet --disable-pip-version-check "clickhouse-loom==$LOOM_VERSION"
           echo "$RUNNER_TEMP/loom-venv/bin" >> "$GITHUB_PATH"
       - name: plan
-        if: env.LOOM_SCOPE != 'org' && steps.gate.outputs.plan == 'true'
+        if: steps.gate.outputs.plan == 'true'
         env:
           LOOM_API_KEY: ${{ secrets.LOOM_VIEWER_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           PR_BODY: ${{ github.event.pull_request.body }}
-          MARKER: "<!-- loom-ontology -->"
         run: |
           # Every Loom call that fails still gets its comment: the exit code is render.py's.
           set +e
@@ -181,7 +195,7 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref_name == github.event.repository.default_branch
     environment: loom-ontology
-    # One run at a time per scope, in push order. GitHub keeps one pending run per group
+    # One run at a time per namespace, in push order. GitHub keeps one pending run per group
     # and cancels the older one, so a run applies the resolutions of every commit since
     # the one Loom holds.
     concurrency:
@@ -211,17 +225,17 @@ jobs:
             echo "::error::LOOM_VERSION must be a clickhouse-loom release such as 1.5.0 (got '$LOOM_VERSION')"
             exit 2
           fi
-          if [ "$LOOM_SCOPE" != org ] && { [ "$LOOM_SCOPE" != namespace ] || [ -z "$LOOM_NAMESPACE" ]; }; then
-            echo "::error::set LOOM_SCOPE to namespace with a LOOM_NAMESPACE, or to org"
+          if [ -z "$LOOM_NAMESPACE" ]; then
+            echo "::error::set LOOM_NAMESPACE, the namespace whose vocabulary the file is"
             exit 2
           fi
       - name: checkout
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: checkout-loom
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.LOOM_REPO }}
           ref: ${{ env.LOOM_REF }}
@@ -243,12 +257,12 @@ jobs:
           MERGED_PR: >-
             map(select(.merged_at != null and .base.ref == env.DEFAULT_BRANCH)) | .[0].number // empty
         run: |
-          # As in plan: every outcome reaches the summary, and the exit code is render.py's.
+          # As in plan: every Loom call that fails still reaches the summary, and the exit
+          # code is render.py's.
           set +e
           out="$RUNNER_TEMP/loom-ontology"
           mkdir -p "$out/commits"
-          if [ "$LOOM_SCOPE" = org ]; then scope=(--scope org); else scope=(--namespace "$LOOM_NAMESPACE"); fi
-          python -m loom ontology applied "${scope[@]}" \
+          python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
             --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
           rc=$?
           if [ "$rc" = 0 ]; then
@@ -279,13 +293,14 @@ jobs:
             n=0
             for sha in $commits; do
               n=$((n + 1))
-              gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" > "$out/commits/$n.pulls.json" || exit 1
-              git log -1 --format=%B "$sha" > "$out/commits/$n.message" || exit 1
+              gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" > "$out/commits/$n.$sha.pulls.json" || exit 1
+              git log -1 --format=%B "$sha" > "$out/commits/$n.$sha.message" || exit 1
             done
             python "$RENDER" resolutions "$out/flags" "$out/commits" || exit 1
             mapfile -d '' flags < "$out/flags"
-            python -m loom ontology apply "$ONTOLOGY_PATH" "${scope[@]}" "${base[@]}" "${flags[@]}" \
-              --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --commit "$GITHUB_SHA" --apply --json > "$out/answer.json"
+            python -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
+              "${base[@]}" "${flags[@]}" --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" \
+              --commit "$GITHUB_SHA" --apply --json > "$out/answer.json"
             rc=$?
           fi
           python "$RENDER" apply --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"

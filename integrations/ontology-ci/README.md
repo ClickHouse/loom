@@ -2,10 +2,11 @@
 
 `loom-ontology.yml` is a GitHub Actions workflow for a repository that keeps a Loom
 namespace's team vocabulary as a `loom-ontology/1` file
-([ontology files](../../docs/features/ontology-files.md)). On a pull request that changes
-the file, it comments what merging would apply and fails the check while a term is refused
-or a conflict is unresolved. On a push to the default branch it applies the file, one run
-at a time, and Loom records the commit, which the next run compares against.
+([ontology files](../../docs/features/ontology-files.md)). On a pull request into the
+default branch that changes the file, it comments what merging would apply and fails the
+check while a term is refused or a conflict is unresolved. On a push to the default branch
+it applies the file, one run at a time, and Loom records the commit, which the next run
+compares against.
 
 The jobs run `python -m loom ontology applied` and `python -m loom ontology apply` from the
 `clickhouse-loom` package, and `render.py` here (standard library only) writes the comment,
@@ -56,10 +57,11 @@ Python 3.11 or later, git and gh.
 
 ## How the tokens are kept apart
 
-- `LOOM_VIEWER_TOKEN` is a repository secret, so anyone who can push a branch can read it,
-  by editing the workflow in their pull request. It can only read and plan the namespace:
-  `namespace.plan_ontology` takes a viewer, `namespace.apply_ontology` an admin. Only the
-  `plan` step holds it.
+- `LOOM_VIEWER_TOKEN` is a repository secret, so anyone who can push a branch can take it,
+  by editing the workflow in their pull request. A viewer token reads every memory and every
+  term in the namespace; it writes nothing (`namespace.plan_ontology` takes a viewer,
+  `namespace.apply_ontology` an admin). Use the workflow only for a namespace whose memories
+  everyone with push access may read. Only the `plan` step holds it.
 - `LOOM_ADMIN_TOKEN` is a secret of the `loom-ontology` environment alone. GitHub gives an
   environment's secrets only to a job that names the environment, and only when the job
   runs on a branch the environment's deployment rule admits: the default branch. A job a
@@ -70,23 +72,15 @@ Python 3.11 or later, git and gh.
   requests from forks get no secrets, so no plan." to its summary and passes. The push
   after the merge plans and applies.
 
-## The org's vocabulary
-
-With `LOOM_SCOPE: org`, the workflow applies the org's vocabulary, which every namespace of
-the org inherits, and `LOOM_NAMESPACE` is unused. Planning it reads the org's terms, which
-takes an org admin token (`--roles org_admin`), and no repository secret may hold one. So
-pull requests get no plan: the job writes "Org vocabulary: no plan on pull requests (it
-needs an org admin token); the push job plans and applies in the loom-ontology
-environment." to its summary. `LOOM_ADMIN_TOKEN` in the environment is then an org admin
-token, and the push job plans and applies with it. The job passes `--scope org`, so
-`LOOM_VERSION` must name a release whose `loom ontology apply --help` lists it.
-
 ## On a pull request
 
 The job plans the pull request's merge commit, the file as merging would apply it, on every
-event: opened, a push, reopened and any edit of the title or body. A pull request that
-leaves the file unchanged since its merge base passes with "ontology.yaml is unchanged in
-this pull request.", whatever main changed since.
+event: opened, a push, reopened and any edit of the title, body or base branch. A pull
+request that leaves the file unchanged since its merge base passes with "ontology.yaml is
+unchanged in this pull request.", whatever main changed since. One into another branch
+passes with "This pull request does not merge into main, so no plan: only a push to main
+applies the file." Either way an earlier plan comment is edited to that line, so a conflict
+it showed does not stay up.
 
 The plan is one comment, edited at each run, and the job summary:
 
@@ -108,11 +102,11 @@ Loom-Ontology: keep-loom entity_type/customer
 ```
 
 `take-file` writes the file's version, `keep-loom` keeps Loom's. Editing the body plans
-again. The term is `KIND/NAME` as the comment prints it, or `NAME` alone, and a name with a
-space is written in double quotes (`entity_type/"Sales Order"`). A `NAME` no term of the
-plan has stops the run (the log says which), so write `KIND/NAME`. The last line for a term
-wins; a line that starts `Loom-Ontology:` and is not one of these is ignored, with a
-warning that names its number.
+again. The term is `KIND/NAME` as the comment prints it, and a name with a space is
+written in double quotes (`entity_type/"Sales Order"`). The last line for a term wins. Any
+other line that starts `Loom-Ontology:`, a bare `NAME` among them, is ignored with a
+warning that names its line number and the body or commit it is in: a pushed commit
+message cannot be edited, so no line in one may stop a later apply.
 
 With no base, a change over a value Loom holds shows who set it, and a line that keeps it:
 "To keep Loom's value of `deal`, add: `Loom-Ontology: keep-loom entity_type/deal`".
@@ -148,12 +142,13 @@ gh workflow run loom-ontology.yml -f take_file=$'entity_type/customer\nentity_ty
 gh workflow run loom-ontology.yml -f keep_loom=$'entity_type/customer\nentity_type/deal'
 ```
 
-Move a term from one input to the other to choose per term; one run must resolve every
-conflict. **Run workflow** in the Actions tab takes the same `take_file` and `keep_loom`
-inputs, but its form takes one line per input, so it resolves one term per input. For more,
-run the printed command, or push a follow-up commit whose message, or the body of the pull
-request that merges it, holds one `Loom-Ontology:` line per term. A term in both inputs keeps
-Loom's version. A refused term is fixed in the file and pushed again.
+Each input takes one `KIND/NAME` per line. Move a term from one input to the other to
+choose per term; one run must resolve every conflict. **Run workflow** in the Actions tab
+takes the same `take_file` and `keep_loom` inputs, but its form takes one line per input,
+so it resolves one term per input. For more, run the printed command, or push a follow-up
+commit whose message, or the body of the pull request that merges it, holds one
+`Loom-Ontology:` line per term. A term in both inputs keeps Loom's version. A refused term
+is fixed in the file and pushed again.
 
 ## Security
 

@@ -99,9 +99,9 @@ def test_actions_pinned_to_sha() -> None:
 
 
 def test_triggers() -> None:
-    """Every pull request event plans, a title-only edit too, with no paths filter: branch
-    protection reads a skipped latest run as passing, and a required check that never runs
-    waits forever."""
+    """Every pull request event plans, a title-only edit too, with no paths or branches
+    filter: branch protection reads a skipped latest run as passing, and a required check
+    that never runs waits forever."""
     assert "pull_request_target" not in TEXT
     assert set(ON) == {"pull_request", "push", "workflow_dispatch"}
     assert ON["pull_request"] == {"types": ["opened", "synchronize", "reopened", "edited"]}
@@ -136,7 +136,7 @@ def test_only_apply_names_the_environment(tmp_path: Path) -> None:
 
 def test_tokens_reach_one_step_each() -> None:
     """The admin token reaches the apply step alone; the viewer token the plan step alone,
-    which never runs for the org's vocabulary."""
+    which runs only when the gate says so."""
     assert "LOOM_ADMIN_TOKEN" not in yaml.safe_dump(JOBS["plan"])
     assert "LOOM_VIEWER_TOKEN" not in yaml.safe_dump(JOBS["apply"])
     for scope in (WORKFLOW, *JOBS.values()):
@@ -151,9 +151,7 @@ def test_tokens_reach_one_step_each() -> None:
         ("plan", "plan"): "${{ secrets.LOOM_VIEWER_TOKEN }}",
         ("apply", "apply"): "${{ secrets.LOOM_ADMIN_TOKEN }}",
     }
-    assert step_named("plan", "plan")["if"] == (
-        "env.LOOM_SCOPE != 'org' && steps.gate.outputs.plan == 'true'"
-    )
+    assert step_named("plan", "plan")["if"] == "steps.gate.outputs.plan == 'true'"
 
 
 def test_concurrency_groups() -> None:
@@ -201,7 +199,7 @@ def test_checkouts() -> None:
 
 
 def test_markers_are_render_py_s() -> None:
-    assert step_named("plan", "plan")["env"]["MARKER"] == render.PLAN_MARKER
+    assert JOBS["plan"]["env"]["MARKER"] == render.PLAN_MARKER
     assert step_named("apply", "apply")["env"]["MARKER"] == render.APPLY_MARKER
 
 
@@ -214,11 +212,9 @@ def test_require_config(tmp_path: Path) -> None:
         ({"LOOM_VERSION": "1.*"}, 2),
         ({"LOOM_VERSION": ""}, 2),
         ({"LOOM_NAMESPACE": ""}, 2),
-        ({"LOOM_SCOPE": "org", "LOOM_NAMESPACE": ""}, 0),
-        ({"LOOM_SCOPE": "orgs"}, 2),
     ]
     for change, code in cases:
-        env = {**CONFIGURED, "LOOM_SCOPE": "namespace", **change}
+        env = {**CONFIGURED, **change}
         result = bash(script, env, tmp_path)
         assert result.returncode == code, (change, result.stdout)
 
@@ -240,7 +236,6 @@ def scope(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in (
         ("ONTOLOGY_PATH", "ontology.yaml"),
         ("LOOM_NAMESPACE", NAMESPACE),
-        ("LOOM_SCOPE", "namespace"),
         ("ONTOLOGY_PRUNE", "false"),
         ("GITHUB_SHA", "0123456789abcdef" * 2 + "01234567"),
     ):
@@ -352,6 +347,14 @@ def test_headline_forms(scope: None, monkeypatch: pytest.MonkeyPatch) -> None:
         "**Nothing to change: every term in `ontology.yaml` matches `billing`.** "
         "(base `3f2a1c9e4b7d`, applied 1 day ago by `ci-bot`)"
     ]
+    # A kept term differs in Loom, so the headline never says every term matches.
+    rows = [plan_row("customer", "kept"), plan_row("x", "same")]
+    kept = {"namespace": NAMESPACE, "rows": rows}
+    said = render.headline("plan", kept, "(base)")
+    assert said == "**Nothing to change: 1 term keeps Loom's values.** (base)"
+    rows.append(plan_row("deal", "kept"))
+    said = render.headline("apply", kept, "(base)")
+    assert said == "**Nothing to change: 2 terms keep Loom's values.** (base)"
     missing = render.report("plan", same, applied_file(), "missing", NOW).head[0]
     assert missing.endswith(
         "(Recorded commit `3f2a1c9e4b7d` is not in this repository's history: every term is "
@@ -424,16 +427,19 @@ def test_comment_stays_under_github_s_limit(scope: None) -> None:
 
 def test_resolutions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Lines of the body, CRLF ones too; a quoted name with a space; the last line of a term
-    wins, in the place it stands; a line that is not one is reported by number only."""
+    wins, in the place it stands; a line that is not one, a bare NAME or one starting with
+    `-` among them, is reported by number only."""
     body = (
         "Fixes the deal notes.\r\n"
-        "Loom-Ontology: take-file customer\r\n"
+        "Loom-Ontology: take-file entity_type/customer\r\n"
         'Loom-Ontology: keep-loom entity_type/"Sales Order"  \r\n'
-        "loom-ontology: take-file deal\r\n"
+        "loom-ontology: take-file entity_type/deal\r\n"
         "Loom-Ontology: take-file relation_verb/$(touch${IFS}pwned)\n"
         "Loom-Ontology: take-file `touch pwned`\n"
-        "Loom-Ontology: keep-loom customer\n"
-        "Loom-Ontology: take-file a\x1b--apply\n"
+        "Loom-Ontology: keep-loom entity_type/customer\n"
+        "Loom-Ontology: take-file entity_type/a\x1b--apply\n"
+        "Loom-Ontology: take-file customer\n"
+        "Loom-Ontology: take-file -x\n"
     )
     monkeypatch.setenv("PR_BODY", body)
     assert render.resolutions(None) == [
@@ -442,48 +448,59 @@ def test_resolutions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixt
         "--take-file",
         "relation_verb/$(touch${IFS}pwned)",
         "--keep-loom",
-        "customer",
+        "entity_type/customer",
     ]
     warnings = capsys.readouterr().err.splitlines()
     assert [re.sub(r"^::warning::|:.*", "", w) for w in warnings] == [
         "Ignored line 4 of the pull request body",
         "Ignored line 6 of the pull request body",
         "Ignored line 8 of the pull request body",
+        "Ignored line 9 of the pull request body",
+        "Ignored line 10 of the pull request body",
     ]
+    assert warnings[0].endswith(
+        ": write 'Loom-Ontology: take-file|keep-loom KIND/NAME', one term per line"
+    )
 
 
 def test_dispatch_inputs_follow_the_commits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Each commit's merged pull request body, else its message, oldest first, then the
-    dispatch inputs; keep_loom after take_file."""
+    dispatch inputs; keep_loom after take_file. A warning names a commit by its sha."""
+    first, second = "1a" * 20, "2b" * 20
     pulls = [
         {
             "number": 4,
-            "body": "Loom-Ontology: take-file customer",
+            "body": "Loom-Ontology: take-file entity_type/customer",
             "merged_at": "x",
             "base": {"ref": "main"},
         }
     ]
-    (tmp_path / "1.pulls.json").write_text(json.dumps(pulls))
-    (tmp_path / "1.message").write_text("Loom-Ontology: keep-loom deal")
-    (tmp_path / "2.pulls.json").write_text("[]")
+    (tmp_path / f"1.{first}.pulls.json").write_text(json.dumps(pulls))
+    (tmp_path / f"1.{first}.message").write_text("Loom-Ontology: keep-loom entity_type/deal")
+    (tmp_path / f"2.{second}.pulls.json").write_text("[]")
     # A NUL would split the flags file into one more argument.
-    (tmp_path / "2.message").write_text(
-        "Fix\n\nLoom-Ontology: take-file deal\nLoom-Ontology: take-file a\x00--apply\n"
+    (tmp_path / f"2.{second}.message").write_text(
+        "Fix\n\nLoom-Ontology: take-file entity_type/deal\n"
+        "Loom-Ontology: take-file entity_type/a\x00--apply\n"
     )
     monkeypatch.setenv("DEFAULT_BRANCH", "main")
-    monkeypatch.setenv("TAKE_FILE", "entity_type/invoice\n\n  customer  ")
-    monkeypatch.setenv("KEEP_LOOM", "invoice\nbad name")
+    monkeypatch.setenv("TAKE_FILE", "entity_type/invoice\n\n  entity_type/customer  ")
+    monkeypatch.setenv("KEEP_LOOM", "entity_type/invoice\nbad name\ninvoice")
     assert render.resolutions(tmp_path) == [
         "--take-file",
-        "deal",
+        "entity_type/deal",
         "--take-file",
-        "entity_type/invoice",
-        "--take-file",
-        "customer",
+        "entity_type/customer",
         "--keep-loom",
-        "invoice",
+        "entity_type/invoice",
+    ]
+    warnings = capsys.readouterr().err.splitlines()
+    assert [re.sub(r"^::warning::|:.*", "", w) for w in warnings] == [
+        f"Ignored line 4 of commit {second[:12]}",
+        "Ignored line 2 of the keep_loom input",
+        "Ignored line 3 of the keep_loom input",
     ]
 
 
@@ -757,7 +774,7 @@ def git(cwd: Path, *args: str, check: bool = True) -> str:
 
 
 EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
-CONDITION = re.compile(r"(env|steps)\.([\w-]+)(?:\.outputs\.(\w+))? (==|!=) '([^']*)'")
+CONDITION = re.compile(r"steps\.([\w-]+)\.outputs\.(\w+) == '([^']*)'")
 
 
 def fill(value: str, values: dict[str, str]) -> str:
@@ -766,28 +783,12 @@ def fill(value: str, values: dict[str, str]) -> str:
     return EXPRESSION.sub(lambda match: values[match.group(1)], value)
 
 
-def holds(condition: str, env: dict[str, str], outputs: dict[str, dict[str, str]]) -> bool:
-    """A step's `if:`, as the template writes them: clauses joined by `&&`."""
-    for clause in condition.split(" && "):
-        match = CONDITION.fullmatch(clause.strip())
-        assert match, f"the test reads no condition {clause!r}"
-        scope, name, output, op, literal = match.groups()
-        value = env.get(name, "") if scope == "env" else outputs.get(name, {}).get(output, "")
-        if (value == literal) != (op == "=="):
-            return False
-    return True
-
-
-# A run of `python -m loom ...` the org scenario records instead of sending: the CLI of
-# this tree has no --scope org yet.
-RECORDER = """\
-import json, os, sys
-with open(os.environ["LOOM_RECORDER_CALLS"], "a") as calls:
-    calls.write(json.dumps({"args": sys.argv[1:], "token": os.environ["LOOM_API_KEY"]}) + "\\n")
-row = {"kind": "entity_type", "name": "customer", "action": "add", "sha256": "absent"}
-applied = {"written": 1, "skipped": [], "recorded": True}
-print("null" if sys.argv[2] == "applied" else json.dumps({"org": "acme", "rows": [row], "expect": [], "applied": applied}))
-"""
+def holds(condition: str, outputs: dict[str, dict[str, str]]) -> bool:
+    """A step's `if:`, as the template writes them: one step's output equal to a literal."""
+    match = CONDITION.fullmatch(condition)
+    assert match, f"the test reads no condition {condition!r}"
+    step, output, literal = match.groups()
+    return outputs.get(step, {}).get(output, "") == literal
 
 
 class Lab:
@@ -808,11 +809,7 @@ class Lab:
         gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -S "{GH_STUB}" "$@"\n')
         python = self.bin / "python"
         python.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1" = -m ] && [ "$2" = loom ] && [ -n "$LOOM_RECORDER" ]; then\n'
-            f'  shift 2; exec "{sys.executable}" "$LOOM_RECORDER" "$@"\n'
-            "fi\n"
-            f'PYTHONPATH="{ROOT / "sdk" / "python"}" exec "{sys.executable}" "$@"\n'
+            f'#!/bin/sh\nPYTHONPATH="{ROOT / "sdk" / "python"}" exec "{sys.executable}" "$@"\n'
         )
         for tool in (gh, python):
             tool.chmod(0o755)
@@ -931,7 +928,6 @@ class Lab:
         runner: Path,
         github: dict[str, str],
         values: dict[str, str],
-        env: dict[str, str],
     ) -> Run:
         """Each `run:` step of `job` whose `if:` holds, in order, until one fails; the
         `install` step is the python shim on PATH."""
@@ -960,13 +956,13 @@ class Lab:
         outputs: dict[str, dict[str, str]] = {}
         output = ""
         for step in JOBS[job]["steps"]:
-            scopes = (WORKFLOW["env"], self.env, JOBS[job].get("env", {}), step.get("env", {}), env)
+            scopes = (WORKFLOW["env"], self.env, JOBS[job].get("env", {}), step.get("env", {}))
             step_env = dict(base)
             for scope in scopes:
                 step_env.update({name: fill(str(value), values) for name, value in scope.items()})
             if "run" not in step or step["name"] == "install":
                 continue
-            if "if" in step and not holds(step["if"], step_env, outputs):
+            if "if" in step and not holds(step["if"], outputs):
                 continue
             out = temp / f"output-{step['name']}"
             out.touch()
@@ -990,10 +986,10 @@ class Lab:
         head: str = "",
         body: str | None = None,
         fork: bool = False,
-        **env: str,
+        base_ref: str = "main",
     ) -> Run:
-        """The plan job of a pull request event; `head` and `body` as its payload names them
-        (by default the pull request's)."""
+        """The plan job of a pull request event; `head`, `body` and the base branch as its
+        payload names them (by default the pull request's)."""
         pr = self.pr(number)
         head = head or pr["headRefOid"]
         main = self.tip()
@@ -1007,6 +1003,7 @@ class Lab:
         }
         values = {
             "github.event.number": str(number),
+            "github.event.pull_request.base.ref": base_ref,
             "github.event.pull_request.base.sha": main,
             "github.event.pull_request.head.sha": head,
             "github.event.pull_request.head.repo.full_name != github.repository": "true"
@@ -1015,9 +1012,9 @@ class Lab:
             "secrets.LOOM_VIEWER_TOKEN": VIEWER,
             "github.event.pull_request.body": pr["body"] if body is None else body,
         }
-        return self.run("plan", runner, github, values, env)
+        return self.run("plan", runner, github, values)
 
-    def apply(self, sha: str = "", *, take_file: str = "", keep_loom: str = "", **env: str) -> Run:
+    def apply(self, sha: str = "", *, take_file: str = "", keep_loom: str = "") -> Run:
         """The apply job of a push of `sha` (main's tip by default), or of a dispatch."""
         sha = sha or self.tip()
         github = {"GITHUB_SHA": sha, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push"}
@@ -1026,7 +1023,7 @@ class Lab:
             "inputs.take_file": take_file,
             "inputs.keep_loom": keep_loom,
         }
-        return self.run("apply", self.runner(sha), github, values, env)
+        return self.run("apply", self.runner(sha), github, values)
 
 
 @pytest.fixture
@@ -1107,16 +1104,35 @@ def test_fork_gets_no_plan(lab: Lab) -> None:
     assert lab.loom.calls == [] and lab.comments(pr) == []
 
 
-def test_org_scope_pull_request_runs_no_loom_step(lab: Lab) -> None:
-    lab.env.update(LOOM_SCOPE="org", LOOM_NAMESPACE="")
+def test_a_pull_request_into_another_branch_gets_no_plan(lab: Lab) -> None:
+    """Only a push to the default branch applies, so a pull request retargeted at another
+    branch passes with no Loom call, and its earlier plan comment says why."""
     pr = lab.open_pr({FILE: ontology({"customer": "A paying account."})})
-    run = lab.plan(pr)
+    assert_ok(lab.plan(pr))
+    lab.loom.calls.clear()
+    run = lab.plan(pr, base_ref="release")
     assert_ok(run)
-    assert run.summary == (
-        "Org vocabulary: no plan on pull requests (it needs an org admin token); the push job "
-        "plans and applies in the loom-ontology environment.\n"
+    said = (
+        "This pull request does not merge into main, so no plan: only a push to main applies "
+        "the file.\n"
     )
-    assert lab.loom.calls == [] and lab.comments(pr) == []
+    assert run.summary == said
+    assert lab.comments(pr) == [f"{render.PLAN_MARKER}\n{said}"]
+    assert lab.loom.calls == []
+
+
+def test_a_revert_replaces_the_conflict_comment(lab: Lab) -> None:
+    """A push that takes the file back to its merge base's leaves no conflict standing in
+    the comment."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    pr = lab.open_pr({FILE: ontology({"customer": "An account that pays."})})
+    assert lab.plan(pr).code == 1
+    lab.push_pr(pr, {FILE: ontology({"customer": "A paying account."})})
+    assert_ok(lab.plan(pr))
+    assert lab.comments(pr) == [
+        f"{render.PLAN_MARKER}\nontology.yaml is unchanged in this pull request.\n"
+    ]
 
 
 def test_conflict_fails_the_check_and_is_commented(lab: Lab) -> None:
@@ -1138,7 +1154,7 @@ def test_conflict_fails_the_check_and_is_commented(lab: Lab) -> None:
 def test_resolution_in_the_body_passes_and_the_push_applies_it(lab: Lab) -> None:
     applied_once(lab, {"customer": "A paying account."})
     lab.loom.set("customer", "A paying account; billed monthly.")
-    body = "Rewords customer.\n\nLoom-Ontology: take-file customer\n"
+    body = "Rewords customer.\n\nLoom-Ontology: take-file entity_type/customer\n"
     pr = lab.open_pr({FILE: ontology({"customer": "An account that pays."})}, body=body)
     assert_ok(lab.plan(pr))
     assert lab.comments(pr)[0].startswith(HEADLINE + "1 change** (base ")
@@ -1417,13 +1433,16 @@ def test_a_cancelled_run_s_resolutions_apply_with_the_next(lab: Lab) -> None:
     assert_ok(lab.apply())
     lab.loom.set("customer", "A paying account; billed monthly.")
     lab.loom.set("deal", "A sale we closed.")
-    body = "Loom-Ontology: take-file customer\nLoom-Ontology: take-file deal\n"
+    body = (
+        "Loom-Ontology: take-file entity_type/customer\nLoom-Ontology: take-file entity_type/deal\n"
+    )
     middle = lab.open_pr(
         {FILE: ontology({"customer": "An account that pays.", "deal": "A signed sale."})}, body=body
     )
     lab.merge(middle)
     last = lab.open_pr(
-        {"README.md": "# Shop\n\nBilling and deals.\n"}, body="Loom-Ontology: keep-loom deal\n"
+        {"README.md": "# Shop\n\nBilling and deals.\n"},
+        body="Loom-Ontology: keep-loom entity_type/deal\n",
     )
     head = lab.merge(last)
     assert_ok(lab.apply())
@@ -1437,43 +1456,29 @@ def test_a_cancelled_run_s_resolutions_apply_with_the_next(lab: Lab) -> None:
 def test_a_direct_push_resolves_in_its_message(lab: Lab) -> None:
     applied_once(lab, {"customer": "A paying account."})
     lab.loom.set("customer", "A paying account; billed monthly.")
-    message = "Reword customer\n\nLoom-Ontology: keep-loom customer\n"
+    message = "Reword customer\n\nLoom-Ontology: keep-loom entity_type/customer\n"
     lab.commit({FILE: ontology({"customer": "An account that pays."})}, message=message)
     assert_ok(lab.apply())
     assert lab.loom.described() == {"customer": "A paying account; billed monthly."}
 
 
-def test_org_scope_push_plans_and_applies_with_the_admin_token(lab: Lab) -> None:
-    """The org's vocabulary is applied with `--scope org` and the environment's token. The
-    CLI's --scope org is not in this tree yet, so the run is recorded, not sent."""
-    lab.env.update(LOOM_SCOPE="org", LOOM_NAMESPACE="")
-    recorder = lab.root / "recorder.py"
-    recorder.write_text(RECORDER)
-    calls = lab.root / "calls.jsonl"
-    sha = lab.commit({FILE: ontology({"customer": "A paying account."})})
-    run = lab.apply(LOOM_RECORDER=str(recorder), LOOM_RECORDER_CALLS=str(calls))
+def test_a_bad_line_in_a_message_never_stops_an_apply(lab: Lab) -> None:
+    """A pushed message cannot be edited, and every run until Loom records a later commit
+    reads it again. A bare NAME no term has, or one starting with `-`, is warned on and
+    dropped, so the push after a failed one still applies."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    message = "Reword customer\n\nLoom-Ontology: take-file nosuch\nLoom-Ontology: keep-loom -x\n"
+    bad = lab.commit({FILE: ontology({"customer": "An account that pays."})}, message=message)
+    warnings = [f"::warning::Ignored line {n} of commit {bad[:12]}" for n in (3, 4)]
+    run = lab.apply()
+    assert run.code == 1, run.output
+    assert "| Conflict | `customer` (entity type) |" in run.summary
+    assert all(warning in run.output for warning in warnings)
+    fix = "Take the file's customer\n\nLoom-Ontology: take-file entity_type/customer\n"
+    head = lab.commit({"README.md": "# Shop, edited\n"}, message=fix)
+    run = lab.apply()
     assert_ok(run)
-    recorded = [json.loads(line) for line in calls.read_text().splitlines()]
-    assert recorded == [
-        {
-            "args": ["ontology", "applied", "--scope", "org", "--source", SOURCE, "--json"],
-            "token": ADMIN,
-        },
-        {
-            "args": [
-                "ontology",
-                "apply",
-                FILE,
-                "--scope",
-                "org",
-                "--source",
-                SOURCE,
-                "--commit",
-                sha,
-                "--apply",
-                "--json",
-            ],
-            "token": ADMIN,
-        },
-    ]
-    assert run.summary.startswith("**Loom ontology apply for org `acme`: 1 change** ")
+    assert all(warning in run.output for warning in warnings)
+    assert lab.loom.described() == {"customer": "An account that pays."}
+    assert lab.loom.files[SOURCE]["commit"] == head

@@ -40,11 +40,12 @@ TEXT_CHARS = 300
 COMMIT_CHARS = 12
 WORKFLOW_FILE = "loom-ontology.yml"
 
-# A term as a resolution line or a dispatch input names it: NAME or KIND/NAME, a name
-# with a space in double quotes. No control character, so no name splits the NUL-separated
-# flags file into two arguments.
+# A term as a resolution line or a dispatch input names it: KIND/NAME, a name with a space
+# in double quotes. Never a bare NAME: the CLI stops on one no plan row has, and a commit
+# message holding one, which cannot be edited, would stop every later apply. No control
+# character, so no name splits the NUL-separated flags file into two arguments.
 _NAME = r'("[^"\x00-\x1f\x7f]{1,200}"|[^\s"\x00-\x1f\x7f]{1,200})'
-_KIND = r"((?:entity_type|relation_verb|attribute)/)?"
+_KIND = r"((?:entity_type|relation_verb|attribute)/)"
 TERM = re.compile(_KIND + _NAME)
 LINE = re.compile(r"Loom-Ontology: (take-file|keep-loom) " + _KIND + _NAME)
 FLAG = {"take-file": "--take-file", "keep-loom": "--keep-loom"}
@@ -152,9 +153,9 @@ def resolution_lines(body: str, where: str) -> Iterator[tuple[str, str]]:
         if not line.lower().startswith("loom-ontology"):
             continue
         if match := LINE.fullmatch(line):
-            yield FLAG[match[1]], (match[2] or "") + match[3].removeprefix('"').removesuffix('"')
+            yield FLAG[match[1]], match[2] + match[3].removeprefix('"').removesuffix('"')
         else:
-            _ignored(number, where)
+            _ignored(number, where, "'Loom-Ontology: take-file|keep-loom KIND/NAME'")
 
 
 def input_terms(value: str, flag: str, where: str) -> Iterator[tuple[str, str]]:
@@ -163,25 +164,25 @@ def input_terms(value: str, flag: str, where: str) -> Iterator[tuple[str, str]]:
         if not (line := line.strip()):
             continue
         if match := TERM.fullmatch(line):
-            yield flag, (match[1] or "") + match[2].removeprefix('"').removesuffix('"')
+            yield flag, match[1] + match[2].removeprefix('"').removesuffix('"')
         else:
-            _ignored(number, where)
+            _ignored(number, where, "KIND/NAME, such as entity_type/customer")
 
 
-def _ignored(number: int, where: str) -> None:
+def _ignored(number: int, where: str, form: str) -> None:
     print(
-        f"::warning::Ignored line {number} of {where}: a resolution is "
-        "'Loom-Ontology: take-file|keep-loom [KIND/]NAME', one term per line",
+        f"::warning::Ignored line {number} of {where}: write {form}, one term per line",
         file=sys.stderr,
     )
 
 
 def commit_texts(directory: Path) -> Iterator[tuple[str, str]]:
-    """(text, where) of each commit the apply job fetched, oldest first: the body of the
-    pull request that merged it into the default branch, else its message."""
+    """(text, where) of each commit the apply job fetched as N.SHA.pulls.json and
+    N.SHA.message, oldest first: the body of the pull request that merged it into the
+    default branch, else its message."""
     branch = os.environ.get("DEFAULT_BRANCH", "")
     for pulls in sorted(directory.glob("*.pulls.json"), key=lambda p: int(p.name.split(".")[0])):
-        number = pulls.name.split(".")[0]
+        number, sha = pulls.name.split(".")[:2]
         merged = [
             pr
             for pr in json.loads(pulls.read_text())
@@ -190,7 +191,8 @@ def commit_texts(directory: Path) -> Iterator[tuple[str, str]]:
         if merged:
             yield str(merged[0].get("body") or ""), f"pull request {int(merged[0]['number'])}"
         else:
-            yield (directory / f"{number}.message").read_text(), f"commit {number} of the push"
+            message = directory / f"{number}.{sha}.message"
+            yield message.read_text(), f"commit {sha[:COMMIT_CHARS]}"
 
 
 def resolutions(directory: Path | None) -> list[str]:
@@ -288,10 +290,7 @@ class Report:
         return "\n\n".join(blocks) + "\n"
 
 
-def scope_name(answer: Mapping[str, Any] | None) -> str:
-    answer = answer or {}
-    if os.environ.get("LOOM_SCOPE") == "org":
-        return f"org {code(answer.get('org') or '')}"
+def namespace_name(answer: Mapping[str, Any]) -> str:
     return code(answer.get("namespace") or os.environ.get("LOOM_NAMESPACE", ""))
 
 
@@ -310,12 +309,17 @@ def headline(verb: str, answer: Mapping[str, Any], base: str) -> str:
     refused = sum(r.get("action") == "refused" for r in rows)
     changes = sum(r.get("action") in WRITES for r in rows)
     if not (conflicts or refused or changes):
+        # A kept term holds a Loom value the file does not, and the table lists it.
+        if kept := sum(r.get("action") == "kept" for r in rows):
+            keep = "1 term keeps" if kept == 1 else f"{kept} terms keep"
+            return f"**Nothing to change: {keep} Loom's values.** {base}"
         path = code(os.environ.get("ONTOLOGY_PATH", ""))
-        return f"**Nothing to change: every term in {path} matches {scope_name(answer)}.** {base}"
+        matches = f"every term in {path} matches {namespace_name(answer)}"
+        return f"**Nothing to change: {matches}.** {base}"
     said = [f"{conflicts} conflict{'' if conflicts == 1 else 's'}"] if conflicts else []
     said += [f"{refused} refused"] if refused else []
     said = said or [f"{changes} change{'' if changes == 1 else 's'}"]
-    return f"**Loom ontology {verb} for {scope_name(answer)}: {', '.join(said)}** {base}"
+    return f"**Loom ontology {verb} for {namespace_name(answer)}: {', '.join(said)}** {base}"
 
 
 def totals(rows: Sequence[Mapping[str, Any]]) -> str:
