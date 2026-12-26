@@ -9,7 +9,7 @@ import { docsCount, docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { mibUp, PLAN_MAX_BYTES } from "./planLimit";
+import { mibUp, PLAN_LIMIT_MIB, PLAN_MAX_BYTES } from "./planLimit";
 
 const FORMATS: ChoiceOption<OntologyFileFormat>[] = [
   { value: "yaml", label: docsText("ui.structure.export.yaml") },
@@ -31,7 +31,9 @@ export function exportedWords({
     said.push(docsCount("ui.structure.export.unreadable", partial.unreadable.length, { names }));
   }
   const bytes = new TextEncoder().encode(document).length;
-  if (bytes > PLAN_MAX_BYTES) said.push(docsText("ui.structure.export.past_plan", { size: mibUp(bytes) }));
+  if (bytes > PLAN_MAX_BYTES) {
+    said.push(docsText("ui.structure.export.past_plan", { size: mibUp(bytes), limit: PLAN_LIMIT_MIB }));
+  }
   return said.join(" ");
 }
 

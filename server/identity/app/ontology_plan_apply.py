@@ -201,7 +201,9 @@ async def parse(
     past `PARSE_WAIT_S`."""
     size = len(text.encode())
     if size > ontology_doc.MAX_BYTES:
-        said, limit = _sizes(size)
+        # in MiB, the size rounded up, so a document just past the bound never reads as it
+        said = f"{math.ceil(size * 10 / 2**20) / 10:.1f} MiB"
+        limit = f"{ontology_doc.MAX_BYTES // 2**20} MiB"
         raise ValidationError(
             _TEXT["base_too_large" if base else "too_large"].format(size=said, limit=limit),
             reason="document_too_large",
@@ -214,13 +216,6 @@ async def parse(
         return ontology_doc.from_mapping(data, lines)
     except DocumentInvalid as e:
         raise invalid(e, base=base) from None
-
-
-def _sizes(size: int) -> tuple[str, str]:
-    """A document's `size` past `MAX_BYTES` and the bound, in MiB as a refusal says them:
-    the size rounded up to a tenth, so a document just past the bound never reads as the
-    bound."""
-    return f"{math.ceil(size * 10 / 2**20) / 10:.1f} MiB", f"{ontology_doc.MAX_BYTES // 2**20} MiB"
 
 
 def invalid(e: DocumentInvalid, *, base: bool = False) -> ValidationError:

@@ -33,7 +33,7 @@ import {
   typesAfter,
   writes,
 } from "./ReviewTable";
-import { mibUp, PLAN_MAX_BYTES } from "./planLimit";
+import { mibUp, PLAN_LIMIT_MIB, PLAN_MAX_BYTES } from "./planLimit";
 import { SourceView } from "./SourceView";
 
 type Mode = NonNullable<PlanRequest["mode"]>;
@@ -181,7 +181,7 @@ export function ApplyFileDialog({
     if (picked.size > PLAN_MAX_BYTES) {
       const size = mibUp(picked.size);
       const key = which === "base" ? "ui.structure.review.base_too_large" : "ui.structure.review.too_large";
-      setPlanError(new Error(docsText(key, { file: picked.name, size })));
+      setPlanError(new Error(docsText(key, { file: picked.name, size, limit: PLAN_LIMIT_MIB })));
       return;
     }
     if (which === "base" && file && formatOf(picked.name) !== file.format) {

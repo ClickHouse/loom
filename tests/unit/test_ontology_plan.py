@@ -124,27 +124,51 @@ def test_prune_of_a_seed_copy_follows_the_seed_again():
     assert "inverse" not in got[0].result.fields
 
 
-def test_prune_with_base_leaves_a_seed_row_loom_moved_where_the_prune_moves_it():
-    """Fails when a prune steps a seed row on past the layer it moves the base's row to: a
-    copy already followed, or a hide already shown, whether an earlier apply of the same
-    prune moved it or Loom did since the base, with fields that differ from the base's."""
+def _seed(layer: Any, memory_facts: bool | None = None, **fields: Any) -> TermEntry:
+    """The seed relation `blocks` as a namespace's row holds it."""
+    return TermEntry("relation_verb", "blocks", layer, "seed", "accepted", memory_facts, fields)
 
-    def seed(layer: Any, **fields: Any) -> TermEntry:
-        return TermEntry("relation_verb", "blocks", layer, "seed", "accepted", None, fields)
 
-    copied = seed("copy_of", inverse="held_up_by", usage_notes="base")
-    hidden = seed("hide", inverse="held_up_by", usage_notes="base")
-    for base, moved in (
-        (copied, seed("follow", usage_notes="loom")),
-        (hidden, seed("copy_of", inverse="held_up_by", usage_notes="loom")),
-        (hidden, seed("follow", usage_notes="loom")),
+def _pruned(base: TermEntry | None, loom: TermEntry) -> TermEntry:
+    """Loom's row after an apply of a file that dropped it, with `prune`."""
+    [row] = op.plan(keyed(base) if base else None, keyed(loom), {}, op.Options(prune=True))
+    return row.result if row.writes and row.result is not None else loom
+
+
+def test_a_prune_with_base_steps_only_a_row_loom_holds_at_the_base_s_layer():
+    """Fails when a prune steps a seed row Loom holds at another layer than the base's, or
+    a prune sent again does not end where one apply ended: a copy Loom hid since the base
+    (its relation fields kept), or a follow Loom copied since, would show and then drop
+    the inverse, or follow and then drop the usage notes."""
+    copied = _seed("copy_of", inverse="held_up_by")
+    followed = _seed("follow", usage_notes="Only for work items.")
+    for base, loom in (
+        (copied, _seed("hide", inverse="held_up_by")),
+        (followed, _seed("copy_of", inverse="held_up_by", usage_notes="Only for work items.")),
     ):
-        got = op.plan(keyed(base), keyed(moved), {}, op.Options(prune=True))
-        assert [(p.action, p.writes) for p in got] == [("untouched", False)]
-    # with no base the prune still moves a step: nothing says the move was made
-    got = op.plan(None, keyed(seed("follow", usage_notes="loom")), {}, op.Options(prune=True))
-    assert got[0].action == "change" and got[0].result is not None
-    assert got[0].result.fields == {}
+        once = _pruned(base, loom)
+        assert (once, _pruned(base, once)) == (loom, loom)
+    # at the base's layer the prune steps once, and a prune sent again writes nothing
+    once = _pruned(copied, copied)
+    assert (once.layer, once.fields) == ("follow", {})
+    assert _pruned(copied, once) == once
+
+
+def test_a_prune_with_base_leaves_a_follow_loom_moved_to_with_its_memory_facts():
+    """Fails when a prune of a copy the base lists with memory facts on drops the memory
+    facts of the follow Loom moved it to since: the row is Loom's."""
+    base = _seed("copy_of", memory_facts=True, inverse="held_up_by")
+    loom = _seed("follow", memory_facts=True)
+    [row] = op.plan(keyed(base), keyed(loom), {}, op.Options(prune=True))
+    assert (row.action, row.writes) == ("untouched", False)
+
+
+def test_a_prune_with_no_base_still_steps_a_row_sent_again():
+    """With no base nothing tells a prune sent again from a first one: a copy follows, then
+    drops its own fields."""
+    once = _pruned(None, _seed("copy_of", inverse="held_up_by", usage_notes="u"))
+    assert (once.layer, once.fields) == ("follow", {"usage_notes": "u"})
+    assert _pruned(None, once).fields == {}
 
 
 def test_three_way_takes_the_side_that_changed_a_field():
