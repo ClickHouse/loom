@@ -2,18 +2,24 @@
 new-links pages over `loom.item_links`, the rows of `loom.link_target_checks`, and the
 unresolved-reference report over them.
 
-Each filters on `(org, namespace)`, the prefix of both tables' keys, its namespace term
-the current request's label scope condition (`label_scope.filled`): the worker has no
-caller, so its statements read the plain namespace term, and the unresolved report leaves
-out the check rows the admin's scope hides. Each binds a key cursor column by column
-(`key_range.after_key_sql`): key analysis does not prune by a tuple comparison, so a late
-page would read from the start of its namespace. The two FINAL page
-reads pin one thread in blocks of the page size, since FINAL reads ahead across the whole
-selected range, a block per thread and per part, before the LIMIT applies. Every page read
-turns the query condition cache off: a fence or a crash re-runs a page over the same parts,
-and a page the cache answered short would end a walk early. So does the erasure fence's
-read (`linked_keys`), a decision statement: a short answer would withdraw check rows whose
-link still exists.
+Each filters on `(org, namespace)`, the prefix of both tables' keys, and takes its
+namespace term from the current request's label scope (`label_scope.filled`). A read that
+resolves versions (a FINAL read, the report) takes the whole condition (`/*label*/`), so
+the report leaves out the check rows the admin's scope hides. The tail's raw link versions,
+the erasure fence's read and its delete take the names alone (`/*key*/`): they must reach
+every version of a key whatever a caller may read. The holder namespaces are a raw read
+under the whole condition, each version judged by its own columns: a superset of the
+holders of the rows the scope admits, which the report judges again. The worker has no
+caller, so each of its statements reads the plain namespace term.
+
+Each binds a key cursor column by column (`key_range.after_key_sql`): key analysis does not
+prune by a tuple comparison, so a late page would read from the start of its namespace.
+The two FINAL page reads pin one thread in blocks of the page size, since FINAL reads ahead
+across the whole selected range, a block per thread and per part, before the LIMIT
+applies. Every page read turns the query condition cache off: a fence or a crash re-runs a
+page over the same parts, and a page the cache answered short would end a walk early. So
+does the erasure fence's read (`linked_keys`), a decision statement: a short answer would
+withdraw check rows whose link still exists.
 """
 
 from __future__ import annotations
@@ -66,8 +72,11 @@ COLUMNS: Final = (
     "holder_removed",
     "version",
 )
-# The rows of the namespace the label scope admits (`fill`'s place).
+# The rows of the namespace the label scope admits, where versions are resolved (`fill`'s
+# `/*label*/`).
 _NS: Final = "org = {org:String} AND /*label*/"
+# Every version of the namespace's keys, whatever a caller may read (`fill`'s `/*key*/`).
+_NS_KEYS: Final = "org = {org:String} AND /*key*/"
 _LINK_SELECT: Final = (
     "SELECT owner_uri, asserter, relation, to_key, from_key, to_address, removed, version, "
     "agent, user_id, session_id, actor, source_class, label_set_id, reach_removed"
@@ -114,8 +123,8 @@ def _end(org: str, namespace: str, r: Mapping[str, Any]) -> LinkEnd:
 
 
 async def _filled(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
-    """`sql` with the label scope's condition of `namespace` at its place, `org` and every
-    value of the condition bound in `params`."""
+    """`sql` with the label scope's condition of `namespace` at each of its places, `org`
+    and every value of the condition bound in `params`."""
     params["org"] = org
     return await label_scope.filled(sql, params, org=org, targets=[namespace])
 
@@ -149,7 +158,7 @@ async def backfill_links(
 
 
 NEW_LINKS: Final = (
-    f"{_LINK_SELECT} FROM {LINK_TABLE} WHERE {_NS} "
+    f"{_LINK_SELECT} FROM {LINK_TABLE} WHERE {_NS_KEYS} "
     "AND version >= {after_version:UInt64} AND version < {settled:UInt64} "
     f"AND (version, {', '.join(_LINK_ORDER)}) > "
     "{after:Tuple(UInt64, String, String, String, UInt64, UInt64)} "
@@ -238,7 +247,7 @@ async def check_page(
 
 
 LINKED_KEYS: Final = (
-    f"SELECT DISTINCT {', '.join(_LINK_ORDER)} FROM {LINK_TABLE} WHERE {_NS} "
+    f"SELECT DISTINCT {', '.join(_LINK_ORDER)} FROM {LINK_TABLE} WHERE {_NS_KEYS} "
     f"AND ({', '.join(_LINK_ORDER)}) IN {{keys:Array({_LINK_TUPLE})}} "
     "LIMIT {n:UInt32}"
 )
@@ -270,7 +279,7 @@ async def linked_keys(
 
 
 DELETE_KEYS: Final = (
-    f"DELETE FROM {TABLE} WHERE {_NS} "
+    f"DELETE FROM {TABLE} WHERE {_NS_KEYS} "
     f"AND ({', '.join(_CHECK_ORDER)}) IN {{keys:Array({_CHECK_TUPLE})}} "
     "SETTINGS lightweight_deletes_sync = 2"
 )
@@ -308,8 +317,9 @@ async def holder_namespaces(
     org: str, namespace: str, *, n: int, ch: _CHClient | None = None
 ) -> list[str]:
     """The ordinary namespaces any check row of the namespace names as a holder, sorted,
-    `n` at most. Raw rows, without FINAL: a superset is enough, since the caller's reach
-    of each decides which count. Of the rows the label scope admits."""
+    `n` at most. Raw rows, without FINAL, each version the label scope admits: a superset
+    is enough, since the caller's reach of each decides which count and the report judges
+    each row again."""
     params: dict[str, Any] = {"n": n}
     sql = await _filled(HOLDER_NAMESPACES, params, org, namespace)
     rows = await (ch or _default_client()).query_all(sql, params=params)

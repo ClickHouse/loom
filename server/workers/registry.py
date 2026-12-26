@@ -1005,7 +1005,7 @@ _WORKERS: tuple[_Worker, ...] = (
     # Records whether each source-asserted link's target resolves: the links written since
     # its last visit of a namespace, a backfill on the first, and the unresolved rows again
     # once they age; a link to a scheme its source declares unresolvable is never looked up.
-    # Idle until every replica runs the check table's migration.
+    # Idle until every replica runs the migration of the check rows' label columns.
     _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left

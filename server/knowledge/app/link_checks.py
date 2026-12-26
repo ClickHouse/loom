@@ -31,10 +31,10 @@ written after its page's insert and fence, so a pass cut anywhere repeats a page
 writes the same rows.
 
 A check row is derived from its link row alone: it carries the link's removals, and only a
-link row `labels.derivable` keeps derives one. Each cursor write is stamped (`_stamp`); a
-cursor a build without the check rows' label columns wrote last walks its namespace's
-links once more and then replays the tail from where that build left it
-(`_rewalk`), so every row it wrote is rebuilt with its removals.
+link row `labels.derivable` keeps derives one. Each cursor write stores a digest of the
+state (`stamp`); a cursor a build without the check rows' label columns wrote last walks
+its namespace's links once more and then replays the tail from where that build left it
+(`rewalk`), so every row it wrote is rebuilt with its removals.
 
 `fill_unresolved` reads the rows back for `knowledge.source.list`: a namespace admin's
 report of each source's links whose target no namespace the admin reads holds
@@ -46,7 +46,6 @@ not hide.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import time
@@ -82,6 +81,7 @@ from server.knowledge.domain.link_checks import (
     LINK_KEY_ZERO,
     REPORT_CACHE_S,
     REPORT_GROUPS,
+    STAMP,
     CheckKey,
     LinkEnd,
     address_parts,
@@ -93,7 +93,9 @@ from server.knowledge.domain.link_checks import (
     fence_keys,
     fence_value,
     lapped_at,
+    rewalk,
     settle,
+    stamp,
     stored_check_key,
     stored_link_key,
     stored_tail_key,
@@ -240,34 +242,9 @@ class _Turn:
         return row["scheme"] in self.declared.get(row["source_name"], ())
 
     async def save(self) -> None:
-        """Write the cursor state, stamped (`_stamp`)."""
-        self.state["labels"] = _stamp(self.state)
+        """Write the cursor state with its digest (`stamp`)."""
+        self.state[STAMP] = stamp(self.state)
         await self.cur.write(self.state)
-
-
-def _stamp(state: Mapping[str, Any]) -> str:
-    """The digest this build's cursor write stores beside the state (`labels`). A build
-    without the check rows' label columns rewrites the state and keeps the old digest, so
-    the next turn here sees it stale (`_rewalk`)."""
-    body = json.dumps({k: v for k, v in state.items() if k != "labels"}, sort_keys=True)
-    return hashlib.sha256(body.encode()).hexdigest()[:16]
-
-
-def _rewalk(state: dict[str, Any], settled: int) -> bool:
-    """Restart the walk of a namespace's links when a build without the check rows' label
-    columns wrote its cursor last (a stale stamp), since the rows it wrote lack their
-    link's removals: the backfill again from the zero key below `settled`, then the tail
-    from where that build left it (`resume_after`: its tail position, or its unfinished
-    backfill's bound), not from the backfill's bound, since the backfill reads live links
-    alone and a link retracted since must still be tombstoned. An earlier re-walk's resume
-    point is older and is kept, as are the rotation's and the reconcile walk's. An empty
-    cursor is a first visit, which walks anyway. True when it restarted the walk."""
-    if state.get("labels") == _stamp(state) or not (state.get("after") or state.get("backfill")):
-        return False
-    old = state.pop("after", None) or [int(state["backfill"]["to"]), "", "", "", 0, 0]
-    state.setdefault("resume_after", old)
-    state["backfill"] = {"to": settled, "key": list(LINK_KEY_ZERO)}
-    return True
 
 
 async def run_pass() -> dict[str, int]:
@@ -347,7 +324,7 @@ async def _namespace_turn(
 ) -> None:
     """One namespace's turn, the steps of the module docstring in their order, once the
     fence a cut turn left is finished (`_finish_fence`) and a cursor an older build wrote
-    last restarts the walk (`_rewalk`). Reads and writes nothing more while an erasure that
+    last restarts the walk (`rewalk`). Reads and writes nothing more while an erasure that
     reaches the namespace is open, or while a source's profile does not decode."""
     fence: Cursor[list[list[Any]]] = Cursor(fence_key(org, ns), [], namespace=CURSOR_NS)
     await _finish_fence(org, ns, fence, counts)
@@ -366,7 +343,7 @@ async def _namespace_turn(
     with sequential_reads():  # a retry right after a cursor write reads that write
         state = await cur.read()
     t = _Turn(org, ns, cur, fence, state, declared, pages_left, counts, now_s)
-    if _rewalk(t.state, int(now_s * 10**9) - SETTLE_NS):
+    if rewalk(t.state, int(now_s * 10**9) - SETTLE_NS):
         await t.save()
     resting = now_s - float(t.state.get("lap_at", 0)) < RECHECK_AFTER_S
     try:
@@ -470,7 +447,7 @@ async def _reconcile(t: _Turn) -> None:
 async def _new_links(t: _Turn) -> None:
     """Check the links written since the last turn: a key-order backfill of the live
     links on the namespace's first visit, then the version tail from the backfill's bound
-    (or from where a re-walk's older build left it, `_rewalk`). Each batch derives from
+    (or from where a re-walk's older build left it, `rewalk`). Each batch derives from
     the link rows `labels.derivable` keeps, each carrying its row's removals
     (`_derivable`)."""
     settled = int(t.now_s * 10**9) - SETTLE_NS
@@ -784,7 +761,8 @@ async def fill_unresolved(
     note_budget_shape("unresolved")
     # Hides no check row of the namespace, so its holder candidates are every caller's.
     plain = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
-    # Uncached, so `complete` turns true on the first list after the first walk ends.
+    # Uncached, so `complete` turns true on the first list after the first walk ends, or
+    # the walk after an older build's (`walked`).
     cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
     readable, state = await asyncio.gather(_readable(org, namespace, shared=plain), cur.read())
     held = await label_scope.scope(org, readable)

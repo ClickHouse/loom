@@ -2606,7 +2606,9 @@ counts none twice.
 
 **Resolved rows are not rechecked.** A target removed after its link resolved stays
 `resolved` until the link is written again: a lap over every resolved row would cost a
-lookup per link.
+lookup per link. So `holder_removed` holds the holding rows' removals as they were at the
+check: a holding row that gains removals later counts only when the link is next written,
+and until then the report resolves the link through that row for an admin it now hides.
 
 **Erasure fence.** A turn reads nothing but a fence a cut turn left (below) while an
 erasure that reaches its namespace is open: the namespace's own, any user erasure of the
@@ -2642,9 +2644,9 @@ columns and `holder_removed`: an earlier build rewrites a check row without them
 cursor write stores a digest of the state it writes. A cursor whose digest does not match
 was written last by an earlier build, so the namespace's links are walked once more,
 which rebuilds each row's removals, and the tail then replays from where that build left
-it, so a link it never saw retracted is tombstoned. `complete` is false until that walk
-ends. A rollback below migration 457 is refused while a check row carries a removal
-(`loom doctor --rollback-to`, rule 917).
+it, so a link it never saw retracted is tombstoned. `complete` is false from the first
+read of such a cursor until that walk ends. A rollback below migration 457 is refused
+while a check row carries a removal (`loom doctor --rollback-to`, rule 917).
 The worker reports `resolved`, `unresolved`, `unresolvable_skipped`, `rechecked`,
 `retracted`, `failed` and `namespaces` on its status row, with the namespaces an open
 erasure or an unreadable profile held back, the rows the fence withdrew and the pages
@@ -2682,9 +2684,11 @@ through a holder the admin reads whose holding rows that scope does not hide: a 
 counts as unresolved, and while the removals cannot be read, so does any row whose
 `holder_removed` is not empty. A target held only by rows hidden from the admin therefore
 counts as unresolved, sampled by the address the admin's own link names, and the report
-never says a hidden row holds it. `holder_removed` is one union across the holder
-namespaces, so a target held by a plain row in one namespace and only by hidden rows in
-another can count as unresolved for an admin who reads both: the report fails closed.
+never says that a row hidden at the check holds it. A removal a holding row gains after
+the check counts only at the link's next write, since resolved rows are not rechecked.
+`holder_removed` is one union across the holder namespaces, so a target held by a plain
+row in one namespace and only by hidden rows in another can count as unresolved for an
+admin who reads both: the report fails closed.
 
 **Samples.** A group lists up to `knowledge_unresolved_samples_max` distinct target
 addresses of its unresolved links (20 by default, 0 to 200, 0 for none), sorted. Five

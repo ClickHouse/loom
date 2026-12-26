@@ -22370,14 +22370,17 @@ in ClickHouse as before.
      digest, and N then walks that namespace's links again, which rebuilds each row's
      removals, and replays the tail from where N-1 left it, so a link N-1 never saw
      retracted is tombstoned. Until that walk ends N's report reads rows N-1 wrote with no
-     removals, as N-1's report does, and answers `complete: false`. A rollback below 457
-     is refused while a check row carries a removal (`rollback_link_check_labels`,
-     [upgrades](../operations/upgrades.md)); a rollback it lets through needs no step, and
-     N walks each namespace N-1 touched again when it returns. Erasure reaches the
-     columns through the derived-table registry, and `holder_removed` holds entries, never
-     content. `tests/unit/test_link_checks_pass.py`, `tests/unit/test_unresolved_report.py`
-     and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
-     not check this rule.
+     removals, as N-1's report does, and answers `complete: false` from its first read of
+     a cursor N-1 wrote. A rollback below 457 is refused while a check row carries a
+     removal (`rollback_link_check_labels`, [upgrades](../operations/upgrades.md)); a
+     rollback it lets through needs no step, and N walks each namespace N-1 touched again
+     when it returns. Erasure reaches the columns through the derived-table registry, and
+     `holder_removed` holds entries, never content. `tests/unit/test_link_checks_pass.py`,
+     `tests/unit/test_unresolved_report.py` and `tests/unit/test_doctor_rollback.py` check
+     N's side. The mixed-version gate (`link_target_checks_labels_across`) runs N-1's own
+     pass in its tree and then N's: N's pass idles while N-1 serves, N reports the
+     namespace incomplete, and once N-1 stops N rebuilds the rows with their removals and
+     tombstones a link retracted after N-1's tail.
 
 ## What checks them
 

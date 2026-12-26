@@ -837,7 +837,7 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
             candidates[(ns, address)].add(k)
     found: dict[int, set[Holder]] = defaultdict(set)
     for (ns, uri), head in (await link_targets.document_heads(org, candidates)).items():
-        holder = Holder(ns, naming.is_reserved_name(ns), tuple(head.reach_removed))
+        holder = Holder(ns, naming.is_reserved_name(ns), head.reach_removed)
         for k in candidates[(ns, uri)]:
             found[k].add(holder)
     if entities:

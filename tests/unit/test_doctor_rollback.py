@@ -2,8 +2,8 @@
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
 removals, rows whose label carries items or link target checks that carry removals exist,
 warns while per-item reads an older build cannot erase are held or a bot keeps contexts
-apart, and never passes on a store it could not read. The registered bots and the blocks come from the store that holds them, and a
-writer's age from ClickHouse's clock."""
+apart, and never passes on a store it could not read. The registered bots and the blocks
+come from the store that holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
