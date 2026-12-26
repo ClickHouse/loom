@@ -71,6 +71,7 @@ _PUT = (
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in _CHANGED)
 )
 _DELETE = f"DELETE FROM loom.working_memory WHERE {_NAMES_WHERE}"
+_DELETE_PLACEHOLDER = f"{_DELETE} AND version = {_PLACEHOLDER_VERSION}"
 
 
 class Decided[T](NamedTuple):
@@ -78,14 +79,16 @@ class Decided[T](NamedTuple):
     `namespace` holds (None: the block deleted under both names), after its label set
     when `new_set` (a set the label state may lack, stored in the row's transaction so
     the two commit together, with the item set it carries and that set's size, `items`),
-    and `out`, what else its caller takes from it. `write` sets `set_stored`: whether it
-    stored that set or made it live again."""
+    and `out`, what else its caller takes from it. `keep_other`: the block's row under the
+    other name stays, a person's kept row beside the shared one. `write` sets
+    `set_stored`: whether it stored that set or made it live again."""
 
     row: dict[str, Any] | None
     out: T
     new_set: bool = False
     items: tuple[int, int] = (0, 0)
     set_stored: bool = False
+    keep_other: bool = False
 
 
 # A write's decision from the block's committed rows under its namespace and its shadow
@@ -169,21 +172,31 @@ async def write[T](
             )
             decided = decided._replace(set_stored=stored_set)
         await conn.execute(_PUT, *_put_args(identity, block_key, row))
-        # The placeholder or a row under the other name: the block keeps one row.
+        # The placeholder or a row under the other name: the block keeps one row, but for
+        # a kept row beside the shared one, where only the placeholder goes.
         others = [n for n in names if n != home]
-        if home != names[0] or any(r["namespace"] in others for r in rows):
+        if decided.keep_other:
+            if home != names[0]:
+                await _drop_other(conn, identity, others, block_key, placeholder=True)
+        elif home != names[0] or any(r["namespace"] in others for r in rows):
             await _drop_other(conn, identity, others, block_key)
     return decided
 
 
 async def _drop_other(
-    conn: Any, identity: Mapping[str, Any], others: Sequence[str], block_key: str
+    conn: Any,
+    identity: Mapping[str, Any],
+    others: Sequence[str],
+    block_key: str,
+    *,
+    placeholder: bool = False,
 ) -> None:
     """Delete the block's row under the name its write did not store it under: the
     placeholder, or the head the new row serves in place of, a head hidden from the
-    writer included."""
+    writer included; the placeholder alone with `placeholder`."""
+    sql = _DELETE_PLACEHOLDER if placeholder else _DELETE
     with governance_journal.not_journalled("working_memory.write"):
-        await conn.execute(_DELETE, *_identity_args(identity, others), block_key)
+        await conn.execute(sql, *_identity_args(identity, others), block_key)
 
 
 def _put_args(identity: Mapping[str, Any], block_key: str, row: Mapping[str, Any]) -> list[Any]:

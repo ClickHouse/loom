@@ -1349,12 +1349,15 @@ async def handle_memory_delete(
     if delete_scope is None:
         return _nothing_deleted(input.user_id)
     # The key's versions under the target and its derived shadow: the caller deletes the
-    # one it is served, its own writes included, and the rest go with it unannounced.
+    # one it is served, its own writes included, and the rest but a kept version go with it
+    # unannounced.
     own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.
         pair = await labels.key_pair(identity, input.memory_key, scope=delete_scope, own_actor=own)
-    existing, unserved, asked = pair.served, list(pair.hidden), identity
+    # A kept version is its person's: a delete served none never removes one unseen.
+    existing, unserved, asked = pair.served, list(pair.unserved()), identity
+    served_kept = pair.serves_kept
     if existing is None and identity.agent != "*" and expected_version is None:
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
@@ -1368,8 +1371,8 @@ async def handle_memory_delete(
         )
         pair = await labels.key_pair(wide, input.memory_key, scope=delete_scope, own_actor=own)
         # '-' opens the wide form's user axis; another user's row is not ours.
-        ours = [r for r in pair.hidden if same_user(r, identity)]
-        existing = pair.served
+        ours = [r for r in pair.unserved() if same_user(r, identity)]
+        existing, served_kept = pair.served, pair.serves_kept
         if existing is not None and not same_user(existing, identity):
             existing = None
         unserved, asked = _distinct_heads([*unserved, *ours]), wide
@@ -1394,7 +1397,9 @@ async def handle_memory_delete(
     assert_own_row(existing, op="memory.delete")
     # Before the removal's record: replayed, it would delete a row this call may not. A
     # version the caller is not served stays, unnamed.
-    others = list(pair.others(existing.namespace))
+    # A delete served a kept version removes that one alone: the shared version stays for
+    # every other reader.
+    others = list(pair.others(existing.namespace, kept=served_kept))
     await protection_gate.refuse_early([existing, *pair.admitted(others)], "delete")
     others = await protection_gate.left_to(others, "delete")
     # The version is drawn here, right before the insert: the vector retire skips rows at

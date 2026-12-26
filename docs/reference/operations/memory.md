@@ -3668,9 +3668,12 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
 | `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | labelled shares a memory kept in your own scope with the target's readers its items admit; auto and kept leave its label as it is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `withheld` | `Withheld \| None` | Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they could not be counted. |
+| `withheld_from_readers` | `int \| None` | How many readers of the target the items' access lists leave out; absent when none is. |
 | `updated` | `bool` | False when memory_id has no live row in a namespace the caller can write that is not soft-deleted, or the caller can write more than one holding a live row of it (a restored namespace keeps the ids; use memory.update by key there). |
 | `new_version` | `int` | Nanosecond version of the written row; 0 when nothing was written. |
 | `content_sha256` | `str` | SHA-256 of the just-written value |

@@ -2294,10 +2294,10 @@ write reads the version it revises under the `user_id` it is made for, which its
 settle first. A write they keep is its person's, so it reads the key under the person's
 `user_id`: a version stored under `-` is not the one it revises, and stays live for that
 version's readers beside the new kept row. A write its own reads do not keep reads the key
-under the `user_id` it names, and when the settle over the served version keeps it, it
-stays the row it revises: over a version stored for its whole target, such as one first
-settled labelled, it is stored under `-` with the person's kept entry, served to that
-person alone, and the key keeps one current version. A document is one row at its address
+under the `user_id` it names, and when the settle over the served version keeps it over a
+version of another user, such as one stored under `-` for its whole target, it is filed
+under the person's `user_id` beside that version, which stays as it was ([kept versions
+and sharing](#kept-versions-and-sharing)). A document is one row at its address
 whatever its `user_id`, so a document revision kept for its person is that person's
 document, and its `kept_in` names that person. Under the Postgres memory authority a
 working-memory write whose own per-item reads settled its label stores its item set and
@@ -2728,6 +2728,95 @@ tombstoned one included.
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.
+
+## Kept versions and sharing
+
+A kept version is a version whose label holds a kept entry. It is its person's own version
+of a key, a record key, a block or a document address, and it sits beside the version
+every other reader reads, the shared one, which no kept write tombstones, supersedes or
+rewrites. The pair splits a key's versions into the kept side and the rest by the label,
+never by `user_id`, so a shared row stored under the person's own `user_id` stays shared.
+`LabelScope.kept` holds, for each shadow, every loaded label set whose entries hold a kept
+entry, whether the request reads it or not, so a writer whose scope does not admit a
+person's kept entry (a service token writing under that person's identity, or a request
+sent with `include_per_item: false`) still finds the kept version on the kept side.
+
+A shadow past `SETS_READ_MAX` sets is loaded only in part (`LabelScope.capped`), and a
+shadow whose sets could not be read is loaded not at all, so its scope can miss a kept
+set. `labels.with_capped_kept` closes that gap before any pair is split: it reads the
+entries of the heads' set ids the scope neither loaded nor knows kept, in one primary-key
+statement (`namespace_labels.sets_by_id`), and adds each kept one to the pair's scope. A
+failed read counts every such set as kept, so a head no write could prove unkept is never
+removed in passing. A shadow loaded whole takes no statement. A Postgres working-memory
+transaction, where no statement may run, counts every set it does not know as kept
+(`labels.unknown_as_kept`). `key_pair`, `key_pairs`, `record_pair`, `document_pair` and the
+working-memory block pairs all go through one of these two, and a unit test fails a pair
+reader of `server/memory/app/labels.py` that calls `pair_of` without either.
+
+- **Serve.** A request whose person is the kept version's person is served the newer of
+  that version and the shared one, under any per-item mode but `none`; a read sent with
+  `include_per_item: false` is served the shared version and names nothing of the kept
+  one. Every other reader is served the shared version. A kept version of a
+  writer identity is served to that writer identity alone.
+- **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
+  nothing; a write served the shared version supersedes the other shared versions as
+  above and leaves the kept version live and unchanged.
+- **Delete.** `memory.delete` and `knowledge.delete` served a kept version remove that
+  version alone, and the shared one stays for every other reader. Served the shared
+  version, or none, they leave the kept version live.
+- **One row key.** A table's row key holds one version, so a kept version beside a shared
+  one needs another row key. A `memory.set` settled kept over a version of another user is
+  filed under its person's `user_id` and reads the key there. A keyed write whose row would
+  land under the same row key on a version it does not revise, a kept row over the shared
+  version, or any row over a kept version other than the request's own, is refused 422
+  `kept_beside_shared` with nothing stored: `memory.set`, `knowledge.upsert` and
+  `working_memory.set` alike. A person's own kept version takes their kept revision and
+  their labelled one, which drops its kept entry. A Postgres
+  working-memory write that keeps a version beside the shared one drops only the
+  placeholder its transaction holds, never the shared version.
+- **Compare-and-set.** A person served their kept version may name either version's hash
+  in `memory.set`'s `if_match_sha256`. Naming the kept one revises it, and the revision
+  stays kept unless `labelled` is sent. Naming the shared one revises the shared one: a
+  write the person's reads attribute becomes their newer kept version, and the shared one
+  stays current for everyone else; an unattributed write becomes the key's current version
+  for every reader, and the earlier kept version stays the person's, unchanged.
+- **Answer.** A kept row's `withheld` names the shared version it left as it was,
+  `shared_unchanged` with its `memory_id` and `key`: the version the write was served, or,
+  for a write filed under its person, the version under the `user_id` the request named.
+
+`memory.update_by_id`, `memory.update`, `memory.amend`, `memory.record.write` and
+`decision.record` compute no per-item outcome: each revises its row in place under that
+row's label, so a revision of a kept row stays kept and a revision of a shared row stays
+shared.
+
+A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`,
+with or without a new value (`server.memory.app.share`). Its checks run in order, and each
+refusal names no item and stores nothing:
+
+1. The row is kept for the person the request reads as; for any other caller, and a row
+   kept for a writer identity, the call answers as for a missing row (`updated: false`).
+2. The caller writes the row's target: 403 `AUTH_INSUFFICIENT` with `reason:
+   writer_required` otherwise, a writer grant revoked since the row was kept included. A
+   row kept in a personal collection is refused 403 `personal_collection` whatever the
+   caller's grants: its target is that collection, so sharing it would be a move, which
+   only a disclosure makes.
+3. Its items are within `write_label_max_items`: 422 `per_item_label_over_limit` with
+   `cause: share_width` and a `next_step` pointing to a disclosure otherwise.
+4. Its label carries no person entry other than its kept entry (`user:<P>` or
+   `user:<P>/<bot>` from a read made for one person): 422 `audience_person_entry`
+   otherwise, since no share, disclosure or publication request removes such an entry.
+
+The shared row is the kept row's next version, with the same items and namespace entries
+and without the kept entry: its label set is stored before it, and it is served to every
+reader of the target whom each item's list admits. It becomes the key's one current
+version under its identity, so the versions under the other name are superseded, and
+readers the lists do not admit read no version of the key there. The answer counts those
+readers in `withheld_from_readers`, only for a caller every item's list admits, or answers
+`withheld` with the labelled message when they cannot be counted.
+
+A build without kept sides serves a person the newest version they are admitted to and
+still supersedes a kept version under the other name when it writes the shared one, until
+every replica runs this build.
 
 ## Working memory
 

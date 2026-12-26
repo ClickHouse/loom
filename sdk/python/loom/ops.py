@@ -9587,7 +9587,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "value": "",
     },
     "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": "", "per_item_outcome": ""},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -23944,6 +23944,7 @@ class Withheld(TypedDict, total=False):
     ways_forward: NotRequired[list["WayForward"]]
     items: NotRequired[Optional[list[str]]]
     items_total: NotRequired[Optional[int]]
+    shared_unchanged: NotRequired[Optional["SharedUnchanged"]]
 
 
 class KeptIn(TypedDict, total=False):
@@ -23959,6 +23960,13 @@ class WayForward(TypedDict, total=False):
     route: Required[Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]]
     change: NotRequired[Optional[str]]
     link: NotRequired[Optional[str]]
+
+
+class SharedUnchanged(TypedDict, total=False):
+    "The shared version of a key a kept write left as it was."
+
+    memory_id: Required[str]
+    key: Required[str]
 
 
 class DocumentChecksHeld(TypedDict, total=False):
@@ -42272,6 +42280,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -42289,9 +42298,12 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     updated: Required[bool]
     new_version: NotRequired[int]
     content_sha256: NotRequired[str]

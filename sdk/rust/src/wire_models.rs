@@ -3833,7 +3833,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("memory.update", &[("entity_types", "")]),
-    ("memory.update_by_id", &[("entity_types", "")]),
+    (
+        "memory.update_by_id",
+        &[("entity_types", ""), ("per_item_outcome", "")],
+    ),
     (
         "memory.bulk_set",
         &[
@@ -15231,6 +15234,13 @@ pub struct WayForward {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SharedUnchanged {
+    pub memory_id: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Withheld {
     pub reason: WithheldReason,
     pub message: String,
@@ -15242,6 +15252,8 @@ pub struct Withheld {
     pub items: Option<Vec<String>>,
     #[serde(default = "default_withheld_items_total")]
     pub items_total: Option<Integer>,
+    #[serde(default = "default_withheld_shared_unchanged")]
+    pub shared_unchanged: Option<SharedUnchanged>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124944,6 +124956,10 @@ impl MemoryUpdateInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryUpdateByIdOutput {
+    #[serde(default = "default_memory_update_by_id_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_memory_update_by_id_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub updated: bool,
     #[serde(default = "default_memory_update_by_id_output_new_version")]
     pub new_version: Integer,
@@ -124972,6 +124988,17 @@ pub enum MemoryUpdateByIdInputEvidenceClass {
     Reported,
     #[serde(rename = "inferred")]
     Inferred,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryUpdateByIdInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125044,6 +125071,12 @@ pub struct MemoryUpdateByIdInput {
         deserialize_with = "present_nullable"
     )]
     pub evidence_class: Option<Option<MemoryUpdateByIdInputEvidenceClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<MemoryUpdateByIdInputPerItemOutcome>,
 }
 impl MemoryUpdateByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -125060,6 +125093,7 @@ impl MemoryUpdateByIdInput {
             relations: None,
             entity_types: None,
             evidence_class: None,
+            per_item_outcome: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -125128,6 +125162,13 @@ impl MemoryUpdateByIdInput {
     }
     pub fn evidence_class_null(mut self) -> Self {
         self.evidence_class = Some(None);
+        self
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: MemoryUpdateByIdInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
         self
     }
     pub async fn send(
@@ -171376,6 +171417,9 @@ fn default_withheld_items() -> Option<Vec<String>> {
 fn default_withheld_items_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_withheld_shared_unchanged() -> Option<SharedUnchanged> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_set_output_withheld() -> Option<Withheld> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -189411,6 +189455,12 @@ fn default_memory_update_output_idempotent_replay() -> String {
 }
 fn default_memory_update_output_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_update_by_id_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_update_by_id_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_update_by_id_output_new_version() -> Integer {
     serde_json::from_str("0").expect("schema default")

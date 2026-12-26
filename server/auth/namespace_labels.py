@@ -53,7 +53,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Hashable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from itertools import batched
@@ -1075,6 +1084,18 @@ LIMIT $3
 """
 
 
+_SETS_BY_ID_SQL: Final = """
+SELECT label_set_id, input_namespaces
+FROM loom.label_sets FINAL
+WHERE org = {org:String} AND namespace = {shadow:String} AND label_set_id IN {ids:Array(UInt64)}
+"""
+_SETS_BY_ID_PG: Final = """
+SELECT label_set_id, input_namespaces
+FROM loom.label_sets
+WHERE org = $1 AND namespace = $2 AND label_set_id = ANY($3::bigint[])
+"""
+
+
 # The cache kind of `review_names`: no write moves its watermark, so a label set written
 # since is seen once the grant cache's TTL passes.
 REVIEW: Final = "label_review"
@@ -1356,6 +1377,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         scope,
         shadows=shadows,
         capped=frozenset(s for s, held in sets.items() if held.capped),
+        kept=_kept_sets(sets),
         allowed=scope.allowed | admit.allowed,
         org=org,
         admit=None if pg.enabled() else admit,
@@ -1370,6 +1392,46 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
 
 # Each shadow's label sets, by id.
 _SetsByShadow = dict[str, frozenset[int]]
+
+
+def _kept_sets(sets: Mapping[str, ShadowSets]) -> dict[str, frozenset[int]]:
+    """Each shadow's loaded label sets whose entries hold a kept entry, whoever reads them
+    (`LabelScope.kept`): from the entries `shadow_sets` already holds, with no statement."""
+    return {
+        shadow: ids
+        for shadow, held in sets.items()
+        if (ids := frozenset(s.label_set_id for s in held.sets if _holds_kept(s.entries)))
+    }
+
+
+def _holds_kept(entries: Iterable[str]) -> bool:
+    return any(label_scope.is_kept_entry(e) for e in entries)
+
+
+async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:
+    """The entries of each label set of `ids` that `shadow` holds, removed or not: one
+    primary-key read (`FINAL`, sequentially consistent, or from Postgres under its
+    authority), for the few sets of one key's heads a capped shadow's loaded sets lack
+    (`labels.with_capped_kept`). An id no set holds is absent. Raises what the read
+    raises."""
+    wanted = sorted({set_ids.u64(i) for i in ids if i})
+    if not wanted:
+        return {}
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            _SETS_BY_ID_PG, org, shadow, [set_ids.pg_int64(i) for i in wanted]
+        )
+    else:
+        with ch.query_tag("labels.sets_by_id"), ch.sequential_reads():
+            rows = await ch.get_client().query_all(
+                _SETS_BY_ID_SQL,
+                {"org": org, "shadow": shadow, "ids": wanted},
+                settings=ch.decision_settings(),
+            )
+    return {
+        set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
+        for r in rows
+    }
 
 
 async def _per_item_sets(

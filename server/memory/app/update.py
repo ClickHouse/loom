@@ -52,6 +52,7 @@ from server.memory.app import (
     labels,
     pin_guard,
     restates,
+    share,
     webhooks,
     write_notes,
 )
@@ -264,6 +265,11 @@ async def handle_memory_update_by_id(
     else:
         namespace = await namespace_named(input.org, target_of(in_namespace), Role.WRITER)
     if namespace is None:
+        if share.asks_share(input) and in_namespace is None:
+            # A share by the row's person refused 403 when they read it and cannot write
+            # it; to anyone else, the id holds no row.
+            await share.refuse_unwritten(input.org, input.memory_id)
+            return _no_live_row()
         return MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
@@ -279,12 +285,19 @@ async def handle_memory_update_by_id(
     if existing is None:
         return _no_live_row()
     await gate_row("memory.update_by_id")
+    try:
+        shared = await share.planned(input, existing) if share.asks_share(input) else None
+    except share.NotShared:
+        return _no_live_row()
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
     if not out.updated:
         return _no_live_row()
+    if shared is not None:
+        for name, part in (await share.finished(shared, "memory.update_by_id")).items():
+            setattr(out, name, part)
     if notes and out._states_facts:
         out.ontology_notes = write_notes.answered(notes)
     return out
@@ -1621,6 +1634,8 @@ async def _write_revision(
         **_said_of_old_value(input),
         **status_cols,
         **behind.columns,
+        # A share's label in place of the kept row's (`share.planned`).
+        **(getattr(input, "_relabel", None) or {}),
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)

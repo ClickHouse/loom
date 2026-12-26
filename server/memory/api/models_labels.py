@@ -176,6 +176,13 @@ class KeptIn(BaseModel):
     user_id: str = Field(description="The user the row is stored under.")
 
 
+class SharedUnchanged(BaseModel):
+    """The shared version of a key a kept write left as it was."""
+
+    memory_id: str = Field(description="The shared version's memory id.")
+    key: str = Field(description="Its key.")
+
+
 class Withheld(BaseModel):
     """Why a stored row is not served to every reader of its target."""
 
@@ -205,6 +212,13 @@ class Withheld(BaseModel):
     )
     items_total: int | None = Field(
         default=None, description="How many items the row carries; set with items."
+    )
+    shared_unchanged: SharedUnchanged | None = Field(
+        default=None,
+        description=(
+            "The key's shared version, which this kept memory left as it was for its other "
+            "readers; null when there is none."
+        ),
     )
 
 

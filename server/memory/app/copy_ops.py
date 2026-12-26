@@ -35,6 +35,7 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.app import after_write, labels, pin_guard
 from server.memory.app.provenance import acting_actor
+from server.memory.domain import labels as label_rules
 from server.memory.domain import lock, protection, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
@@ -315,7 +316,9 @@ async def copy_one(
     # `exact`: the key is held to the head read, under the fences every memory insert
     # takes (a deleted value's refusal, an unfinished erasure, the review fence).
     await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
-    if other is not None and other.tombstoned_at is None:
+    # A kept version under the other name, and any for a kept copy, stays beside it.
+    beside = labels.is_kept(label) or (other is not None and label_rules.holds_kept(other))
+    if other is not None and other.tombstoned_at is None and not beside:
         await labels.supersede_other_name([other], "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
@@ -665,7 +668,8 @@ async def _shared_row(
         await early_admission.refuse_hidden_text(row, pair, ch=ch)
         if carried:
             await labels.record_write(org, namespace, label, actor=actor)
-    return row, list(pair.others(stored))
+    # A kept copy leaves the key's shared version as it was.
+    return row, list(pair.others(stored, kept=labels.is_kept(label)))
 
 
 async def _refuse_held(row: dict[str, Any], pair: Pair[MemoryRow], op: str, *, ch: Any) -> None:

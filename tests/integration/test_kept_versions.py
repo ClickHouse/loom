@@ -1,0 +1,166 @@
+"""A kept revision of a shared row leaves the shared version as it was for every other
+reader, in this process over HTTP (`per_item_writes`): x read the copy `P`, whose list
+names x and l, and writes into `eng`, which r reads too.
+
+The shared version is written first, by x before any read, under `-` or under x's own
+user. x's next write of the key is kept: it is stored beside the shared version, which the
+answer names (`shared_unchanged`), r keeps reading the shared one, and x reads the kept one
+by key. A delete by x served the kept version removes it alone. x's compare-and-set
+naming the kept version revises it and stays kept; naming the shared version, it is x's
+newer kept version, or, from a session of x's that read nothing, the key's current version
+for every reader, with x's kept version left live. The same revision sent `labelled`
+becomes the key's one current version, which r reads none of.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.core.hashing import served_content_sha256
+from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    AGENT,
+    ENG,
+    R1,
+    SHADOW,
+    Writes,
+    kept_entries,
+    labelled_reads,
+    per_item,
+    served,
+    writes,
+)
+
+pytestmark = pytest.mark.asyncio
+
+SHARED = "Invoices close on the third working day."
+KEPT = "Invoices close on the fifth working day this quarter."
+
+
+async def _value(ws: Writes, who: str, key: str, **more: Any) -> str | None:
+    """The value `who`'s `memory.get` of `key` in `eng` serves, None for none."""
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, **more}
+    got = await ws.w.ok(who, "memory.get", body)
+    return str(got["value"]) if got["found"] else None
+
+
+async def _kept_beside_shared(ws: Writes, key: str, user: str) -> dict[str, Any]:
+    """The shared version of `key` under `user`, written before x reads `P`, then x's kept
+    write of it under the same user, which a kept row moves to x's own; the shared write's
+    answer."""
+    more = {} if user == "-" else {"user_id": user}
+    shared = await ws.ok(key, SHARED, **more)
+    await ws.read(ws.w.item_p)
+    kept = await ws.ok(key, KEPT, **more)
+    held = kept["withheld"]
+    assert held["reason"] == "derived_from_mirror", kept
+    assert held["shared_unchanged"] == {"memory_id": shared["memory_id"], "key": key}
+    return shared
+
+
+async def _sides(ws: Writes, key: str) -> list[tuple[str, str, str, bool]]:
+    """The key's live rows: namespace, user, value and whether its label holds a kept entry."""
+    rows = await ws.heads(key)
+    return sorted(
+        (r["namespace"], r["user_id"], r["value"], bool(kept_entries(r["entries"]))) for r in rows
+    )
+
+
+@pytest.mark.parametrize("user", ["-", "x"])
+async def test_a_kept_write_leaves_the_shared_version_for_every_other_reader(
+    writes: Writes,  # noqa: F811
+    user: str,
+) -> None:
+    await _kept_beside_shared(writes, "close", user)
+    assert await _sides(writes, "close") == sorted(
+        [(ENG, user, SHARED, False), (SHADOW, "x", KEPT, True)]
+    )
+    assert await _value(writes, "xw", "close", user_id="x") == KEPT
+    for who in ("l", "r"):
+        assert await _value(writes, who, "close", user_id=user) == SHARED, who
+
+
+@pytest.mark.parametrize("user", ["-", "x"])
+async def test_a_delete_served_the_kept_version_removes_it_alone(
+    writes: Writes,  # noqa: F811
+    user: str,
+) -> None:
+    await _kept_beside_shared(writes, "close", user)
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "close", "user_id": "x"}
+    assert (await writes.w.ok("xw", "memory.delete", body))["tombstoned"]
+    assert await _sides(writes, "close") == [(ENG, user, SHARED, False)]
+    assert await _value(writes, "r", "close", user_id=user) == SHARED
+
+
+async def test_a_second_write_and_a_compare_and_set_of_the_kept_version_stay_kept(
+    writes: Writes,  # noqa: F811
+) -> None:
+    await _kept_beside_shared(writes, "close", "x")
+    await writes.ok("close", f"{KEPT} Again.", user_id="x")
+    out = await writes.ok(
+        "close",
+        f"{KEPT} Checked.",
+        user_id="x",
+        if_match_sha256=served_content_sha256(f"{KEPT} Again."),
+    )
+    assert out["withheld"]["reason"] == "derived_from_mirror", out
+    assert await _sides(writes, "close") == sorted(
+        [(ENG, "x", SHARED, False), (SHADOW, "x", f"{KEPT} Checked.", True)]
+    )
+    assert await _value(writes, "r", "close", user_id="x") == SHARED
+
+
+async def test_a_compare_and_set_naming_the_shared_version_attributed_is_a_newer_kept_one(
+    writes: Writes,  # noqa: F811
+) -> None:
+    await _kept_beside_shared(writes, "close", "x")
+    await writes.ok(
+        "close", f"{SHARED} Moved.", user_id="x", if_match_sha256=served_content_sha256(SHARED)
+    )
+    assert await _sides(writes, "close") == sorted(
+        [(ENG, "x", SHARED, False), (SHADOW, "x", f"{SHARED} Moved.", True)]
+    )
+    assert await _value(writes, "r", "close", user_id="x") == SHARED
+
+
+async def test_a_compare_and_set_naming_the_shared_version_unattributed_revises_it_for_all(
+    writes: Writes,  # noqa: F811
+    mint_test_token: Any,
+) -> None:
+    """From a session of x's that read nothing, the write names the shared version's hash:
+    it is the key's current version for every reader, and x's kept version stays live."""
+    w = writes.w
+    await _kept_beside_shared(writes, "close", "x")
+    w.tokens["x2"] = mint_test_token(
+        org=w.org,
+        namespaces=[ENG, R1],
+        roles=["writer"],
+        subject="x",
+        is_service_account=False,
+        session_id="s-x-second",
+        first_party=True,
+    )
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "close", "user_id": "x"}
+    out = await w.ok(
+        "x2",
+        "memory.set",
+        {**body, "value": f"{SHARED} Revised.", "if_match_sha256": served_content_sha256(SHARED)},
+    )
+    assert out["withheld"] is None, out
+    assert await _sides(writes, "close") == sorted(
+        [(ENG, "x", f"{SHARED} Revised.", False), (SHADOW, "x", KEPT, True)]
+    )
+    assert await _value(writes, "r", "close", user_id="x") == f"{SHARED} Revised."
+
+
+async def test_the_same_revision_sent_labelled_is_the_keys_one_current_version(
+    writes: Writes,  # noqa: F811
+) -> None:
+    await _kept_beside_shared(writes, "close", "x")
+    out = await writes.ok("close", f"{KEPT} Shared.", user_id="x", per_item_outcome="labelled")
+    # r reads `eng` and `P`'s list leaves r out.
+    assert (out["withheld"], out["withheld_from_readers"]) == (None, 1), out
+    assert await _sides(writes, "close") == [(SHADOW, "x", f"{KEPT} Shared.", False)]
+    assert await _value(writes, "l", "close", user_id="x") == f"{KEPT} Shared."
+    assert await _value(writes, "r", "close", user_id="x") is None

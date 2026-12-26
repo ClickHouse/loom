@@ -1,0 +1,224 @@
+"""A person shares a row kept in their own scope through `memory.update_by_id` with
+`per_item_outcome: labelled` (`server.memory.app.share`): its checks run in order, each
+refusal names no item and stores nothing, and a share stores the row's next version
+without its kept entry, replacing the key's version under the other name."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import label_scope, naming
+from server.core.errors import (
+    AUDIENCE_PERSON_ENTRY_TEXT,
+    PER_ITEM_SHARE_TOO_WIDE_NEXT,
+    PER_ITEM_SHARE_TOO_WIDE_TEXT,
+    AudiencePersonEntryError,
+    AuthInsufficientError,
+    PerItemLabelOverLimitError,
+)
+from server.core.label_scope import ItemRef
+from server.memory.api.models_crud import MemoryUpdateByIdInput
+from server.memory.app import labels, share
+from server.memory.domain.labels import Pair, Resolved, RevisedRow
+from server.settings import settings
+
+ORG = "acme"
+T = "team"
+SHADOW = naming.shadow_of(T)
+X = "x@example.com"
+ITEM = ItemRef("docs~mirror", "doc://plan")
+OTHER = ItemRef("docs~mirror", "doc://budget")
+
+
+def _row(namespace: str = SHADOW, *entries: str) -> Any:
+    return SimpleNamespace(
+        org=ORG,
+        namespace=namespace,
+        agent="a",
+        user_id=X,
+        session_id="-",
+        memory_key="k",
+        memory_id="m-kept",
+        version=9,
+        label_set_id=22,
+        input_namespaces=list(entries or ("r1#0", label_scope.kept_entry(X))),
+        reach_removed=["r9#1:bot"],
+    )
+
+
+class World:
+    def __init__(self) -> None:
+        self.revised = RevisedRow(items=(ITEM,), kept=True, person=X, home=T)
+        self.person = X
+        self.recorded: list[Any] = []
+        self.superseded: list[Any] = []
+        self.shared_head = _row(T, "r1#0")
+        self.outside: int | None = 2
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+
+    async def revised_with_set(org: str, row: Any) -> tuple[RevisedRow, int]:
+        return w.revised, 70
+
+    async def key_pair(identity: Any, key: str, **kw: Any) -> Pair[Any]:
+        return Pair(
+            served=None,
+            hidden=(),
+            live=(w.shared_head,),
+            shared=w.shared_head,
+        )
+
+    async def shared_outcome(org: str, home: str, items: Any, person: str) -> Resolved:
+        return Resolved(
+            "labelled",
+            tuple(items),
+            person,
+            "derived_from_mirror",
+            outside=w.outside,
+            names_items=w.outside is not None,
+        )
+
+    async def record_write(org: str, target: str, label: Any, *, actor: str) -> None:
+        w.recorded.append((target, label))
+
+    async def supersede_other_name(rows: Any, op: str) -> None:
+        w.superseded.append((tuple(rows), op))
+
+    monkeypatch.setattr(labels, "revised_with_set", revised_with_set)
+    monkeypatch.setattr(labels, "revised_row", lambda org, row: _first(revised_with_set(org, row)))
+    monkeypatch.setattr(labels, "request_person", lambda: w.person)
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "supersede_other_name", supersede_other_name)
+    return w
+
+
+async def _first(pending: Any) -> Any:
+    return (await pending)[0]
+
+
+def _input() -> MemoryUpdateByIdInput:
+    return MemoryUpdateByIdInput(org=ORG, memory_id="m-kept", per_item_outcome="labelled")
+
+
+async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_shared_one(
+    world: World,
+) -> None:
+    body = _input()
+    assert share.asks_share(body)
+    planned = await share.planned(body, _row())
+    assert planned is not None
+    assert planned.label.entries == ("r1#0",) and planned.label.items == (ITEM,)
+    assert planned.label.reach_removed == ("r9#1:bot",) and planned.label.item_set_id == 70
+    # The label set is stored before the row, which takes its columns.
+    assert world.recorded == [(T, planned.label)]
+    assert body._relabel == {
+        "input_namespaces": ["r1#0"],
+        "label_set_id": planned.label.label_set_id,
+    }
+    assert planned.replaced == (world.shared_head,)
+    parts = await share.finished(planned, "memory.update_by_id")
+    assert world.superseded == [((world.shared_head,), "memory.update_by_id")]
+    assert parts == {"withheld": None, "withheld_from_readers": 2}
+
+
+async def test_a_share_whose_readers_cannot_be_counted_answers_withheld(world: World) -> None:
+    world.outside = None
+    planned = await share.planned(_input(), _row())
+    assert planned is not None
+    parts = await share.finished(planned, "memory.update_by_id")
+    withheld = parts["withheld"]
+    assert parts["withheld_from_readers"] is None and withheld is not None
+    assert withheld.kept_in is None and withheld.items is None
+
+
+async def test_a_row_that_is_not_kept_is_revised_as_any_other(world: World) -> None:
+    world.revised = RevisedRow(items=(ITEM,), kept=False, person="", home=T)
+    body = _input()
+    assert await share.planned(body, _row(SHADOW, "r1#0")) is None
+    assert world.recorded == [] and body._relabel is None
+
+
+@pytest.mark.parametrize("person", ["y@example.com", ""])
+async def test_a_row_kept_for_someone_else_answers_as_missing(world: World, person: str) -> None:
+    world.person = person
+    with pytest.raises(share.NotShared):
+        await share.planned(_input(), _row())
+    world.person, world.revised = X, RevisedRow(items=(), kept=True, person="", home=T)
+    with pytest.raises(share.NotShared):
+        await share.planned(_input(), _row(SHADOW, label_scope.kept_entry("tok:abc")))
+    assert world.recorded == []
+
+
+async def test_a_row_kept_in_a_personal_collection_is_refused_whatever_the_grants(
+    world: World,
+) -> None:
+    from server.auth.sharing import PERSONAL_PREFIX
+
+    home = f"{PERSONAL_PREFIX}x"
+    world.revised = RevisedRow(items=(ITEM,), kept=True, person=X, home=home)
+    with pytest.raises(AuthInsufficientError) as raised:
+        await share.planned(_input(), _row(naming.shadow_of(home)))
+    assert raised.value.extra["reason"] == "personal_collection"
+    assert "doc://plan" not in str(raised.value) and world.recorded == []
+
+
+async def test_a_row_past_the_width_of_a_share_is_refused_with_a_disclosure_next(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    world.revised = RevisedRow(items=(ITEM, OTHER), kept=True, person=X, home=T)
+    with pytest.raises(PerItemLabelOverLimitError) as raised:
+        await share.planned(_input(), _row())
+    e = raised.value
+    assert str(e) == PER_ITEM_SHARE_TOO_WIDE_TEXT
+    assert e.extra == {
+        "reason": "per_item_label_over_limit",
+        "cause": "share_width",
+        "next_step": PER_ITEM_SHARE_TOO_WIDE_NEXT,
+    }
+    assert world.recorded == []
+
+
+@pytest.mark.parametrize("entry", ["user:x@example.com", "user:x@example.com/helper"])
+async def test_a_row_with_a_person_entry_from_an_audience_read_is_refused(
+    world: World, entry: str
+) -> None:
+    with pytest.raises(AudiencePersonEntryError) as raised:
+        await share.planned(_input(), _row(SHADOW, "r1#0", entry, label_scope.kept_entry(X)))
+    assert str(raised.value) == AUDIENCE_PERSON_ENTRY_TEXT
+    assert raised.value.extra == {"reason": "audience_person_entry"}
+    assert world.recorded == []
+
+
+async def test_a_person_without_write_access_is_refused_on_their_own_kept_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import server.memory.store as memory_repo
+    from server.memory.app import id_namespace
+
+    found: dict[str, Any] = {"namespace": T, "row": _row()}
+
+    async def namespace_for_id(org: str, memory_id: str, *a: Any, **kw: Any) -> str | None:
+        return found["namespace"]
+
+    async def get_by_id(memory_id: str, **kw: Any) -> Any:
+        return found["row"]
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    with pytest.raises(AuthInsufficientError) as raised:
+        await share.refuse_unwritten(ORG, "m-kept")
+    assert raised.value.extra["reason"] == "writer_required"
+    # Another person's kept row, and a row the caller cannot read, answer as missing.
+    world.person = "y@example.com"
+    await share.refuse_unwritten(ORG, "m-kept")
+    world.person, found["namespace"] = X, None
+    await share.refuse_unwritten(ORG, "m-kept")

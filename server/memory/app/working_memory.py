@@ -180,11 +180,17 @@ def _tombstoned(row: dict[str, Any]) -> bool:
     return row.get("tombstoned_at") is not None
 
 
-def _pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
-    """The block's rows split by `scope` (`labels.pair_of`): the served one is the newest
+async def _pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
+    """The block's rows split by `scope` (`labels.block_pair`): the served one is the newest
     row it admits, a live row before a tombstone of the same version (`max` keeps the
-    first), as a write stamps the row it stores and the tombstone of the other name's."""
-    return label_rules.pair_of(sorted(rows, key=_tombstoned), scope)
+    first), as a write stamps the row it stores and the tombstone of the other name's. A
+    person's kept row is on the pair's kept side."""
+    return await labels.block_pair(sorted(rows, key=_tombstoned), scope)
+
+
+def _held_pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
+    """`_pair` inside the block's transaction (`labels.held_block_pair`)."""
+    return labels.held_block_pair(sorted(rows, key=_tombstoned), scope)
 
 
 def _live(top: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -200,7 +206,7 @@ async def handle_working_memory_get(
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     rows = await _block_rows(input)
-    row = _live(_pair(rows, await _scope(input)).served) if rows else None
+    row = _live((await _pair(rows, await _scope(input))).served) if rows else None
     if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     note_served_blocks([row])
@@ -335,10 +341,13 @@ def _new_row(
     (`_new_set`, over the same head). `now` is the write's time, None where the store
     stamps it. The caller has noted the head (`_note_served`)."""
     head = _live(pair.served)
+    namespace = labels.store_namespace(input.namespace, stored)
+    under = next((r for r in pair.live if r["namespace"] == namespace and not _tombstoned(r)), None)
+    labels.refuse_over_other_side(pair, under, stored)
     content, char_limit = change(head)
     row = {
         **_row_identity(input),
-        "namespace": labels.store_namespace(input.namespace, stored),
+        "namespace": namespace,
         "block_key": input.block_key,
         "content": content,
         "char_limit": char_limit,
@@ -392,7 +401,7 @@ async def _write_block(
     async with _block_lease(input) as uncertain:
         with traced("working_memory.head"):
             rows = await _block_rows(input)
-        pair = _pair(rows, scope)
+        pair = await _pair(rows, scope)
         now = _now()
         head = _live(pair.served)
         # Before what may refuse over the head: the label's settle, and the change, whose
@@ -404,9 +413,10 @@ async def _write_block(
             await labels.record_write(
                 input.org, input.namespace, stored, actor=writer_actor() or ""
             )
+        # A kept row leaves the shared block as it was, and no row retires a kept one.
         retired = [
             _tombstone(input, r, row["version"], now)
-            for r in pair.others(row["namespace"])
+            for r in pair.others(row["namespace"], kept=labels.is_kept(stored))
             if not _tombstoned(r)
         ]
         await _insert(uncertain, [row], retired)
@@ -428,7 +438,7 @@ async def _delete_block(input: Any) -> bool:
         live = [r for r in rows if not _tombstoned(r)]
         if not live:
             raise _NoBlock
-        served = _live(_pair(rows, scope).served)
+        served = _live((await _pair(rows, scope)).served)
         _note_served(served)
         version, now = _version_over(rows), _now()
         await _insert(uncertain, [_tombstone(input, r, version, now) for r in live])
@@ -514,7 +524,7 @@ async def _write_pg(
     settled: dict[tuple[str, int] | None, LabelSet] = {}
 
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
-        pair = _pair(rows, scope)
+        pair = _held_pair(rows, scope)
         head = _live(pair.served)
         # Before what may refuse over the head: the label's settle, and the change, whose
         # message names the block's key.
@@ -529,7 +539,11 @@ async def _write_pg(
         row, new_set = _new_row(input, pair, change, label, stored, now=None)
         new_sets.append(new_set)
         items = (stored.item_set_id, len(stored.items)) if new_set else (0, 0)
-        return pg_working_memory.Decided(row, stored, new_set, items=items)
+        # A kept row leaves the shared block as it was, and no row removes a kept one.
+        beside = labels.is_kept(stored) or any(
+            pair.kept_version(r) for r in rows if r["namespace"] != row["namespace"]
+        )
+        return pg_working_memory.Decided(row, stored, new_set, items=items, keep_other=beside)
 
     async def settle(head: dict[str, Any] | None) -> None:
         over = await _stored_over(input, head, label, keeps_text=keeps_text, ctx=ctx)
@@ -586,7 +600,7 @@ async def _delete_pg(input: Any) -> bool:
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[bool]:
         if not rows:
             raise _NoBlock
-        served = _pair(rows, scope).served
+        served = _held_pair(rows, scope).served
         _note_served(served)
         return pg_working_memory.Decided(None, served is not None)
 

@@ -779,7 +779,13 @@ def revising(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
-    return {"namespace": "team~derived", "label_set_id": 7, "input_namespaces": []}
+    return {
+        "namespace": "team~derived",
+        "label_set_id": 7,
+        "input_namespaces": [],
+        "memory_id": "m-shared",
+        "memory_key": "k",
+    }
 
 
 async def test_a_revision_keeps_the_items_of_what_it_revises(
@@ -1013,7 +1019,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, served: Any) -> None:
 
     async def split_key(identity: Any, rows: Any, **kw: Any) -> Pair[Any]:
         row = served(identity.user_id) if callable(served) else served
-        return Pair(served=row, hidden=(), live=(row,) if row is not None else ())
+        return Pair(served=row, hidden=(), live=(row,) if row is not None else (), shared=row)
 
     monkeypatch.setattr(labels, "split_key", split_key)
 
@@ -1075,7 +1081,8 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
 ) -> None:
     """A person's write its own reads keep is that person's from the start: it reads the
     key under the person's user, so a version held under `-` is not the one it revises and
-    stays live for that version's readers beside the new kept row."""
+    stays live for that version's readers beside the new kept row, which the answer names
+    (`shared_unchanged`), read under the user the request asked for."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import write
 
@@ -1091,9 +1098,10 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
     body._label = await write._write_label(body, "memory.set")
     assert body.user_id == P1
     reads = await write._set_fetch_existing(body, None)
-    assert key_reads == [P1] and reads.pair.served is None
+    assert key_reads == [P1, "-"] and reads.pair.served is None
     assert reads.label is not None and reads.label.items == (_item(1),)
     assert reads.label.resolved is not None and reads.label.resolved.kept_in == ("team", P1)
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
 
 
 async def test_a_kept_write_answers_the_handle_it_is_stored_under(

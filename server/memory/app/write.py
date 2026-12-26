@@ -3,9 +3,11 @@ path. Its helpers are imported and patched here, where they live."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -149,7 +151,8 @@ async def _supersede_other_name(w: _SetWrite) -> None:
     named to it or refuse its write."""
     if w.pair is None:
         return
-    others = w.pair.others(w.memory_row["namespace"])
+    # A kept row leaves the shared version as it was.
+    others = w.pair.others(w.memory_row["namespace"], kept=labels.is_kept(w.label))
     if w.input.proposed:
         others = tuple(r for r in others if not review_policy.holds_fact(r))
     await labels.supersede_other_name(others, MEMORY_SET)
@@ -340,6 +343,7 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+    input._asked_user = input.user_id
     return await labels.file_under_person(ctx, label, input)
 
 
@@ -588,7 +592,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
             _key_holder(input, input.tags, ch),
         )
     heads, holder = found
-    pair = await labels.split_key(identity, [h for h in heads if h.tombstoned_at is None])
+    pair = _compared(input, await labels.split_key(identity, _live(heads)))
     replaced = (
         label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
     )
@@ -598,11 +602,62 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
     if stored is not None:
         labels.held_to_width(stored, replaced)
+    heads, pair, stored = await _kept_beside(input, ctx, heads, pair, stored)
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
+    labels.refuse_over_other_side(pair, head, stored)
     if head is not None and is_sweep_tombstone(head):
         blacklist_guard.read_again()
     return _KeyReads(_cfg_task, head, holder, pair, stored)
+
+
+def _live(heads: Sequence[Any]) -> list[Any]:
+    return [h for h in heads if h.tombstoned_at is None]
+
+
+def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
+    """`pair` as the write's `if_match_sha256` reads it: a person served their kept version
+    who names the hash of the shared one revises the shared one, so either version they
+    read can be the one a compare-and-set names."""
+    sha = input.if_match_sha256
+    shared = pair.shared
+    if not sha or sha == "absent" or not pair.serves_kept or shared is None:
+        return pair
+    if served_sha256(pair.served) == sha or served_sha256(shared) != sha:
+        return pair
+    return dataclasses.replace(pair, served=shared)
+
+
+async def _kept_beside(
+    input: MemorySetInput,
+    ctx: labels.WriteContext | None,
+    heads: list[Any],
+    pair: Pair[Any],
+    stored: LabelSet | None,
+) -> tuple[list[Any], Pair[Any], LabelSet | None]:
+    """The key as a kept write stores it beside the shared version, which it never
+    replaces. A version settled kept for its person over one of another user is that
+    person's own row (`labels.kept_user`), so the key is read again under the person's
+    user. The answer names the shared version left as it was
+    (`labels.with_shared_unchanged`): the one this write was served, or for a write filed
+    under its person, the one under the user the request asked for, read for it."""
+    import server.memory.store as _mr
+
+    if not labels.is_kept(stored):
+        return heads, pair, stored
+    shared = pair.shared
+    if (handle := await labels.kept_user(ctx, stored, input.user_id)) is not None:
+        input.user_id = handle
+        stored = labels.stored_under(stored, handle) if stored is not None else None
+        identity = _writer(input)
+        heads = await _mr.live_heads_of_key(
+            identity, input.memory_key, scope=request_scope(), strong=True, include_tombstoned=True
+        )
+        pair = await labels.split_key(identity, _live(heads))
+    elif shared is None and input._asked_user not in ("", input.user_id):
+        asked = _writer(input).model_copy(update={"user_id": input._asked_user})
+        shared = (await labels.key_pair(asked, input.memory_key, scope=request_scope())).shared
+    return heads, pair, labels.with_shared_unchanged(stored, shared)
 
 
 async def _set_expiry(
