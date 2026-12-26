@@ -137,6 +137,19 @@ class World:
         }
         return [(NS, vi.BUILD)] if spec != MEMORY_INDEX and vi.keeps_old_graph(row) else []
 
+    def moves(self, spec: vi.IndexSpec) -> dict[tuple[str, str], vi.Move]:
+        """The documents namespace's `build` slot while it holds a move whose check has
+        not passed (`domain.row_move`)."""
+        row = {
+            "slot": vi.BUILD,
+            "value": self.row.get("build"),
+            "detail": self.row.get("build_detail"),
+        }
+        move = vi.row_move(row)
+        if spec == MEMORY_INDEX or move is None or row["value"] not in vi.MOVE_HOLDING:
+            return {}
+        return {(NS, vi.BUILD): move}
+
     def wrote(self) -> list[tuple[str, str, str]]:
         """(namespace, slot, value) of each row written, in order."""
         return [(ns, slot, value) for _, ns, slot, value, _, _ in self.written]
@@ -172,7 +185,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         upgraded = w.upgraded if spec != MEMORY_INDEX else set()
-        return index_state.SlotValues(w.values(spec), w.serving_graphs(spec), upgraded)
+        return index_state.SlotValues(
+            w.values(spec), w.serving_graphs(spec), upgraded, w.moves(spec)
+        )
 
     async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:
         return {slot: v for (ns, slot), v in w.values(spec).items() if ns == namespace}

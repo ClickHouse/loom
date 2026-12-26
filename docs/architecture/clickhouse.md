@@ -1530,7 +1530,7 @@ an earlier turn used, or that could not read the budget, leaves the row as it is
 the graphs do not fit, the row says `held`, the staging rows stay and no search reads
 them; once they fit, the build goes on from the phase it was held in. The check counts
 every ready graph of both index tables, one whose turn comes later in the pass among
-them, every graph a build keeps serving, and every index that has been ready and is
+them, every graph a build or a move keeps serving, and every index that has been ready and is
 catching up from a stale stamp: that one keeps its graph and says `ready` again without
 the checks. So of two indexes that fit only apart the first to reach its checks is
 `ready` and the other `held`. A `building` or `held` row, or one failed for the index
@@ -1648,7 +1648,10 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. Once an hour it drops the
+read the method as `hnsw` may still read the index. A move to a scan or to clusters
+keeps the graph serving until its recall check passes, and its partitions are dropped
+only from that `ready` row ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)).
+Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
 erasure deleted the namespace's state.

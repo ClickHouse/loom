@@ -816,6 +816,20 @@ async def test_no_turn_with_every_index_turned_off(
     }
 
 
+@pytest.mark.parametrize("value", [vi.QUEUED, vi.VERIFYING, vi.FAILED, vi.READY])
+async def test_no_turn_for_a_move_to_ivf_until_the_graph_build_turned_it_off(
+    world: Any, value: str
+) -> None:
+    """A move's `build` row is the move check's, and once it passed the graph build's,
+    which drops the graph it moved from and writes `off`: the `ivf` build begins only
+    after that."""
+    w = world()
+    served = vi.IVF if value == vi.READY else vi.HNSW
+    moved = w.state(build=value, detail={"method": vi.IVF, vi.SERVING: served})
+    assert await ivf_build.run_once(_after([moved])) == {}
+    assert w.writes == []
+
+
 async def test_no_turn_beside_a_process_below_the_centroids_migration(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -12,8 +12,9 @@ served as another method than the class's scan or default, or not named in `appl
 memory set that writes the documents row; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; `ivf` set over a graph
-nothing would drop; a dry run that prices a build no change starts, or another table's
+answered as a deployment state, or one of a router of no bytes; a move from a graph to
+a scan or to clusters that does not keep the graph serving until its check passes, or a
+failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
 parts; a set that reads the budget again for its answer, or a failed write that leaves the
 cached state; a graph that follows the class default reported as coming; a status field
 left outside its one home; a reason without its sentence, or a sentence that names a
@@ -458,42 +459,6 @@ async def test_an_access_mirror_is_not_eligible(
 
 @pytest.mark.parametrize(
     ("method", "build"),
-    [
-        (vi.HNSW, vi.READY),
-        (vi.HNSW, vi.BUILDING),
-        ("codes_first", vi.READY),
-        (vi.DEFAULT, vi.FAILED),
-        ("exact", ""),
-    ],
-)
-async def test_clusters_over_a_graph_in_place_are_not_eligible(
-    world: World, method: str, build: str
-) -> None:
-    """Nothing drops a graph's partitions once the method row names `ivf`, and an erasure
-    leaves a raced write's index row to a drop still to come: `ivf` is refused while a
-    graph is set, or turned off and not yet dropped (no `off` build row), and the status
-    names the refusal."""
-    world.row.update(method=method, build=build, build_detail="{}")
-    refused = await _refused(world, PreconditionFailedError, "not_eligible", method=vi.IVF)
-    assert refused.message == rules.GRAPH_IN_PLACE
-    assert _scope(await _status()).refused == {"ivf": rules.GRAPH_IN_PLACE}
-
-
-async def test_the_status_refuses_clusters_while_the_state_is_unread(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A state that cannot be read may hide a graph in place: the status's refusal of
-    `ivf` says the state was not read, never that a graph is in place."""
-
-    async def unread(*args: Any, **kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(index_state, "slot_values", unread)
-    assert _scope(await _status()).refused == {"ivf": rules.INDEX_STATE_UNREAD}
-
-
-@pytest.mark.parametrize(
-    ("method", "build"),
     [("", ""), ("codes_first", vi.OFF), (vi.BRUTE_FORCE, vi.OFF), (vi.IVF, vi.FAILED)],
 )
 async def test_clusters_are_set_where_no_graph_is_in_place(
@@ -505,25 +470,88 @@ async def test_clusters_are_set_where_no_graph_is_in_place(
     assert _scope(answer).refused == {}
 
 
-@pytest.mark.parametrize(
-    ("method", "build", "held"),
-    [
-        (None, None, False),
-        (None, vi.READY, False),
-        (vi.HNSW, vi.OFF, False),
-        (vi.HNSW, None, True),
-        (vi.HNSW, vi.READY, True),
-        (vi.BRUTE_FORCE, vi.READY, True),
-        (vi.DEFAULT, None, True),
-        (vi.BRUTE_FORCE, vi.OFF, False),
-        (vi.IVF, vi.READY, False),
-        (vi.IVF, None, False),
-    ],
-)
-def test_a_graph_is_in_place_until_its_build_is_off(
-    method: str | None, build: str | None, held: bool
+@pytest.mark.parametrize("target", [vi.IVF, "exact"])
+async def test_a_move_from_a_graph_keeps_it_serving_until_its_check_passes(
+    world: World, target: str
 ) -> None:
-    assert vi.graph_in_place(method, build) is held
+    """A set of a scan or of clusters over a ready graph is no refusal: the queued row
+    names the target, keeps the graph's figures, its reset, model and width and the time
+    its ready row vouched for it, and the status says the graph serves until the
+    index worker's check passes."""
+    world.indexed(vi.READY, rows=900, partition_rows={"0": 900}, warm={"r1": "x"})
+    world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0, 123000)
+
+    answer = await _set(target)
+
+    assert answer.changed
+    _table, ns, slot, value, detail, _actor = world.written[-2]
+    assert (ns, slot, value) == (NS, vi.BUILD, vi.QUEUED)
+    assert detail == {
+        "method": target,
+        vi.SERVING: vi.HNSW,
+        "reset": 7,
+        "model": MODEL,
+        "width": WIDTH,
+        vi.GRAPH: {"rows": 900, "estimate": 2560, "partition_rows": {"0": 900}},
+        vi.WARM: {"r1": "x"},
+        vi.GRAPH_VERIFIED_AT: "2031-03-04 06:00:00.123",
+    }
+    assert world.wrote()[-1] == (NS, vi.METHOD, target)
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        target,
+        "hnsw",
+        "queued",
+        "moving",
+    )
+    assert scope.refused == {}
+    assert "serves until it passes" in scope.detail
+
+
+async def test_a_move_from_a_stale_graph_keeps_none(world: World) -> None:
+    """A graph no pass vouched for in the last ten minutes serves no search: a move away
+    from it keeps nothing of it, and names the scan as what serves meanwhile."""
+    world.indexed(vi.READY, age_s=vi.STAMP_FRESH_SECONDS + 60)
+    world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
+
+    await _set(vi.IVF)
+
+    _table, _ns, _slot, value, detail, _actor = world.written[-2]
+    assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: vi.BRUTE_FORCE})
+
+
+async def test_a_failed_move_keeps_the_method_it_moves_from_and_names_its_recall(
+    world: World,
+) -> None:
+    """A move whose recall check failed keeps what it moved from serving, and the status
+    names the check's recall and the floor it missed; setting it again queues it."""
+    world.row.update(
+        method=vi.IVF,
+        build=vi.FAILED,
+        build_detail=json.dumps(
+            {
+                "method": vi.IVF,
+                vi.SERVING: "exact",
+                "recall": 0.81,
+                "reason": vi.RECALL_CHECK_FAILED,
+            }
+        ),
+    )
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.phase, scope.reason, scope.recall) == (
+        "ivf",
+        "exact",
+        "failed",
+        vi.RECALL_CHECK_FAILED,
+        0.81,
+    )
+    assert scope.detail == "The recall check measured 0.81 (needs 0.95); exact scan keeps serving."
+    assert scope.generation is None
+
+    answer = await _set(vi.IVF)
+    assert answer.changed
+    _table, _ns, _slot, value, detail, _actor = world.written[-1]
+    assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: "exact"})
 
 
 async def test_a_scan_is_never_refused_by_a_deployment_state(
@@ -1468,8 +1496,6 @@ _TEMPLATES = [
     rules.VERSION_UNREAD,
     rules.RESERVED,
     rules.BUDGET_UNREAD,
-    rules.GRAPH_IN_PLACE,
-    rules.INDEX_STATE_UNREAD,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,

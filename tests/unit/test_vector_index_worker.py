@@ -66,6 +66,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.store import steps_index_vectors
 from server.knowledge.app import vector_index_build as build
+from server.knowledge.app import vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
@@ -615,6 +616,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     hooks = replace(
         build.HOOKS, delete_build_row=delete_build_row, audit=audit, expiry_days=expiry_days
     )
+    # The check of a move to a scan or to clusters audits through the audit log itself.
+    monkeypatch.setattr(vector_method_move.audit, "emit", audit)
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     # The fake's model: a part's graph takes a byte a row, so a test sets a graph's
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
@@ -3335,6 +3338,116 @@ async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
     ch.elapse(1)
     await build.run_once()
     assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
+
+
+def _moved(ch: _CH, target: str, value: str = vi.QUEUED, *, age_s: float = 60) -> None:
+    """The namespace's ready graph moved to `target` `age_s` ago, as `methods.switch`
+    writes the move: its `build` row names the target and keeps the graph serving, with
+    the graph's figures, reset, model and width, vouched for when the move began."""
+    ch.ready()
+    ch.method(target, age_s=age_s)
+    graph = {"rows": len(ch.index[SCOPE]), "estimate": 5}
+    detail = {"method": target, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+    detail |= {"reset": 0, "model": MODEL, "width": WIDTH}
+    ms = int(age_s * 1000)
+    ch.times[SCOPE] = dict.fromkeys((vi.QUEUED_AT, vi.STARTED_AT, vi.GRAPH_VERIFIED_AT), ms)
+    ch._row(SCOPE).update(build=value, build_detail=json.dumps(detail), build_age_ms=ms)
+
+
+async def test_a_move_keeps_its_graph_serving_until_its_check_passes_then_drops_it(
+    ch: _CH,
+) -> None:
+    """A move of a ready graph to `exact` keeps the graph serving: its turn vouches for
+    it as for a build's graph, the check in the same pass finds recall 1 and writes the
+    move `ready` with `exact` serving, audited. The graph's partitions stay until no
+    search that read it serving can still read it, and the row then says `off`."""
+    ch.add(1, 2, 3)
+    _moved(ch, vi.EXACT)
+    assert _readable(ch.state())
+
+    await build.run_once()
+
+    assert ch.written() == [vi.QUEUED, vi.READY]
+    (_, vouched, stamps), (_, passed, ready_stamps) = ch.builds
+    assert stamps == [vi.GRAPH_VERIFIED_AT] and vouched[vi.SERVING] == vi.HNSW
+    assert vouched[vi.GRAPH]["rows"] == 6 and vi.WARM in vouched
+    assert (passed["method"], passed[vi.SERVING], passed["recall"]) == ("exact", "exact", 1.0)
+    assert ready_stamps == [vi.READY_AT]
+    assert ch.audits == [
+        (
+            engine.METHOD_SERVING_EVENT,
+            SCOPE,
+            {"index": "chunk_vectors", "method": "exact", "recall": 1.0, "moved_from": "hnsw"},
+        )
+    ]
+    assert not _readable(ch.state()) and _drops(ch) == 0
+
+    await build.run_once()
+    assert _drops(ch) == 0 and ch.written()[-1] == vi.READY  # a search may still read it
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    assert ch.builds[-1] == (vi.OFF, {}, [])
+
+
+async def test_a_failed_move_turns_from_its_graph_an_audit_period_on_and_drops_it(
+    ch: _CH,
+) -> None:
+    """A move whose check failed keeps the graph it moved from serving for an audit
+    period from the move's start, as a failed build does: no pass audits that graph
+    meanwhile. Searches then scan, and once none can still read the graph its
+    partitions are dropped; the row stays `failed`, saying so, and nothing more is
+    done."""
+    ch.add(1, 2)
+    _moved(ch, vi.CODES_FIRST, vi.FAILED, age_s=vi.AUDIT_SECONDS - 60)
+
+    await build.run_once()
+    assert ch.written() == [vi.FAILED] and ch.builds[-1][2] == [vi.GRAPH_VERIFIED_AT]
+    assert _readable(ch.state())
+    ch.elapse(60)
+    await build.run_once()
+
+    value, unserved, stamps = ch.builds[-1]
+    assert (value, unserved[vi.SERVING], stamps) == (
+        vi.FAILED,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert vi.GRAPH not in unserved and not _readable(ch.state()) and _drops(ch) == 0
+    ch.elapse(3600)
+    await build.run_once()
+
+    assert _drops(ch) == 1 and ch.index[SCOPE] == []
+    value, dropped, stamps = ch.builds[-1]
+    assert (value, dropped["method"], stamps) == (vi.FAILED, vi.CODES_FIRST, [vi.DROPPED_AT])
+    held = len(ch.builds)
+    await build.run_once()
+    assert len(ch.builds) == held and _drops(ch) == 1
+
+
+@pytest.mark.parametrize("why", ["switched_off", "reset"])
+async def test_a_move_turns_from_its_graph_at_once_where_no_search_may_read_it(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """With every index switched off, or a reset newer than the graph's, the graph a
+    move keeps stops serving in the next pass; the move is still checked."""
+    ch.add(1)
+    _moved(ch, vi.EXACT)
+    if why == "reset":
+        ch.reset(1)
+    else:
+        monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+
+    await build.run_once()
+
+    (value, unserved, stamps), (passed, *_rest) = ch.builds
+    assert (value, unserved[vi.SERVING], stamps) == (
+        vi.QUEUED,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert passed == vi.READY
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(

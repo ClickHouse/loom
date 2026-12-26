@@ -79,6 +79,7 @@ from server.core.vectors.index.domain import (
     GRAPH_BYTES,
     HNSW,
     METHOD,
+    MOVE_HOLDING,
     PURGE,
     PURGE_DUE,
     PURGE_WINDOW_SECONDS,
@@ -92,10 +93,12 @@ from server.core.vectors.index.domain import (
     HeldBytes,
     IndexSpec,
     IndexState,
+    Move,
     build_targets,
     by_upgrade,
     index_state,
     keeps_old_graph,
+    row_move,
     slot_value,
     writable_slot,
 )
@@ -238,7 +241,8 @@ class StateSql(NamedTuple):
     build_state: str
     org_build_states: str
     # The graph bytes the builds recorded for the indexes a search may load (of a
-    # namespace whose method is `hnsw`, ready, or ready once and catching up), summed
+    # namespace whose method is `hnsw`, ready, or ready once and catching up, and the
+    # graph a build or a move to another method keeps serving), summed
     # over the deployment, over the org `{org}` and over its namespace `{ns}`: a caller
     # that weighs the memory budget reads three sums and no namespace's row.
     graph_bytes_held: str
@@ -348,8 +352,8 @@ def sql(spec: IndexSpec) -> StateSql:
             f"FROM {t} FINAL "
             f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
             f"OR {_KEEPS_OLD_GRAPH}) "
-            f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
-            f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
+            f"AND ({_KEEPS_OLD_GRAPH} OR (org, namespace) IN (SELECT org, namespace FROM {t} "
+            f"FINAL WHERE slot = '{METHOD}' AND value = '{HNSW}')))"
         ),
         write_build=write_layered_sql(t, BUILD),
         write_purge=(
@@ -386,8 +390,8 @@ async def read_state(
 ) -> list[dict[str, Any]]:
     """The newest row of every slot of the org's namespaces, each with the `model` and
     `total` of its detail; from Postgres, each one's namespace, slot, value, the `reason`,
-    `model` and `total` of its detail and whether it serves a graph beside a build
-    (`keeps_old_graph`)."""
+    `model` and `total` of its detail, whether it serves a graph beside a build
+    (`keeps_old_graph`), and the `target` and `serving` of a move (`row_move`)."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -510,7 +514,8 @@ async def graph_bytes_held(
     spec: IndexSpec, org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> HeldBytes:
     """The graph bytes the builds recorded for the spec's indexes that a search may
-    load (of a namespace whose method is `hnsw`, ready, or ready once and catching up):
+    load (of a namespace whose method is `hnsw`, ready, or ready once and catching up,
+    and the graph a build or a move to another method keeps serving):
     of the deployment, whose graphs of every org share ClickHouse's index cache, of
     `org`, and of its `namespace`."""
     if in_postgres(spec):
@@ -759,29 +764,38 @@ class SlotVectors(NamedTuple):
 class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
     (`slot_value`), the `(namespace, slot)` of each `build` row whose build keeps the
-    graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`, which parses the
-    detail of no other slot's row), and of each `method` row the upgrade wrote
-    (`by_upgrade`, `domain.by_upgrade`)."""
+    graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`), of each
+    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), and the move each
+    `build` row checks while the method it moves from serves (`moves`,
+    `domain.row_move`). None parses the detail of another slot's row."""
 
     def __init__(
         self,
         values: Mapping[tuple[str, str], str] | None = None,
         serving_graphs: Iterable[tuple[str, str]] = (),
         by_upgrade: Iterable[tuple[str, str]] = (),
+        moves: Mapping[tuple[str, str], Move] | None = None,
     ) -> None:
         super().__init__(values or {})
         self.serving_graphs = frozenset(serving_graphs)
         self.by_upgrade = frozenset(by_upgrade)
+        self.moves: Mapping[tuple[str, str], Move] = moves or {}
 
     @classmethod
     def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
         """The values of an org's state rows, as `read_state` returns them."""
         keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
         keyed = list(zip(keys, rows, strict=True))
+        moves = {
+            key: move
+            for key, row in keyed
+            if row.get("value") in MOVE_HOLDING and (move := row_move(row)) is not None
+        }
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
             (key for key, row in keyed if keeps_old_graph(row)),
             (key for key, row in keyed if by_upgrade(row)),
+            moves,
         )
 
 
