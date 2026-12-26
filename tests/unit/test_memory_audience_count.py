@@ -8,12 +8,16 @@ short of a slot for each statement it sends at once leaves the page served and m
 tally, as cut namespaces past the cap do, and as a row of one user in a namespace the
 search reads does, which no count covers. Only a search's first pass over its fan-out
 counts. The op's memory leg reads searched when the search counted its fan-out whole, and
-partly searched for the audience otherwise.
+partly searched for the audience otherwise. The fact statement of a cut namespace records
+nothing in the request's vector report, so the op's coverage names the vector method of
+the namespaces the audience reads alone, and a cut namespace ranked by its scan in place
+of its graph is counted as any other.
 
 A defect these fail on: a cut memory served or pooled, one ranked below the page counted,
 a cut read scored in another mode than the pool, a memory counted once per matching
 chunk, a short pool that counts less than it read, the cut namespaces' reads reported as
-the search's own work or named in its `degraded`, a read that failed open counted as
+the search's own work, recorded in its vector report or named in its `degraded`, a search
+for no audience that names fewer namespaces than it read, a read that failed open counted as
 whole or named in `degraded` by a private class, a slow read the page waits for without
 end, a pool check that reserves one slot for a namespace that sends two statements, a
 re-read pass that reads them again, a failed or unsent count that fails the page or
@@ -24,6 +28,7 @@ marking it, or a parked page or a scope that counted nothing reading as counted.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -32,9 +37,11 @@ import pytest
 
 from server.auth.fanout import AudienceCut, Fanout
 from server.core.ch import current_query_tag, query_tag
+from server.core.vectors.index import domain as vi
 from server.knowledge.app import coverage_tally, vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.search import audience_count, handler, vector_legs
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _SearchRun, _settle_namespaces
@@ -469,6 +476,113 @@ def test_the_memory_leg_reads_searched_only_when_its_fan_out_was_counted(
     assert leg.state == state
     assert cov.withheld == {"audience": 2} and cov.complete is False
     assert "2" not in cov.summary and "audience" not in cov.summary
+
+
+# A fan-out of four namespaces the caller reads, each with the memories its fact leg finds.
+FOUND = {
+    "team": [_hit("t1", 0.9), _hit("t2", 0.7)],
+    "plans": [_hit("p1", 0.6)],
+    "sealed": [_hit("x1", 0.95)],
+    "vault": [_hit("v1", 0.8)],
+}
+
+
+async def _answered(
+    monkeypatch: pytest.MonkeyPatch,
+    read: tuple[str, ...],
+    cut: AudienceCut,
+    *,
+    cut_skip: str | None = None,
+) -> MemorySearchOutput:
+    """memory.search's answer to an `all_mine` search whose fan-out reads `read` and
+    whose audience cut `cut`: the op's own tally, vector report and coverage around a
+    pass that launches the count, runs the main legs and joins the count, in the order
+    of `_search_pass`. Each fact statement is recorded as
+    `retrieval.search._fact_rows_task` records it, in the request's report unless its
+    query says not to, a cut namespace's as ranked by its scan for `cut_skip`."""
+    from server.memory.app.search.request import _settle_scope
+
+    asked = MemorySearchInput(
+        org="acme",
+        namespace=read[0],
+        agent="a",
+        query="renewal",
+        top_k=2,
+        namespace_scope="all_mine",
+        coverage="full",
+    )
+
+    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+        if q.reports_vector_leg:
+            skipped = cut_skip if q.namespace in cut.names else None
+            plan = vector_index_read.LegPlan(q.namespace, "codes_first", skipped)
+            memory_vector_leg.record(memory_vector_leg.MemoryLegPlan(plan, "codes_first"))
+        return list(FOUND[q.namespace])
+
+    async def search(input: MemorySearchInput) -> MemorySearchOutput:
+        ctx = _ctx()
+        ctx.input, ctx.namespaces = input, list(read)
+        audience_count.launch(ctx, ctx.namespaces, cut)
+        await vector_legs._run_vector_legs(ctx, None)
+        await audience_count.count(ctx)
+        out = MemorySearchOutput(results=ctx.all_hits[: input.top_k], embedding_model="m")
+        out._settled_input = _settle_scope(input)
+        return out
+
+    async def no_visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {}
+
+    async def not_ended(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
+    monkeypatch.setattr(handler, "_memory_search", search)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
+    degradations.begin()
+    return await handler.handle_memory_search_op(asked)
+
+
+def _vector(out: MemorySearchOutput) -> list[dict[str, Any]]:
+    """The `vector` list of the answer's memory leg, as the wire carries it."""
+    assert out.coverage is not None
+    [leg] = out.coverage.legs
+    return [entry.model_dump() for entry in leg.vector or []]
+
+
+@pytest.mark.parametrize("cut_skip", [None, vi.SKIP_FAILED])
+async def test_coverage_names_the_vector_method_of_the_namespaces_the_audience_reads(
+    monkeypatch: pytest.MonkeyPatch, cut_skip: str | None
+) -> None:
+    """The audience reads `team` and `plans` of the caller's four namespaces. The memory
+    leg's `vector` names those two, the coverage names neither of the others, and both
+    cut memories that rank at or above the page's last hit are counted, whether the cut
+    namespaces were ranked by their method or by their scan in place of a graph."""
+    out = await _answered(
+        monkeypatch, ("team", "plans"), AudienceCut(("sealed", "vault")), cut_skip=cut_skip
+    )
+    assert [h.memory_key for h in out.results] == ["t1", "t2"]
+    assert _vector(out) == [
+        {"namespace": "plans", "method": "codes_first"},
+        {"namespace": "team", "method": "codes_first"},
+    ]
+    coverage = out.coverage
+    assert coverage is not None
+    said = json.dumps(coverage.model_dump(mode="json"))
+    assert "sealed" not in said and "vault" not in said
+    assert coverage.withheld == {"audience": 2} and coverage.complete is False
+    assert [(leg.state, leg.reason) for leg in coverage.legs] == [("searched", None)]
+    assert degradations.current() == []
+
+
+async def test_a_search_for_no_audience_names_every_namespace_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(audience_count.reach, "narrowed", lambda: False)
+    out = await _answered(monkeypatch, ("team", "plans", "sealed", "vault"), AudienceCut())
+    assert [entry["namespace"] for entry in _vector(out)] == ["plans", "sealed", "team", "vault"]
+    assert out.coverage is not None and out.coverage.withheld == {}
 
 
 def test_memory_search_reports_the_cut_of_the_label_scope_its_hits_are_labelled_from(

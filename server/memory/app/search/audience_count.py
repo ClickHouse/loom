@@ -4,7 +4,10 @@ namespaces the audience cut, counted for the answer's coverage and served nowher
 `launch` sends the main vector search of each such namespace (`_SearchRun.audience_cut`)
 beside the home legs, its fact leg alone, with the request's query and filters, under the
 request's query tag with a step of its own (`query_step_tag`) and without the counters of
-the search, so the work the answer reports is the home search's. The leg is scored in the
+the search, so the work the answer reports is the home search's. Its fact statement
+records nothing in the request's vector report (`SearchQuery.reports_vector_leg`), so the
+answer's coverage names the vector method only of the namespaces the audience reads, and
+no note of how a cut namespace was ranked fails the count. The leg is scored in the
 home search's mode, so its scores and the pool's are on one scale: the planes that decide
 the mode stay in its mask (`_side_planes`). A mode that fuses no lexical rank into the
 fact statement sends the lexical recall statement beside it too. `count` joins those
@@ -165,7 +168,10 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
 
 
 async def _read(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
-    return ns, await retrieval.vector_search(vector_legs._search_query_for(nested, ns))
+    """The main vector search of the cut namespace `ns`, in no report: no row of the
+    answer comes from it, and the answer's coverage names only the namespaces it serves."""
+    query = replace(vector_legs._search_query_for(nested, ns), reports_vector_leg=False)
+    return ns, await retrieval.vector_search(query)
 
 
 def _side_planes(planes: list[str]) -> list[str]:
