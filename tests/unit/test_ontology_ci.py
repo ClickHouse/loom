@@ -35,6 +35,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI = ROOT / "integrations" / "ontology-ci"
 TEMPLATE = CI / "loom-ontology.yml"
+FETCH = CI / "fetch.sh"
 GH_STUB = Path(__file__).with_name("_gh_stub.py")
 
 TEXT = TEMPLATE.read_text()
@@ -102,14 +103,17 @@ def test_triggers() -> None:
     """Every pull request event plans, a title-only edit too, with no paths or branches
     filter: branch protection reads a skipped latest run as passing, and a required check
     that never runs waits forever. A merge queue's merge group runs the workflow, so the
-    required check reports on its commit, and both jobs skip there."""
+    required check reports on its commit, and both jobs skip there. A closed or merged pull
+    request's `edited` event plans nothing."""
     assert "pull_request_target" not in TEXT
     assert set(ON) == {"pull_request", "merge_group", "push", "workflow_dispatch"}
     assert ON["pull_request"] == {"types": ["opened", "synchronize", "reopened", "edited"]}
     assert ON["merge_group"] is None  # every merge group event: checks_requested
     assert ON["push"] == {"branches": ["main"]}
     assert set(ON["workflow_dispatch"]["inputs"]) == {"take_file", "keep_loom"}
-    assert JOBS["plan"]["if"] == "github.event_name == 'pull_request'"
+    assert JOBS["plan"]["if"] == (
+        "github.event_name == 'pull_request' && github.event.pull_request.state == 'open'"
+    )
 
 
 def test_job_level_permissions_only() -> None:
@@ -160,12 +164,17 @@ def test_concurrency_groups() -> None:
     """A pull request's newest event cancels its older plan; a run with no pull request,
     such as a merge group's, has a group of its own, so no other run cancels its skipped
     required check. Applies wait one at a time in one group: a group spans one repository,
-    which holds one copy of the template."""
+    which holds one copy of the template. A run whose apply skips, by the same condition as
+    its `if:`, has a group of its own, so it never cancels a waiting apply."""
     assert JOBS["plan"]["concurrency"] == {
         "group": "ontology-pr-${{ github.event.number || github.run_id }}",
         "cancel-in-progress": True,
     }
-    assert JOBS["apply"]["concurrency"] == {"group": "ontology-apply", "cancel-in-progress": False}
+    applies = " ".join(JOBS["apply"]["if"].split())
+    own = "format('ontology-apply-{0}', github.run_id)"
+    group = " ".join(JOBS["apply"]["concurrency"]["group"].split())
+    assert group == f"${{{{ {applies} && 'ontology-apply' || {own} }}}}"
+    assert JOBS["apply"]["concurrency"]["cancel-in-progress"] is False
 
 
 def test_event_values_through_env() -> None:
@@ -179,8 +188,9 @@ def test_event_values_through_env() -> None:
 def test_every_python_call_keeps_the_checkout_off_sys_path() -> None:
     """The working directory is the repository's checkout: `python -m` and `python script`
     without -P would import a `json.py` or a `loom/` merged there, beside a token."""
-    calls = [call for script in scripts() for call in re.findall(r"\bpython3? +\S+", script)]
-    assert len(calls) == 14
+    shell = [*scripts(), FETCH.read_text()]
+    calls = [call for script in shell for call in re.findall(r"\bpython3? +\S+", script)]
+    assert len(calls) == 12
     assert [call for call in calls if not call.endswith(" -P")] == []
 
 
@@ -207,27 +217,20 @@ def test_prune_only_with_base() -> None:
                 assert lines[i - 1] == 'base=(--base "$out/base.yaml")'
 
 
-def reads(script: str) -> list[str]:
-    """The code lines, comments dropped, of a step's file check and `applied` call (from
-    `rc=0` to `arc=$rc`) and of its git and GitHub reads (from `frc=0` to `rc=$frc`)."""
-    lines = [line.strip() for line in script.splitlines()]
-    code = [line for line in lines if line and not line.startswith("#")]
-
-    def between(first: str, last: str) -> list[str]:
-        start = code.index(first)
-        return code[start : code.index(last, start) + 1]
-
-    return between("rc=0", "arc=$rc") + between("frc=0", "rc=$frc")
-
-
 def test_plan_reads_as_apply_reads() -> None:
-    """The plan resolves what the apply after the merge will only while both steps read the
-    same way. The one difference is where the commit range ends: the plan's at the merge
-    commit's first parent, the default branch, the apply's at the pushed commit."""
-    plan = reads(step_named("plan", "plan")["run"])
-    apply = reads(step_named("apply", "apply")["run"])
-    assert sum("HEAD^1" in line for line in plan) == 1
-    assert [line.replace("HEAD^1", "$GITHUB_SHA") for line in plan] == apply
+    """Both jobs make their git and GitHub reads through fetch.sh, so the plan resolves
+    what the apply after the merge will. The commits end at the merge commit's first parent,
+    the default branch, for the plan and at the pushed commit for the apply."""
+    steps = {job: step_named(job, job)["run"] for job in ("plan", "apply")}
+    calls = {
+        job: [line.strip() for line in script.splitlines() if "$FETCH" in line]
+        for job, script in steps.items()
+    }
+    assert calls == {
+        "plan": ['bash "$FETCH" "$out" "$since" HEAD^1'],
+        "apply": ['bash "$FETCH" "$out" "$since" "$GITHUB_SHA"'],
+    }
+    assert [job for job, script in steps.items() if "git log" in script] == []
 
 
 def test_checkouts() -> None:
@@ -244,6 +247,7 @@ def test_checkouts() -> None:
             "persist-credentials": False,
         }
     assert WORKFLOW["env"]["RENDER"] == ".loom/integrations/ontology-ci/render.py"
+    assert WORKFLOW["env"]["FETCH"] == ".loom/integrations/ontology-ci/fetch.sh"
 
 
 def test_markers_are_render_py_s() -> None:
@@ -405,6 +409,47 @@ def test_no_base_rows(scope: None) -> None:
     )
 
 
+def test_a_file_from_another_namespace_plans_with_no_base(
+    scope: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom ignores the base of a file exported from another namespace, so the headline
+    says so, and a change shows Loom's value, who set it and the line that keeps it. Loom
+    refuses such a file's prune term by term, so no "Prune skipped" line is added."""
+    monkeypatch.setenv("ONTOLOGY_PRUNE", "true")
+    answer = {
+        "namespace": NAMESPACE,
+        "scope_mismatch": "This file was exported from acme/sales.",
+        "rows": [
+            plan_row(
+                "deal",
+                "change",
+                by="ann",
+                at=(NOW - timedelta(hours=3)).isoformat(),
+                fields=[
+                    {"field": "usage_notes", "base": None, "loom": "In cents.", "file": "In USD."}
+                ],
+                consequence="Agents read the new notes in new sessions.",
+            )
+        ],
+    }
+    done = render.report("plan", answer, applied_file(), "", NOW)
+    assert done.comment(render.PLAN_MARKER, RUN_URL) == (
+        "<!-- loom-ontology -->\n"
+        "**Loom ontology plan for `billing`: 1 change** (Loom ignores base `3f2a1c9e4b7d`: "
+        "the file was exported from another namespace, so every term is compared with Loom "
+        "as it is)\n\n"
+        "This file was exported from acme\\/sales\\.\n\n"
+        "| Action | Term | Change | Consequence |\n"
+        "|---|---|---|---|\n"
+        "| Change | `deal` (entity type) | usage notes: file `In USD.` · Loom `In cents.` "
+        "(`ann`, 3 hours ago) | Agents read the new notes in new sessions\\. |\n\n"
+        "Change 1 · Refused 0 · 0 same\n\n"
+        "To keep Loom's value of `deal`, add this line to the pull request body:\n\n"
+        "    Loom-Ontology: keep-loom entity_type/deal\n"
+    )
+    assert done.tail == []
+
+
 def test_resolution_lines_print_whole_and_paste_back() -> None:
     """A name past a code span's 80 characters, one holding `@` and one with a space each
     get their whole line, which `resolution_lines` reads back as the term. A name no line
@@ -449,9 +494,18 @@ def test_headline_forms(scope: None, monkeypatch: pytest.MonkeyPatch) -> None:
         "(Recorded commit `3f2a1c9e4b7d` is not in this repository's history: every term is "
         "compared with Loom as it is)"
     )
+    # An apply sent with --source and no --commit: a version was applied, with no base.
+    uncommitted = {**applied_file(), "commit": ""}
+    [said] = render.report("plan", same, uncommitted, "none", NOW).head
+    assert said.endswith(
+        "(the applied version records no commit: every term is compared with Loom as it is)"
+    )
     monkeypatch.setenv("ONTOLOGY_PRUNE", "true")
     assert render.report("plan", same, None, "none", NOW).tail == [
         "Prune skipped: no earlier applied version."
+    ]
+    assert render.report("plan", same, uncommitted, "none", NOW).tail == [
+        "Prune skipped: the applied version records no commit."
     ]
     assert render.report("plan", same, applied_file(), "missing", NOW).tail == [
         "Prune skipped: the recorded commit is not in this repository's history."
@@ -731,6 +785,7 @@ def test_dispatch_commands_quote_every_conflict(scope: None) -> None:
 def test_recorded() -> None:
     assert render.recorded(None) == ""
     assert render.recorded({"commit": "3f2a1c9"}) == "3f2a1c9"
+    assert render.recorded({"commit": ""}) == ""  # applied with no --commit: no base
     bad_answers: list[Any] = [[], {"commit": None}, {"commit": "HEAD"}, {"commit": "3f2a1c9; rm"}]
     for bad in bad_answers:
         with pytest.raises(ValueError):
@@ -1619,21 +1674,54 @@ def test_unread_applied_versions_plan_and_apply_nothing(lab: Lab) -> None:
     assert lab.loom.ops() == ["namespace.list_ontology"]
 
 
-def test_recorded_commit_outside_history_plans_with_no_base(lab: Lab) -> None:
+@pytest.mark.parametrize(
+    ("commit", "said"),
+    [
+        ("de" * 20, "Recorded commit `dededededede` is not in this repository's history"),
+        ("", "the applied version records no commit"),  # an apply with no --commit
+    ],
+)
+def test_an_applied_version_with_no_commit_here_plans_with_no_base(
+    lab: Lab, commit: str, said: str
+) -> None:
     lab.loom.files[SOURCE] = {
         "source": SOURCE,
-        "commit": "de" * 20,
+        "commit": commit,
         "at": NOW.isoformat(),
         "by": "ci",
         "terms_written": 1,
     }
     pr = lab.open_pr({FILE: ontology({"customer": "A paying account."})})
     assert_ok(lab.plan(pr))
-    assert (
-        "(Recorded commit `dededededede` is not in this repository's history: every term is "
-        "compared with Loom as it is)" in lab.comments(pr)[0]
-    )
+    assert f"({said}: every term is compared with Loom as it is)" in lab.comments(pr)[0]
     assert "base" not in lab.loom.bodies("namespace.plan_ontology")[0]
+
+
+def test_a_recorded_commit_on_diverged_history_is_the_base(lab: Lab) -> None:
+    """Loom holds a commit main does not contain, such as one from before a rewrite that
+    another ref keeps: it neither precedes nor follows the plan's default branch or the
+    pushed commit. Both jobs take its file as the base and read the lines of main's
+    commits since the histories split, and the apply records the head."""
+    lab.commit({FILE: ontology({"customer": "An old account."})})
+    kept = lab.commit({FILE: ontology({"customer": "A paying account."})}, branch="old-main")
+    assert_ok(lab.apply(kept))
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    message = "Reword\n\nLoom-Ontology: take-file entity_type/customer\n"
+    lab.commit({"README.md": "# Shop, edited\n"}, message=message)  # not applied yet
+    lab.loom.calls.clear()
+    terms = {"customer": "An account that pays.", "invoice": "A bill."}
+    pr = lab.open_pr({FILE: ontology(terms)})
+    assert_ok(lab.plan(pr))
+    assert lab.comments(pr)[0].startswith(HEADLINE + f"2 changes** (base `{kept[:12]}`, ")
+    [plan] = lab.loom.bodies("namespace.plan_ontology")
+    assert plan["base"] == ontology({"customer": "A paying account."})
+    assert plan["take_file"] == [{"kind": "entity_type", "name": "customer"}]
+    merged = lab.merge(pr)
+    assert_ok(lab.apply())
+    [apply] = lab.loom.bodies("namespace.apply_ontology")
+    assert (apply["base"], apply["take_file"]) == (plan["base"], plan["take_file"])
+    assert lab.loom.described() == terms
+    assert lab.loom.files[SOURCE]["commit"] == merged
 
 
 # --- the push job --------------------------------------------------------------------------

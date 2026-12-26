@@ -10,15 +10,16 @@ compares against. It plans and applies one namespace's file; an org vocabulary f
 supported.
 
 The jobs run `python -P -m loom ontology applied` and `python -P -m loom ontology apply`
-from the `clickhouse-loom` package, and `render.py` here (standard library only) writes the
-comment, the job summary and the flags the resolution lines ask for.
+from the `clickhouse-loom` package. `fetch.sh` here makes the git and GitHub reads both jobs
+share, and `render.py` (standard library only) writes the comment, the job summary and the
+flags the resolution lines ask for.
 
 Experimental: no release up to 1.4.2 runs the template, and each part fails in its own
 way on an earlier release:
 
-- `LOOM_REF`, where `render.py` comes from, must be the release that ships this template or
-  a later one. With an earlier one each job fails when it calls `render.py`, the job log
-  names the missing file, and the plan posts no comment.
+- `LOOM_REF`, where `render.py` and `fetch.sh` come from, must be the release that ships
+  this template or a later one. With an earlier one each job fails when it calls
+  `render.py`, the job log names the missing file, and the plan posts no comment.
 - `LOOM_VERSION`'s CLI needs `loom ontology apply --base` and
   `loom ontology applied --source`. With an earlier one the comment and the summary read
   "No plan: the call to Loom failed (exit 2)".
@@ -100,19 +101,21 @@ and gh.
 ## On a pull request
 
 The job plans the pull request's merge commit, the file as merging would apply it, on every
-event: opened, a push, reopened and any edit of the title, body or base branch. A pull
-request that leaves the file unchanged since its merge base passes with "ontology.yaml is
-unchanged in this pull request.", whatever main changed since. One into another branch
-passes with "This pull request does not merge into main, so no plan: only a push to main
-applies the file." Either way an earlier plan comment is edited to that line, so a conflict
-it showed does not stay up.
+event of an open pull request: opened, a push, reopened and any edit of the title, body or
+base branch. A pull request that leaves the file unchanged since its merge base passes with
+"ontology.yaml is unchanged in this pull request.", whatever main changed since. One into
+another branch passes with "This pull request does not merge into main, so no plan: only a
+push to main applies the file." Either way an earlier plan comment is edited to that line,
+so a conflict it showed does not stay up.
 
 The plan is one comment, edited at each run, and the job summary:
 
 - The headline names the base: the file at the commit Loom last applied, "(base
   `3f2a1c9e4b7d`, applied 2 days ago by `ci-bot`)". With none recorded, every term is
-  compared with Loom as it is ("no earlier applied version"); so is a recorded commit this
-  repository's history lacks, after a rewritten branch.
+  compared with Loom as it is ("no earlier applied version"). So it is with an applied
+  version that records no commit (an apply run with `--source` and no `--commit`), with a
+  recorded commit this repository's history lacks, after a rewritten branch, and with a
+  file whose `scope` names another namespace, whose base Loom ignores.
 - One row per term the merge changes, refuses or leaves to Loom (same terms are counted),
   with each field's base, Loom and file values and what applying it does. Conflicts and
   refused terms come first. The comment holds at most 100 rows; the summary holds every
@@ -208,9 +211,10 @@ is fixed in the file and pushed again.
 The run that later applies the commit edits the failed run's comment to "Applied and
 recorded `3f2a1c9e4b7d`", as it does such a comment on every pull request whose commit it
 applies, so no conflict stays up after it is resolved. It posts no new comment. With no
-recorded commit in this history (the first apply, or after a rewritten branch), a run
-applies the head commit's lines alone and edits only the head's pull request: a comment an
-earlier failed run left on another pull request stays up.
+recorded commit in this history (the first apply, an applied version that records no
+commit, or after a rewritten branch), a run applies the head commit's lines alone and edits
+only the head's pull request: a comment an earlier failed run left on another pull request
+stays up.
 
 A dispatch's inputs exist only in its own run. One still waiting behind a running apply is
 cancelled when a push joins the concurrency group, and its inputs go with it: run it again

@@ -51,6 +51,7 @@ env:
   LOOM_NAMESPACE: "" # the namespace whose vocabulary the file is
   ONTOLOGY_PRUNE: "false" # true: an apply also retires the terms the file drops
   RENDER: .loom/integrations/ontology-ci/render.py
+  FETCH: .loom/integrations/ontology-ci/fetch.sh
   # The id of this workflow's own comment holding MARKER. github-actions[bot] is the
   # identity of github.token, so no comment anyone else wrote is ever edited.
   OWN_COMMENT: >-
@@ -61,10 +62,13 @@ jobs:
     # Branch protection matches a required check by its name alone, so the name is one no
     # other workflow's job uses (the instructions template has a job `plan` too).
     name: loom-ontology plan
-    if: github.event_name == 'pull_request'
+    # An open pull request only: GitHub also sends `edited` for a closed or merged one, which
+    # has nothing left to plan.
+    if: github.event_name == 'pull_request' && github.event.pull_request.state == 'open'
     # The newest event names the head and the body to plan, so an edit that cancels a
-    # synchronize run still plans the new head. A run with no pull request, a merge group's
-    # among them, skips in a group of its own, which no other run can cancel.
+    # synchronize run still plans the new head. GitHub may queue a job in its group before
+    # its `if:` skips it, so a run with no pull request, a merge group's among them, skips in
+    # a group of its own, which no other run can cancel.
     concurrency:
       group: ontology-pr-${{ github.event.number || github.run_id }}
       cancel-in-progress: true
@@ -176,6 +180,7 @@ jobs:
           arc=$rc
           base=()
           no_base=none
+          since="" # the commit whose file is the base, where the commits read start
           : > "$out/commits.txt" # with no base, the apply reads this pull request's lines alone
           if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
             if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
@@ -188,35 +193,17 @@ jobs:
               rc=1 # no plan; render.py says why
             else
               no_base=""
+              since=$recorded
               base=(--base "$out/base.yaml")
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
             fi
           fi
           frc=0
           if [ "$rc" = 0 ]; then
-            # The git and GitHub reads, each to a file. The first that fails ends the
-            # subshell, and render.py says a git or GitHub call failed, not Loom.
-            (
-              if [ -z "$no_base" ]; then
-                git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit
-                # The default branch's commits no apply has landed yet: HEAD is the merge
-                # commit, its first parent the default branch.
-                git log --first-parent --reverse --format=%H "$recorded..HEAD^1" > "$out/commits.txt" || exit
-              fi
-              # As in apply: the lines of each of those commits, then this body's, so the
-              # plan resolves what merging would apply.
-              mapfile -t commits < "$out/commits.txt"
-              for i in "${!commits[@]}"; do
-                git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit
-              done
-              # Each commit's pull request, 100 commits to a call: every workflow in the
-              # repository shares GITHUB_TOKEN's 1,000 requests an hour.
-              for ((i = 0; i < ${#commits[@]}; i += 100)); do
-                query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit
-                gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit
-              done
-              python -P "$RENDER" resolutions "$out"
-            )
+            # The reads the apply makes, to the default branch's commits no apply has landed
+            # yet: HEAD is the merge commit, its first parent the default branch. Their
+            # lines, then this body's, resolve what merging would apply.
+            bash "$FETCH" "$out" "$since" HEAD^1
             frc=$?
             rc=$frc
           fi
@@ -248,9 +235,14 @@ jobs:
     # One run at a time, in push order. A group spans one repository, which holds one copy
     # of the template, so a constant name serializes every apply of its namespace. GitHub
     # keeps one pending run per group and cancels the older one, so a run applies the
-    # resolutions of every commit since the one Loom holds.
+    # resolutions of every commit since the one Loom holds. As in plan, a run this `if:`
+    # skips, a pull request's or a merge group's, takes a group of its own, so it never
+    # cancels a waiting apply.
     concurrency:
-      group: ontology-apply
+      group: >-
+        ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        github.ref_name == github.event.repository.default_branch && 'ontology-apply' ||
+        format('ontology-apply-{0}', github.run_id) }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -332,6 +324,7 @@ jobs:
           arc=$rc
           base=()
           no_base=none
+          since="" # the commit whose file is the base, where the commits read start
           echo "$GITHUB_SHA" > "$out/commits.txt" # the head alone, with no recorded commit in this history
           if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
             if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
@@ -341,33 +334,16 @@ jobs:
               exit 0
             else
               no_base=""
+              since=$recorded
               base=(--base "$out/base.yaml")
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
             fi
           fi
           frc=0
           if [ "$rc" = 0 ]; then
-            # As in plan: the git and GitHub reads, the first that fails ending the subshell.
-            (
-              if [ -z "$no_base" ]; then
-                git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit
-                git log --first-parent --reverse --format=%H "$recorded..$GITHUB_SHA" > "$out/commits.txt" || exit
-              fi
-              # The resolutions of each commit since the one Loom holds, oldest first: the
-              # body of the pull request that merged it, else its message. They go to files
-              # only.
-              mapfile -t commits < "$out/commits.txt"
-              for i in "${!commits[@]}"; do
-                git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit
-              done
-              # As in plan: 100 commits to a call, since a blocked apply's range grows by one
-              # commit at each push.
-              for ((i = 0; i < ${#commits[@]}; i += 100)); do
-                query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit
-                gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit
-              done
-              python -P "$RENDER" resolutions "$out"
-            )
+            # The resolutions of each commit since the one Loom holds, to the pushed one,
+            # then the dispatch inputs.
+            bash "$FETCH" "$out" "$since" "$GITHUB_SHA"
             frc=$?
             rc=$frc
           fi

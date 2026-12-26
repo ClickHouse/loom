@@ -21,7 +21,9 @@ comments on, empty for a direct push. A written apply instead writes DIR/applied
 DIR/pulls, the pull requests it applied, one number per line, whose earlier comment the job
 edits. WHY is '' when the run has a base, else `none` (no commit recorded), `missing` (the
 recorded commit is not in this history) or, for a plan, `stale` (the recorded commit comes
-after the merge commit's default branch).
+after the merge commit's default branch). The comment words `none` with an applied version
+in DIR/applied.json as one that records no commit, and a base as ignored when Loom answers
+that the file was exported from another namespace.
 
 Every value from the file or from Loom is shown in a code span cut at 80 characters, and
 every sentence with each ASCII punctuation character backslash-escaped, so nothing in the
@@ -101,11 +103,17 @@ STALE = (
 APPLIED = "Applied and recorded {commit}; the [job summary]({run_url}) lists what it wrote."
 NO_BASE = {
     "none": "no earlier applied version: every term is compared with Loom as it is",
+    "uncommitted": "the applied version records no commit: every term is compared with Loom "
+    "as it is",
     "missing": "Recorded commit {commit} is not in this repository's history: every term is "
     "compared with Loom as it is",
+    "scope": "Loom ignores base {commit}: the file was exported from another namespace, so "
+    "every term is compared with Loom as it is",
 }
+# No entry for `scope`: the job sent --prune, and Loom refuses each term it would retire.
 PRUNE_SKIPPED = {
     "none": "Prune skipped: no earlier applied version.",
+    "uncommitted": "Prune skipped: the applied version records no commit.",
     "missing": "Prune skipped: the recorded commit is not in this repository's history.",
 }
 UNNAMED = (
@@ -508,6 +516,10 @@ def report(
 ) -> Report:
     """The rows of a plan or an apply, under its headline, then the resolution lines it
     ignored, so a line pasted in the wrong form is not mistaken for one Loom read."""
+    if why == "none" and applied:  # an apply sent --source with no --commit
+        why = "uncommitted"
+    elif not why and answer.get("scope_mismatch"):  # Loom planned the file with no base
+        why = "scope"
     with_base = not why
     head = [headline(verb, answer, base_words(applied, why, now))]
     for line in (answer.get("first_types"), answer.get("scope_mismatch")):
@@ -524,7 +536,8 @@ def report(
         for r in rows
     ]
     tail = [text(said) for said in ignored]
-    tail += [PRUNE_SKIPPED[why]] if why and os.environ.get("ONTOLOGY_PRUNE") == "true" else []
+    if why in PRUNE_SKIPPED and os.environ.get("ONTOLOGY_PRUNE") == "true":
+        tail.append(PRUNE_SKIPPED[why])
     return Report(head, listed, totals(answer["rows"]), tail)
 
 
@@ -647,7 +660,7 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
         rendering.add_argument("--rc", type=int, required=True)
         rendering.add_argument("--applied-rc", type=int, required=True)
         rendering.add_argument("--fetch-rc", type=int, required=True)
-        rendering.add_argument("--no-base", choices=("", *NO_BASE, "stale"), required=True)
+        rendering.add_argument("--no-base", choices=("", "none", "missing", "stale"), required=True)
         rendering.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "recorded":
