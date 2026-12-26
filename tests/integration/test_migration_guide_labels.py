@@ -15,7 +15,6 @@ label. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -43,7 +42,7 @@ SUMMARY = "Summary: the export retry policy pages the data team after the third 
 
 
 @pytest_asyncio.fixture
-async def seeded(world: World) -> AsyncIterator[World]:
+async def seeded(world: World) -> World:
     """The world with one document in `r1` the query finds, written by a writer of `r1`."""
     from server.auth.jwt import mint_token
 
@@ -67,7 +66,7 @@ async def seeded(world: World) -> AsyncIterator[World]:
         "/v1/knowledge.add", json=doc, headers={"Authorization": f"Bearer {owner}"}
     )
     assert r.status_code == 200, r.text[:300]
-    yield world
+    return world
 
 
 def _agent(world: World, transport: httpx.AsyncBaseTransport | None = None) -> Agent:
