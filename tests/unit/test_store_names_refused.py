@@ -713,8 +713,8 @@ _MIRROR_ONLY = {
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     # an export serves no derived row or decision stored in a mirror, whose access lists it
-    # does not check; one stored elsewhere passes the gate's admin check first, which
-    # admits no token to a code store
+    # does not check; one stored elsewhere is served only from a namespace the export
+    # authorized or the gate's admin check admits, and neither admits a code store
     "server/erasure/app/person_export.py",
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
