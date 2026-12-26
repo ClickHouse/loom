@@ -71,6 +71,7 @@ import {
   objectCounts,
   outsideBound,
   NO_CONTROLS_REASON,
+  NO_SOURCE_SWITCHES,
   PRIVACY_AND_RETENTION,
   PROFILE_CHANGED,
   rateLimitLine,
@@ -82,6 +83,7 @@ import {
   revokedSourceLines,
   silentLine,
   sourceActions,
+  sourceSwitches,
   SYNC_OFF,
   syncBadge,
   TIP_LINE_STATUSES,
@@ -104,6 +106,8 @@ import {
   type PlaceNoun,
   type SourceAction,
   type SourceCaller,
+  type SourceForm,
+  type SourceSwitches,
   type SyncTone,
 } from "../lib/knowledgeSources";
 import { NotAppliedError } from "../lib/notApplied";
@@ -240,12 +244,8 @@ type State =
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
-      /** A slack source may read private channels of a restricted place here. */
-      slackPrivateChannels: boolean;
-      /** Such a source may keep its private channels for each channel's members here. */
-      slackPrivateChannelMembers: boolean;
-      /** A tracker source may keep its private teams for each team's members here. */
-      linearPrivateTeamMembers: boolean;
+      /** What the list offers a source added here. */
+      switches: SourceSwitches;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -768,6 +768,8 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
+  // The form of a second add the first routed a tracker's customer requests to.
+  const [routing, setRouting] = useState<SourceForm | null>(null);
   // `change` is the pending change a `stop-deletion` stops; `rules` opens `privacy` at the
   // source's exclusion rules.
   const [acting, setActing] = useState<{
@@ -817,6 +819,8 @@ function ScopedSourcesList({
     setReading(true);
     setNonce((n) => n + 1);
   };
+  // Who may save Edit items on `s`: a connected source is its owner's, else the place's.
+  const canManage = (s: KnowledgeSource) => (s.credential_mode === "connected" ? connectedManageable : manageable);
   // Edit items closed: the list is read again, as its save may have changed the items.
   const closeEdit = () => {
     setActing(null);
@@ -847,9 +851,7 @@ function ScopedSourcesList({
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
-          slackPrivateChannels: r.slack_private_channels === true,
-          slackPrivateChannelMembers: r.slack_private_channel_members === true,
-          linearPrivateTeamMembers: r.linear_private_team_members === true,
+          switches: sourceSwitches(r),
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1056,24 +1058,35 @@ function ScopedSourcesList({
     const sync = items.find((item) => item.label === SYNC_NOW);
     const reason = (item: RowMenuItem) => ({ reason: item.reason ?? null, disabled: item.disabled === true });
     return {
-      edit: edit
-        ? {
-            ...reason(edit),
-            source: s,
-            canManage: s.credential_mode === "connected" ? connectedManageable : manageable,
-          }
-        : null,
+      edit: edit ? { ...reason(edit), source: s, canManage: canManage(s) } : null,
       sync: sync ? { ...reason(sync), worker: workerKind(s) } : null,
-      onEdited: () => {
-        setReloadingItems(true);
-        setItemsStale(true);
-        reload();
-      },
+      onEditClosed: closeEdit,
       onUpdated: () => toast(`Updated ${s.name}`, "ok"),
+      onSynced: reload,
     };
   };
   const close = (v: boolean) => {
     if (!v) setActing(null);
+  };
+  // Added from the Library's dialog, to the place it picked: here, or elsewhere, where the
+  // list in view holds nothing new to read and Open is the toast's one action. Sync now is
+  // on the source's row there. One stored without a field keeps Open in a toast that is no
+  // success.
+  const addedTo = (
+    destinations: SourceDestinations,
+    name: string,
+    to: { namespace: string; title: string },
+    shared: boolean,
+    complete: boolean,
+    mining: string,
+  ) => {
+    if (to.namespace === namespace) {
+      added(name, shared, complete, mining);
+      return;
+    }
+    toast(`Added ${name} to ${to.title}${mining ? `. ${mining}.` : ""}`, complete ? "ok" : "info", {
+      action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
+    });
   };
   // A source added to this place. Its first sync waits for the sync worker's pass; where
   // everyone who can see the place reads the copies (`shared`), a request starts the turn
@@ -1344,25 +1357,34 @@ function ScopedSourcesList({
               namespace,
               label: place.label,
               noun: place.noun,
-              teamMembers: state.kind === "ready" && state.linearPrivateTeamMembers,
+              switches: state.kind === "ready" ? state.switches : NO_SOURCE_SWITCHES,
             }}
             admin={manageable}
             destinations={destinations}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared, complete, mining) => {
-              if (to.namespace === namespace) {
-                added(name, shared, complete, mining);
-                return;
-              }
-              // It landed elsewhere: the list in view holds nothing new to read, and Open
-              // is the toast's one action. Sync now is on the source's row there. One stored
-              // without a field keeps Open in a toast that is no success.
-              toast(`Added ${name} to ${to.title}${mining ? `. ${mining}.` : ""}`, complete ? "ok" : "info", {
-                action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
-              });
+            onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
+            onAssigned={assigned}
+            onRouteCustomerRequests={setRouting}
+          />
+        </Suspense>
+      )}
+      {/* A tracker's customer requests, routed from the add above to a restricted place the
+          person picks: a second add over the first, which stays as it was. */}
+      {routing && destinations && (
+        <Suspense fallback={null}>
+          <AddSourceToDestination
+            org={org}
+            opened={null}
+            admin={false}
+            destinations={destinations}
+            seed={routing}
+            layer="confirm"
+            onOpenChange={(v) => {
+              if (!v) setRouting(null);
             }}
+            onAdded={(name, to, shared, complete, mining) => addedTo(destinations, name, to, shared, complete, mining)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1376,9 +1398,9 @@ function ScopedSourcesList({
             label={place.label}
             noun={place.noun}
             allowShared={manageable}
-            slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
-            slackPrivateChannelMembers={state.kind === "ready" && state.slackPrivateChannelMembers}
-            linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
+            slackPrivateChannels={state.kind === "ready" && state.switches.slackPrivateChannels}
+            slackPrivateChannelMembers={state.kind === "ready" && state.switches.slackPrivateChannelMembers}
+            linearPrivateTeamMembers={state.kind === "ready" && state.switches.teamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
@@ -1408,7 +1430,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               source={acting.source}
-              canManage={acting.source.credential_mode === "connected" ? connectedManageable : manageable}
+              canManage={canManage(acting.source)}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
                 listFocus.current?.focus();

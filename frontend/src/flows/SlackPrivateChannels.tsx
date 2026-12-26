@@ -15,9 +15,13 @@ import { ExternalLink } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { docsUrl } from "../lib/docsLinks";
 import { useAbortableEffect } from "../lib/hooks";
-import { SLACK_PRIVATE_WORDS as WORDS, type PrivateAccess, type SourceForm } from "../lib/knowledgeSources";
+import {
+  SLACK_PRIVATE_WORDS as WORDS,
+  type PrivateAccess,
+  type SetField,
+  type SourceForm,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
-import type { SetField } from "./SourceRegistrationFields";
 
 export type Classification = "standard" | "restricted";
 

@@ -15,9 +15,9 @@ import {
   pullsOffLine,
   pullsStatusLine,
   type KnowledgeSourceRepositoryState,
+  type SetField,
   type SourceForm,
 } from "../../lib/knowledgeSources";
-import type { SetField } from "../SourceRegistrationFields";
 import type { KindFieldsProps } from "./index";
 
 /** A github repository's switch for its pull requests, in the add and edit forms. */

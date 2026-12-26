@@ -1,0 +1,7 @@
+{
+  "op": "knowledge.source.update",
+  "answer": {
+    "name": "acme-chat",
+    "confirmed": ["C0123DSGN"]
+  }
+}

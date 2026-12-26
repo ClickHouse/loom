@@ -3,15 +3,15 @@
   "answer": {
     "entries": [
       {
-        "entry": "https://github.com/acme/api/issues/7",
+        "entry": "https://acme.slack.com/archives/C0123DSGN/p1733050000000100",
         "matches": [
           {
-            "source": "acme-issues",
-            "kind": "github",
+            "source": "acme-chat",
+            "kind": "slack",
             "state": "excluded",
-            "address": "https://github.com/acme/api/issues/7",
+            "address": "https://acme.slack.com/archives/C0123DSGN/p1733050000000100",
             "reason": "rule",
-            "rule_id": "rule-1",
+            "rule_id": "r_1",
             "holders": [],
             "listing_state": "",
             "seen_at": ""
@@ -21,14 +21,14 @@
         "unrecognised": null
       },
       {
-        "entry": "https://wiki.example.com/page/42",
+        "entry": "https://handbook.example.com/pages/42",
         "matches": [],
         "more": false,
         "unrecognised": {
           "state": "unrecognised",
           "message": "link not recognised: no link form or link pattern here reads it",
           "kinds_not_reading": [],
-          "sources_without_pattern": ["acme-wiki"]
+          "sources_without_pattern": ["acme-handbook"]
         }
       }
     ]

@@ -14,7 +14,7 @@ import {
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
-import { cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { EditSourceItemsDialog } from "../EditSourceItemsDialog";
 import { AddSourceDialog } from "../KnowledgeSourceDialog";
 import { KIND_FIELDS, kindFieldsFor, NATIVE_KINDS, type NativeKind } from "./index";
@@ -52,7 +52,14 @@ const TEAM = { type: "team", id: "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10", include
 
 /** A shared source of `kind` the namespace reads, as the list answers it. */
 function listed(kind: NativeKind): KnowledgeSource {
-  const base = { credential_mode: "shared", access: "namespace", config: {}, created_by: "", created_at: "", sync: SYNC };
+  const base = {
+    credential_mode: "shared",
+    access: "namespace",
+    config: {},
+    created_by: "",
+    created_at: "",
+    sync: SYNC,
+  };
   switch (kind) {
     case "github":
       return {
@@ -131,6 +138,9 @@ const SHARED: Record<NativeKind, { add: [string, string][]; edit: [string, strin
   },
 };
 
+/** Lets every read made so far answer and render, so an absence asserted after it holds. */
+const settled = () => act(() => new Promise<void>((done) => setTimeout(done, 0)));
+
 function classified(classification: "standard" | "restricted") {
   vi.mocked(getNamespace).mockResolvedValue({ namespace: NS.namespace, classification } as Awaited<
     ReturnType<typeof getNamespace>
@@ -196,19 +206,26 @@ describe("the native kinds' fields", () => {
 
   // Fails when either form offers customer requests on a standard namespace, or withholds
   // them on a restricted one.
-  it.each(["standard", "restricted"] as const)("offers customer requests on a %s namespace as both forms decide it", async (c) => {
-    classified(c);
-    const offered = c === "restricted";
-    openAdd("linear");
-    await waitFor(() => expect(getNamespace).toHaveBeenCalled());
-    if (offered) expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeVisible();
-    else expect(screen.queryByRole("checkbox", { name: "Customer requests" })).toBeNull();
-    cleanup();
-    render(<EditSourceItemsDialog {...NS} source={listed("linear")} canManage onClose={vi.fn()} onUpdated={vi.fn()} />);
-    await waitFor(() => expect(getNamespace).toHaveBeenCalledTimes(2));
-    if (offered) expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeVisible();
-    else expect(screen.queryByRole("checkbox", { name: "Customer requests" })).toBeNull();
-  });
+  it.each(["standard", "restricted"] as const)(
+    "offers customer requests on a %s namespace as both forms decide it",
+    async (c) => {
+      classified(c);
+      const offered = c === "restricted";
+      openAdd("linear");
+      await waitFor(() => expect(getNamespace).toHaveBeenCalled());
+      await settled();
+      if (offered) expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeVisible();
+      else expect(screen.queryByRole("checkbox", { name: "Customer requests" })).toBeNull();
+      cleanup();
+      render(
+        <EditSourceItemsDialog {...NS} source={listed("linear")} canManage onClose={vi.fn()} onUpdated={vi.fn()} />,
+      );
+      await waitFor(() => expect(getNamespace).toHaveBeenCalledTimes(2));
+      await settled();
+      if (offered) expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeVisible();
+      else expect(screen.queryByRole("checkbox", { name: "Customer requests" })).toBeNull();
+    },
+  );
 
   // Fails when Private channels is drawn, even disabled, where the namespace is not
   // restricted or the deployment does not allow them.
@@ -218,8 +235,9 @@ describe("the native kinds' fields", () => {
   ] as const)("draws no Private channels on a %s namespace with the deployment's switch %s", async (c, on) => {
     classified(c);
     openAdd("slack", on === "on");
-    if (on === "on") await waitFor(() => expect(getNamespace).toHaveBeenCalled());
-    await Promise.resolve();
+    await settled();
+    // With the switch off the dialog reads no classification; on, the one read has answered.
+    expect(getNamespace).toHaveBeenCalledTimes(on === "on" ? 1 : 0);
     expect(screen.queryByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read })).toBeNull();
     expect(screen.queryByText(SLACK_PRIVATE_WORDS.legend)).toBeNull();
   });

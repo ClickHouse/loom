@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -20,28 +20,46 @@ JOURNEYS = ROOT / "frontend/e2e/journeys"
 FIXTURES = sorted(JOURNEYS.glob("*.json"))
 
 
-def _models(annotation: Any) -> list[type[BaseModel]]:
-    """The models an annotation holds directly, in a union or in a list."""
+def _takes(annotation: Any, value: Any) -> bool:
+    """Whether `annotation` validates `value`."""
+    try:
+        TypeAdapter(annotation).validate_python(value)
+    except ValidationError:
+        return False
+    return True
+
+
+def _unknown(annotation: Any, value: Any, at: str) -> list[str]:
+    """The keys of `value`, at any depth, that no model `annotation` types it with names. A
+    union holds a value one of its arms takes whole: the arm with the fewest unknown keys
+    names them."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return [annotation]
+        return _unknown_keys(annotation, value, at)
     origin = typing.get_origin(annotation)
-    if origin in (typing.Union, types.UnionType, list, tuple, typing.Annotated):
-        return [m for arg in typing.get_args(annotation) for m in _models(arg)]
+    args = typing.get_args(annotation)
+    if origin is typing.Annotated:
+        return _unknown(args[0], value, at)
+    if origin in (typing.Union, types.UnionType):
+        return min(
+            (_unknown(arm, value, at) for arm in args if _takes(arm, value)), key=len, default=[]
+        )
+    if origin in (list, tuple, set, frozenset) and isinstance(value, list) and args:
+        return [k for i, item in enumerate(value) for k in _unknown(args[0], item, f"{at}[{i}]")]
+    if origin is dict and isinstance(value, dict) and len(args) == 2:
+        return [k for key, item in value.items() for k in _unknown(args[1], item, f"{at}[{key!r}]")]
     return []
 
 
 def _unknown_keys(model: type[BaseModel], value: Any, at: str) -> list[str]:
-    """The keys of `value` that `model` names no field for, at any depth a model types."""
-    if isinstance(value, list):
-        return [k for i, item in enumerate(value) for k in _unknown_keys(model, item, f"{at}[{i}]")]
+    """The keys of `value` that `model` names no field for, and those of each field's value."""
     if not isinstance(value, dict):
         return []
     names = {f.alias or n: n for n, f in model.model_fields.items()}
     found = [f"{at}.{key}" for key in value if key not in names]
     for key, item in value.items():
         field = model.model_fields.get(names.get(key, ""))
-        for inner in _models(field.annotation) if field else []:
-            found += _unknown_keys(inner, item, f"{at}.{key}")
+        if field is not None:
+            found += _unknown(field.annotation, item, f"{at}.{key}")
     return found
 
 
@@ -57,3 +75,34 @@ def test_each_journey_answer_is_one_its_op_serves(path: Path) -> None:
     assert op is not None, f"{path.name} names {fixture['op']!r}, which no operation is"
     op.output_model.model_validate(fixture["answer"])
     assert _unknown_keys(op.output_model, fixture["answer"], "answer") == [], path.name
+
+
+class _Leaf(BaseModel):
+    kept: int = 0
+
+
+class _Other(BaseModel):
+    other: int = 0
+
+
+class _Holder(BaseModel):
+    either: _Leaf | _Other | None = None
+    by_name: dict[str, _Leaf] = {}
+    rows: list[_Leaf] = []
+
+
+@pytest.mark.parametrize(
+    ("answer", "unknown"),
+    [
+        ({"either": {"kept": 1}}, []),
+        ({"either": {"other": 1}}, []),
+        ({"either": {"kept": 1, "stray": 2}}, ["answer.either.stray"]),
+        ({"by_name": {"a": {"kept": 1}}}, []),
+        ({"by_name": {"a": {"stray": 1}}}, ["answer.by_name['a'].stray"]),
+        ({"rows": [{"kept": 1}, {"stray": 1}]}, ["answer.rows[1].stray"]),
+    ],
+)
+def test_unknown_keys_take_a_union_arm_whole_and_read_mapped_values(
+    answer: dict[str, Any], unknown: list[str]
+) -> None:
+    assert _unknown_keys(_Holder, answer, "answer") == unknown
