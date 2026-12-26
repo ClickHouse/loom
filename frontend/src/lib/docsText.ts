@@ -961,6 +961,8 @@ export const DOCS_TEXT = {
   "ui.structure.review.nothing": "Nothing to change: every term in the file matches {namespace}.",
   "ui.structure.review.too_large":
     "{file} is {size} MiB; the limit is 2 MiB. Split it into parts and apply each without retiring terms not in the file.",
+  "ui.structure.review.base_too_large":
+    "{file} is {size} MiB; the limit is 2 MiB. Pick an earlier version that holds only the terms the file holds.",
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",

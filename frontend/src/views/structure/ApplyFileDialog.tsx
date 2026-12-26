@@ -180,7 +180,8 @@ export function ApplyFileDialog({
     if (!picked) return;
     if (picked.size > PLAN_MAX_BYTES) {
       const size = mibUp(picked.size);
-      setPlanError(new Error(docsText("ui.structure.review.too_large", { file: picked.name, size })));
+      const key = which === "base" ? "ui.structure.review.base_too_large" : "ui.structure.review.too_large";
+      setPlanError(new Error(docsText(key, { file: picked.name, size })));
       return;
     }
     if (which === "base" && file && formatOf(picked.name) !== file.format) {

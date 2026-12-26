@@ -124,6 +124,29 @@ def test_prune_of_a_seed_copy_follows_the_seed_again():
     assert "inverse" not in got[0].result.fields
 
 
+def test_prune_with_base_leaves_a_seed_row_loom_moved_where_the_prune_moves_it():
+    """Fails when a prune steps a seed row on past the layer it moves the base's row to: a
+    copy already followed, or a hide already shown, whether an earlier apply of the same
+    prune moved it or Loom did since the base, with fields that differ from the base's."""
+
+    def seed(layer: Any, **fields: Any) -> TermEntry:
+        return TermEntry("relation_verb", "blocks", layer, "seed", "accepted", None, fields)
+
+    copied = seed("copy_of", inverse="held_up_by", usage_notes="base")
+    hidden = seed("hide", inverse="held_up_by", usage_notes="base")
+    for base, moved in (
+        (copied, seed("follow", usage_notes="loom")),
+        (hidden, seed("copy_of", inverse="held_up_by", usage_notes="loom")),
+        (hidden, seed("follow", usage_notes="loom")),
+    ):
+        got = op.plan(keyed(base), keyed(moved), {}, op.Options(prune=True))
+        assert [(p.action, p.writes) for p in got] == [("untouched", False)]
+    # with no base the prune still moves a step: nothing says the move was made
+    got = op.plan(None, keyed(seed("follow", usage_notes="loom")), {}, op.Options(prune=True))
+    assert got[0].action == "change" and got[0].result is not None
+    assert got[0].result.fields == {}
+
+
 def test_three_way_takes_the_side_that_changed_a_field():
     base = [term("a", description="d0", usage_notes="u0")]
     loom = [term("a", description="d0", usage_notes="u-loom")]

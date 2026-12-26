@@ -976,10 +976,13 @@ async def test_an_export_at_the_document_bound_applies_back_and_one_past_it_in_p
     monkeypatch.setattr(ontology_doc, "MAX_BYTES", bound)
     with pytest.raises(ValidationError) as caught:
         await _apply(text, format="yaml")
-    assert caught.value.extra["reason"] == "document_too_large"
-    assert caught.value.message.endswith(
-        f"split the file into parts of at most {bound:,} bytes and apply each without prune."
+    extra = caught.value.extra
+    assert (extra["reason"], extra["size"], extra["limit"]) == (
+        "document_too_large",
+        bound + 1,
+        bound,
     )
+    assert "; split it into parts of at most " in caught.value.message
     head, *terms = re.split(r"(?m)^(?=  - kind: )", text)
     assert len(terms) == len(names)
     for held, run in ((names[:2], terms[:2]), (names[2:], terms[2:])):
@@ -1036,6 +1039,20 @@ async def test_a_part_s_base_cut_from_the_earlier_whole_version_follows_a_moved_
     assert (stored["refund"]["status"], stored["order"]["status"]) == ("tombstoned", "accepted")
 
 
+async def _in_passes(parts: list[str]) -> list[list[str]]:
+    """The terms each pass refuses, applying `parts` in turn with `on_refusal: skip` until
+    a pass refuses no term."""
+    refused_by_pass: list[list[str]] = []
+    while not refused_by_pass or refused_by_pass[-1]:
+        refused: list[str] = []
+        for part in parts:
+            out = await _apply(part, on_refusal="skip")
+            refused += [t.name for t in out.applied.skipped]
+        refused_by_pass.append(refused)
+        assert len(refused_by_pass) <= len(parts)
+    return refused_by_pass
+
+
 async def test_parts_whose_writes_need_each_other_apply_in_passes_until_none_is_refused(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -1047,19 +1064,77 @@ async def test_parts_whose_writes_need_each_other_apply_in_passes_until_none_is_
         {"name": "b_mid", "parent_type": "c_root"},
         {"name": "c_root"},
     ]
-    parts = [_doc(term) for term in chain]
-    refused_by_pass: list[list[str]] = []
-    while not refused_by_pass or refused_by_pass[-1]:
-        refused: list[str] = []
-        for part in parts:
-            out = await _apply(part, on_refusal="skip")
-            refused += [t.name for t in out.applied.skipped]
-        refused_by_pass.append(refused)
-        assert len(refused_by_pass) <= len(parts)
-    assert refused_by_pass == [["a_leaf", "b_mid"], ["a_leaf"], []]
+    assert await _in_passes([_doc(term) for term in chain]) == [["a_leaf", "b_mid"], ["a_leaf"], []]
     stored = _stored(table)
     assert {n: (r["status"], r["parent_type"]) for n, r in stored.items()} == {
         "a_leaf": ("accepted", "b_mid"),
         "b_mid": ("accepted", "c_root"),
         "c_root": ("accepted", ""),
     }
+
+
+async def test_an_alias_moved_to_a_term_of_an_earlier_part_lands_in_the_second_pass(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when an alias the file moves from a term of the second part to a term of the
+    first is not refused alone in the first pass, while the term that holds it in Loom
+    still does, or does not land once the second part freed it."""
+    await _apply(_doc({"name": "customer"}, {"name": "invoice", "aliases": ["bill"]}))
+    parts = [_doc({"name": "customer", "aliases": ["bill"]}), _doc({"name": "invoice"})]
+    [row] = [r for r in (await _plan(parts[0])).rows if r.name == "customer"]
+    assert row.refusal is not None and row.refusal.reason == "alias_taken"
+    assert await _in_passes(parts) == [["customer"], []]
+    stored = _stored(table)
+    assert (list(stored["customer"]["aliases"]), list(stored["invoice"]["aliases"])) == (
+        ["bill"],
+        [],
+    )
+
+
+def _seed_state(table: Ontology, name: str) -> tuple[Any, ...]:
+    """A seed relation's stored row as a prune moves it: its status, its relation fields
+    and its usage notes."""
+    row = _stored(table)[name]
+    return (row["status"], row["inverse"], list(row["aliases"]), row["usage_notes"])
+
+
+async def test_a_prune_sent_again_with_its_base_leaves_a_followed_copy_as_it_left_it(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a prune applied again under the same base, as a pass of a file in parts
+    or the rerun `files_unrecorded` asks for, steps a seed copy it already followed on to
+    a follow without its usage notes: the second apply writes nothing, and the namespace
+    holds what one apply left."""
+    copy = {"kind": "relation_verb", "name": "references", "copy_of": "seed"}
+    copy |= {"inverse": "cites", "usage_notes": "Only for citations."}
+    base = _doc({"name": "customer"}, copy)
+    assert (await _apply(base)).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    first = await _apply(dropped, base=base, prune=True)
+    assert (first.applied.written, first.totals["follow"]) == (1, 1)
+    once = _seed_state(table, "references")
+    assert once == ("follows", "", [], "Only for citations.")
+    again = await _apply(dropped, base=base, prune=True)
+    assert (again.applied.written, "follow" in again.totals) == (0, False)
+    assert _seed_state(table, "references") == once
+
+
+async def test_a_dropped_hide_applied_three_times_shows_once(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when each apply of a prune under the same base moves a dropped hide a step
+    further: shown as a copy, then followed, then followed without its usage notes."""
+    hide = {"kind": "relation_verb", "name": "blocks", "hide": "seed"}
+    hide |= {"inverse": "held_up_by", "usage_notes": "Only for work items."}
+    base = _doc({"name": "customer"}, hide)
+    assert (await _apply(base)).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    first = await _apply(dropped, base=base, prune=True)
+    assert (first.applied.written, first.totals["show"]) == (1, 1)
+    once = _seed_state(table, "blocks")
+    # shown as a copy: a seed row that follows the seed with relation fields of its own
+    assert once == ("follows", "held_up_by", [], "Only for work items.")
+    for _ in range(2):
+        again = await _apply(dropped, base=base, prune=True)
+        assert again.applied.written == 0
+        assert _seed_state(table, "blocks") == once

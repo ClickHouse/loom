@@ -445,6 +445,21 @@ describe("ApplyFileDialog", () => {
     expect(screen.getByRole("button", { name: "Apply 1 change" })).toHaveAttribute("aria-disabled", "true");
   });
 
+  it("refuses an earlier version past 2 MiB in its own words, before another plan", async () => {
+    vi.mocked(planOntology).mockResolvedValue(plan([ADD]));
+    show();
+    await upload();
+    await screen.findByRole("table");
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    await userEvent.upload(input, new File(["#".repeat(2 * 1024 * 1024 + 1)], "base.yaml"));
+    expect(
+      await screen.findByText(
+        "base.yaml is 2.1 MiB; the limit is 2 MiB. Pick an earlier version that holds only the terms the file holds.",
+      ),
+    ).toBeInTheDocument();
+    expect(planOntology).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses an earlier version in another format than the file, before any plan", async () => {
     vi.mocked(planOntology).mockResolvedValue(plan([ADD]));
     show();

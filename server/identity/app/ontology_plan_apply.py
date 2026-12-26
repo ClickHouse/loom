@@ -121,8 +121,8 @@ _MS: Final = timedelta(milliseconds=1)
 
 _TEXT: Final = {
     "too_large": (
-        "Not applied: the document is {size}, past the {limit} a plan reads; split the file "
-        "into parts of at most {limit} and apply each without prune."
+        "Not applied: the file is {size}, past the {limit} a plan reads; split it into parts "
+        "of at most {limit} and apply each without prune."
     ),
     "base_too_large": (
         "Not applied: the base is {size}, past the {limit} a plan reads; send as base only the "
@@ -217,13 +217,10 @@ async def parse(
 
 
 def _sizes(size: int) -> tuple[str, str]:
-    """A document's `size` past `MAX_BYTES` and the bound, as a refusal says them: in MiB
-    when the bound is a whole number of them, the size rounded up to a tenth so a document
-    just past the bound never reads as the bound; else both in bytes."""
-    bound = ontology_doc.MAX_BYTES
-    if bound % 2**20:
-        return f"{size:,} bytes", f"{bound:,} bytes"
-    return f"{math.ceil(size * 10 / 2**20) / 10:.1f} MiB", f"{bound // 2**20} MiB"
+    """A document's `size` past `MAX_BYTES` and the bound, in MiB as a refusal says them:
+    the size rounded up to a tenth, so a document just past the bound never reads as the
+    bound."""
+    return f"{math.ceil(size * 10 / 2**20) / 10:.1f} MiB", f"{ontology_doc.MAX_BYTES // 2**20} MiB"
 
 
 def invalid(e: DocumentInvalid, *, base: bool = False) -> ValidationError:

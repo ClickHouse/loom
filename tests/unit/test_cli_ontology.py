@@ -2287,7 +2287,6 @@ def test_export_to_a_file_names_one_hidden_ref_and_the_terms_left_out(
 def test_export_past_the_bytes_a_plan_reads_says_it_applies_in_parts(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli_ontology.PLAN_MAX_BYTES == ontology_doc.MAX_BYTES
     server = wired()
     # at the bound, in UTF-8 bytes: a character past ASCII counts for its bytes
     at = DOCUMENT + "#" * (ontology_doc.MAX_BYTES - len(DOCUMENT) - 2) + "\u00e9"

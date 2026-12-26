@@ -53,6 +53,12 @@ _RELATION_KEYS: Final = frozenset(
     {"inverse", "direction", "authority_class", "from_types", "to_types", "attributes", "aliases"}
 )
 _LAYER_MOVES: Final[Mapping[str, Action]] = {"follow": "follow", "hide": "hide"}
+# The layers a prune moves a seed relation's row to, by the layer the base lists it in: a
+# copy follows the seed, and a hide shows as a copy or a follow (`_reset`).
+_PRUNED_TO: Final[Mapping[str, frozenset[str]]] = {
+    "copy_of": frozenset({"follow"}),
+    "hide": frozenset({"copy_of", "follow"}),
+}
 # A term's state as an own accepted term holds it.
 _STATE_DEFAULTS: Final[Mapping[str, Any]] = {
     "layer": "own",
@@ -154,6 +160,11 @@ def _planned(
     if file is None:
         if loom is None or not opts.prune or (base is not None and b is None):
             # a term the file never listed, or one Loom added since the base: never pruned
+            return Planned(key, "untouched", base=b, loom=loom, file=file)
+        if b is not None and loom.layer in _PRUNED_TO.get(b.layer, ()):
+            # Loom holds the layer a prune of the base's row moves it to, from an earlier
+            # apply of this prune or a move made in Loom since the base: a prune sent again
+            # writes nothing, where another step would drop the row's own fields
             return Planned(key, "untouched", base=b, loom=loom, file=file)
         reset = _reset(key, b, loom, opts)
         if key in opts.keep_loom and reset.action != "untouched":
