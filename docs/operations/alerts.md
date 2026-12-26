@@ -242,20 +242,30 @@ detached task, which drains a queue such as the read batch's, is not counted. Th
 in the process beside its requests and wait on what their statements and model calls wait
 on: the process's ClickHouse pool, the service's inserts, a provider.
 
-First step: the statements the step still runs in `system.processes`, and those it ran in
-`system.query_log`, which carry its request's `log_comment`. A write's step also has its
-rows in `loom.write_trace` once it ends, so a stuck one has none yet, but the steps that
-ended around it show where the time went: a `provider_ms` near `latency_ms` points at the
-model provider, and `span_ms` names the span that grew ([where a write's time
-went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
-([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)).
+First step: a `memory.ask.*` step waits on a model call, each attempt bounded by
+`llm_request_timeout_s`, so look at the model provider first. For another step, the
+statements it still runs, and those it ran in `system.query_log`: each carries its request's
+`log_comment` with the step's name after it.
+
+```sql
+SELECT elapsed, Settings['log_comment'] AS tag, query
+FROM system.processes
+WHERE has(splitByChar(' ', Settings['log_comment']), {step:String})
+ORDER BY elapsed DESC
+```
+
+A write's step also has one row in `loom.write_trace` once it ends, so a stuck one has none
+yet, but the steps that ended around it show where the time went: a `provider_ms` near
+`latency_ms` points at the model provider, and `span_ms` names the span that grew ([where a
+write's time went](../guides/debugging.md#where-a-writes-time-went)). Then the process's
+ClickHouse pool ([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)).
 
 ```sql
 SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,
        quantile(0.99)(lag_ms) AS lag_p99_ms, quantile(0.99)(latency_ms) AS run_p99_ms,
        quantile(0.99)(provider_ms) AS provider_p99_ms
 FROM loom.write_trace
-WHERE step = 'loom-set-verdict' AND ts > now() - INTERVAL 1 HOUR
+WHERE step = {step:String} AND ts > now() - INTERVAL 1 HOUR
 GROUP BY t ORDER BY t
 ```
 

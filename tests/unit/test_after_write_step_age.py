@@ -1,5 +1,6 @@
-"""The age of the steps a process runs after an answer (`after_write.schedule`), which
-`LoomAfterWriteStepBehind` reads: each step's oldest unfinished task, from its queueing."""
+"""The steps a process runs after an answer (`after_write.schedule`) as
+`LoomAfterWriteStepBehind` and its runbook read them: each step's oldest unfinished task,
+from its queueing, and the step's name on its statements."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import asyncio
 
 import pytest
 
+from server.core.ch import current_query_tag, query_tag
 from server.memory.app import after_write
 from server.observability import metrics_gauges
 from tests.unit.clock_fake import ManualClock
@@ -87,3 +89,21 @@ def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypat
 
     asyncio.run(schedule_next())
     assert _ages() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_steps_statements_carry_its_name_after_its_requests_tag() -> None:
+    """The runbook finds a stalled step's statements by the name at the end of their
+    `log_comment`; a detached task starts with none."""
+    tags: dict[str, str] = {}
+
+    async def tagged(task: str) -> None:
+        tags[task] = current_query_tag()
+
+    with query_tag("memory.set 7f3a"):
+        step = after_write.schedule(tagged("step"), name="loom-set-verdict")
+        detached = after_write.schedule(tagged("detached"), name="loom-settle", detached=True)
+        assert step is not None and detached is not None
+        await asyncio.gather(step, detached)
+        assert current_query_tag() == "memory.set 7f3a"
+    assert tags == {"step": "memory.set 7f3a loom-set-verdict", "detached": ""}
