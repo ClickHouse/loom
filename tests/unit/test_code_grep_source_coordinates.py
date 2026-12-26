@@ -191,7 +191,7 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
     async def present(_):
         return "verified-mirror"
 
-    async def blob(git_dir, blob_path, commit, digest, *, max_bytes):
+    async def blob(git_dir, blob_path, commit, digest, *, max_bytes, batch=None):
         calls.append((git_dir, blob_path, commit, digest, max_bytes))
         raw = source.encode()
         return raw, len(raw)
@@ -322,7 +322,7 @@ async def test_grep_confirms_a_split_line_before_reporting_it(
     async def present(_):
         return "mirror"
 
-    async def blob(git_dir, blob_path, commit, digest, *, max_bytes):
+    async def blob(git_dir, blob_path, commit, digest, *, max_bytes, batch=None):
         calls.append((git_dir, blob_path, commit, digest, max_bytes))
         if mode in {"missing", "sql missing"}:
             return None, 0
