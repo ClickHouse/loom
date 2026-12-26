@@ -50,9 +50,7 @@ import java.util.UUID;
  * in the thread are left alone. Every read of the thread ({@code conversation.get}, {@code
  * conversation.threads}) is one the client makes on its own ({@link LoomClient#automaticRead}):
  * it serves the turns this token kept or labelled as the client's {@link
- * LoomClient.Builder#automaticPerItem} says. An append the answer kept in another namespace
- * ({@code withheld.kept_in}), where the window does not read it back, logs a warning that names
- * where it was kept and the answer's ways forward.
+ * LoomClient.Builder#automaticPerItem} says.
  *
  * <p>On a client built with a session protection store, the two calls that write ({@code
  * conversation.append} and {@code conversation.create}) go through {@link
@@ -76,8 +74,6 @@ public final class ConversationWindow {
   public static final int THREADS_WINDOW_DAYS = 365;
 
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final System.Logger LOGGER =
-      System.getLogger(ConversationWindow.class.getName());
   private static final int PAGE = 1000;
   private static final int THREADS_PAGE = 200;
   private static final int THREADS_MAX_OFFSET = 100_000;
@@ -230,40 +226,8 @@ public final class ConversationWindow {
       if (onNotStored == NotStored.FAIL) {
         r.requireStored();
       }
-      warnIfKept(r.raw());
       position++;
     }
-  }
-
-  /**
-   * Log a warning when an append's answer kept the turn in another namespace than the client's,
-   * where {@link #read} does not read it back, naming where it was kept and the ways forward the
-   * answer offers.
-   */
-  private void warnIfKept(JsonNode answer) {
-    JsonNode withheld = answer.path("withheld");
-    JsonNode keptIn = withheld.path("kept_in");
-    if (!keptIn.isObject() || keptIn.path("namespace").asText("").equals(client.namespace())) {
-      return;
-    }
-    Set<String> ways = new LinkedHashSet<>();
-    for (JsonNode way : withheld.path("ways_forward")) {
-      String route = way.path("route").asText("");
-      String link = way.path("link").asText("");
-      String how = link.isEmpty() ? way.path("change").asText("") : link;
-      if (!route.isEmpty()) {
-        ways.add(how.isEmpty() ? route : route + " (" + how + ")");
-      }
-    }
-    String message =
-        "ConversationWindow: 1 saved row was kept in namespace '"
-            + keptIn.path("namespace").asText("")
-            + "' under user '"
-            + keptIn.path("user_id").asText("")
-            + "', a scope it does not read back";
-    LOGGER.log(
-        System.Logger.Level.WARNING,
-        ways.isEmpty() ? message : message + "; ways forward: " + String.join(", ", ways));
   }
 
   private void writePointer(String threadId, State state, String log, long start, List<Long> head) {

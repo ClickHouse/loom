@@ -21,9 +21,9 @@ tail. The blocking twin is `SyncAgent.session(...)`.
 
 `resume()` and `history()` read the pack and the transcript as the client's
 `automatic_per_item` says (`loom.per_item`), so they hold the rows and turns this token
-kept or labelled. A turn kept outside the namespace, or a flush kept outside it or under
-another user than the session names, where `history()` and `resume()` do not read it
-back, warns with `loom.LoomKeptWriteWarning`.
+kept or labelled. A flush kept outside the namespace, or under another user than the
+session names, where `resume()` does not read it back, warns with
+`loom.LoomKeptWriteWarning`.
 """
 
 from __future__ import annotations
@@ -220,7 +220,6 @@ class Session:
         if not turns:
             return None
         with self._capture():
-            stored: list[dict[str, Any]] = []
             if self.transcript and self.transcript_stored is not False:
                 await self._ensure_thread()
                 for t in turns:
@@ -233,7 +232,6 @@ class Session:
                     if t.get("name"):
                         body["metadata"] = {"name": t["name"]}
                     res = await self._capture_call("conversation.append", body, write=True)
-                    stored.append(res)
                     if res.get("stored") is False and res.get("reason") == "logging_disabled":
                         self.transcript_stored = False
                         logger.warning(
@@ -247,9 +245,6 @@ class Session:
                         break
                     self.transcript_stored = True
             self._pending.extend(dict(t) for t in turns)
-            # Once the turns are recorded, so a warnings filter that raises loses none; their
-            # answers warn as one write of many. `history()` reads turns by thread.
-            warn_kept(self, {"written": stored}, self.agent.namespace)
             if self.flush_every and len(self._pending) >= self.flush_every:
                 return await self.flush()
         return None

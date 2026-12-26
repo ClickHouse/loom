@@ -21,9 +21,9 @@
  *
  * `resume()` and `history()` read the pack and the transcript as the client's
  * `automaticPerItem` says (`per-item.ts`), so they hold the rows and turns this token
- * kept or labelled. A turn kept outside the namespace, or a flush kept outside it or under
- * another user than the session names, where `history()` and `resume()` do not read it
- * back, warns with a `LoomKeptWriteWarning`.
+ * kept or labelled. A flush kept outside the namespace, or under another user than the
+ * session names, where `resume()` does not read it back, warns with a
+ * `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
@@ -185,14 +185,7 @@ export class Session {
   private call<K extends OpName>(name: K, body: Body<K>, automatic = false, write = false): Promise<OpOutput<K>> {
     return this.observed(async () => {
       const out = await this.agent.call(name, body, this.scope(), this.control(automatic));
-      if (write) {
-        await this.requireAllowed();
-        // `resume()`'s pack reads a flush's memories under the session's user when it names
-        // one, else every user's; `history()` reads turns by thread.
-        const { userId } = this.opts;
-        const named = name === "memory.set_from_messages" && userId && userId !== "-";
-        warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named ? userId : undefined);
-      }
+      if (write) await this.requireAllowed();
       return out;
     });
   }
@@ -321,6 +314,11 @@ export class Session {
       const out = await this.call("memory.set_from_messages", body, true, true);
       requireAutomaticLocallyAllowed(this.producers, true);
       this.lastFlushed = batch;
+      // `resume()`'s pack reads a flush's memories under the session's user when it names
+      // one, else every user's.
+      const { userId } = this.opts;
+      const named = userId && userId !== "-" ? userId : undefined;
+      warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named);
       return out;
     } catch (error) {
       if (error instanceof AutomaticCaptureSuppressed || error instanceof SessionProtectionUnavailable) {

@@ -187,7 +187,11 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         "        self._run(self.agent.automatic_read, 'memory.search', {})\n"
         "    def b(self):\n"
         "        return self._read('memory.get', key='k')\n"
+        "    def c(self):\n"
+        "        return self._read_at('memory.list', 'own', prefix='p')\n"
         "    def _read(self, op, **body):\n"
+        "        return self.agent.automatic_read(op, body)\n"
+        "    def _read_at(self, op, setting, /, **body):\n"
         "        return self.agent.automatic_read(op, body)\n"
     )
     tree = ast.parse(source.read_text())
@@ -196,8 +200,10 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
     found = _reader(tree)(fns)
     assert sorted((kind, sorted(named or ())) for kind, named, _ in found) == [
         ("automatic", []),
+        ("automatic", []),
         ("automatic", ["memory.bulk_get"]),
         ("automatic", ["memory.get"]),
+        ("automatic", ["memory.list"]),
         ("automatic", ["memory.search"]),
         ("plain", ["conversation.get"]),
         ("plain", ["memory.list"]),
@@ -532,16 +538,15 @@ def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -
 
 def _kept_saves(one: dict[str, Any], many: dict[str, Any], user_id: str | None = None) -> list[str]:
     """The stores that warn of a kept save when each write of one row (a LangGraph put, a
-    Strands add, a session's append) answers `one` and a session's flush answers `many`,
-    the sessions scoped to `user_id`."""
+    Strands add) answers `one` and a session's flush answers `many`, the session scoped to
+    `user_id`."""
     turn = {"role": "user", "content": "hi"}
-    agent, _ = _agent("own", {"memory.set": one, "conversation.append": one})
+    agent, _ = _agent("own", {"memory.set": one})
     flushing, _ = _agent("own", {"memory.set_from_messages": many})
 
     async def go() -> None:
         await lg.LoomStore(agent).aput(("u",), "k", {"seat": "aisle"})
         await LoomMemoryStore(agent).add("Alice prefers aisle seats")
-        await agent.session("thread-1", user_id=user_id, flush_every=0).append(turn)
         flushes = flushing.session("thread-1", user_id=user_id, transcript=False, flush_every=1)
         await flushes.append(turn)
         await agent.close()
@@ -558,35 +563,31 @@ def _kept_saves(one: dict[str, Any], many: dict[str, Any], user_id: str | None =
 def test_a_save_kept_where_the_store_does_not_read_warns() -> None:
     one = {"withheld": _withheld()}
     many = {"written": [{"memory_key": "k"}, {"memory_key": "k2", "withheld": _withheld()}]}
-    assert _kept_saves(one, {}) == ["LoomStore", "LoomMemoryStore", "Session"]
+    assert _kept_saves(one, {}) == ["LoomStore", "LoomMemoryStore"]
     assert _kept_saves({}, many) == ["Session"]
     # Kept in the namespace under a person's user: the LangGraph store, which reads its rows
-    # under no user, does not read it back; a search and a thread read do.
+    # under no user, does not read it back; a search and a session that names no user do.
     person = {"withheld": _withheld("support", "alice@example.com")}
     assert _kept_saves(person, {"written": [person]}) == ["LoomStore"]
     # Kept where the store reads back, no store warns.
     here = {"withheld": _withheld("support", "-")}
     assert _kept_saves(here, {"written": [here]}) == []
     # A session that names a user: `resume()` reads its flush's memories under that user
-    # alone, and `history()` its turns by thread. `-` names none.
+    # alone. `-` names none.
     assert _kept_saves(person, {"written": [person]}, "alice") == ["LoomStore", "Session"]
     alice = {"withheld": _withheld("support", "alice")}
     assert _kept_saves(alice, {"written": [alice]}, "alice") == ["LoomStore"]
     assert _kept_saves(person, {"written": [person]}, "-") == ["LoomStore"]
 
 
-def test_a_kept_warning_raised_as_an_error_loses_no_turn_and_resends_no_flush() -> None:
+def test_a_kept_warning_raised_as_an_error_resends_no_flush() -> None:
     kept = {"withheld": _withheld()}
-    agent, sent = _agent(
-        "own", {"conversation.append": kept, "memory.set_from_messages": {"written": [kept]}}
-    )
+    agent, sent = _agent("own", {"memory.set_from_messages": {"written": [kept]}})
     turn = {"role": "user", "content": "hi"}
 
     async def go() -> None:
         session = agent.session("thread-1", flush_every=0)
-        with pytest.raises(LoomKeptWriteWarning):
-            await session.append(turn)
-        assert (session.transcript_stored, session.buffered) == (True, [turn])
+        await session.append(turn)
         with pytest.raises(LoomKeptWriteWarning):
             await session.flush()
         assert session.buffered == []

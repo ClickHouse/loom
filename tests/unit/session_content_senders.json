@@ -465,7 +465,7 @@
       "category": "delivery",
       "reason": "Forwards the reads its callers name, each scanned separately: the document store's knowledge.list of its tag and knowledge.get of its own source URIs, and LoomRetriever.run's knowledge.search query and knowledge.get of a hit, with no other session text."
     },
-    "sdk/python/loom/integrations/haystack.py:knowledge.get:861e27b860d698822c8d:1": {
+    "sdk/python/loom/integrations/haystack.py:knowledge.get:0b4067a909f60744ab9c:1": {
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
     },
@@ -758,7 +758,7 @@
     "sdk/python/loom/integrations/openai_agents.py": "860917aa822fd5a395568be4c3387fca1a1ac230e84cc54f66bf1b83011002d5",
     "sdk/python/loom/memory.py": "5c78dd8c348c052cffbf9da90cb50c86be589e04d190c2b1bc0d5e261ffa0931",
     "sdk/python/loom/run.py": "b9617d254b95d3edd9a6129ae891015474adb64c6e81a43eb5977d05236295a7",
-    "sdk/python/loom/session.py": "2563cbc03e5747f7ec00ada0fd9c26723b4564a25b0a56d761b8e2c13afb515a",
+    "sdk/python/loom/session.py": "e85b837ac9d668f5eaccab8ade1b48ac7c2b52ef8194fd73ba14643c0564d419",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "1d84046097120971c77a530a8d992eb5fc04bbca2fd7cd6b3626e88f293a6629",
     "sdk/typescript/src/integrations/langchain.ts": "de359af18ad28f7b51a4731d524c4c6f7c8c66bb6df9e377f7edd2965ff6ce80",

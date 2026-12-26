@@ -12,10 +12,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -378,47 +374,6 @@ class ConversationWindowTest {
     assertEquals(false, get.get("include_per_item").asBoolean(true));
     assertEquals(1000, get.get("limit").asInt());
     assertTrue(get.get("include_messages").asBoolean());
-  }
-
-  @Test
-  void aTurnKeptInAnotherNamespaceLogsAWarning() throws Exception {
-    List<LogRecord> logged = new ArrayList<>();
-    Handler handler =
-        new Handler() {
-          @Override
-          public void publish(LogRecord record) {
-            logged.add(record);
-          }
-
-          @Override
-          public void flush() {}
-
-          @Override
-          public void close() {}
-        };
-    Logger logger = Logger.getLogger(ConversationWindow.class.getName());
-    logger.addHandler(handler);
-    try {
-      loom.nextAppendWithheld =
-          JSON.readTree(
-              "{\"kept_in\": {\"namespace\": \"personal\", \"user_id\": \"alice\"},"
-                  + " \"ways_forward\": [{\"route\": \"label_person_writes\","
-                  + " \"change\": \"label the person's writes\"},"
-                  + " {\"route\": \"publish_in_dashboard\", \"link\": \"https://example.com/p\"}]}");
-      window.replace("t", List.of(U1));
-      // Kept in the client's own namespace, the window reads it back: nothing to say.
-      loom.nextAppendWithheld = JSON.readTree("{\"kept_in\": {\"namespace\": \"local\"}}");
-      window.replace("t", List.of(U1, A1));
-    } finally {
-      logger.removeHandler(handler);
-    }
-    assertEquals(1, logged.size());
-    assertEquals(Level.WARNING, logged.get(0).getLevel());
-    assertEquals(
-        "ConversationWindow: 1 saved row was kept in namespace 'personal' under user 'alice', a"
-            + " scope it does not read back; ways forward: label_person_writes (label the person's"
-            + " writes), publish_in_dashboard (https://example.com/p)",
-        logged.get(0).getMessage());
   }
 
   @Test
