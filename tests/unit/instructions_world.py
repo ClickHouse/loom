@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
@@ -81,6 +82,8 @@ class World:
     calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
     served_reads: list[list[str]] = field(default_factory=list)
+    # The identity keys each read of heads by key asked for.
+    head_reads: list[list[tuple[str, ...]]] = field(default_factory=list)
     # memory_key -> its folded score and the memory it was folded for, and the keys each
     # read of the scores asked for
     folded: dict[str, tuple[int, str]] = field(default_factory=dict)
@@ -233,16 +236,24 @@ class World:
         return kept[:limit], False
 
     async def heads_by_ids(self, org: str, ns: str, ids: list[str]) -> dict[str, MemoryRow]:
+        """The live heads of `ids` in `ns` that its label scope admits, as the store's read
+        by id serves them."""
+        label = await label_scope.scope(org, [ns])
         return {
             r.memory_id: r
             for r in self.heads.values()
-            if r.namespace == ns and r.memory_id in ids and r.tombstoned_at is None
+            if r.namespace == ns
+            and r.memory_id in ids
+            and r.tombstoned_at is None
+            and label_scope.admits(r, label)
         }
 
     async def rows_by_keys(
         self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
     ) -> dict[tuple[str, ...], MemoryRow]:
         assert include_tombstoned
+        if keys:  # the store sends no statement for no key
+            self.head_reads.append(list(keys))
         return {k: self.heads[k] for k in keys if k in self.heads}
 
     async def served_days_of(

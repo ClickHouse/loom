@@ -330,8 +330,8 @@ async def test_located_memory_whose_head_the_label_scope_leaves_out_is_no_rule(
 ) -> None:
     """The locate judges a key's newest tagged version, and its head can be a later one.
     Fails when the plan serves a head the request's label scope leaves out (its text is
-    added), or reads one as a deleted memory (the named one is refused `not_active`, where
-    an id the plan did not find is `not_found`)."""
+    added), reads one as a deleted memory (the named one is refused `not_active`, where
+    an id the plan did not find is `not_found`), or counts its key as scanned."""
     world.memory(1)
     world.memory(2, "Keep migrations additive.")
     world.memory(3, "Ship small changes.")
@@ -342,7 +342,7 @@ async def test_located_memory_whose_head_the_label_scope_leaves_out_is_no_rule(
     assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [(mid(1), "not_found", "")]
     assert added_ids(out) == [mid(3)]
     s = out.scanned
-    assert (s.repo_tagged, s.eligible, s.other) == (3, 1, 2)
+    assert (s.repo_tagged, s.eligible, s.other) == (1, 1, 0)
     # No later read names a memory the plan left out.
     assert [keys for _, keys, _, _ in world.ood_reads] == [("rules/k3",)]
 
@@ -360,6 +360,98 @@ async def test_named_memory_the_scan_skips_and_the_label_scope_leaves_out_counts
     assert (out.scanned.repo_tagged, out.scanned.other) == (0, 0)
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        [],  # a candidate
+        [mid(1)],
+        [id12(mid(1))],
+        [mid(1), mid(1)],
+        [mid(1), mid(9)],  # beside an id no memory has
+        [mid(9), mid(1)],
+        [mid(1), mid(2)],  # beside a memory that becomes a rule
+        [mid(2), mid(1)],
+    ],
+)
+async def test_memory_whose_head_the_label_scope_leaves_out_answers_as_one_not_located(
+    world: World, monkeypatch: pytest.MonkeyPatch, named: list[str]
+) -> None:
+    """The whole answer is the one a plan gives when memory 1 does not exist, whether the
+    locate returned its key or not. Fails when a located key whose head the label scope
+    leaves out counts in `scanned`, is refused once where it is named twice, or is refused
+    after the ids the plan did not find."""
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Ship small changes.", tags=ASSISTANT)
+    files = {"AGENTS.md": f"# App\n{line(1, RULE)}\n"}
+    absent = (await plan(files, memory_ids=named)).model_dump()
+    for located in (False, True):
+        world.memory(1, located=located)
+        world.ref(1)
+        world.revise(1, reach_removed=[ENTRY])
+        assert (await plan(files, memory_ids=named)).model_dump() == absent, located
+    # Under a scope that holds the entry the memory is read.
+    _label_scope(monkeypatch)
+    assert (await plan(files, memory_ids=named)).model_dump() != absent
+
+
+async def test_heads_a_plan_reads(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan reads the heads of its named, best ranked and cited memories, in one read by
+    key. Under a label scope that reads a label column it reads the head of each located
+    key and of each memory a marker names instead, once, before it ranks, and none again:
+    never more keys than the locate returned and the markers name."""
+    monkeypatch.setattr(instructions_plan, "HEAD_POOL", 2)
+    for i in range(1, 5):
+        world.memory(i, f"Rule number {i} holds.", reinforcement=i)
+    world.memory(5, "Use pnpm.", located=False)  # cited
+    world.ref(5, "Use pnpm.")
+    world.memory(6, "Ship on Fridays.", located=False)  # a ref no marker names
+    world.ref(6, "Ship on Fridays.")
+    files = {"AGENTS.md": f"{line(5, 'Use pnpm.')}\n"}
+    plain = await plan(files)
+    assert [[key[5] for key in keys] for keys in world.head_reads] == [
+        ["rules/k4", "rules/k3", "rules/k5"]
+    ]
+    world.head_reads.clear()
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    assert await plan(files) == plain
+    assert [[key[5] for key in keys] for keys in world.head_reads] == [
+        ["rules/k1", "rules/k2", "rules/k3", "rules/k4", "rules/k5"]
+    ]
+
+
+async def test_memory_the_label_scope_leaves_out_takes_no_place_among_the_ranked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a key whose head the label scope leaves out is ranked before it is
+    dropped: it takes the place of a memory the plan would read, and cuts the scan."""
+    monkeypatch.setattr(instructions_plan, "HEAD_POOL", 1)
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1, reinforcement=9)
+    world.revise(1, reach_removed=[ENTRY])
+    world.memory(2, "Keep migrations additive.")
+    out = await plan()
+    s = out.scanned
+    assert (added_ids(out), s.looked_at, s.truncated) == ([mid(2)], 1, False)
+
+
+async def test_key_with_no_row_is_a_deleted_memory_under_a_label_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key with no row is not one the label scope leaves out. Fails when the plan
+    forgets it: its named id answers `not_found` and its line stays, where a memory that
+    went away is refused `not_active` and its line is removed."""
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.", located=False)
+    world.ref(2, "Keep migrations additive.")
+    world.heads.clear()
+    files = {"AGENTS.md": f"{line(2, 'Keep migrations additive.')}\n"}
+    out = await plan(files, memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason) for r in out.refused] == [(mid(1), "not_active")]
+    assert [(r.memory_id, r.reason) for r in out.removed] == [(mid(2), "deleted in Loom")]
+
+
 @pytest.mark.parametrize(("label_set", "added"), [(1, True), (2, False)])
 async def test_named_id_of_a_derived_shadow_row(
     world: World, monkeypatch: pytest.MonkeyPatch, label_set: int, added: bool
@@ -374,6 +466,47 @@ async def test_named_id_of_a_derived_shadow_row(
     out = await plan(memory_ids=[mid(1)])
     assert added_ids(out) == ([mid(1)] if added else [])
     assert [r.reason for r in out.refused] == ([] if added else ["not_found"])
+
+
+async def test_rule_of_a_derived_shadow_row_is_own_as_its_target_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A derived shadow has no directory row: its target is the namespace a caller owns.
+    Fails when the plan asks whether the shadow is the caller's own, which is never so,
+    and the client drops its warning that a private namespace's rule is published."""
+    shadow = "P~derived"
+    _label_scope(monkeypatch, shadows={shadow: (1,)})
+    world.memory(1, ns=shadow, label_set_id=1)
+    out = await plan()
+    assert [(a.memory_id, a.own_namespace) for a in out.added] == [(mid(1), True)]
+
+
+async def test_declined_rule_of_a_derived_shadow_row_is_not_proposed_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A review's decline of a derived shadow's row is stored under the shadow's name.
+    Fails when the plan keeps only the refs stored under the names it was given."""
+    shadow = "P~derived"
+    _label_scope(monkeypatch, shadows={shadow: (1,)})
+    world.memory(1, ns=shadow, label_set_id=1)
+    world.ref(1, ns=shadow, state="declined")
+    out = await plan(memory_ids=[mid(1)])
+    assert ([r.reason for r in out.refused], out.added) == (["declined"], [])
+
+
+@pytest.mark.parametrize("readable_sets", [{}, {"P~derived": (1,)}])
+async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays(
+    world: World, monkeypatch: pytest.MonkeyPatch, readable_sets: dict[str, tuple[int, ...]]
+) -> None:
+    """A ref stored under a shadow's name is the plan's only while the request reads the
+    shadow, and its memory only under a label set the request reads. Fails when the plan
+    reads the head it may not read as a deleted memory, and removes the line."""
+    shadow = "P~derived"
+    _label_scope(monkeypatch, shadows=readable_sets)
+    world.memory(1, ns=shadow, label_set_id=2, located=False)
+    world.ref(1, ns=shadow)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert (out.removed, out.updated, out.edits, out.new_text) == ([], [], [], None)
 
 
 # ---- eligibility
@@ -655,6 +788,36 @@ async def test_close_cut_comes_from_the_calibration_before_the_conflict_gate(
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert [c.memory_id for c in out.close] == ([mid(1)] if listed_close else [])
     assert added_ids(out) == ([] if listed_close else [mid(1)])
+
+
+async def test_close_cut_of_a_derived_shadow_row_is_its_targets(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A derived shadow has no calibration, type or namespace row: its target holds the
+    cut for the rules read from it. Fails when the plan resolves the cut by the shadow's
+    name, which reads the cluster's calibration and the default conflict gate whatever
+    the target sets."""
+    shadow = "P~derived"
+    asked: list[tuple[str, str]] = []
+
+    async def calibration(org: str, ns: str) -> None:
+        asked.append(("calibration", ns))
+
+    async def conflict_gate(org: str, ns: str, memory_type: str | None = None) -> float:
+        asked.append(("conflict gate", ns))
+        return 0.6 if ns == "P" else 0.9
+
+    monkeypatch.setattr(instructions_plan, "resolve_calibration", calibration)
+    monkeypatch.setattr(instructions_plan, "_resolve_threshold", conflict_gate)
+    _label_scope(monkeypatch, shadows={shadow: (1,)})
+    world.fake_embedder = False
+    reworded = "Checks have to pass before anything is pushed."
+    world.memory(1, reworded, ns=shadow, label_set_id=1)
+    world.same = {RULE}
+    world.near = {reworded: 0.65}
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert asked == [("calibration", "P"), ("conflict gate", "P")]
+    assert ([c.memory_id for c in out.close], out.added) == ([mid(1)], [])
 
 
 async def test_embedder_down_line(world: World) -> None:
@@ -1168,6 +1331,27 @@ async def test_out_of_date_read_failure_adds_nothing(
 
     counted = await plan(files, namespaces=["P", "T"], count_only=True)
     assert (counted.scanned.addable, counted.scanned.other) == (1, 3)
+
+
+@pytest.mark.parametrize(("unread", "added"), [("P", 2), ("P~derived", 1)])
+async def test_out_of_date_unread_is_noted_when_any_read_failed(
+    world: World, monkeypatch: pytest.MonkeyPatch, unread: str, added: int
+) -> None:
+    """A namespace's rows and its derived shadow's are checked in two reads. Fails when
+    the note counts the names read against the names the plan was given: the read that
+    succeeded stands in for the one that failed, and a CI plan writes."""
+    shadow = "P~derived"
+    _label_scope(monkeypatch, shadows={shadow: (1,)})
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.", ns=shadow, label_set_id=1)
+    world.ood_failure = {unread: RegistryUnread("the registry is not read yet")}
+    out = await plan()
+    assert out.notes == ["out_of_date_unread"]
+    assert added_ids(out) == [mid(added)]
+    assert [u for u in out.unavailable if "out-of-date" in u] == [
+        "unavailable: out-of-date check — the server has not read its repository list since "
+        f"it started; run the plan again in a minute (rules from {unread} were left out)"
+    ]
 
 
 def _pr_812_merged(
