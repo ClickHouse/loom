@@ -80,14 +80,19 @@ It asks for eight ranked hits and returns up to three files with up to three
 verified opening lines each. A file without verified source keeps its location.
 Check the revision hint before reading a larger range.
 
-The optional `candidate_result_indexes` lists zero-based positions in
-`data.results` that the [shortlist](#select-implementation-files-in-a-python-host)
-suggests checking first. Other files may matter. A fresh, low-risk preview can
-show a sole shortlisted implementation ahead of tests or a verified Python
-module declaration ahead of a method or property with a similar name. When no result names a symbol
-and every opening is blank, the one file found by both text and vector search
-can lead vector-only hits.
-The other files keep their order. Scores, warnings and trace stay intact.
+The tool suggests files to check first with the optional
+`candidate_result_indexes`, a list of zero-based positions in `data.results`.
+The [Python host](#select-implementation-files-in-a-python-host) applies
+additional declaration checks to its `shortlist`. For example, the tool can
+suggest both a module function and a method with the same name while the
+host suggests only the module function.
+
+A fresh, low-risk preview can show a single suggested implementation
+ahead of tests or a verified Python module declaration ahead of a method
+or property with a similar name. When no result names a symbol and every
+opening is blank, the one file found by both text and vector search can
+lead vector-only hits. The other files keep their order. Scores, warnings
+and trace stay intact.
 The tool omits the suggestions when the full reply and indexes
 would exceed the character limit. Longer requests and questions about behavior
 use ordinary search.
