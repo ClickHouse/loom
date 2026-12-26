@@ -347,13 +347,6 @@ async def _registered(store: Store, **fields: Any) -> None:
     await handlers.handle_add(_add(account_profile_digest=ACCOUNT_PROFILE, **fields))
 
 
-def test_attestations_name_at_most_a_specs_operations() -> None:
-    names = [f"op_{i}" for i in range(MAX_LIVE_OPS)]
-    assert _set([OP], attest_read_posts=names).attest_read_posts == names
-    with pytest.raises(pydantic.ValidationError):
-        _set([OP], attest_read_posts=[*names, "one_more"])
-
-
 async def test_a_post_without_attestation_stores_nothing(
     store: Store, worker: FakeWorker, ch: SpecCH
 ) -> None:
@@ -521,10 +514,14 @@ async def test_a_spec_set_with_a_post_records_its_operations(store: Store) -> No
     assert subject["operations"] == 2
 
 
-def test_attest_read_posts_names_operations() -> None:
+def test_attest_read_posts_names_at_most_a_specs_operations() -> None:
     with pytest.raises(pydantic.ValidationError):
         _set([OP], attest_read_posts=["Not An Id"])
     assert _set([OP]).attest_read_posts == []
+    names = [f"op_{i}" for i in range(MAX_LIVE_OPS)]
+    assert _set([OP], attest_read_posts=names).attest_read_posts == names
+    with pytest.raises(pydantic.ValidationError):
+        _set([OP], attest_read_posts=[*names, "one_more"])
 
 
 async def test_a_clickhouse_spec_refuses_an_attestation(

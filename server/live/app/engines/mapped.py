@@ -386,18 +386,18 @@ async def check_spec(
 
     async def golden(op: Operation) -> None:
         mode = op_mode(op, row)
-        person = mode in PERSON_MODES
+        op_account = account if mode in PERSON_MODES else None
         scope = LiveOpScope(
             worker_id=opts.worker_id,
             org=row.org,
             namespace=row.namespace,
             registration_id=UUID(row.source_id),
             profile_digest=opts.profile_digest,
-            requester=account.requester if account is not None and person else principal,
+            requester=op_account.requester if op_account else principal,
             op=op.id,
             op_sha256=op.body["sha256"],
             credential_mode=mode,
-            account=account if person else None,
+            account=op_account,
         )
         bound = spec_domain.bind(op, op.golden_params, utc_now(), limits=row.limits)
         if not isinstance(bound, Bound):
