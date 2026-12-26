@@ -519,8 +519,9 @@ function postOp(srv) {
  * again before each post) is dropped (`off_record`); a 2xx ends it; a 409
  * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a 503
  * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
- * configuration refusal keeps it and stops the pass (`verdict`); any other
- * refusal, a 403 or 404 too, drops it (`refused`) and the pass goes on.
+ * configuration refusal keeps it and stops the pass (`verdict`), unless its
+ * session went off the record during the post: then it is dropped
+ * (`off_record`) and the pass goes on; any other refusal, a 403 or 404 too, drops it (`refused`) and the pass goes on.
  * A line goes through sendCited, so one whose cited run the server does not
  * know is posted once more without the citation, under the same key.
  * Whatever is not done goes back to its spool in order, at the end of the pass

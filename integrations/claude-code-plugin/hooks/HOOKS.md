@@ -204,12 +204,13 @@ is JSON on stdin.
   when a later `observe.record` or `cost.record_turns` is answered 2xx. It
   stops at the first answer that says to retry (the store is down or busy, a
   configuration the server has not finished, 401, 429, no answer) and keeps the
-  rest; it reads each line's session just before its post and drops a line of
-  one that went off the record meanwhile, a line the server refuses for good (a
-  403 or 404 included), and a line past 24 hours less a minute. A line whose
-  cited run the server does not know (422 `derivation_unknown`) is posted once
-  more without the citation. No hook waits for any of it, and no bound above
-  changes. `loom doctor --client` shows what waits and what was dropped.
+  rest; it reads each line's session just before its post, and again after such
+  an answer, and drops a line of one that went off the record meanwhile and goes
+  on. It also drops a line the server refuses for good (a 403 or 404 included)
+  and a line past 24 hours less a minute. A line whose cited run the server does
+  not know (422 `derivation_unknown`) is posted once more without the citation.
+  No hook waits for any of it, and no bound above changes.
+  `loom doctor --client` shows what waits and what was dropped.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the

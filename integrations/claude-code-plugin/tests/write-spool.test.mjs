@@ -999,6 +999,22 @@ test("a deadline or an off-record switch during the refusal of a cited run stops
     }
   }));
 
+test("a line whose session goes off the record during a post that got no answer is dropped, and the next one waits", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const [a, b] = ["a", "b"].map((id, i) => write({ session_id: id, ts_ms: now - 1000 + i }));
+    for (const w of [a, b]) appendWrite(w, { tmp, now });
+    const off = new Set();
+    const s = server((_k, i) => {
+      if (i === 0) off.add("a");
+      return DOWN;
+    });
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: (id) => off.has(id) });
+    assert.equal(s.calls.length, 2);
+    assert.deepEqual([out.off_record, out.kept], [1, 1]);
+    assert.deepEqual(keys(tmp), [b.key]);
+  }));
+
 test("replay expires a line a minute before the server's record of its key does", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();

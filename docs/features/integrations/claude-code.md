@@ -320,8 +320,8 @@ has stored it, at most seven days (`LOOM_SHUNT_REPORT=off` keeps none).
 An `observe.record` or `cost.record_turns` request that got no answer (the connection
 was refused or unreachable, the request bound passed, the hook process exited first, or a
 proxy in front of a stopped server answered 502, 503 or 504 with no Loom error), or a
-5xx the server marks retryable, is kept in `loom-write-spool-<hash>.writes.jsonl`, one file for each server
-and token, mode 0600. A line holds the request body as it was sent, redacted, so it
+5xx the server marks retryable, is kept in `loom-write-spool-<hash>.writes.jsonl`, one
+file for each server and token, mode 0600. A line holds the request body as it was sent, redacted, so it
 holds prompt and tool text, and the headers except the token and any cookie. It holds
 at most 2,000 writes or 8 MiB, the oldest dropped first. A line is never sent once it
 is 24 hours old, and it leaves the disk at the next replay or session start after that, and
