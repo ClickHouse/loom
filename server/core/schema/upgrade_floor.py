@@ -1,11 +1,14 @@
 """The release this build upgrades from in place (docs/operations/upgrades.md): the one
 before it. A store whose ledger stops short of that release's newest migration is older,
-and `loom migrate` refuses it with the release to upgrade to first. A new deployment is
-not an upgrade: an empty ledger, or a ClickHouse ledger whose first run stopped short of
-the migration it aimed at, which the row of its first file names (`new_deployment`). A new
-deployment's Postgres files through the floor apply in one transaction (`pg_migrate`), so
-its Postgres ledger is empty or at the floor. Each release sets these to the release it
-follows."""
+and `loom migrate` refuses it with the release to upgrade to first.
+
+A new deployment is not an upgrade. The run that finds a ledger empty puts its aim, the
+last migration it applies, on its first file's row: in ClickHouse's `applied_by`
+(`new_deployment`), in the Postgres ledger's `new_deployment_aim`. A ledger below its aim
+is that run stopped short (a failed file, a killed boot), and nothing has served it, so
+the next run resumes it whatever the floor (`stopped_short`). At its aim the store may
+serve, or a restore may load a backup into it, so the floor judges it as any other ledger.
+Each release sets these to the release it follows."""
 
 from __future__ import annotations
 
@@ -19,13 +22,8 @@ UPGRADES_FROM = "1.4"
 # ClickHouse migration 119 (docs/operations/upgrades.md, "The full stop from 1.4").
 CLICKHOUSE = 119
 POSTGRES = 14
-# The mark a run appends to the `applied_by` of the first file it records on an empty
-# ClickHouse ledger (`new_deployment`), with its aim: the number of the last file it applies,
-# its `--target` or else the newest file it ships. No 1.4 build or older writes it. Below
-# its aim, the ledger is that run stopped short (a failed file, a killed boot) and nothing
-# has served it, so the next run resumes it whatever the floor. At its aim the store may
-# serve, or a restore may load a backup into it, so the floor judges it as any other ledger.
-# A host name holds no space.
+# The ClickHouse mark: no 1.4 build or older writes it, and a host name holds no space. No
+# 1.4 build or older has the Postgres column.
 _NEW_DEPLOYMENT = re.compile(r" \(new deployment to (\d+)\)\Z")
 
 
@@ -47,15 +45,17 @@ def refusal(store: str, applied: Iterable[str], floor: int) -> str | None:
 
 
 def new_deployment(aim: int) -> str:
-    """The mark of a run on an empty ClickHouse ledger that applies through migration `aim`."""
+    """The suffix of a ClickHouse `applied_by` naming a new deployment's aim."""
     return f" (new deployment to {aim})"
 
 
-def unfinished_aim(applied_by: str | None, applied: Iterable[str]) -> int | None:
-    """The aim of a new deployment's first run, by the `applied_by` of the ledger's first
-    row, while the ledger `applied` stops short of it; None for any other ledger."""
+def marked_aim(applied_by: str | None) -> int | None:
+    """The aim a ClickHouse ledger row's `applied_by` names (`new_deployment`), or None."""
     mark = _NEW_DEPLOYMENT.search(applied_by or "")
-    if mark is None:
-        return None
-    aim, head = int(mark.group(1)), _head(applied)
-    return aim if head is None or head < aim else None
+    return None if mark is None else int(mark.group(1))
+
+
+def stopped_short(aim: int | None, applied: Iterable[str]) -> bool:
+    """Whether the ledger `applied`, whose first row carries a new deployment's `aim`, stops
+    short of it."""
+    return aim is not None and (_head(applied) or 0) < aim

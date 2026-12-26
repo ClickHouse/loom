@@ -3926,6 +3926,9 @@ ClickHouse deployment that holds memory keeps the ClickHouse authority.
 numbered, additive, never edited once merged. The boot and `loom migrate` apply the pending
 files after ClickHouse's preflight and before its files, under a Postgres session advisory
 lock, each in one transaction with its row in `loom.pg_migrations` (the file's SHA-256).
+On an empty ledger the first file's row also holds the run's aim, its newest file, in a
+`new_deployment_aim` column that run adds: the upgrade floor resumes a ledger stopped short
+of it ([deployment moves](deployment-moves.md)).
 Before them, a deployment's ClickHouse record is checked against the database `LOOM_PG_DSN`
 names (`pg_profile.check_recorded_deployment`): the provider configuration lock that fences
 ClickHouse's files is a `loom.leases` row, so a wrong DSN would take it beside a rebuild

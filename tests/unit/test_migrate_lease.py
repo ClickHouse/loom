@@ -399,7 +399,7 @@ def test_record_names_a_new_deployment_s_aim_in_the_first_file_s_row() -> None:
     assert ch.asked == ["000_migrations.sql", "002_task_leases.sql"]
     first, second = (rows[0][2] for _table, rows, _cols in ch.inserted)
     assert first.endswith(" (new deployment to 417)") and " (" not in second
-    assert mig.upgrade_floor.unfinished_aim(first, ["000_migrations.sql"]) == 417
+    assert mig.upgrade_floor.marked_aim(first) == 417
 
 
 def test_lease_config_reads_settings(monkeypatch) -> None:

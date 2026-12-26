@@ -1243,14 +1243,13 @@ def _floor_refusal(ch: Client, applied: dict[str, str], first: str, *, dry: bool
 
 def _ledger_floor_refusal(ch: Client, applied: dict[str, str], first: str) -> str | None:
     """The floor's refusal of the ledger `applied`, or None. None too when the row of its
-    first file, `first`, carries the aim of the new deployment's run that began it and the
-    ledger stops short of that aim: the run stopped there, and nothing has served the store
-    (`upgrade_floor.unfinished_aim`)."""
+    first file, `first`, names the aim of the new deployment's run that began it and the
+    ledger stops short of that aim (`upgrade_floor.stopped_short`)."""
     older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
     if older is None:
         return None
-    aim = upgrade_floor.unfinished_aim(_recorded_by(ch, first), applied)
-    if aim is None:
+    aim = upgrade_floor.marked_aim(_recorded_by(ch, first))
+    if not upgrade_floor.stopped_short(aim, applied):
         return older
     print(f"  · the ledger is a new deployment's first run, stopped short of migration {aim}")
     return None

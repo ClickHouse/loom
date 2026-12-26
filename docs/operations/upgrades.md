@@ -23,12 +23,11 @@ Postgres migration 014. `loom migrate` and the boot refuse stores whose migratio
 stops short of those, with `this deployment is older than Loom 1.4, the release this
 version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
 to this one. A new deployment is not an upgrade, whether it has no ledger yet, its first
-run stopped short (a failed file or a killed boot), or another process is migrating it.
-The next boot resumes a first ClickHouse run that stopped short of the migration it aimed
-at, and a first Postgres run applies its files through 014 in one transaction, so a stop
-leaves no ledger; a run that applies judges a refusal again on the ledger it reads under
-the migration lock. A first run with `loom migrate --target` below 119 is refused once it
-reaches that target, as a restored backup that old is. From 1.4, a deployment that holds a code index runs the
+run stopped short of the last migration it aimed at (a failed file or a killed boot, which
+the next boot resumes), or another process is migrating it: a run that applies judges a
+refusal again on the ledger it reads under the migration lock. A later run refuses a store
+whose first run, `loom migrate --target` below 119, reached that target, as it refuses a
+restored backup that old. From 1.4, a deployment that holds a code index runs the
 table rebuild of migration 165, `loom.code_chunks`, in step 2 of the
 [upgrade procedure](#upgrade-procedure) before the new build boots: the boot refuses the
 file while the old table holds rows. The deployment-moves

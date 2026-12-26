@@ -1,7 +1,7 @@
 """Postgres migrations: numbered SQL files in `schemas/pg_migrations/`, applied in
 order at boot under a session advisory lock, each ordinary file in a transaction
-with its ledger row (`loom.pg_migrations`, the file's SHA-256); on an empty ledger the
-files through the upgrade floor share one transaction (`_through_the_floor`). Declared online
+with its ledger row (`loom.pg_migrations`, the file's SHA-256); on a new deployment the
+first file's row carries the run's aim, for the upgrade floor (`_begin`). Declared online
 indexes, and their drops, run concurrently outside transactions under a separate
 session key; an index a later file drops is recorded without a build and checked on no
 boot. The router's directory (`schemas/router_migrations/`,
@@ -254,25 +254,47 @@ async def _applied(conn: Any, schema: str, files: list[Path]) -> dict[str, str]:
     rows = await conn.fetch(f"SELECT filename, checksum FROM {schema}.pg_migrations")
     applied = {r["filename"]: r["checksum"] for r in rows}
     plan(applied, files)
-    if _floored(schema, files):
-        if older := upgrade_floor.refusal("Postgres", applied, upgrade_floor.POSTGRES):
+    if _floored(schema, files) and (
+        older := upgrade_floor.refusal("Postgres", applied, upgrade_floor.POSTGRES)
+    ):
+        aim = await _aim(conn, schema, files[0].name)
+        if not upgrade_floor.stopped_short(aim, applied):
             raise SystemExit(older)
+        log.info("the Postgres ledger is a new deployment's first run, short of migration %s", aim)
     return applied
 
 
-async def _through_the_floor(conn: Any, files: list[Path], schema: str) -> list[str]:
-    """Apply a new deployment's files through the upgrade floor in one transaction, each with
-    its ledger row: a failed file or a killed boot leaves the ledger empty, never stopped
-    short of the floor, where it would read as a store older than the release this build
-    upgrades from. None of these files is an online index, which runs outside a transaction
-    (tests/unit/test_deployment_versions.py)."""
-    through = [f for f in files if (migration_number(f.name) or 0) <= upgrade_floor.POSTGRES]
+async def _aim(conn: Any, schema: str, first: str) -> int | None:
+    """The aim the ledger row of `first` carries (`_begin`), or None. A ledger an older
+    build created has no such column, and its rows read as None."""
+    aim = await conn.fetchval(
+        f"SELECT to_jsonb(m) ->> 'new_deployment_aim' FROM {schema}.pg_migrations m "
+        "WHERE filename = $1",
+        first,
+    )
+    return None if aim is None else int(aim)
+
+
+async def _begin(conn: Any, files: list[Path], schema: str) -> str:
+    """Apply a new deployment's first file, an ordinary one, with its ledger row, which
+    carries the run's aim, its newest file: a later run that finds the ledger below the
+    upgrade floor and short of that aim resumes it (`upgrade_floor.stopped_short`)."""
+    first, aim = files[0], migration_number(files[-1].name)
     async with conn.transaction():
-        for path in through:
-            set_query_tag("migrate.postgres.apply")
-            await _apply(conn, path.name, path.read_text(), checksum(path), schema=schema)
-            log.info("applied Postgres migration %s", path.name)
-    return [f.name for f in through]
+        await conn.execute(
+            f"ALTER TABLE {schema}.pg_migrations "
+            "ADD COLUMN IF NOT EXISTS new_deployment_aim integer"
+        )
+        await conn.execute(first.read_text())
+        await conn.execute(
+            f"INSERT INTO {schema}.pg_migrations (filename, checksum, new_deployment_aim) "
+            "VALUES ($1, $2, $3)",
+            first.name,
+            checksum(first),
+            aim,
+        )
+    log.info("applied Postgres migration %s", first.name)
+    return first.name
 
 
 async def _record_online(conn: Any, path: Path, schema: str, *, pending: bool) -> None:
@@ -330,7 +352,7 @@ async def _migrate(
     await conn.execute(_ledger(schema))
     applied = await _applied(conn, schema, files)
     if not applied and _floored(schema, files):
-        done = await _through_the_floor(conn, files, schema)
+        done.append(await _begin(conn, files, schema))
         applied = await _applied(conn, schema, files)
     for path in files:
         set_query_tag("migrate.postgres.apply")
