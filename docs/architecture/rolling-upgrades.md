@@ -21921,7 +21921,7 @@ in ClickHouse as before.
      file, and `tests/unit/test_decision_ops.py` checks that a write before it stamps
      nothing; the mixed-version gate does not check this rule.
 
-900. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
+901. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
      `put_batch` in the `server_features` of every `knowledge.source.worker.claim`
      answer; no migration). The op is new: N-1 answers it 404 as an op it does not
      serve, and its claim answer lists no `put_batch`. A worker of N sends batches only
@@ -22231,7 +22231,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the op answers a batch 404, the answer on which the worker sends the rest of its turn
   by put, none past the turn's deadline, and stores the batch's document by put; this
   build then stores the document's next revision in a batch (`put_batch_across`, rule
-  900; skipped where the base build lists `put_batch` or serves no worker turn);
+  901; skipped where the base build lists `put_batch` or serves no worker turn);
 - a worker turn the base build claimed, whose claim answer does not list
   `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
   build answers that last commit ok, and this build shows the source blocked as
