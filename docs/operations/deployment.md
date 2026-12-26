@@ -1794,10 +1794,13 @@ holding its event loop for tens of milliseconds once the heap is a few GB.
 `build_commit`.
 
 The web processes share small files (rate-limit table, runtime overrides, graph marks) in
-`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. With a
-plain `docker run`, mount it the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`:
-a bare `--tmpfs /run/loom` is root's and open to everyone, so the server passes it over
-for `/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the
+`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. Keep the
+rate-limit table on a tmpfs (a memory-backed filesystem), `LOOM_RATELIMIT_SHARED_PATH`
+included: every request writes it, and on a disk filesystem such a write can wait on the
+journal and stall the process's event loop. With a plain `docker run`, mount `/run/loom`
+the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare `--tmpfs /run/loom`
+is root's and open to everyone, so the server passes it over for `/tmp/loom-<uid>` in
+the container's writable layer. There, as without a tmpfs, the
 files stay in the writable layer, and a restarted container
 does not remove an earlier one's; remove the container (`docker run --rm`) rather than
 restarting it. With a read-only root filesystem and no tmpfs, several web processes have
@@ -1999,7 +2002,7 @@ flowchart LR
   P -.->|idle or stopped| G["loom-green :7782 + loom-green-workers"]
   B --> CH[(ClickHouse)]
   G --> CH
-  B --- V["shared: .env, code mirrors, loom-shared"]
+  B --- V["shared: .env, code mirrors, loom-ratelimit"]
   G --- V
 ```
 
@@ -2007,8 +2010,8 @@ flowchart LR
   (`LOOM_COLOUR=blue|green`, `LOOM_COLOUR_PORT=7781|7782`), gives each colour a web
   container (`loom-<colour>`, workers `off`) and a workers container
   (`loom-<colour>-workers`, workers `auto`, no published port). The colours share `.env`,
-  the code mirrors and a `loom-shared` volume with the rate-limit table. The supervisor
-  lease is in the deployment's stores.
+  the code mirrors and a `loom-ratelimit` tmpfs volume with the rate-limit table. The
+  supervisor lease is in the deployment's stores.
 - `dev/docker-compose.proxy.yml` runs nginx (`loom-proxy`) on host `:7777` with
   `deploy/proxy/nginx.conf`. It forwards to the colour named in
   `var/proxy/upstream.conf` (template: `deploy/proxy/upstream.conf.example`). A swap is

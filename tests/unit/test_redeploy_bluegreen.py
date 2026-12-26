@@ -67,13 +67,31 @@ def test_the_proxy_follows_a_colour_that_restarts_on_a_new_address() -> None:
 
 def test_colour_compose_shares_the_table_and_binds_loopback() -> None:
     text = COLOUR.read_text(encoding="utf-8")
-    assert "LOOM_RATELIMIT_SHARED_PATH: /app/var/shared/ratelimit.buckets" in text
+    assert "LOOM_RATELIMIT_SHARED_PATH: /app/var/ratelimit/ratelimit.buckets" in text
     assert 'PORT: "${LOOM_COLOUR_PORT' in text
     assert '"127.0.0.1:${LOOM_COLOUR_PORT}:${LOOM_COLOUR_PORT}"' in text
     assert 'container_name: "loom-${LOOM_COLOUR}"' in text
     assert "stop_grace_period: 75s" in text
     # volumes are named, not project-scoped, so both projects share them
-    assert "name: loom-shared" in text and "name: loom-net" in text
+    assert "name: loom-ratelimit" in text and "name: loom-net" in text
+
+
+def test_colour_compose_keeps_the_table_on_a_tmpfs_the_server_owns() -> None:
+    """Every request writes the table; on a disk filesystem a store into a
+    file-backed shared page can wait on the journal and hold the event loop."""
+    config = yaml.safe_load(COLOUR.read_text(encoding="utf-8"))
+    volume = config["volumes"]["loom-ratelimit"]
+    assert volume["driver_opts"]["type"] == "tmpfs"
+    assert volume["driver_opts"]["device"] == "tmpfs"
+    options = dict(o.split("=", 1) for o in volume["driver_opts"]["o"].split(","))
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    uid = re.search(r"useradd -r -u (\d+)", dockerfile)
+    gid = re.search(r"groupadd -r -g (\d+)", dockerfile)
+    assert uid and gid
+    assert (options["uid"], options["gid"]) == (uid.group(1), gid.group(1))
+    assert options["mode"] == "0700" and "size" in options
+    for service in ("loom", "workers"):
+        assert "loom-ratelimit:/app/var/ratelimit" in config["services"][service]["volumes"]
 
 
 def test_colour_compose_requires_a_prepared_mirror_bind_source() -> None:
