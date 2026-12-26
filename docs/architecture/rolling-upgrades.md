@@ -21584,8 +21584,8 @@ in ClickHouse as before.
      rather than serve the change's older record, which the catch-up would read as
      derived. It deletes only the versions at or below the newest one it read, so a record
      N-1's wave writes after that read stays, and the next pass, whose residue counts it,
-     deletes it with the change's versions. Nothing is stored, so a rollback needs no step:
-     N-1 then stores at the address again.
+     deletes it, and the change's versions too while it is still the newest. Nothing is
+     stored, so a rollback needs no step: N-1 then stores at the address again.
      `tests/unit/test_code_closing_address.py`, `tests/unit/test_code_closing.py` and
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
@@ -21950,7 +21950,24 @@ in ClickHouse as before.
      gate (`put_batch_across`) that N-1 answers a batch 404 and stores its document by
      put, and that N then stores the document's next revision in a batch.
 
-902. **A procedure read names the class its text is read by** (no migration; one response
+902. **A store check reads Zoom's recording answers by their documented codes and marks**
+     (no migration; no stored form changes). N's store check, follow sweeps and stored
+     instance lookup read "get meeting recordings" by Zoom's API reference
+     (`recording.recording_answer`): a 404 is no recording only with code 3301, a 200
+     whose files of the copy's types (every file, with none listed) carry a
+     `deleted_time` is a deletion whatever the series, and a 200 that names a code (code
+     200, no permission) and every other 4xx are unknown and logged. N-1 reads every 404
+     as no recording, a file's `deleted_time` as nothing and a 200 with a code as a
+     recording with no transcript. While both serve, a slice N-1 runs counts a 404 with
+     another code, or a 200 with a code, missing while the series is visible, as it always
+     did, and one N runs does not; N counts a recording whose files are marked deleted
+     missing, which N-1 counts present. Either writes the same `store_deleted`
+     candidates, which both governance passes remove alike, so nothing is stored that
+     either build reads differently, and a rollback needs no step.
+     `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+903. **A procedure read names the class its text is read by** (no migration; one response
      field added to six ops). N names `source_class` on each match of `procedure.match`,
      the class of the memory row its body was read from; on each row of `procedure.list`,
      the class of the row its name, situation and tags were read from, the listed row

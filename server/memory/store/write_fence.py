@@ -102,7 +102,7 @@ async def checked_write(
     ):
         with traced("memory.write.heads"):
             current = await memory_rows_by_identity_keys(
-                list(fenced_keys.union(other_names(rows, *rules))),
+                list(fenced_keys.union(other_names(rows, *rules, required))),
                 ch=ch,
                 sequential=True,
                 include_tombstoned=True,

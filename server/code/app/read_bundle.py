@@ -168,8 +168,9 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         # reach this request.
         note_budget_shape(route if built else "")
     if across.watch is not None:
-        # a build this call ran read the state after its rows (`at_stable_head`)
-        as_of = await across.after(settled=True)
+        # a build this call ran read the state after its rows (`at_stable_head`), and
+        # the bundle serves that build's rows alone
+        as_of = await across.after(settled=True, one_build=True)
     out = _output(payload, as_of)
     _check(out, budget)
     _trace(input, out, org, ns, prefix, budget, route, started, cached=not built)

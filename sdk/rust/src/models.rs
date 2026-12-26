@@ -20,6 +20,10 @@ pub struct SetRequest {
     /// Some(true): answer once a search finds the memory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_for_verdict: Option<bool>,
+    /// The namespaces the value came from beyond what the run read; empty declares content
+    /// from outside Loom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
 }
 
 impl SetRequest {
@@ -33,6 +37,7 @@ impl SetRequest {
             confidence: None,
             if_match_sha256: None,
             wait_for_verdict: None,
+            labels: None,
         }
     }
 }
@@ -294,6 +299,13 @@ impl SetRequest {
     option_setter!(confidence, f64);
     string_setter!(if_match_sha256);
     option_setter!(wait_for_verdict, bool);
+
+    /// The namespaces the value came from beyond what the run read; none declares content
+    /// from outside Loom. A bot's write whose run read nothing must set it.
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(labels.into_iter().map(Into::into).collect());
+        self
+    }
 
     pub async fn send(
         self,

@@ -1,7 +1,7 @@
 """The facets contributor of a derive (docs/architecture/links.md#facets): a source
 profile's facet rules over one stored item's title, text and metadata, and the facet
 values a worker's row declares (`entry_links.ENTRY_FACETS_KEY`) under the rules their
-fields name. It reads the compiled patterns, the path lookups and the per-item bound its
+fields name. It reads the compiled patterns, the map lookups and the per-item bound its
 input carries and no cache or setting, so a wave may run it in a worker thread with the
 other contributors."""
 
@@ -40,7 +40,9 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     read serves (`DeriveInput.text`), and give no value across a place where a passage
     was cut out of it, which no read serves; a value's span over it is kept as offsets
     into the stored text (`_at_stored`), as a read of the values places it. A field a
-    worker's row declares is read by the rule of its id (`_declared`)."""
+    worker's row declares is read by the rule of its id (`_declared`). An input with
+    rules and no per-item bound (`DeriveInput.facet_limit`) raises ValueError, a caller's
+    bug."""
     stored = item.profile
     rules, undeclared = _declared(stored.profile.facets, item.metadata)
     unread = stored.unread_facet_rules()
@@ -50,6 +52,8 @@ def facets_contributor(item: DeriveInput) -> Contribution:
             facets=facets.FacetResult(unread=unread),
             counts={**_unread(len(unread)), **undeclared_counts},
         )
+    if item.facet_limit is None:
+        raise ValueError("a derive input that runs facet rules carries their per-item bound")
     # One character for one, a lone surrogate as `?`: RE2 reads UTF-8, and every span
     # stays an offset into the text read.
     title = reference_rules.prepare(item.title).text

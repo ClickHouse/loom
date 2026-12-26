@@ -612,8 +612,11 @@ What an agent framework holds between turns:
   and valid JSON result budgeting.
   `loom_remember` also accepts `files`, `tags` and `source_resource_id`. These
   preserve a finding's supporting references; inspect the server receipt before
-  claiming a code link was resolved. `only=["loom_recall", "loom_update"]`
-  opts into correction of an existing key. This optional tool requires an explicit
+  claiming a code link was resolved. `loom_remember` and `loom_note` take `labels`
+  (`[]` for the user's own words), which a bot's write needs when its run read nothing
+  ([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from));
+  a refused write raises `ValidationError` with reason `derivation_required`.
+  `only=["loom_recall", "loom_update"]` opts into correction of an existing key. This optional tool requires an explicit
   named `user_id`; `None`, an empty name and `"-"` refuse before a request because
   they mean all users to the key-update operation. Names with surrounding whitespace
   also refuse rather than resolve under a different identity. A correction keeps

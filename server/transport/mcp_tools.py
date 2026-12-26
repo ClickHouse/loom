@@ -361,14 +361,13 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
 # out loom_search's tag, section, shaping and facet options, its live deadline and its
 # linked items, and the coding tier its date window, its entity type and the `labels` of
-# memory.set and working_memory.set too: there a bot's write that declares nothing after
-# reading nothing is stored unchecked, and the one refusal that names `labels` answers a
-# call that sent it. The coding tier leaves out decision.record's `owner`, `due` and
-# `evidence` too: a coding session records its own choice, and a client with an owner, a
-# date or a turn to name still sends them. The atomic tier leaves out the entity type
-# alone. `context` alone lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
-# `include_superseded` off each listing that joins `context` to another tier, since
-# `core+context` has no room for it.
+# memory.set and working_memory.set too: the refusal of a bot's write that declares nothing
+# after reading nothing names `labels`, which the next call sends unlisted. The coding tier
+# leaves out decision.record's `owner`, `due` and `evidence` too: a coding session records
+# its own choice, and a client with an owner, a date or a turn to name still sends them. The
+# atomic tier leaves out the entity type alone. `context` alone lists its fixed set
+# (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded` off each listing
+# that joins `context` to another tier, since `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -1857,11 +1856,12 @@ def _fence_note(
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row or a facet count's values (`fenced_lines`), a memory or knowledge hit
-    or private note (`notes`) it fences (`_copied`), a check line under a plain memory
-    line or private note (`_fenced_checks`), or the reader block (`memory`'s) when it
-    fences any text; check lines fence on a hit of any class. None otherwise. The reader
-    block prints every memory hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's listed values (`fenced_lines`: the live lines,
+    and of the facet lines those that fence a value), a memory or knowledge hit or
+    private note (`notes`) it fences (`_copied`), a check line under a plain memory line
+    or private note (`_fenced_checks`), or the reader block (`memory`'s) when it fences
+    any text; check lines fence on a hit of any class. None otherwise. The reader block
+    prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
     plain = [*([] if block else mem_hits[:top_k]), *notes]
@@ -2102,7 +2102,12 @@ def search_answer(
     text = (
         ([payload["searched"]] if payload.get("searched") else [])
         + _fence_note(
-            payload["memory"], mem_hits, know_hits, [*live_lines, *facet_lines], top_k, notes
+            payload["memory"],
+            mem_hits,
+            know_hits,
+            [*live_lines, *(line for line in facet_lines if prompt_fence.has_fence(line))],
+            top_k,
+            notes,
         )
         + _covered(payload)
         + lines

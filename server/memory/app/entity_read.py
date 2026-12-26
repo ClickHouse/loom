@@ -221,10 +221,12 @@ async def _picked(
     org: str, refs: Mapping[str, EntityRef], readable: Mapping[str, Sequence[str]]
 ) -> dict[str, EntityRecord]:
     """Each address of `refs` -> the record a read of it serves among its kind's
-    `readable` namespaces (`_served`); one with none is absent. One key read per kind."""
+    `readable` namespaces (`_last_changed`); one with none is absent. One key read per kind."""
     held = await _records(org, readable, _keys(refs.values()))
     return {
-        a: _served(found) for a, ref in refs.items() if (found := held.get((ref.kind, ref.key)))
+        a: _last_changed(found)
+        for a, ref in refs.items()
+        if (found := held.get((ref.kind, ref.key)))
     }
 
 
@@ -510,9 +512,7 @@ async def _break_ties(
     """(address, owner namespace, owner uri) of each link to a tied address -> the
     record its namespace's tie rule picks, `strong`, or the tie: the tie's context is
     `given`, else the owner's facet the rule names, read once for every tied link."""
-    nss = sorted({ns for a in ties for ns in found[a].by_ns})
-    loaded = await asyncio.gather(*(load_entity_kinds(org, ns) for ns in nss))
-    kinds = dict(zip(nss, loaded, strict=True))
+    kinds = await _specs(org, (ns for a in ties for ns in found[a].by_ns))
     specs: dict[str, EntitySpec] = {}
     for a in ties:
         [ns] = found[a].by_ns
@@ -735,7 +735,7 @@ async def resolve(
     return dict(zip(wanted, got, strict=True))
 
 
-def _served(found: Iterable[EntityRecord]) -> EntityRecord:
+def _last_changed(found: Iterable[EntityRecord]) -> EntityRecord:
     """Of the readable records of one address, the one a read serves: the one last
     changed, by namespace on a tie."""
     return max(found, key=lambda r: (r.last_seen, r.namespace))
@@ -753,7 +753,7 @@ class Served:
 async def served_records(org: str, addresses: Sequence[str]) -> dict[str, Served]:
     """Each entity address of `addresses` -> the record a read of it serves the caller:
     of its records in the namespaces of its kind the caller may read, the one last
-    changed (`_served`), with its live call. An address with no readable record is
+    changed (`_last_changed`), with its live call. An address with no readable record is
     absent. One key read per kind, and each serving namespace's specs from the namespace
     cache. ValueError past MAX_ADDRESSES."""
     parsed, readable = await _readable_refs(org, addresses)
