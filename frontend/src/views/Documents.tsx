@@ -138,6 +138,7 @@ import { DOC_PAGE_CHARS, DocumentRange, joinPage } from "./DocumentRange";
 import { CheckQuote } from "./CheckQuote";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { AskToRemoveButton } from "../flows/AskToRemoveButton";
+import type { RemovalNoun } from "../flows/AskToRemoveDialog";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
@@ -165,6 +166,7 @@ import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
+import { LabelBadge } from "../components/LabelBadge";
 import {
   canPlace,
   holdErrorCopy,
@@ -251,9 +253,9 @@ const HIDDEN_FILTER_IGNORED = "Holds hidden text is not available on this deploy
 const HIDDEN_CHOICE_IGNORED = "Choosing the hidden passages agents read is not available on this deployment yet.";
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description). A document's source link, source date and hidden-text fields come with
-// its row when set and are not named: a server that predates them refuses a name it
-// does not know.
+// description). A document's source link, source date and hidden-text fields, and a held
+// document's hold fields, come with its row when set and are not named: a server that
+// predates them refuses a name it does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -740,7 +742,7 @@ export function Documents() {
   // The document a namespace admin places a legal hold on from its menu.
   const [holding, setHolding] = useState<KnowledgeEntry | null>(null);
   // The transcript or thread a reader asks the namespace's admins to remove, from its menu.
-  const [askingRemoval, setAskingRemoval] = useState<{ entry: KnowledgeEntry; noun: DiscussionNoun } | null>(null);
+  const [askingRemoval, setAskingRemoval] = useState<{ entry: KnowledgeEntry; noun: RemovalNoun } | null>(null);
   // The copy Exclude from its source… asks about, with the document rule's dry run.
   const [excluding, setExcluding] = useState<
     | (DocumentRuleProbe & {
@@ -2559,6 +2561,11 @@ export function Documents() {
     );
   }
 
+  // Only the namespace's own copy: a mirrored one, served with no properties, is removed
+  // where its source is held, and the request would find nothing here.
+  const askNoun =
+    !repository && !then && previewDoc?.found && previewDoc.properties ? previewRemovalNoun(previewDoc) : null;
+
   return libraryPage(
     <PageContainer>
       <PageHeader
@@ -3240,6 +3247,7 @@ export function Documents() {
             {previewEntry?.on_hold && previewEntry.hold_ids?.length ? (
               <LegalHoldBadge holdIds={previewEntry.hold_ids} namespace={previewNs} facts={holdFacts} />
             ) : null}
+            {!pastPanel && previewDoc?.found && <LabelBadge label={previewDoc.label} />}
             {!pastPanel && (
               <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
             )}
@@ -3340,15 +3348,13 @@ export function Documents() {
                   }}
                 />
               )}
-              {/* A meeting transcript or a Slack thread, as the server names one: a person
-                  in it asks the namespace's admins to remove it or their words. Only the
-                  namespace's own copy: a mirrored one, served with no properties, is removed
-                  where its source is held, and the request would find nothing here. */}
-              {!repository && !then && previewDoc?.found && previewDoc.discussion?.kind && previewDoc.properties && (
+              {/* A meeting, a thread or a page that names who wrote its blocks: a person in
+                  it asks the namespace's admins to remove it or their words. */}
+              {askNoun && (
                 <AskToRemoveButton
                   place={placeOf(previewEntry)}
                   target={{ source_uri: previewEntry.source_uri }}
-                  noun={previewDoc.discussion.kind === "chat" ? "thread" : "meeting"}
+                  noun={askNoun}
                 />
               )}
               <Tip
@@ -3771,7 +3777,7 @@ interface DocRowActions {
   exclude: (r: KnowledgeEntry) => void;
   /** Ask the namespace's admins to remove a transcript or a thread; null where no request
    *  is asked (a trunk, a record time). */
-  askRemoval: ((r: KnowledgeEntry, noun: DiscussionNoun) => void) | null;
+  askRemoval: ((r: KnowledgeEntry, noun: RemovalNoun) => void) | null;
   move: (r: KnowledgeEntry) => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
@@ -3902,14 +3908,22 @@ interface DocRowProps {
 // server/knowledge/domain/sources.py).
 const LISTING_TITLE = /^Meeting \d{9,12} \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/;
 
-type DiscussionNoun = "meeting" | "thread";
-
 /** What a row is as a discussion a person in it may ask to remove: a transcript of one of
  *  the place's recording sources, or a Slack thread; null for any other row, whose
  *  metadata a list row does not carry (the preview offers the request for those). */
-function discussionNoun(r: KnowledgeEntry, recordingLinks: boolean | null | undefined): DiscussionNoun | null {
+function discussionNoun(r: KnowledgeEntry, recordingLinks: boolean | null | undefined): RemovalNoun | null {
   if (recordingLinks !== undefined) return "meeting";
   return r.source_uri.startsWith("slack://") ? "thread" : null;
+}
+
+/** What a read document is as an item a person in it may ask to remove: a meeting or a
+ *  thread (a chat, issue, change request or email thread) as the server names its
+ *  discussion, or a page of a page store, whose map names who wrote its blocks as the
+ *  server's `turn_mapped_doc` reads it; null for any other document. */
+function previewRemovalNoun(doc: KnowledgeDocument): RemovalNoun | null {
+  const kind = doc.discussion?.kind;
+  if (kind) return kind === "chat" ? "thread" : "meeting";
+  return doc.synced_from?.kind === "notion" ? "page" : null;
 }
 
 // Memoised: a hundred rows of Click UI checkboxes, badges, icons and menus rendered again
@@ -3950,7 +3964,7 @@ const DocRow = memo(function DocRow({
         { label: "Replace content", icon: "refresh", reason: writeReason, onSelect: () => replace(r) },
         { label: "Edit details", icon: "pencil", reason: writeReason, onSelect: () => edit(r) },
         { label: "Move to…", icon: "arrow-right", reason: writeReason, onSelect: () => move(r) },
-        { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
+        { label: "Owners & review dates…", icon: "user", onSelect: () => actions.steward(r) },
         ...(placeHold ? [{ label: "Place legal hold…", icon: "lock", onSelect: placeHold } satisfies RowMenuItem] : []),
       ];
   const menu: RowMenuItem[] = [

@@ -35,6 +35,8 @@ def _row(
         "version": 1,
         "content_sha256": "",
         "redacted_at": None,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 

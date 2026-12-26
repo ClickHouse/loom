@@ -45,6 +45,9 @@ class _DigestRow(BaseModel):
     valid_at: datetime | None = None
     created_at: datetime | None = None
     version: int = 0
+    # `imported` or `external` when a memory the digest repeats was copied from outside
+    # Loom, so over MCP its text and key facts are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryDigestsOutput(AudienceEcho):
@@ -75,15 +78,20 @@ class _OutlineSession(BaseModel):
     headline: Annotated[str, CONTENT] = ""
     key_facts: int = 0
     rows: int = 0
+    # `imported` or `external` when a memory the digest repeats was copied from outside
+    # Loom, so over MCP its headline is fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class _OutlineHub(BaseModel):
+    # Fenced over MCP whatever its class: a name the graph holds, which keeps no class.
     entity: Annotated[str, CONTENT]
     degree: int = 0
 
 
 class _OutlineCommunity(BaseModel):
     community_id: int
+    # Fenced over MCP as a hub's name is: the community's highest-degree entity.
     label: Annotated[str, CONTENT] = ""
     size: int = 0
     computed_at: str = ""
@@ -138,6 +146,10 @@ class _BacklinkEdge(BaseModel):
 class _BacklinkRelated(BaseModel):
     memory_key: str
     shared_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # `imported` or `external` when any version under the key, a replaced or deleted one
+    # included, was copied from outside Loom, or no version is left: the shared names are
+    # its versions' names, so over MCP they are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryBacklinksOutput(AudienceEcho):
@@ -219,6 +231,8 @@ class _MemoryHistoryRow(BaseModel):
     # version it was written over: a delete's is the writer of the removed version, and
     # the audit log names who deleted it.
     actor: str = ""
+    # The class this version stores; `imported` for one that stores none or a class this
+    # build does not know (`provenance.fenced_class`), so the fence reads it as copied.
     source_class: str = ""
     # The writer agent of this version: a namespace-wide
     # history (agent "*") spans every client that wrote the key.
@@ -279,6 +293,8 @@ class MemoryHistoryOutput(AudienceEcho):
     # Present while older revisions remain: send it back as `cursor`, with the same
     # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
     next_cursor: str | None = None
+    # What the answer covers: the versions read and what the request's audience withheld.
+    coverage: Coverage | None = None
 
 
 # ============================================================
@@ -286,7 +302,7 @@ class MemoryHistoryOutput(AudienceEcho):
 # ============================================================
 
 
-class MemoryChangesInput(ReplyResume, PerItemInput):
+class MemoryChangesInput(ReplyResume, PerItemInput, AudienceInput):
     """List the keys of a namespace that changed between two record times and how each
     changed. Each entry names the writer its newest version stores: for a `deleted`
     change that is the writer of the removed version, and the audit log names who
@@ -313,7 +329,8 @@ class MemoryChangesInput(ReplyResume, PerItemInput):
     # At most this many changes a page, in key order.
     limit: int = Field(default=500, ge=1, le=5000)
     # `next_cursor` of the page before, sent with the same `since`, `until`, `agent`,
-    # `user_id`, `session_id` and `kinds`; `limit` may differ.
+    # `user_id`, `session_id`, `kinds` and audience; `limit` may differ. One sent for
+    # another audience, or for none, is refused as not issued.
     cursor: str | None = None
 
 
@@ -343,11 +360,15 @@ class MemoryChange(BaseModel):
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a
     # `deleted` change `actor` is the writer of the removed version, and the audit log
-    # (`audit.list`) names who removed it.
+    # (`audit.list`) names who removed it. `source_class` is `imported` for a version
+    # that stores no class or one this build does not know (`provenance.fenced_class`), so
+    # the fence reads its trace as copied.
     actor: str = ""
     source_class: str = ""
-    source_trace: str = ""
-    # The texts of the two versions differ; false for a change of state alone.
+    source_trace: Annotated[str, CONTENT] = ""
+    # The texts of the two versions differ. False for a change of state alone, and for a
+    # row stored again with the text and status it had (by `memory.touch`, `memory.lock`
+    # or `memory.verify`, for example), which is listed as `revised`.
     text_changed: bool
     # How many versions of the key were recorded inside the window.
     versions_in_window: int = Field(ge=0)
@@ -360,15 +381,18 @@ class MemoryChange(BaseModel):
         return self
 
 
-class MemoryChangesOutput(BaseModel):
+class MemoryChangesOutput(AudienceEcho):
     # The two record times used; `until` is the first page's now when it was not sent.
     since: datetime
     until: datetime
-    # One entry a changed key, in key order.
+    # One entry a changed key, in key order. A key a read by key would not serve has
+    # none: its head is gone or hidden from the caller, stamped by an erasure, past its
+    # retention, ahead of the history or, for a `high` key, past its expiry.
     changes: list[MemoryChange]
     # How many keys changed, by kind, over the whole window, whatever `kinds` and
     # `limit` say: the same on every page, except under a retention window, where each
-    # page counts again without the keys that have passed their deadline.
+    # page counts again without the keys that have passed their deadline. A key a read
+    # by key would not serve is not counted.
     counts: dict[str, int]
     # True when more changes of the asked kinds follow this page.
     truncated: bool = False
@@ -419,6 +443,9 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
     valid_at: datetime | None = None
     created_at: datetime
     namespace: str = ""
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt and type are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
@@ -581,6 +608,9 @@ class _RecallTurn(BaseModel):
     truncated: bool = False
     # Distinct query tokens this turn carries (0 when there was no query).
     matched_tokens: int = 0
+    # `imported` or `external` for a turn its request declared copied from outside Loom,
+    # or one that names no class; '' for any other.
+    source_class: str = ""
 
 
 class MemoryRecallOutput(AudienceEcho):

@@ -295,6 +295,9 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
 }
 
 _WRAPPERS = ("LowCardinality(", "Nullable(")
+# The modes whose tables come from a projection: a mapping over the team's own tables, or
+# Loom's own store (`store_loom`). Each provides what it maps and stubs the rest.
+MAPPED_MODES: tuple[str, ...] = ("mapping", "loom")
 
 
 def unwrap(actual: str) -> str:
@@ -388,14 +391,14 @@ class ContractReport:
         )
 
     def provides(self, table: str) -> bool:
-        if self.mode == "mapping":
+        if self.mode in MAPPED_MODES:
             return table in self.mapped
         return table in REQUIRED or table in self.optional_present
 
     def has_column(self, table: str, column: str) -> bool:
         """Whether the tracker holds real data for `table.column` — not a
         default loom fills in."""
-        if self.mode == "mapping":
+        if self.mode in MAPPED_MODES:
             return table in self.mapped and column not in self.mapping_defaulted.get(table, [])
         if table in self.missing_tables or column in self.missing_columns.get(table, []):
             return False
@@ -445,7 +448,7 @@ class ContractReport:
         }
 
     def summary(self) -> str:
-        if self.mode == "mapping":
+        if self.mode in MAPPED_MODES:
             if self.mapping_errors:
                 return "mapping: " + "; ".join(self.mapping_errors[:6])
             if self.missing_columns:

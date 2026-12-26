@@ -26,6 +26,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import _http
 from server.llm import customer
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
@@ -209,7 +210,7 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
             yield turn.text
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", no_rows)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(no_rows))
     monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
 
     async def answer(question: str, *, reads_mirrors: bool = False) -> None:

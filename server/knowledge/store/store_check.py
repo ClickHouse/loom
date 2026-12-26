@@ -17,6 +17,8 @@ from typing import Any, NamedTuple
 from server.core import ch_params
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.media import MACHINE_PREFIX
+from server.knowledge.domain.recording_copies import MEETING_REVISION, SUMMARY_FORMAT
 from server.knowledge.domain.source_controls import utc_instant
 from server.knowledge.domain.store_check import STATE_KEY_PREFIX, state_key
 from server.knowledge.store.source_governance import (
@@ -49,6 +51,13 @@ class Transcript(NamedTuple):
     uuid: str  # the meeting instance's uuid (`metadata.ingested_from`)
     meeting_id: str  # `metadata.source_meeting_id`, '' when the sync wrote none
     item_time: datetime | None
+    # `metadata.source_host_key`: the key of the user a scope by user listed it for; ''
+    # for a copy an id list wrote
+    host_key: str = ""
+    meeting: bool = False  # read from a meeting transcript: its revision ends MEETING_REVISION
+    # written from a transcriber's transcript of the recording's audio or video: its
+    # revision starts MACHINE_PREFIX
+    machine: bool = False
 
 
 def _stored(r: Mapping[str, Any]) -> StoredCheck:
@@ -121,11 +130,30 @@ async def check_rows(*, ch: _CHClient | None = None) -> list[CheckRow]:
     ]
 
 
+# The copies the store is asked about: a meeting's transcript, cloud, read from its
+# meeting transcript (`meeting`) or a transcriber's of its recording (`machine`), each
+# asked about by what it was read from. A meeting's summary retires with its transcript.
+_ASKED = "AND JSONExtractString(metadata, 'ingested_format') != {summary:String} "
 _TRANSCRIPT_COLUMNS = (
     "SELECT source_uri, title, JSONExtractString(metadata, 'ingested_from') AS uuid, "
     "JSONExtractString(metadata, 'source_meeting_id') AS meeting_id, "
-    f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} "
+    "JSONExtractString(metadata, 'source_host_key') AS host_key, "
+    "endsWith(JSONExtractString(metadata, 'source_revision'), {meeting:String}) AS meeting, "
+    "startsWith(JSONExtractString(metadata, 'source_revision'), {machine:String}) AS machine, "
+    f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} {_ASKED}"
 )
+
+
+def _asked_params(org: str, namespace: str, tag: str, **more: Any) -> dict[str, Any]:
+    return own_params(
+        org,
+        namespace,
+        tag,
+        summary=SUMMARY_FORMAT,
+        meeting=MEETING_REVISION,
+        machine=MACHINE_PREFIX,
+        **more,
+    )
 
 
 def _transcripts(rows: Sequence[Mapping[str, Any]]) -> list[Transcript]:
@@ -136,6 +164,9 @@ def _transcripts(rows: Sequence[Mapping[str, Any]]) -> list[Transcript]:
             str(r.get("uuid") or ""),
             str(r.get("meeting_id") or ""),
             utc_instant(t) if isinstance(t := r.get("item_time"), datetime) else None,
+            str(r.get("host_key") or ""),
+            bool(r.get("meeting")),
+            bool(r.get("machine")),
         )
         for r in rows
     ]
@@ -149,15 +180,15 @@ async def transcripts_at(
     *,
     ch: _CHClient | None = None,
 ) -> list[Transcript]:
-    """The source's live copies at `uris`, in address order: one statement for each list
-    of addresses a parameter carries."""
+    """The source's live transcripts at `uris` (`_ASKED`), in address order: one statement
+    for each list of addresses a parameter carries."""
     client = ch or _default_client()
     out: list[Transcript] = []
     for part in ch_params.chunks(sorted(set(uris))):
         rows = await client.query_all(
             _TRANSCRIPT_COLUMNS + "AND source_uri IN {uris:Array(String)} "
             "ORDER BY source_uri LIMIT {limit:UInt32}",
-            params=own_params(org, namespace, tag, uris=part, limit=len(part)),
+            params=_asked_params(org, namespace, tag, uris=part, limit=len(part)),
         )
         out.extend(_transcripts(rows))
     return out
@@ -173,14 +204,14 @@ async def stored_transcripts(
     limit: int = PAGE,
     ch: _CHClient | None = None,
 ) -> list[Transcript]:
-    """The source's live copies after the address `after`, in address order; with
-    `recent_after`, only those whose item time is at or after it."""
+    """The source's live transcripts (`_ASKED`) after the address `after`, in address
+    order; with `recent_after`, only those whose item time is at or after it."""
     rows = await (ch or _default_client()).query_all(
         _TRANSCRIPT_COLUMNS + "AND source_uri > {after:String} "
         "AND ({recent_after:Nullable(DateTime64(3, 'UTC'))} IS NULL "
         f"OR {ITEM_TIME_SQL} >= {{recent_after:Nullable(DateTime64(3, 'UTC'))}}) "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=own_params(
+        params=_asked_params(
             org, namespace, tag, after=after, recent_after=recent_after, limit=max(0, int(limit))
         ),
     )

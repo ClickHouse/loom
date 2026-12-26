@@ -557,9 +557,12 @@ async def _low_priority_git(git_dir: str, *args: str) -> int:
 
 
 def _tree_bytes(path: str) -> int:
-    """What a gc of `path` may write again: every file but a kept pack's."""
+    """What a gc of `path` may write again: every file but a kept pack's. Its
+    `modules` holds the submodule stores, each gc'd on its own, so it is left out."""
     total = 0
-    for root, _dirs, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
+        if root == path and "modules" in dirs:
+            dirs.remove("modules")
         kept = {f.removesuffix(".keep") for f in files if f.endswith(".keep")}
         for f in files:
             if f.split(".", 1)[0] not in kept:

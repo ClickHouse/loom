@@ -1317,17 +1317,19 @@ looked up again. A record is printed once per session and agent context as well:
 prompt gave whole, or one printed with the same line in another file's block, is left out
 of a later block, and a block with nothing else to print is not added. A record's line
 says the state of its code in that file, so a record whose code changed in a second file
-is printed there. A team rule, a decision and a constraint are printed under every file
-they name: the block's first line is what says the rule holds for that file. A compaction
-clears what was printed, and before an edit a record printed more than
-`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
-server that names the rows a block prints (`printed` on `memory.for_file`); a block from
-one that does not is added whole. An empty answer does not count while the checkout's
-last repository
-lookup is one the server did not answer: a fork whose parent only the server names is
-then asked for by its own id alone, so the file is looked up again at its next read or
-edit. Reads look up at most three files per call and 40 per session, not counting those
-the server did not answer, and none is looked up while the session's recall is
+is printed there. A record the server prints with lines under it, its check lines or the
+other definitions of a disputed definition, is left out with those lines only after
+another file's block printed them: the prompt gives the record's own text. A team rule,
+a decision and a constraint are printed under every file they name: the block's first
+line is what says the rule holds for that file. A compaction clears what was printed,
+and before an edit a record printed more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
+printed again. Leaving a record out needs a server that names the rows a block prints
+(`printed` on `memory.for_file`); a block from one that does not is added whole. An
+empty answer does not count while the checkout's last repository lookup is one the
+server did not answer: a fork whose parent only the server names is then asked for by
+its own id alone, so the file is looked up again at its next read or edit. Reads look up
+at most three files per call and 40 per session, not counting those the server did not
+answer, and none is looked up while the session's recall is
 [paused](#what-a-prompt-gets).
 
 Every lookup of a file in the checkout also asks for the document sections that cover it
@@ -1787,6 +1789,66 @@ against a server that answers at once; `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`
 the client's budget for a slower one
 ([headless sessions](../../guides/headless-bots.md#the-plugin-loaded-by-path)).
 
+### Hook writes and labels
+
+A namespace can label each write with the namespaces of what it was derived from, so only
+readers of all of them read it ([labelling a write from its run](../runs.md#labelling-a-write-from-its-run)).
+Each hook write cites the run Claude Code's Loom connection reads under: the working-memory
+note and scratchpad lines, the session brief, the observations, a crystallize, the
+conversation turns and the memory windows send it as `derived_from_run`. The server labels
+the working-memory note and scratchpad lines from the reads recorded under it. The other
+writes are not labelled yet: their ops name the field in `ignored_args` and store the write
+as before, and are labelled from the same run once they read it.
+
+- **The run.** The connection's headers helper names the session's run, `cc-<session id>`,
+  and notes it for the session's hooks. A `/clear` or a resume inside Claude Code keeps the
+  connection, so the new session cites the run of the session it cleared. A run is cited
+  once its begin was answered, and still after the session ends.
+- **The reads.** The reads recorded under the run label its writes: the connection's tool
+  calls, and the hooks' memory reads (the SessionStart primer, prompt, subagent and error
+  recall, the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a
+  `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
+  calls do, so `run.reliance` lists what they served under that run. A memory window names
+  as its `run_id` the run these reads go under, by which the server finds the memories a
+  [user correction](../memory/user-corrections.md) can name. The server records a
+  read under a run only once the run began. In a session that opened its own connection, the
+  SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
+  and label no write: a write that restates what only they served carries none of their
+  namespaces, also in a target whose `label_person_writes` setting is on. With the default
+  `LOOM_PROMPT_RECALL=first`, such a session's one recall is made at the first prompt that
+  qualifies, so what it served labels a write only when that is a later prompt. After a
+  `/clear` a cited run has begun, so the reads of the new session's primer and first prompt
+  label its writes.
+- **No run.** A write cites none with `LOOM_RUN_LEDGER=off`, before the run's begin was
+  answered, after the server refused the begin, or when the connection reads under no run of
+  the session (its helper missed the session's start, or a `/clear` kept it from a session
+  that ended before any prompt began its run; restarting Claude Code opens a new
+  connection). A cited run the server answers 422 `derivation_unknown` for (one it has no
+  record of that the token may cite) is cited no more in the session, and that write is sent
+  once more without it. Codex's hooks send none: they follow their token's rule by
+  declaration.
+- A target whose `label_person_writes` setting is on refuses a personal agent's write that
+  cites no run, 422 `derivation_required` with `setting: label_person_writes`. The hook drops
+  that write and, while the session cites no run for the same cause, sends that namespace no
+  more writes of the same op; a flusher moves its cursor past the window. A run that begins
+  later lifts a refusal noted before its begin. A memory save asked for with `loom: save` is
+  still sent, and its report says why it was refused. A `derivation_required` that names no
+  setting refuses that write alone. The next prompt the model answers says so once on the
+  machine per server, org, namespace and cause, naming what was not stored, the setting
+  and the cause: under Claude Code a system message, under Codex a `Tell the user once:`
+  line for the agent to pass on, which names Namespace settings → Governance, where a
+  namespace admin turns the setting off.
+- Before every replica runs the release that labels writes, a write whose label names
+  another namespace is answered 503 `rollout_incomplete`: the working-memory note is
+  written again at the next Stop that changes it, and the brief and conversation flushers
+  keep their cursors and send the window again.
+- The rows the [test report](#the-test-report), [command conventions](#command-conventions)
+  and [command cost](#command-cost) store declare `labels: []`, content from outside Loom:
+  they hold what the hooks measured in the checkout. Under the bot rules (a service
+  account's or a bot's token), runs that read another namespace contradict that
+  declaration: a server that refuses it, 422 `derivation_required` naming those namespaces
+  and no setting, gets the row once more without `labels`, and labels it from those reads.
+
 ### Needs attention at session start
 
 Where the memory plane runs, the SessionStart primer ends with at most one
@@ -1806,20 +1868,21 @@ reaches the rest. A primer whose other lines leave no room for that cut is print
 The bytes are those of the text as printed, with the
 [escapes of characters that are not drawn](#recalled-content-and-local-data).
 
-| Line                                                                                                                                  | When                                                                                                                                                       | How often                                                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `Out of date: <key> "<excerpt>" — PR #<n> merged <date>.`, then one line on asking you once                                           | a memory of yours tagged with the checkout's repository calls a PR or issue unfinished, and the item has since merged or closed                            | every session start until it is resolved                                                     |
-| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`                     | `conflicts.list` counts conflicted memory rows in the namespace                                                                                            | once a week, sooner when the count rises                                                     |
-| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`                     | the server's `/v1/health` says its extraction worker is off                                                                                                | once a week                                                                                  |
-| ``unavailable: session search by meaning — …; the Loom operator fixes the embedder problem `loom doctor` names``                      | the server's `/v1/health` reports `fake_embedding: true`: the fake embedder, or one without its key or the fastembed package                               | once a week                                                                                  |
-| `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: <instruction>`                | you gave the agent the same correction in two or more sessions ([offers](../memory/user-corrections.md#offers))                                            | when it first appears, again when its count rose and a week passed, or once you undecline it |
-| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                               | auto memory is on and this project's folder holds notes                                                                                                    | once a week, sooner when the count rises                                                     |
-| `Claude Code auto memory was written although settings say off; …`                                                                    | a note is newer than the time auto memory was first seen off                                                                                               | once a week                                                                                  |
-| `<n> session or branch notes ended since <d Mon> (<keys>); offer to apply one everywhere with loom_op memory.apply_everywhere.`       | a startup `context.pack` counts your session and branch memories of the repository that ended since it last answered, and names the keys that fit the line | once a week                                                                                  |
-| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).`              | a background plan counted 2 or more rules for the repository                                                                                               | once a week at most, per repository                                                          |
-| `<n> memories from the user's recent sessions are waiting for review. Do not ask now; if the user asks, follow loom-memory "Review".` | [capture review](#capture-review) holds memories in a namespace that is yours                                                                              | every session start while some wait                                                          |
-| `unavailable: capture review — …`                                                                                                     | capture review is on, and the namespace is not yours under this token                                                                                      | once per token                                                                               |
-| `unavailable: out-of-date checks — …` or `partial: out-of-date checks (merged PRs only) — …`                                          | nothing is out of date, the checks are off or partial for the repository, its operator can fix that, and a memory here already names one of its items      | once a week; once per cause where no memory can be checked yet                               |
+| Line                                                                                                                                         | When                                                                                                                                                                                                                                                           | How often                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `Out of date: <key> "<excerpt>" — PR #<n> merged <date>.`, then one line on asking you once                                                  | a memory of yours tagged with the checkout's repository calls a PR or issue unfinished, and the item has since merged or closed                                                                                                                                | every session start until it is resolved                                                     |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`                            | `conflicts.list` counts conflicted memory rows in the namespace                                                                                                                                                                                                | once a week, sooner when the count rises                                                     |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`                            | the server's `/v1/health` says its extraction worker is off                                                                                                                                                                                                    | once a week                                                                                  |
+| ``unavailable: session search by meaning — …; the Loom operator fixes the embedder problem `loom doctor` names``                             | the server's `/v1/health` reports `fake_embedding: true`: the fake embedder, or one without its key or the fastembed package                                                                                                                                   | once a week                                                                                  |
+| `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: <instruction>`                       | you gave the agent the same correction in two or more sessions ([offers](../memory/user-corrections.md#offers))                                                                                                                                                | when it first appears, again when its count rose and a week passed, or once you undecline it |
+| `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: the copied words in the block above` | the same, for an offer whose words were copied from outside Loom (its `source_class` is `imported` or `external`, or the server sends none): `<offer id>: <instruction>` prints above the section in a [recalled-data block](#recalled-content-and-local-data) | as above                                                                                     |
+| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                                      | auto memory is on and this project's folder holds notes                                                                                                                                                                                                        | once a week, sooner when the count rises                                                     |
+| `Claude Code auto memory was written although settings say off; …`                                                                           | a note is newer than the time auto memory was first seen off                                                                                                                                                                                                   | once a week                                                                                  |
+| `<n> session or branch notes ended since <d Mon> (<keys>); offer to apply one everywhere with loom_op memory.apply_everywhere.`              | a startup `context.pack` counts your session and branch memories of the repository that ended since it last answered, and names the keys that fit the line                                                                                                     | once a week                                                                                  |
+| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).`                     | a background plan counted 2 or more rules for the repository                                                                                                                                                                                                   | once a week at most, per repository                                                          |
+| `<n> memories from the user's recent sessions are waiting for review. Do not ask now; if the user asks, follow loom-memory "Review".`        | [capture review](#capture-review) holds memories in a namespace that is yours                                                                                                                                                                                  | every session start while some wait                                                          |
+| `unavailable: capture review — …`                                                                                                            | capture review is on, and the namespace is not yours under this token                                                                                                                                                                                          | once per token                                                                               |
+| `unavailable: out-of-date checks — …` or `partial: out-of-date checks (merged PRs only) — …`                                                 | nothing is out of date, the checks are off or partial for the repository, its operator can fix that, and a memory here already names one of its items                                                                                                          | once a week; once per cause where no memory can be checked yet                               |
 
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
 of the repository's rules.
@@ -1849,10 +1912,11 @@ only that user's memories are listed and counted, that session's under `own_sess
 and the line under them names no keep operation, since such a token is refused
 `memory.verify`: a memory you choose to keep stays listed until its text changes or a
 caller that reads the whole namespace keeps it. A memory listed here is left out of the
-primer's own sections; another memory stored under the same key stays in its section,
-unless it is a search hit that holds no id of a stored memory row (its head was not read
-or holds another revision, or it is a shared copy), which is left out by its key. The
-checks need the repository indexed with PR history
+primer's own sections, except as one of the other definitions printed after a disputed
+definition; another memory stored under the same key stays in its section, unless it is a
+search hit that holds no id of a stored memory row (its head was not read or holds another
+revision, or it is a shared copy), which is left out by its key. The checks need the
+repository indexed with PR history
 (`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
 for a repository added through self-service, a token given when it is added. On
 a server without sign-in, memories written with no token are yours, and keeping one names
@@ -1914,7 +1978,9 @@ The notice is the first of these that is due:
 - **A correction you repeated.** For the first offer due, whether its line is printed or
   counted in `Also waiting`: "Loom: you corrected the agent on "_instruction_" in _n_
   sessions (_date_ _goal_; …). Your agent will ask whether to pin it." and a link to the
-  Memories page.
+  Memories page. Under Codex or a hand-wired client, where the agent reads the notice, an
+  offer whose words were copied from outside Loom says "Loom: a correction given in _n_
+  sessions (_date_ _goal_; …). Your agent will ask whether to pin it." instead.
 - **Memories waiting for review.** With the waiting line in the section: "Loom: _n_
   memories from your sessions are waiting for review. Say "review Loom memories" when
   you have a minute.", at most once a day.
@@ -2202,11 +2268,88 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   remote's, a fork's parent's or the one `code_repo` names; it also looks up a checkout
   whose entry has lapsed. `--config prompt_pack=off`, or `LOOM_PROMPT_PACK=off`, sends no
   prompt to the code index: the agent still has the code tools, and
-  [the instruction block](#the-instruction-block) says when to search. The hook has only
-  the prompt's text to search with, and no rule it can apply tells a list that names the
-  code a task changes from one that does not, so the pointers are candidates to check.
+  [the instruction block](#the-instruction-block) says when to search. The pointers are candidates to check.
   A pipeline with no plugin builds the same block with the SDK or `loom pointers`
   ([the recipe](../../guides/issue-code-pointers.md)).
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to try a smaller automatic
+  lookup in either coding plugin. The code hook skips ordinary conversation, requests
+  about earlier sessions and self-contained fenced snippets. A request such as
+  `Fix src/cart.py:80` asks for one definition without its body. A named caller or
+  impact request reads one hop. `Fix src/cart.py:80 and find the nearest test`
+  asks `code.edit_context` for a `local_read` plan with a 600-token budget.
+  It suggests up to seven lines to read locally and a test location if one
+  fits. The hook skips ambiguous answers and answers without a verified
+  plan, including those from a server without `local_read` support.
+  It never includes the source in this pointer. `Trace the call path from checkout to persist`
+  asks for a static path and points at its first call site if the server returns one.
+  A code question without a clear target can still run a search with an embedding.
+  The search asks for one candidate without a model pick or a cause sentence.
+  The hook omits the test command and drops an answer over 480 UTF-8 bytes or two
+  lines. Both limits apply to the added code context, excluding hook framing and
+  separate memory recall. Explicit tool calls keep their own budgets. Leave the
+  variable unset for the usual behavior. The existing scope and off switches
+  still apply.
+- **Active files in compact searches.** Set `LOOM_PROMPT_FOCUS=on` with
+  `LOOM_PROMPT_PLAN=compact` to let recent reads and edits break close ties. Both
+  plugins send up to eight repository-relative source paths in `code.search`'s
+  `focus_paths`. Only the checkout's own index qualifies, even with
+  `LOOM_PROMPT_PACK=on`. The hook needs a cached `code.index_status` answer for
+  the indexed commit both when recording a path and when using it. Git must have
+  the file at that revision. The hook skips paths that need redaction, files
+  outside the indexed prefixes and calls by subagents. For a shell read, it
+  compares the output locally with files up to 256 KiB and needs a matching
+  source line. For a Codex patch, only added or modified files in the tool's
+  success message qualify.
+  A private file under the temporary directory keeps the paths, file metadata,
+  timestamps, read ranges and hashes of the call and scope. It holds no source or
+  command output. Entries expire after ten minutes and stop matching after an
+  edit or change of checkout, revision, server, namespace or token. Off-record
+  calls leave earlier hints alone. A session start, compaction or session end
+  clears the list.
+  For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
+  automatic location lookup when the previous turn's last tool result, an
+  inline `Read`, contains that line. It checks the numbered range against the
+  unchanged file, its Git blob and the last 128 KiB of the session transcript,
+  including the assistant turn that follows the result. A missing transcript,
+  a cut result, a shell read or a request to check again keeps the lookup.
+  Explicit tools still run.
+- **Reusing a read across turns.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_REUSE=on` to skip the automatic lookup for a bare edit such
+  as `Fix src/cart.py:80` when a completed turn already supplied that line.
+  The hook checks inline numbered `Read` output or, in Codex, the successful
+  output of a single-file `cat` or `sed`. It applies the same checkout, scope,
+  expiry and file checks as active files and keeps at most four reads per
+  file. The latest read covering the line must match in full. A cut result,
+  an edit, a context reset or a compaction calls for a fresh lookup. So do
+  requests such as `Please double-check src/cart.py:80`. The option works
+  without sending active paths and never blocks a tool call.
+  To observe decisions in a disposable session, set `LOOM_PROMPT_RECEIPTS=on`.
+  A private file under the temporary directory records the client, route,
+  outcome, whether the prompt asks for a read or recheck and the pointer
+  size in bytes. The filename contains a hash of the session ID. These
+  records stay local and contain no prompts, paths or tool output.
+- **Overlap in compact searches.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_OVERLAP=on` to prefer a range the session has seen less of.
+  A verified read lets the hook ask for two candidates without bodies and
+  show one. For each candidate, the hook reduces its score locally by up to
+  5%, in proportion to the lines already seen. Intersecting reads count each
+  line once. Only two independent locations in a complete hybrid answer for
+  the same commit can change places. Named targets and requests to check
+  again keep their order. The option never skips a lookup or a local read.
+  The hook uses the same private file and expiry checks as active files.
+  It keeps up to four read receipts per file for eight files and checks
+  the inline results on the completed conversation branch in the last
+  128 KiB of transcript. Each range must match the local file and the indexed
+  Git blob. Files over 256 KiB, truncated results and results saved elsewhere
+  do not qualify. The ranges stay local. Only `LOOM_PROMPT_FOCUS=on` sends
+  active paths to the index.
+- **Graph ranking in compact searches.** Set `LOOM_PROMPT_CONNECTIVITY` to
+  `support`, `pagerank` or `weighted` with `LOOM_PROMPT_PLAN=compact` to try
+  graph ranking on structural questions such as “Which functions connect
+  checkout to order dispatch?” The server needs independent matches to start
+  the walk. A partial search keeps its label. The result is a candidate to
+  inspect. Use the call path request above for a directed path. All compact
+  search options are off by default and work independently.
 - **The search starts no model call but the query's embedding and, for a bug report,
   the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a
   prompt that does not read as a bug report, `rerank: "none"`, as
@@ -2439,10 +2582,12 @@ file read, its key and the file, names no writer. The pack in the primer says so
 its `memories` section on its first line, and a prompt's recall that shows such a
 memory opens its memories with `A memory shown with no by= is your own write.` The plugin wraps every one of these
 in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
-inside it, and that only the closing tag with the opening tag's id ends it. A file's
-block that holds no team rule leaves the note's clause about shared namespaces out, also
-when a row in it is another member's write to your own namespace; the rest of the note
-is in every block.
+inside it, and that only the closing tag with the opening tag's id ends it. The files of
+the primer bundle (`LOOM_CODE_PRIMER_BUNDLE`) and the words of a user-correction offer
+copied from outside Loom go in such a block too. The primer bundle's block and a copied
+offer's block leave out the note's clause about shared namespaces. So does a file's block
+that holds neither a team rule nor documents, even when a row in it is another member's
+write to your own namespace. The rest of the note is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
 text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's

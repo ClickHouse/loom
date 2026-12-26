@@ -66,6 +66,8 @@ class KnowledgeLiveHit(BaseModel):
     # Read live from an upstream: its title and text are fenced wherever a model reads them
     # (`prompt_fence.fence_untrusted`).
     source_class: Literal["external"] = "external"
+    # Read through the asker's own connected account, so only the asker may see it.
+    audience_label: Literal["personal"] = "personal"
 
 
 class KnowledgeLiveResults(BaseModel):

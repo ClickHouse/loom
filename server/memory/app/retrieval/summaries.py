@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import label_scope
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
@@ -86,7 +87,10 @@ async def fetch_session_summaries(
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
     them; None / empty = every session. `rule` is a pack's: a digest of any memory the
-    pack would not serve is left out (`current_summary_sources`).
+    pack would not serve is left out (`current_summary_sources`). A digest repeats its
+    memories word for word, so its hit names the copied class of the strictest of them,
+    read from the heads its text was checked against, and whether one of those heads is an
+    `external` head no attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -161,10 +165,18 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
+        # A digest one of whose sources the reader's label scope hides is withheld whole.
+        scope = await label_scope.scope(org, [namespace])
         served: list[dict[str, Any]] = []
         for start in range(0, len(rows), batch):
             served += await current_summary_sources(
-                ch, rows[start : start + batch], org=org, namespace=namespace, rule=rule
+                ch,
+                rows[start : start + batch],
+                org=org,
+                namespace=namespace,
+                rule=rule,
+                classed=True,
+                scope=scope,
             )
             if len({r["session_id"] for r in served}) >= n:
                 break
@@ -194,6 +206,8 @@ async def fetch_session_summaries(
                 # The digest names its session and the keys it compressed.
                 session_id=session_id,
                 derived_from=[str(k) for k in (r.get("derived_from") or []) if str(k)],
+                source_class=str(r["source_class"]),
+                repeats_unattested_external=bool(r["repeats_unattested_external"]),
                 score_components={"summary_cosine": sim, "rank_score": sim},
             )
         )
@@ -220,36 +234,46 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
 
     Cached per (org, namespaces) for a short TTL — the summary plane changes
     only when the offline worker runs, so brief staleness is fine and the hot
-    path pays at most one small DISTINCT scan per minute. Fail-open to the empty
-    set (the leg simply falls back to its @handle/enrichment seeds)."""
+    path pays at most one small DISTINCT scan per minute. A summary carries the
+    removals of the rows it was built from, so the cache is kept and served only under
+    the plain namespace filter (`LabelScope.plain`), the test for keeping one reader's
+    read for another: a request whose label scope leaves rows of a namespace out, or
+    reads a shadow's label sets, reads past it. No writer stores a summary under a
+    shadow, so the shadow term changes no answer; the cache follows `plain` whole all the
+    same. Fail-open to the empty set (the leg simply falls back to its
+    @handle/enrichment seeds)."""
     import time
 
     key = (org, tuple(sorted(set(namespaces))))
+    scope = await label_scope.scope(org, key[1])
     now = time.monotonic()
-    cached = _SUMMARY_ENTITY_CACHE.get(key)
+    cached = _SUMMARY_ENTITY_CACHE.get(key) if scope.plain else None
     if cached is not None and (now - cached[0]) < settings.memory_summary_entity_ttl_s:
         if cached[2]:  # each search served from a failed read names it
             degradations.partial("memory.search", "summary_entities_unread", cached[2])
         return cached[1]
     failure = ""
     try:
+        params: dict[str, Any] = {"org": org}
+        names = label_scope.namespaces_sql(scope, params)
         rows = await ch.query_all(
-            """
+            f"""
             SELECT DISTINCT lower(entity) AS e
             FROM loom.entity_summaries FINAL
-            WHERE org = {org:String}
-              AND namespace IN {ns:Array(String)}
+            WHERE org = {{org:String}}
+              AND {names}
               AND tombstoned_at IS NULL
               AND embedding_dim > 0
             """,
-            params={"org": org, "ns": sorted(set(namespaces))},
+            params=params,
         )
         ents = frozenset(str(r.get("e") or "") for r in rows if r.get("e"))
     except Exception as e:  # noqa: BLE001 — a failed vocabulary read disables the summary gate
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
         ents, failure = frozenset(), caller_text(e)
-    _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
+    if scope.plain:
+        _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
     return ents
 
 
@@ -271,7 +295,9 @@ async def fetch_entity_summaries(
     per canonical entity, embedded with the same model/dim as facts so the
     cosine is directly comparable). Returns ``source="entity_summary"`` hits
     that compete in RRF as additive dense rows — they do NOT bypass fusion or
-    displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path.
+    displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path. A
+    summary keeps its key facts but not the memories they came from, which may be
+    copied, so its hit names `imported`.
 
     Scoped to the query's entities (``entity_filter``, already canonical/alias-
     expanded by the caller); an empty filter yields ``[]``. Agent scope mirrors
@@ -281,24 +307,24 @@ async def fetch_entity_summaries(
     ents = sorted({e for e in (entity_filter or []) if e})
     if not ents:
         return []
+    params: dict[str, Any] = {
+        "q": query_vec,
+        "org": org,
+        "uid": user_id or "-",
+        "model": embedding_model,
+        "ents": ents,
+        "n": int(n),
+    }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        # A summary carries the removals of the rows it was built from.
+        await label_scope.where(params, org=org, targets=[namespace]),
         "user_id = {uid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",
         "entity IN {ents:Array(String)}",
     ]
-    params: dict[str, Any] = {
-        "q": query_vec,
-        "org": org,
-        "ns": namespace,
-        "uid": user_id or "-",
-        "model": embedding_model,
-        "ents": ents,
-        "n": int(n),
-    }
     if agent and agent not in ("*", "-"):
         # A named agent reads its own summaries plus the shared ones: rows
         # written with agent '*' are shared by construction (the community
@@ -345,6 +371,7 @@ async def fetch_entity_summaries(
                 # "1970-01-01" sentinel (coalesce default) reads as undated.
                 valid_at=_iso_date(str(r.get("valid_from_iso") or "")),
                 source="entity_summary",
+                source_class="imported",
                 score_components={"entity_summary_cosine": sim, "rank_score": sim},
             )
         )

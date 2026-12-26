@@ -29,7 +29,7 @@ from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryVerify
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.api.models_move import MemoryMoveInput
 from server.memory.api.models_records import MemoryRecordWriteInput
-from server.memory.api.models_webhook import WebhookRegisterInput
+from server.memory.api.models_webhook import TaggedEvents, WebhookRegisterInput
 from server.observability.audit import input_subject
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import post_rows
@@ -332,6 +332,23 @@ def test_a_deferred_delete_version_writes_the_ops_audit_row(monkeypatch) -> None
     assert kw["subject"]["memory_key"] == "k"
     assert kw["subject"]["version"] == 1700000000000000001
     assert kw["subject"]["outcome"] == "deferred"
+
+
+def test_a_filtered_webhook_records_the_events_and_withholds_the_tag(monkeypatch) -> None:
+    body = WebhookRegisterInput(
+        org="o",
+        namespace="n",
+        url="https://hooks.example.com/services/the-token",
+        secret_ref="LOOM_WEBHOOK_SECRET_O__CI",
+        events=TaggedEvents(
+            types=["memory.written", "memory.revised"], require_tag="private-topic"
+        ),
+    )
+    subject = _audited_subject(monkeypatch, "webhook.register", body)
+    assert subject["events"] == ["memory.written", "memory.revised"]
+    assert subject["tag_filtered"] is True
+    assert "private-topic" not in json.dumps(subject)
+    assert "the-token" not in json.dumps(subject)
 
 
 def test_a_webhook_registration_names_where_events_go_and_keeps_the_urls_length(

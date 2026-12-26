@@ -18,7 +18,7 @@ from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter, tag_where
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_bulk import MemoryBulkGetInput
-from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
+from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS, PrivateNoteOptional
 from server.memory.api.models_crud import (
     CodeStateOptional,
     DependenciesOptional,
@@ -30,8 +30,13 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
+from server.memory.api.models_trust import (
+    DECISION_ROW_EXTRAS,
+    DECISION_TRUST_FIELDS,
+    PEOPLE_SERVED,
+)
 from server.memory.domain.event_refs import EventRef
+from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store.rows import MemoryRow
 from server.operations import read_projection
 
@@ -78,12 +83,14 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
+    "entity_types",  # only with `with_entity_types`
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
+    *PEOPLE_SERVED,  # only on a decision
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",
@@ -93,12 +100,17 @@ _NOT_ON_A_PLAIN_READ = {
     "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
     "protected",  # only on a memory the namespace's protection covers
+    "searched",  # only on `found: false`, where the read looked
+    "namespace",  # only on a private note that answers for a key the namespace lacks
+    *PrivateNoteOptional.model_fields,  # only on a person's private note
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
 # memory has none; the scope fields while it applies everywhere; the code state while it is
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
-# on a row of no kind, and `protected` on a memory the namespace's protection does not cover.
+# on a row of no kind; `protected` on a memory the namespace's protection does not cover;
+# `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
+# refuse or that was not checked, and the private note's fields on any other row.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -107,10 +119,13 @@ _NOT_ON_TODAYS_LIST = {
     "instruction_refs",
     "kind_state",
     "protected",
+    "expired",
+    "restore_refused",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
+    *PrivateNoteOptional.model_fields,
 }
 
 
@@ -281,6 +296,43 @@ def test_list_entry_projection_always_keeps_memory_key_sensitivity_and_stage() -
     assert set(entry) == {"memory_key", "sensitivity", "said_by", "stage", "tags", "value"}
 
 
+def test_a_projection_keeps_the_fields_a_plain_read_leaves_out_while_unset() -> None:
+    """`searched`, `namespace`, `expired` and the private note's fields are left out of a
+    plain answer while unset (above). Once set, a projection that names none of them still
+    carries each, so no reader names one in `fields`, which a replica of the previous build
+    would refuse with a 422."""
+    tags = [f"{PRIVATE_TO}team"]
+    got = MemoryGetOutput(
+        found=True,
+        memory_id="m1",
+        value={"a": 1},
+        memory_type="semantic",
+        tags=tags,
+        created_at=datetime(2026, 9, 1),
+        searched="Looked in n and your private notes.",
+        namespace="me",
+    )
+    got._projection = read_projection.resolve(
+        MemoryGetOutput, ["value"], always=read_projection.GET_ALWAYS
+    )
+    kept = got.model_dump(mode="json")
+    assert {"searched", "namespace", *PrivateNoteOptional.model_fields} <= set(kept)
+    entry = _MemoryListEntry(
+        memory_key="k",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        tags=tags,
+        value="v",
+        expired=True,
+    )
+    entry._projection = read_projection.resolve(
+        _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+    )
+    assert {"expired", *PrivateNoteOptional.model_fields} <= set(entry.model_dump(mode="json"))
+
+
 def test_a_projected_list_entry_keeps_kind_state() -> None:
     tags = ["kind-status:refuted", "kind-status-by:exp:ledger-run", "kind-status-on:2026-09-02"]
     e = _MemoryListEntry(
@@ -358,6 +410,8 @@ def _row(key: str, **kw: Any) -> MemoryRow:
         sensitivity="",
         recall_count=2,
         last_recalled_at=None,
+        # written in Loom: a projected read keeps the class each row stores
+        source_class="asserted",
     )
     base.update(kw)
     return MemoryRow(org="o", namespace="ns", user_id="-", session_id="-", **base)
@@ -387,7 +441,7 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
     assert dumped == {
         "found": True,
         "unchanged": False,
-        "source_class": "",
+        "source_class": "asserted",
         "value": {"v": "finding_1"},
         "tags": ["plane:finding", "subsystem:Types"],
         "status": "active",
@@ -484,9 +538,22 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
     dumped = out.model_dump(mode="json")
     assert dumped["missing"] == ["missing"]
     assert dumped["results"] == {
-        "a": {"found": True, "unchanged": False, "source_class": "", "value": {"v": "a"}},
-        "b": {"found": True, "unchanged": False, "source_class": "", "value": {"v": "b"}},
+        "a": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "a"}},
+        "b": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "b"}},
     }
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_read_refuses_a_whitelist_naming_a_people_field() -> None:
+    """Fails when memory.bulk_get takes a decision's people field in `fields`: it serves
+    none, so the name would answer nothing where an unknown name answers a 422."""
+    from server.memory.app import query as Q
+
+    sent = MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["a"], fields=[])
+    for name in PEOPLE_SERVED:
+        with pytest.raises(ValidationError) as ei:
+            await Q.handle_memory_bulk_get(sent.model_copy(update={"fields": ["value", name]}))
+        assert ei.value.extra["unknown_fields"] == [name]
 
 
 class _CH:
@@ -530,7 +597,7 @@ class _CH:
                     "verified_sha256": "",
                     "content_sha256": "",
                     "actor": "",
-                    "source_class": "",
+                    "source_class": "asserted",
                     "evidence_count": 1,
                     "recall_count": 4,
                     "last_recalled_at": None,

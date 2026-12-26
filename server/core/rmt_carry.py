@@ -243,13 +243,16 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     """This process's acknowledgement, when it changed or is due again; False
     when the write failed (the writes then stop once the last one ages)."""
     global _published
+    from server.core.ch import uncounted_attempts
+
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
     if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
-        # The process's row, not the call's that found it stale: no write deadline.
-        with write_deadline.lifted():
+        # The process's row, not the call's that found it stale: no write deadline, and no
+        # send of that call's write (`ch.write_attempts`).
+        with write_deadline.lifted(), uncounted_attempts():
             await ch.insert(
                 ACK_TABLE,
                 [{"process": process_id(), "fingerprints": value}],
@@ -526,11 +529,14 @@ async def _still_running(ch: Any, ids: list[str]) -> int | None:
     return None
 
 
-# A carried insert of another schema on the service never acknowledges in this one.
-_WRITERS_SQL = (
-    "SELECT DISTINCT splitByChar('/', {id})[2] AS process FROM {source} "
-    "WHERE startsWith({id}, {{prefix:String}}) AND current_database = {{db:String}}"
-)
+def _writers_sql(source: str) -> str:
+    """The processes with a carried insert running in `source`. A carried insert of another
+    schema on the service never acknowledges in this one."""
+    column = _id_column()
+    return (
+        f"SELECT DISTINCT splitByChar('/', {column})[2] AS process FROM {source} "
+        f"WHERE startsWith({column}, {{prefix:String}}) AND current_database = {{db:String}}"
+    )
 
 
 async def _running_writers(ch: Any) -> set[str] | None:
@@ -543,7 +549,7 @@ async def _running_writers(ch: Any) -> set[str] | None:
     for source in [*sources, "system.processes"]:
         try:
             rows = await ch.query_all(
-                _WRITERS_SQL.format(source=source, id=_id_column()),
+                _writers_sql(source),
                 {"prefix": CARRY_QUERY_PREFIX, "db": database()},
             )
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server

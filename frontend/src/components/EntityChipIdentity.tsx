@@ -5,9 +5,9 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { entityHistory, type DecisionView, type EntityView } from "../api/entity";
 import { callReason } from "../lib/callReason";
 import * as E from "../lib/entityIdentity";
-import { identityHref, isModifiedClick } from "../lib/graphLink";
+import { isModifiedClick } from "../lib/graphLink";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
-import { useStore } from "../lib/state";
+import { navigationHref, useStore } from "../lib/state";
 import { openDecision } from "./entityDecisions";
 import { Unavailable } from "./ui";
 
@@ -62,7 +62,9 @@ export function EntityChipIdentity({
       .catch(() => undefined);
     return () => ctl.abort();
   }, [org, namespace, entity]);
-  const href = identityHref(entity, elsewhere ? namespace : undefined);
+  // The name's walk in the Graph view, with the node selected and its Identity section open.
+  const query = { seed: entity.trim().toLowerCase(), panel: "identity" };
+  const href = navigationHref("graph", query, elsewhere ? namespace : undefined);
   return (
     <section aria-label={E.SECTION} className="space-y-1">
       {alias && <div className="text-xs text-text-muted break-words">{alias.line}</div>}
@@ -96,12 +98,7 @@ export function EntityChipIdentity({
         onClick={(e: React.MouseEvent) => {
           if (isModifiedClick(e)) return;
           e.preventDefault();
-          onLeave(() =>
-            useStore.getState().navigate("graph", {
-              query: { seed: entity.trim().toLowerCase(), panel: "identity" },
-              namespace: elsewhere ? namespace : undefined,
-            }),
-          );
+          onLeave(() => useStore.getState().navigate("graph", { query, namespace: elsewhere ? namespace : undefined }));
         }}
       >
         {E.OPEN_IDENTITY}

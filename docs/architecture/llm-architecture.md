@@ -2,8 +2,9 @@
 
 Loom uses pluggable embedders and model clients configured through server settings.
 The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
-client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
-configured workload-token credentials still apply. An embedder without its key never
+client (`server/llm/client.py`) uses a deterministic fake when the main model's API key is
+missing, and refuses the calls of any other model without its key; configured
+workload-token credentials still apply. An embedder without its key never
 falls back: the server and workers refuse to start. Native Bedrock uses deployment AWS
 credentials and Vertex AI uses Google Application Default Credentials. Both propagate
 credential failures. The native assistant uses a separate
@@ -872,10 +873,22 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   attempt, and the second model is still asked, with no time left for its retries. Each
   hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
   that answered and counts that model's tokens alone; replies the primary was billed for
-  before it failed are in the cost ledger. Fallbacks do not chain.
-- **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
-  (`_build_llm_client`), logged at WARNING, unless configured workload-token
-  authentication supplies credentials. Native Bedrock credential failures propagate instead.
+  before it failed are in the cost ledger. Fallbacks do not chain. A model that has its
+  key gets no fallback whose provider has no key, or a fake one: the fallback is left out
+  with a WARNING, and calls fail as with none set.
+- **Missing API key.** Without its key, unless configured workload-token authentication
+  supplies credentials, an OpenAI or Anthropic main model runs on the fake
+  (`_build_llm_client`), and so does every other model without its key. While the main
+  model is real, the client of another model without its key is `KeylessLLMClient`: each
+  call raises `LLMKeyMissing`, answered 503 `PROVIDER_REFUSED` with the variable to set,
+  and is never handed to the fallback model. Both are logged at WARNING. A job that skips
+  the fake skips such a model too, and `memory.ask` runs without a cheap or mid tier whose
+  model has no key, so the strong tier answers. Native Bedrock credential failures
+  propagate instead. The reason: the fake echoes its prompt, and on a server with a real
+  model that echo would be stored beside real answers as an extracted memory, a merged
+  memory, a title or a cached answer, and the captured session behind it marked done. A
+  refused call stores nothing: the work waits for the key, or the caller reads its name.
+  The cost is that a job whose model has no key stops, which health lists.
 - **One identity refused.** With identity headers set, an answer from a gateway host that
   `LOOM_INFERENCE_IDENTITY_REFUSALS_JSON` lists is the gateway refusing the call's identity or
   asking it to wait ([identity headers](#identity-headers)): never retried, never handed to the
@@ -1093,7 +1106,9 @@ identity rather than read as the provider down.
 The fakes let tests run offline and CI stay deterministic; the fake LLM also lets a
 keyless install boot. Do not serve from them. Every fake is visible:
 
-- An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
+- A main model that runs on the fake for a missing key logs a WARNING. While it has its
+  key, the fake answers for no other model, unless a setting names the fake for a job. The
+  embedder never falls back.
 - `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
   `llm_key_missing`, `job_model_key_missing:<setting>` (a job whose own model has no key
   while the main model has its own: a warn, or info for a ranking, whatever

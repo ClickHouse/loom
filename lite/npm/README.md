@@ -22,7 +22,9 @@ The dashboard opens at `http://127.0.0.1:7777`. Connect your agent to
 `http://127.0.0.1:7777/mcp`. Use `--path DIR` to choose a data directory
 instead of `~/.loom/lite` and `--port PORT` to choose another port.
 Press Ctrl+C to stop Lite. For a test or a CI job, `--ephemeral` serves a new
-temporary directory on a free port and removes it when Lite stops.
+temporary directory on a free port and removes it when Lite stops. On Windows, an
+ephemeral start often exits with 3 before it serves
+([a throwaway instance for tests](https://github.com/ClickHouse/loom/blob/main/lite/README.md#a-throwaway-instance-for-tests)).
 
 To run Loom's model jobs on the Ollama of this machine, with no API key, start it
 once with `npx @clickhouse/loom-lite --local-llm ollama`.

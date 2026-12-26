@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from server.core import label_scope
 from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
@@ -31,8 +32,11 @@ async def verified_summary_page(
     limit: int,
     order: Order = "oldest",
 ) -> list[dict[str, Any]]:
-    """Return up to limit+1 proven rows; refuse an incomplete bounded scan."""
+    """Return up to limit+1 proven rows, each naming the class its text is served with
+    (`summary_sources.current_summary_sources`), a digest one of whose sources the
+    request's label scope hides left out; refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
+    label = await label_scope.scope(org, [namespace])
     after: Any = None
     found: list[dict[str, Any]] = []
     for page in range(settings.memory_digest_listing_max_pages):
@@ -58,7 +62,9 @@ async def verified_summary_page(
             params={**params, "lim": size, "after": after},
         )
         found.extend(
-            await summary_sources.current_summary_sources(ch, rows, org=org, namespace=namespace)
+            await summary_sources.current_summary_sources(
+                ch, rows, org=org, namespace=namespace, classed=True, scope=label
+            )
         )
         if len(found) > limit or len(rows) < size:
             return found[: limit + 1]

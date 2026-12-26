@@ -1,0 +1,58 @@
+{
+  "op": {
+    "name": "service_status",
+    "description": "The state of one service, with its open incidents — as the status page shows it.",
+    "kind": "get",
+    "call": {
+      "path": [
+        "v1",
+        "services",
+        {
+          "$param": "id"
+        }
+      ],
+      "query": {
+        "verbose": {
+          "$param": "verbose"
+        }
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "verbose": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "golden": {
+      "id": "api",
+      "verbose": false
+    },
+    "columns": [
+      {
+        "name": "state",
+        "path": "$.state"
+      },
+      {
+        "name": "updated_at",
+        "path": "$.updated_at",
+        "type": "datetime"
+      },
+      {
+        "name": "incidents",
+        "path": "$.incidents",
+        "type": "integer"
+      }
+    ],
+    "max_rows": 1,
+    "deadline_s": 5
+  },
+  "sha256": "805a27c7a7893e4b0b5833ae25d72e4ca84d739c9bc37ca71eefd55837ac0e7c"
+}

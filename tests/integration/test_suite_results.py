@@ -268,11 +268,11 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
     assert _results(url, admin, base, sha, "billing/plans/pro")["state"] == "missing"
     assert _results(url, admin, base, sha, "shipping/eta") == _NOT_COVERED
 
-    # the audit row names no case and no configuration value
+    # the audit row names the key, and no content hash, case or configuration value
     rows = _submissions(url, admin, base)
     assert len(rows) == 1
     recorded = str(rows[0])
-    assert sha in recorded and KEY in recorded
+    assert KEY in recorded and sha not in recorded
     # (`refund-window` is also the tail of the memory key, so the other two ids are read)
     for text in ("card-number", "old-window", "scripted", "1 of 1"):
         assert text not in recorded, text
@@ -422,6 +422,41 @@ def test_a_refused_submit_stores_nothing(url: str, mint_test_token: Any, ch_clie
         assert r.status_code == status, (what, r.status_code, r.text[:300])
         assert r.json()["detail"]["code"] == codes[status], (what, r.text[:300])
         assert names in r.text, (what, r.text[:300])
+    assert len(_stored(ch_client, base)) == 1
+
+
+def test_a_release_tier_set_names_its_judge(url: str, mint_test_token: Any, ch_client: Any) -> None:
+    """Fails when a release-tier set without a well-formed judge fingerprint, or a set of a
+    tier that is neither `ci` nor `release`, is stored; when a set that names its judge is
+    not read back with it; or when a caller without the role meets the rule before the role
+    refusal."""
+    admin, base = _setup(url, mint_test_token)
+    sha = _sha("Thirty days.")
+    release = {**CONFIG, "tier": "release"}
+    refusals = {
+        "no judge": (release, "`judge`"),
+        "a judge out of shape": ({**release, "judge": "jf1:XYZ"}, "`judge`"),
+        "an upper-case judge": ({**release, "judge": "jf1:" + "A" * 32}, "`judge`"),
+        "a tier of no kind": ({**CONFIG, "tier": "nightly"}, "`tier`"),
+    }
+    for what, (config, names) in refusals.items():
+        body = {**base, **_run(ALL_PASS, sha), "config": config}
+        r = _post(url, admin, "knowledge.suites.submit_results", body)
+        assert r.status_code == 422, (what, r.status_code, r.text[:300])
+        assert r.json()["detail"]["code"] == "VALIDATION_FAILED", (what, r.text[:300])
+        assert names in r.text, (what, r.text[:300])
+    assert _stored(ch_client, base) == []
+    # the role refusal comes first: a writer learns nothing of the rule
+    writer = mint_test_token(
+        org=base["org"], namespaces=[base["namespace"]], roles=["writer"], subject="agent"
+    )
+    body = {**base, **_run(ALL_PASS, sha), "config": release}
+    r = _post(url, writer, "knowledge.suites.submit_results", body)
+    assert r.status_code == 403, r.text[:300]
+    named = {**release, "judge": "jf1:" + "0123456789abcdef" * 2}
+    body = {**base, **_run(ALL_PASS, sha), "config": named}
+    assert _ok(url, admin, "knowledge.suites.submit_results", body)["state"] == "satisfied"
+    assert _results(url, admin, base, sha)["config"] == named
     assert len(_stored(ch_client, base)) == 1
 
 
@@ -582,11 +617,11 @@ def test_results_for_a_document_revision_read_satisfied(
     # and a key of the suite holds no set of the document's
     assert _results(url, admin, base, sha)["state"] == "missing"
 
-    # the audit row names the address under `source_uri`, no key, case or value
+    # the audit row names the address under `source_uri`, no content hash, key, case or value
     rows = _submissions(url, admin, base)
     assert len(rows) == 1
     recorded = str(rows[0])
-    assert sha in recorded and POLICY in recorded and "source_uri" in recorded
+    assert POLICY in recorded and "source_uri" in recorded and sha not in recorded
     for text in ("memory_key", "card-number", "old-window", "scripted", "1 of 1"):
         assert text not in recorded, text
 

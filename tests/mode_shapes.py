@@ -526,9 +526,9 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _CH_ROWS,
     ),
-    # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the entity names it scans.
-    *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
+    # A search's nearest session-summary vectors, the code links of its hits, and the entity
+    # names it scans.
+    *_kept(("memory.search",), ["final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
     *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process

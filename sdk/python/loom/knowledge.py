@@ -97,6 +97,18 @@ class SearchHit:
     # The read that opens more of the hit (`op`, `arguments`): on a cut hit, the
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
+    # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`, and
+    # under an audience the audience it was served for; `unknown` when the server could
+    # not read it or does not label hits. `loom.audience.within` says whether an audience
+    # may see the hit.
+    audience_label: str = "unknown"
+    # True when a program wrote a passage the hit cites; False when none did, or none is
+    # known.
+    machine_authored: bool = False
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`,
+    # which a document that stores no class also names.
+    source_class: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,6 +177,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         snippet_truncated=bool(payload.get("snippet_truncated")),
         text_range=payload.get("text_range") or None,
         next=payload.get("next") or None,
+        audience_label=str(payload.get("audience_label") or "unknown"),
+        machine_authored=bool(payload.get("machine_authored")),
+        source_class=str(payload.get("source_class") or ""),
     )
 
 
@@ -293,8 +308,9 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
     (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
     cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
     `set_changed` is true when any page read another version of the text than the
-    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
-    read the source again."""
+    first, and `machine_authored`, in the answer and its `_meta` label, when a program
+    wrote text any page serves. The first page's `fresh` or `fresh_unavailable` stands: a
+    later page does not read the source again."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -317,6 +333,10 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
         joined["bidi_controls"] = controls
     if any(page.get("set_changed") for page in pages):
         joined["set_changed"] = True
+    if any(page.get("machine_authored") for page in pages):
+        joined["machine_authored"] = True
+        if meta := first.get("_meta"):
+            joined["_meta"] = {**meta, "ifc": {**meta["ifc"], "machine_authored": True}}
     start, end = first.get("range"), last.get("range")
     if start and end:
         joined["range"] = {
@@ -529,9 +549,8 @@ class KnowledgeClient:
         `labels` names the namespaces the text came from beyond what the run read,
         `[]` for content from outside Loom; `derived_from_run` names a run whose reads
         it derives from. A bot's upsert that read nothing and sends neither, nor
-        `derived_from`, is refused 422 `derivation_required` once every live replica
-        records runs' reads. A server a release behind ignores them and the SDK raises
-        `NotAppliedError`."""
+        `derived_from`, is refused 422 `derivation_required`. A server a release
+        behind ignores them and the SDK raises `NotAppliedError`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -699,8 +718,12 @@ class KnowledgeClient:
         source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
         nothing the source returns is stored. A page's `cut.next` does not read the
         source again. A mirrored copy you can no longer open at its source answers as a
-        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
-        Raises `NotAppliedError` when the server that answered does not know `fresh`.
+        missing document. On an `entity:<kind>/<key>` address, `fresh=True` runs the
+        live operation the entity's kind binds, under your own access, and `fresh.rows`
+        holds the rows it read (`rows_cut` when some were left out); `no_binding` there
+        means the kind binds none, or its source or operation is gone or refuses the key.
+        The server refuses `fresh` with `known_as_of` or `revision`. Raises
+        `NotAppliedError` when the server that answered does not know `fresh`.
 
         `links` also returns the document's links in the answer's `graph`: the linked
         items as `nodes` and each link once as an `edge`, strong links unless
@@ -1046,10 +1069,12 @@ class KnowledgeClient:
                 return status
             left = deadline - time.monotonic()
             if left <= 0:
+                # Only a job no run has taken yet reports no stage.
+                stage = f" ({status['stage']})" if status.get("stage") else ""
                 raise TimeoutError(
-                    f"ingestion {ingestion_id} is still {status.get('state')} "
-                    f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
-                    "the server, and knowledge.ingest_status follows it"
+                    f"ingestion {ingestion_id} is still {status.get('state')}{stage} after "
+                    f"{timeout_s:g}s; it continues on the server, and knowledge.ingest_status "
+                    "follows it"
                 )
             transcribing = status.get("stage") == "transcribe"
             if not transcribing:
@@ -1142,6 +1167,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         namespaces: list[str] | None = None,
         uri_prefix: list[str] | None = None,
+        uri_contains: str = "",
         fields: list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
@@ -1171,7 +1197,9 @@ class KnowledgeClient:
         `ignored_args` and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
-        documents whose `source_uri` starts with one of them (up to 8), and
+        documents whose `source_uri` starts with one of them (up to 8).
+        `uri_contains` matches part of the address in any case, except on a
+        folder or deleted list. Empty matches every address.
         `fields` names the row fields to return. `since` and `until` keep the
         documents dated inside them, both inclusive (a datetime with a zone, or ISO
         8601 text with an offset): a document's date is its `source_modified_at`,
@@ -1244,6 +1272,8 @@ class KnowledgeClient:
             payload["namespaces"] = namespaces
         if uri_prefix:
             payload["uri_prefix"] = list(uri_prefix)
+        if uri_contains:
+            payload["uri_contains"] = uri_contains
         if fields:
             payload["fields"] = list(fields)
         if order != "ingested":

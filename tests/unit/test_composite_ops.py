@@ -7,9 +7,11 @@ approved versions alone, each text as the card serves it."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
-from collections.abc import AsyncIterator, Sequence
+import json
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
@@ -31,6 +33,7 @@ from server.knowledge.api.models_composite import (
     CompositeRemoveInput,
     CompositeSetInput,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.ops_composite import OPERATIONS
 from server.knowledge.app import catalog_section, document_rules, source_controls
 from server.knowledge.app import composites as h
@@ -137,6 +140,49 @@ async def _stored(world: _World, **changes: Any) -> str:
     out = await h.handle_set(_set(**changes))
     assert out.stored and out.state == "pending"
     return out.digest
+
+
+def _http(name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
+    """A client of the op `name`'s HTTP route, with auth off and no ledger or audit row,
+    and its path."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.observability import audit
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "emit_unawaited", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    op = next(op for op in OPERATIONS if op.name == name)
+    app = FastAPI()
+    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    return TestClient(app), op.http_path
+
+
+def _mcp(name: str, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], Any]:
+    """A call of the op `name`'s MCP tool with the given arguments, with auth off, no
+    caller defaults and no ledger or audit row, answering the call's `result`."""
+    from server.observability import audit
+    from server.transport import mcp_call, mcp_outcome
+
+    async def no_defaults(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", no_defaults)
+    for mod in (mcp_call, mcp_outcome):
+        monkeypatch.setattr(mod, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(audit, "emit_unawaited", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    tool = next(op for op in OPERATIONS if op.name == name).mcp_tool_name
+
+    def call(arguments: dict[str, Any]) -> Any:
+        params = {"name": tool, "arguments": arguments}
+        return asyncio.run(mcp_call._call_tool(1, params))["result"]
+
+    return call
 
 
 def _audited(op_name: str, asked: Any, out: Any) -> dict[str, Any]:
@@ -262,20 +308,23 @@ async def test_a_refusal_writes_a_parts_key_escaped(world: _World) -> None:
     assert world.written == []
 
 
-# The refusal of an unknown key under a closed request field.
+# The refusal of an unknown key under a closed request field, and of a key that is not
+# valid UTF-8.
 _EXTRA = "Extra inputs are not permitted"
+_NOT_UTF8 = "Input should be a valid string, unable to parse raw data as a unicode string"
 
 
-@pytest.mark.parametrize(
-    ("key", "msg"),
-    [
-        ("", f"{_EXTRA} (at a key whose name is not shown)"),
-        ("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)"),
-        # A lone surrogate: the model refuses the field's keys before it reads any.
-        ("\ud800", "Input should be a valid string, unable to parse raw data as a unicode string"),
-    ],
-    ids=["empty", "past_the_bound", "lone_surrogate"],
-)
+# A key of a fetch part's closed `links` no answer can repeat, and the error the part's
+# check gives at `request.links`.
+_UNSHOWN_LINKS_KEYS = [
+    pytest.param("", f"{_EXTRA} (at a key whose name is not shown)", id="empty"),
+    pytest.param("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)", id="past_the_bound"),
+    # A lone surrogate: the model refuses the field's keys before it reads any.
+    pytest.param("\ud800", _NOT_UTF8, id="lone_surrogate"),
+]
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
 async def test_a_nested_key_no_answer_can_show_is_not_named(
     world: _World, key: str, msg: str
 ) -> None:
@@ -299,6 +348,74 @@ async def test_a_nested_key_no_answer_can_show_is_not_named(
     assert world.written == []
 
 
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+def test_a_nested_key_no_answer_can_show_is_not_named_over_http(
+    world: _World, monkeypatch: pytest.MonkeyPatch, key: str, msg: str
+) -> None:
+    """Fails when a set over HTTP, its body's JSON holding such a key in a fetch part's
+    `links` (a lone surrogate as a `\\ud800` escape), answers the key in a part's error,
+    the refusal's `field` or its `parts`, or answers bytes that are not UTF-8: a dry run
+    and a set place the error at `request.links`, as the handler does."""
+    http, path = _http("knowledge.composite.set", monkeypatch)
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+
+    def post(dry_run: bool) -> Any:
+        body = json.dumps({**raw, "org": ORG, "dry_run": dry_run}).encode()
+        return http.post(path, content=body, headers={"Content-Type": "application/json"})
+
+    checked = post(dry_run=True)
+    assert checked.status_code == 200
+    errors = [(p["id"], p["errors"]) for p in checked.json()["parts"] if p["errors"]]
+    assert errors == [("fixes", [{"loc": "request.links", "msg": msg}])]
+    refused = post(dry_run=False)
+    assert refused.status_code == 422
+    detail = refused.json()["detail"]
+    assert (detail["reason"], detail["part"], detail["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.links",
+    )
+    assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
+    for answer in (checked, refused):
+        text = answer.content.decode("utf-8")  # strict: an unpaired surrogate fails it
+        assert "\\ud800" not in text and (not key or key not in text)
+    assert world.written == []
+
+
+@pytest.mark.parametrize(("key", "msg"), _UNSHOWN_LINKS_KEYS)
+def test_a_nested_key_no_answer_can_show_is_not_named_over_mcp(
+    world: _World, monkeypatch: pytest.MonkeyPatch, key: str, msg: str
+) -> None:
+    """Fails when a set over MCP, its arguments holding such a key in a fetch part's
+    `links`, answers the key in a part's error, the refusal's `field` or its `parts`, in
+    the text or the structured content, or answers text that is not UTF-8: a dry run and
+    a set place the error at `request.links`, as over HTTP."""
+    call = _mcp("knowledge.composite.set", monkeypatch)
+    raw = composite_decl()
+    raw["parts"][2]["request"]["links"][key] = 1
+
+    checked = call({**raw, "org": ORG, "dry_run": True})
+    assert checked["isError"] is False
+    parts = checked["structuredContent"]["parts"]
+    errors = [(p["id"], p["errors"]) for p in parts if p.get("errors")]
+    assert errors == [("fixes", [{"loc": "request.links", "msg": msg}])]
+    refused = call({**raw, "org": ORG, "dry_run": False})
+    assert refused["isError"] is True
+    detail = refused["structuredContent"]
+    assert (detail["reason"], detail["part"], detail["field"]) == (
+        "invalid_part",
+        "fixes",
+        "request.links",
+    )
+    assert [p["errors"] for p in detail["parts"]] == [[{"loc": "request.links", "msg": msg}]]
+    for answer in (checked, refused):
+        json.dumps(answer, ensure_ascii=False).encode("utf-8")  # strict: a lone surrogate fails
+        text = json.dumps(answer)
+        assert "\\ud800" not in text and (not key or key not in text)
+    assert world.written == []
+
+
 async def test_a_nested_key_an_answer_can_show_is_named(world: _World) -> None:
     """Fails when the gate on a nested key hides one an answer can repeat."""
     raw = composite_decl()
@@ -313,10 +430,12 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
     """Fails when a key the op's input has no field for passes because it sits inside an
     object a field of the input reads, such as a query's group column or a fetch's line
     range, whose model ignores such a key: the op would drop it at run, as a top-level one."""
-    raw = composite_decl()
+    raw = composite_decl(cross_namespace=True)
     raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
     raw["parts"][1]["request"]["aggregates"][0]["colum"] = {"column": "target_branch"}
-    raw["parts"][2]["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
+    # A line range on a fetch of one document: a fetch of `items` refuses `lines` at run.
+    [target] = (p for p in raw["parts"] if p["id"] == "ops_target")
+    target["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
     # A fetch item refuses an unknown key itself; its line range does not.
     item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stopp": 9}}
     raw["parts"].append({"id": "pinned", "kind": "fetch", "request": {"items": [item]}})
@@ -329,7 +448,7 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
                 ("request.aggregates.0.colum", "knowledge.query has no such field"),
             ],
         ),
-        ("fixes", [("request.lines.stop", "knowledge.get has no such field")]),
+        ("ops_target", [("request.lines.stop", "knowledge.get has no such field")]),
         ("pinned", [("request.items.0.lines.stopp", "knowledge.get has no such field")]),
     ]
 
@@ -409,8 +528,6 @@ def test_a_mapping_beside_a_model_keeps_the_keys_the_model_would_drop() -> None:
 def test_the_part_check_walks_a_closed_model_through_to_an_open_one() -> None:
     """Fails when the walk stops at a fetch item, which refuses an unknown key itself,
     before its line range, which drops one."""
-    from server.knowledge.api.models_knowledge import KnowledgeGetInput
-
     item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stop": 9}}
     args = {"org": ORG, "namespace": NS, "items": [item]}
     assert list(unread_paths(KnowledgeGetInput, args)) == [("items", 0, "lines", "stop")]
@@ -449,15 +566,18 @@ _TOO_LONG = "String should have at most 64 characters"
     [
         ("p" * 65, f"request.params.{'p' * 65}.[key]", _TOO_LONG),
         ("p" * 3000, "request.params", _TOO_LONG + KEY_NOT_SHOWN),
+        # A lone surrogate: the input's place writes it as replacement characters, a key
+        # the caller never sent, so the place ends at its parent.
+        ("\ud800", "request.params", _NOT_UTF8 + KEY_NOT_SHOWN),
     ],
-    ids=["listed", "past_the_bound"],
+    ids=["listed", "past_the_bound", "lone_surrogate"],
 )
 async def test_a_live_parts_params_key_is_named_whole_or_not_at_all(
     world: _World, key: str, loc: str, msg: str
 ) -> None:
     """Fails when the error of a live part's `params` key, at `calls.0.params.<key>.[key]`
     of `live.query`'s input, is not placed in the part's request (`request_loc`), cuts
-    the key, or names one no answer can repeat."""
+    the key, or names one no answer can repeat or the caller did not send."""
     raw = composite_decl(live=True)
     raw["parts"][-1]["request"]["params"] = {key: "x"}
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
@@ -488,20 +608,10 @@ def test_a_misspelled_digest_is_refused_before_a_remove_retires_the_name(
     digest, which would retire the name and its approved version."""
     import asyncio
 
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from server.transport import http as http_mod
-
     digest = asyncio.run(_stored(world))
-    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
-    monkeypatch.setattr(settings, "auth_required", False)
-    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    op = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
-    app = FastAPI()
-    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    http, path = _http("knowledge.composite.remove", monkeypatch)
     body = {"org": ORG, "namespace": NS, "name": "blocker_fixes", "digets": digest}
-    answer = TestClient(app).post(op.http_path, json=body)
+    answer = http.post(path, json=body)
     assert answer.status_code == 422
     detail = answer.json()["detail"]
     assert (detail["code"], detail["did_you_mean"]) == ("UNKNOWN_ARGUMENT", {"digets": "digest"})

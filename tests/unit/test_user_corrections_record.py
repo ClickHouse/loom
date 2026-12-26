@@ -163,6 +163,21 @@ async def test_capture_writes_turns_and_the_correction(rec: _Recorder) -> None:
     assert set(event) == set(store.COLS)
 
 
+@pytest.mark.parametrize(
+    ("declared", "stored"),
+    [(None, "derived"), ("derived", "derived"), ("imported", "imported"), ("external", "external")],
+)
+async def test_a_correction_keeps_the_class_its_capture_declared(
+    rec: _Recorder, declared: str | None, stored: str
+) -> None:
+    """A correction is a model's lines over the capture's turns: `derived`, unless the
+    capture declared its turns copied from outside Loom, which the correction and the
+    turns it examined keep, so a read fences their text."""
+    await _record(_state(source_class=declared))
+    assert {r["source_class"] for r in rec.rows} == {stored}
+    assert len(rec.kind("correction")) == 1
+
+
 async def _fake_items(msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     """What the corrections call, answered by the fake model, lists for `msgs`."""
     return (await app.find_corrections(_state(messages=msgs, ask_user_corrections=True))).items

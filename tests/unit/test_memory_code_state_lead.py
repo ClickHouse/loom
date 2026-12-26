@@ -177,6 +177,7 @@ def test_a_write_that_leaves_the_text_alone_does_not_move_the_printed_day(
             "pinned": True,
             "created_at": first,
             "updated_at": first,
+            "source_class": "asserted",  # written in Loom: its line prints unfenced
         }
     )
     row = rows.build_memory_version_row(head, version=2, updated_at=rows.written_now(), **write)
@@ -208,6 +209,7 @@ def test_a_rewritten_row_says_first_written_on_a_row_read_and_written_on_a_hit(
             "value": json.dumps("Keep 32 buckets (src/a.cpp:8)."),
             "created_at": first,
             "updated_at": first,
+            "source_class": "asserted",  # written in Loom: its line prints unfenced
         }
     )
     row = rows.build_revision_row(
@@ -291,7 +293,13 @@ def test_a_parked_page_holds_link_states_only_and_its_reader_labels_the_hit_agai
 def test_a_lesson_that_names_code_carries_its_state_revision_and_write_day() -> None:
     def row(key: str, text: str, **code: Any) -> dict[str, Any]:
         written = datetime(2026, 3, 2, 10, 0)
-        hit = {"memory_key": key, "namespace": "team", "value": f'"{text}"', "created_at": written}
+        hit = {
+            "memory_key": key,
+            "namespace": "team",
+            "value": f'"{text}"',
+            "created_at": written,
+            "source_class": "asserted",  # as memory.for_file names a row written in Loom
+        }
         return hit | code
 
     said = "Keep 32 buckets (src/a.cpp:8)."

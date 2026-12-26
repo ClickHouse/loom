@@ -7,9 +7,10 @@ each quote mark, backslash, control character, separator and character that rend
 nothing written as an escape. A refusal names the org and namespace a request sent as one
 such name (`quoted_scope`), and lists several names together or not at all
 (`quoted_names`). The transports bound the argument names an answer lists with the same
-rule (`names_fit`). An error's place in a call's arguments ends at the parent of a key
-that cannot be listed, and its message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line
-that holds a place within a bound ends it the same way (`line_place`).
+rule (`names_fit`), and write them in its header one way (`header_names`). An error's
+place in a call's arguments ends at the parent of a key that cannot be listed, and its
+message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line that holds a place within a
+bound ends it the same way (`line_place`).
 """
 
 from __future__ import annotations
@@ -63,6 +64,13 @@ def names_fit(names: Iterable[str]) -> bool:
     return True
 
 
+def header_names(names: Iterable[str]) -> str:
+    """`names` as the `X-Loom-Ignored-Args` header lists them, on an op's answer and on
+    the assistant route's alike: each once, in order, percent-encoded and joined with
+    commas; "" for none."""
+    return ",".join(quote(name, safe="") for name in dict.fromkeys(names))
+
+
 # What an answer says where a name the caller chose cannot be listed.
 NAME_NOT_SHOWN = "(name not shown)"
 
@@ -78,9 +86,13 @@ KEY_NOT_SHOWN = " (at a key whose name is not shown)"
 # What a line adds after an error's place when it ends the place before a segment it
 # cannot hold whole: a key, a field name or a validator's label.
 NAME_NOT_SHOWN_AT = " (at a name that is not shown)"
-# The most characters an error's place takes of a line of 200 that holds it with its
-# message: a ledger row's error text, or a client's line for a refusal.
+# The most characters an error's place takes, up to its last name, of a line of 200 that
+# holds it with its message: a ledger row's error text, or a client's line for a refusal.
+# An index never ends the place (`shown_loc`), so the indexes after the last name can take
+# it past this bound.
 LINE_PLACE_CHARS = 100  # not a setting: half the line, so the message follows the place
+# What pydantic writes in an error's place for each byte of a lone surrogate in a key.
+_REPLACEMENT_CHAR = "\ufffd"
 
 
 def shown_loc[Segment](
@@ -88,16 +100,20 @@ def shown_loc[Segment](
 ) -> tuple[list[Segment], bool]:
     """`loc`, an error's place in a call's arguments, up to the first key an answer cannot
     repeat (`shown_name`), and whether it stopped there: such an error is placed at the
-    key's parent, and its message ends with `KEY_NOT_SHOWN`. Each key is judged alone, so
-    the error of a sibling key that can be listed still names it. A field name and a
-    validator's label always pass `shown_name`, so only a key the caller chose stops the
-    place there. A line that holds the place within a bound passes `fits`
-    (`line_place`): any string segment also stops the place when `fits` refuses the place
-    through it. An index never stops it."""
+    key's parent, and its message ends with `KEY_NOT_SHOWN`. A key that holds U+FFFD stops
+    the place too: the validation writes a key that is not valid UTF-8 with that
+    character, so the place would name a key the caller never sent, and one the caller
+    sent with it is not told apart. Each key is judged alone, so the error of a sibling key
+    that can be listed still names it. A field name and a validator's label always pass
+    both, so only a key the caller chose stops the place there. A line that holds the place
+    within a bound passes `fits` (`line_place`): any string segment also stops the place
+    when `fits` refuses the place through it. An index never stops it."""
     shown: list[Segment] = []
     for segment in loc:
         if isinstance(segment, str) and (
-            shown_name(segment) is None or (fits is not None and not fits([*shown, segment]))
+            shown_name(segment) is None
+            or _REPLACEMENT_CHAR in segment
+            or (fits is not None and not fits([*shown, segment]))
         ):
             return shown, True
         shown.append(segment)

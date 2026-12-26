@@ -15,8 +15,11 @@
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
-// and local-only tasks skip it. Render the actual evidence without a cross-turn
-// cache; later prompts may follow working-tree or index changes. Each unit of
+// and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
+// allows recent files to break ties and a verified inline read to retire
+// its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
+// ties locally. LOOM_PROMPT_CONNECTIVITY selects a graph ranker for
+// structural searches. All three are off by default. Each unit of
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
@@ -110,6 +113,8 @@ import { lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo, standsFo
 import {
   checkPointer,
   codeLookup,
+  editPointer,
+  requestsRecheck,
   lookupBody,
   packPayload,
   pickAsked,
@@ -172,16 +177,46 @@ async function indexedRepo(root, timeoutMs) {
   return ownIndexed(entry) ? entry : { indexed: false };
 }
 
+// Named targets already have their own routes. The server also requires
+// independent matches before it walks the graph.
+function structuralQuestion(query) {
+  return (
+    /\b(?:calls?|callers?|callees?|flow|chain|connects?|dependencies|depends|routes?|dispatch(?:es)?|impact|affected)\b/i.test(
+      query,
+    ) && !/\b[\w.-]+\.[a-z0-9]+(?::\d+)?\b/i.test(query)
+  );
+}
+
 function requestLookup(op, body, options) {
+  if (op === "code.edit_context") return postBounded("code.edit_context", body, options);
   if (op === "code.symbol") return postBounded("code.symbol", body, options);
   if (op === "code.callers") return postBounded("code.callers", body, options);
   if (op === "code.impact") return postBounded("code.impact", body, options);
   return postBounded("code.search", body, options);
 }
 
-function renderLookup(lookup, body, response, repo) {
+function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
+  if (lookup.op === "code.edit_context") {
+    if (lookup.localRead) return editPointer(lookup.name, response, token);
+    const flow = response.flow;
+    if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
+    const first = flow.hops[0];
+    if (
+      typeof first?.path !== "string" ||
+      !first.path ||
+      /[\r\n]/.test(first.path) ||
+      !Number.isInteger(first.line) ||
+      first.line < 1
+    )
+      return "";
+    return renderPack(
+      { results: [{ path: first.path, start_line: first.line }] },
+      { cap: 1, header: "Loom index pointers for this prompt, candidates: first call site on a static path:" },
+    ).text;
+  }
   if (lookup.op === "code.symbol") {
+    if (lookup.compact && response.definitions?.length !== 1) return "";
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
     const definition = response.definitions?.[0];
     const signature = definition?.signature;
@@ -190,7 +225,22 @@ function renderLookup(lookup, body, response, repo) {
       return answer;
     return `${answer}\n${recalledDataBlock(definition.body)}`;
   }
-  if (lookup.op === "code.impact") return renderBlast(lookup.name, response, { maxNames: TOP_K });
+  const cap = lookup.compact ? 1 : TOP_K;
+  if (lookup.op === "code.impact") {
+    if (!lookup.compact) return renderBlast(lookup.name, response, { maxNames: cap });
+    // Secondary lists can each name several more files on the same line.
+    const caller = response.impacted_symbols?.find((s) => s?.qualified_name && s.path);
+    if (!caller) return "";
+    return renderBlast(
+      lookup.name,
+      {
+        impacted_symbols: [caller],
+        by_hop_counts: response.by_hop_counts,
+        truncated: response.truncated || response.impacted_symbols.length > 1,
+      },
+      { maxNames: cap },
+    );
+  }
   const results = (response.edges || [])
     .filter((e) => e.path && e.line && e.from_symbol)
     .map((e) => ({
@@ -206,8 +256,8 @@ function renderLookup(lookup, body, response, repo) {
   return renderPack(
     { results },
     {
-      cap: TOP_K,
-      header: `Loom code.callers returned indexed relationships (showing at most ${TOP_K}); ${precision}${bounded}:`,
+      cap,
+      header: `Loom code.callers returned indexed relationships (showing at most ${cap}); ${precision}${bounded}:`,
     },
   ).text;
 }
@@ -248,11 +298,21 @@ async function main() {
   const started = Date.now();
   // Under Codex and the generic wiring the payload still holds the switch line.
   const prompt = stripSwitch(String(payload.prompt || ""));
-  const lookup = codeLookup(prompt, token);
-  if (!lookup) {
+  // Memory hooks share the prompt classifier and keep their own recall policy.
+  const lookup = codeLookup(prompt, token, { compact: process.env.LOOM_PROMPT_PLAN === "compact" });
+  const record =
+    process.env.LOOM_PROMPT_PLAN === "compact" &&
+    process.env.LOOM_PROMPT_RECEIPTS === "on" &&
+    !payload.agent_id &&
+    !payload.loom_no_recall
+      ? (await import("../lib/prompt-receipt.mjs")).promptReceipt
+      : null;
+  const finish = (action, text = "") => {
+    record?.(payload.session_id, lookup, action, requestsRecheck(prompt), Buffer.byteLength(text));
     scheduleExit(0);
-    return;
-  }
+    return text ? packPayload(text) : undefined;
+  };
+  if (!lookup) return finish("skip");
   // One bound for the pointers, chosen before any request: the repository lookup, the
   // answer and the test line share it.
   const pick = pickAsked(lookup, token);
@@ -261,32 +321,51 @@ async function main() {
 
   const cwd = payload.cwd || process.cwd();
   const root = gitToplevel(cwd);
-  if (!root) {
-    scheduleExit(0);
-    return;
-  }
+  if (!root) return finish("unavailable");
   const repo = await indexedRepo(root, bound);
-  if (!repo.indexed) {
-    scheduleExit(0);
-    return;
-  }
+  if (!repo.indexed) return finish("unavailable");
 
+  const focus =
+    lookup.compact &&
+    (process.env.LOOM_PROMPT_FOCUS === "on" ||
+      process.env.LOOM_PROMPT_OVERLAP === "on" ||
+      process.env.LOOM_PROMPT_REUSE === "on")
+      ? (await import("../lib/prompt-focus.mjs")).promptFocus(payload, view, root, repo, lookup, token, until)
+      : {};
+  if (focus.visible) return finish("visible");
   const body = lookupBody(repo, lookup, { topK: TOP_K, token });
+  if (lookup.compact && lookup.op === "code.search") {
+    if (focus.overlap) body.top_k = 2;
+    if (focus.paths?.length) body.focus_paths = focus.paths;
+    const method = process.env.LOOM_PROMPT_CONNECTIVITY;
+    if (["support", "pagerank", "weighted"].includes(method) && structuralQuestion(body.query))
+      body.connectivity = method;
+  }
   const left = until - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
-  if (!body || left <= 0) {
-    scheduleExit(0);
-    return;
-  }
+  if (!body || left <= 0) return finish("unavailable");
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
-  if (pick) body.deadline_ms = pickDeadline(left);
+  if (pick || body.connectivity) body.deadline_ms = pickDeadline(left);
   const options = { token, serverUrl: resolveServerUrl(), timeoutMs: left };
   const res = await requestLookup(lookup.op, body, options);
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
-    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
-  const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+    lookup.op === "code.search"
+      ? pointerBlock(body, res, prompt, {
+          topK: lookup.compact ? 1 : TOP_K,
+          minConfidence: MIN_CONF,
+          overlap: focus.overlap,
+        })
+      : null;
+  let text = sent ? sent.text : renderLookup(lookup, body, res, repo, token);
+  if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
+  // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
+  if (lookup.compact) {
+    if (!text) return finish("no_pointer");
+    if (Buffer.byteLength(text) > 480 || text.split(/\r\n|\r|\n/u).length > 2) return finish("over_budget");
+    return finish("pointer", text);
+  }
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
   const context = [text, check].filter(Boolean).join("\n");

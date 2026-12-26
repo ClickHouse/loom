@@ -1,15 +1,16 @@
-"""The gate refuses a namespace with a default label to every caller until the setting is
-cleared (docs/architecture/labels.md). A writer whose token names it, an org admin and a
-platform admin are each refused it on memory.get, memory.search, memory.list,
-knowledge.search and knowledge.get in the words of a name their claim does not cover: the
-answer a token of the same subject that names only another namespace gets for a name that
-does not exist. memory.get_by_id answers its row as an id that never existed;
-namespace.list_mine and a search across the caller's namespaces leave it out. With auth
-off the gate refuses it as a namespace it cannot access, and memory.get_by_id still answers
-its row as an id that never existed.
+"""A namespace with a default label reads as missing to a caller who does not read every
+namespace the label names, until the setting is cleared
+(docs/architecture/labels.md#reading-a-labelled-namespace). A writer whose token names it
+and not the label's namespace is refused it on memory.get, memory.search, memory.list,
+knowledge.search and knowledge.get in the words of a name its claim does not cover: the
+answer it gets for a name that does not exist. memory.get_by_id answers its row as an id
+that never existed; namespace.list_mine and a search across the writer's namespaces leave
+it out. An org admin and a platform admin read the label's namespace by their org-wide
+reach, so they hold the label and are served it. With auth off every caller reads every
+namespace, so there it stays served.
 
 The setting is written in this process (`namespace_labels.put_settings`, which moves the
-org's watermark): no op sets one yet. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+org's watermark), past the op's dry run. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -21,8 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.auth import authz, namespace_labels
-from server.operations.base import Role
+from server.auth import namespace_labels
 from tests.integration import _in_process
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
@@ -92,9 +92,10 @@ def _label(org: str, namespace: str, default_label: list[str]) -> None:
     heard of it (the watermark the write moved)."""
 
     async def put() -> None:
-        await namespace_labels.put_settings(
-            org, namespace, set_by="it-suite", default_label=default_label
+        settings = namespace_labels.with_settings(
+            namespace_labels.NamespaceLabelFacts(), default_label=default_label
         )
+        await namespace_labels.put_settings(org, namespace, settings, set_by="it-suite")
 
     _in_process.run(put)
     acl_change_adopted()
@@ -157,29 +158,11 @@ def test_a_namespace_with_a_default_label_is_refused_until_cleared(
     operator = mint_test_token(
         org="*", namespaces=["*"], roles=["platform_admin"], subject="operator"
     )
-    # Each caller's answer for a name its claim does not cover: a writer token of the same
-    # subject, naming only the open namespace.
-    callers = {
-        "writer": (writer, writer),
-        "org admin": (
-            org_admin,
-            mint_test_token(
-                org=org,
-                namespaces=[seed.visible],
-                roles=["writer"],
-                subject="boss",
-                is_service_account=False,
-            ),
-        ),
-        "platform admin": (
-            operator,
-            mint_test_token(
-                org=org, namespaces=[seed.visible], roles=["writer"], subject="operator"
-            ),
-        ),
-    }
+    # An org admin and a platform admin read `k`, the namespace the label names, by their
+    # org-wide reach: they hold the label.
+    holders = {"org admin": org_admin, "platform admin": operator}
     # Each caller reads it before the setting, and the writer finds it in its lists.
-    for who, (token, _) in callers.items():
+    for who, token in {"writer": writer, **holders}.items():
         got = _ok(base, token, "memory.get", _body(seed, "memory.get", seed.hidden))
         assert got["found"] is True, who
     assert seed.hidden in _listed(base, writer, seed)
@@ -191,21 +174,24 @@ def test_a_namespace_with_a_default_label_is_refused_until_cleared(
     )
 
     _label(org, seed.hidden, ["k"])
-    for who, (token, reference) in callers.items():
-        for op in _READS:
-            hidden = _call(base, token, op, _body(seed, op, seed.hidden))
-            absent = _call(base, reference, op, _body(seed, op, seed.absent))
-            try:
-                _same_refusal(hidden, absent, seed)
-            except AssertionError as e:
-                raise AssertionError(f"{who}, {op}: {e}") from e
-        _missing_by_id(base, token, seed)
+    # The writer's answer for a name its claim does not cover is the one to match.
+    for op in _READS:
+        hidden = _call(base, writer, op, _body(seed, op, seed.hidden))
+        absent = _call(base, writer, op, _body(seed, op, seed.absent))
+        try:
+            _same_refusal(hidden, absent, seed)
+        except AssertionError as e:
+            raise AssertionError(f"writer, {op}: {e}") from e
+    _missing_by_id(base, writer, seed)
     write = _call(
         base, writer, "memory.set", {**_body(seed, "memory.get", seed.hidden), "value": "x"}
     )
     assert write.status_code == 403, write.text[:300]
     assert seed.hidden not in _listed(base, writer, seed)
     assert seed.word not in _searched_across(base, writer, seed)
+    for who, token in holders.items():
+        got = _ok(base, token, "memory.get", _body(seed, "memory.get", seed.hidden))
+        assert got["found"] is True, who
 
     _label(org, seed.hidden, [])
     got = _ok(base, writer, "memory.get", _body(seed, "memory.get", seed.hidden))
@@ -214,9 +200,7 @@ def test_a_namespace_with_a_default_label_is_refused_until_cleared(
 
 
 @pytest.mark.slow
-def test_with_auth_off_the_namespace_cannot_be_accessed(
-    control_plane_url: str, ch_client: Any
-) -> None:
+def test_with_auth_off_the_namespace_stays_served(control_plane_url: str, ch_client: Any) -> None:
     base = control_plane_url
     if _signs_in(base):
         pytest.skip("needs a server that does not require sign-in")
@@ -225,12 +209,7 @@ def test_with_auth_off_the_namespace_cannot_be_accessed(
     _label(org, seed.hidden, ["k"])
     for op in _READS:
         r = _call(base, None, op, _body(seed, op, seed.hidden))
-        assert r.status_code == 403, f"{op}: {r.text[:300]}"
-        detail = r.json()["detail"]
-        assert detail["code"] == "AUTH_INSUFFICIENT", f"{op}: {r.text[:300]}"
-        assert authz._missing_words(None, Role.VIEWER, org, seed.hidden) in detail["message"]
-        assert seed.word not in r.text, f"{op}: {r.text[:300]}"
-    _missing_by_id(base, None, seed)
-    _label(org, seed.hidden, [])
+        assert r.status_code == 200, f"{op}: {r.text[:300]}"
     got = _ok(base, None, "memory.get", _body(seed, "memory.get", seed.hidden))
-    assert got["found"] is True
+    assert got["found"] is True and seed.word in str(got["value"])
+    _label(org, seed.hidden, [])

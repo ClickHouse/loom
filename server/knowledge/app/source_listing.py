@@ -74,6 +74,8 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
     prefixes = [prefix for prefix in input.uri_prefix if prefix]
     if prefixes and not any(uri.startswith(prefix) for prefix in prefixes):
         return False
+    if input.uri_contains and input.uri_contains.casefold() not in uri.casefold():
+        return False
     dated = date_range(input.since, input.until)
     if dated is not None and not dated.holds(item.document["dated_at"]):
         return False

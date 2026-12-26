@@ -15,6 +15,7 @@ import pytest
 
 import server.cli as cli
 import server.cli.up as up
+from server.settings import settings
 
 COMPOSE_TEXT = """\
 services:
@@ -62,6 +63,7 @@ class FakeStack:
         self.mint_stdout = mint_stdout
         self.now = 0.0
         self.slept: list[float] = []
+        self.waits: list[float] = []
 
     def run(self, argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
@@ -70,6 +72,7 @@ class FakeStack:
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     def http(self, url: str, timeout: float) -> tuple[int, dict[str, Any] | None]:
+        self.waits.append(timeout)
         if len(self.health) > 1:
             return self.health.pop(0)
         return self.health[0]
@@ -453,6 +456,16 @@ def test_up_rerun_on_running_stack_reconciles_without_rebuilding(root: Path, sta
     assert out.count("http://localhost:7777/") >= 2
 
 
+def test_every_health_read_of_up_outlasts_a_readiness_checks_bound(root: Path, stack) -> None:
+    """`loom up` reads `/v1/health` of a server whose answer may take a readiness check's
+    bound. Fails when a read gives up at or under the default bound: a running stack whose
+    store answers slowly would read as none, and the rerun would build its image."""
+    fake = stack([(200, OK_BODY)])
+    assert up._cmd_up(_args(root)) == 0
+    bound = type(settings).model_fields["readiness_check_timeout_s"].default
+    assert len(fake.waits) >= 2 and all(wait > bound for wait in fake.waits)
+
+
 def test_up_rerun_on_a_stack_from_before_the_extractor_starts_it(root: Path, stack) -> None:
     """A stack started before the extractor service lacks its container: a rerun
     recreates it with loom, never ClickHouse."""
@@ -809,8 +822,12 @@ def test_snippets_carry_the_identity_tuple() -> None:
         "agent": "quickstart",
         "memory_key": "deploy_window",
         "value": "Tue and Thu only; never Friday.",
+        "labels": [],
     }
     assert "Authorization" in up._curl_snippet("http://h:1", "dev", "local", with_token=True)
+    # The minted token is a bot's: its first write declares content from outside Loom.
+    sdk = up._sdk_snippet("http://h:1", "dev", "local", with_token=True)
+    assert "labels=[])" in sdk and 'api_key=os.environ["LOOM_API_KEY"]' in sdk
 
 
 def test_a_mint_that_never_answers_is_an_error_not_a_hang(monkeypatch: pytest.MonkeyPatch) -> None:

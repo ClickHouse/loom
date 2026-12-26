@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -26,6 +27,7 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 
 
 def _row(key: str, **over: Any) -> MemoryRow:
+    """A stored row, written in Loom (`asserted`) unless `over` names another class."""
     return _hydrate(
         {
             "memory_id": f"00000000-0000-0000-0000-00000000000{len(key)}",
@@ -48,6 +50,7 @@ def _row(key: str, **over: Any) -> MemoryRow:
             "source_trace": "",
             "tags": [],
             "entities": [],
+            "source_class": "asserted",
             **over,
         }
     )
@@ -189,6 +192,54 @@ async def test_list_names_a_copied_row_s_class_so_its_entry_is_fenced(
     )
     entry = projected.model_dump(mode="json")["entries"][0]
     assert entry["source_class"] == "imported" and "memory_type" not in entry
+
+
+# A class stored before rows stored one (''), one this build does not know, and one of
+# text written in Loom: what each read names for it.
+_STORED_CLASSES = pytest.mark.parametrize(
+    ("stored", "named"),
+    [("", "imported"), ("legacy", "imported"), ("asserted", "asserted")],
+    ids=["unclassed", "unknown", "asserted"],
+)
+
+
+def _fenced_or_kept(sent: dict[str, Any], named: str, at: Callable[[Any], Any]) -> None:
+    """`sent`, an answer of one row whose class is `named`, through the MCP fence: the
+    row's value `at` points to is fenced when the class is copied, else nothing is."""
+    fenced, count = fence_untrusted(sent, _NONCE)
+    if named == "asserted":
+        assert (fenced, count) == (sent, 0)
+    else:
+        assert at(fenced)["value"] == _fence("value", _SAID)
+
+
+@pytest.mark.asyncio
+@_STORED_CLASSES
+async def test_a_row_that_names_no_class_is_fenced_on_bulk_get_and_today_s_list(
+    served, monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """`memory.bulk_get` and today's `memory.list` name the class a row stores, and
+    `imported` for one that stores none or a class Loom does not know
+    (`provenance.fenced_class`), so over MCP its value is fenced as copied text. A row
+    written in Loom keeps its class and is served as it is (a list entry names none).
+    Fails when an unclassed row names `""` or its stored value."""
+    row = _row("k", source_class=stored, value=json.dumps(_SAID))
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return [row]
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", _rows)
+    got = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["k"])
+    )
+    sent = got.model_dump(mode="json")
+    assert sent["results"]["k"]["source_class"] == named
+    _fenced_or_kept(sent, named, lambda a: a["results"]["k"])
+    listed = await query._handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a"))
+    sent = listed.model_dump(mode="json")
+    assert sent["entries"][0].get("source_class") == (None if named == "asserted" else named)
+    _fenced_or_kept(sent, named, lambda a: a["entries"][0])
 
 
 class _SelectedColumns:
@@ -370,6 +421,24 @@ async def test_the_score_list_names_a_copied_row_s_class(monkeypatch) -> None:
     assert copied["source_class"] == "external" and "source_class" not in ours
     (listed,) = [sql for sql in ch.sent if "ORDER BY" in sql and "value_preview" in sql]
     assert re.search(r"\bsource_class\b", listed.split("FROM", 1)[0])
+
+
+@pytest.mark.asyncio
+@_STORED_CLASSES
+async def test_the_score_list_names_imported_for_a_row_that_names_no_class(
+    monkeypatch, stored: str, named: str
+) -> None:
+    """memory.list's `sort_by=score` entry of a row that stores no class, or a class Loom
+    does not know, names `imported` (`provenance.fenced_class`), so its value is fenced;
+    an entry of a row written in Loom names none and is served as it is."""
+    ch = _ScoreCH([_score_row("k", source_class=stored, value=json.dumps(_SAID))])
+    monkeypatch.setattr(query, "get_client", lambda: ch)
+    out = await query._handle_memory_list(
+        MemoryListInput(org="o", namespace="n", agent="a", sort_by="score")
+    )
+    sent = out.model_dump(mode="json")
+    assert sent["entries"][0].get("source_class") == (None if named == "asserted" else named)
+    _fenced_or_kept(sent, named, lambda a: a["entries"][0])
 
 
 @pytest.mark.asyncio

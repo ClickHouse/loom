@@ -83,6 +83,7 @@ STAGE_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "edge": (
         "edges_treesitter.py",
+        "tree_walk.py",
         "registration.py",
         "ts_receivers.py",
         "py_receivers.py",

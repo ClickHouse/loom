@@ -20,5 +20,6 @@ memory_import = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
+    stores_content=True,
     criticality="batch",
 )

@@ -119,14 +119,16 @@ A read trusts the memberships only while the stream is on: once it is off, no
 membership of the source is read and its groups admit nobody, however recent the rows.
 An identity turn starts half the bound after the last whole one, so the memberships are
 read again before they expire; one that did not end whole leaves `read_at` where it was,
-and its unsent groups age out. The last page of a whole turn retires the groups it did
-not send. A claimed identity turn is recorded in the source's sync state as failed until
-its last page lands, with the users and groups it sent so far, so a turn whose lease
-lapses stays failed, waits as a failed one does and is counted failed when the next is
-claimed, and the source's document turns run meanwhile. The sync answer's `identities`
-shows the identity clock, how the last turn ended, and how it recorded its users
-(`users_status`: `kind_unknown` when the namespace defines no entity kind of the
-source's `identity_kind`).
+and its unsent groups age out. The next turn after it waits `min(interval, bound / 2)`,
+doubled for each such turn in a row up to 16 times, a partial turn counted as a failed
+one: a source whose groups pass what one turn stores ends partial every turn. The last
+page of a whole turn retires the groups it did not send. A claimed identity turn is
+recorded in the source's sync state as failed until its last page lands, with the users
+and groups it sent so far, so a turn whose lease lapses stays failed, waits as a failed
+one does and is counted failed when the next is claimed, and the source's document turns
+run meanwhile. The sync answer's `identities` shows the identity clock, how the last
+turn ended, and how it recorded its users (`users_status`: `kind_unknown` when the
+namespace defines no entity kind of the source's `identity_kind`).
 
 A reader in more of one source's groups than
 `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that
@@ -211,7 +213,10 @@ there too. No count moves with a copy it leaves out: a hidden copy is not counte
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
 catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
 document) asks only the read check, so a reader who holds the link still opens the
-document.
+document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
+copies its caller did not name, so it keeps a mirrored copy of its sample under the same
+filter, once, at the check that admits the copy: the proof it retains renews the read
+check before the answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -367,9 +372,15 @@ live process, in every deployment, to run the migration (`machines.fleet_at` of
   `access_missing`, and its turn ends at the first one, storing nothing.
 - `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
 
-The dashboard offers the mirrored choice only while `ops.capabilities` answers
-`enforced`, and `loom knowledge source assign` exits 1 when the server names `access` in
-`ignored_args`.
+With `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` off, `knowledge.source.worker_assign` and
+its preview refuse a new `access: mirrored` assignment, or a switch of a namespace source
+to it, with 422 `BAD_CONFIG`, `reason: mirrored_sources_off`, and write nothing; a
+resent mirrored assignment is taken, so its worker keeps its turns. `ops.capabilities`
+answers `mirrored_sources: false` then.
+
+The dashboard offers the mirrored choice only while `ops.capabilities` answers `enforced`
+and does not answer `mirrored_sources: false`, and `loom knowledge source assign` exits 1
+when the server names `access` in `ignored_args`.
 
 A second gate, `DISCOVERABILITY_MIGRATION` (`310_discoverability_gate.sql`), covers the
 class and the switch, which a build before it does not read: it reads a list with a key
@@ -489,9 +500,19 @@ removes its copies.
 counts of each assigned source: `access_stale`, its copies whose list is past the
 source's bound now, counted in the mirror on a request marked as reading it, left out
 when they could not be counted and 0 for a namespace source; `access_missing`, the
-documents its last turn could not store for want of a list; and `withheld_n1`, those its
+documents its last turn could not store for want of a usable list, those whose list its
+worker found past the source's lag (`acl_stale`) among them; and `withheld_n1`, those its
 worker kept back because the server stored no lists. Any other caller is answered none of
 the three keys and costs no statement.
+
+The counts can name one document twice. A document whose new list is missing or too old
+keeps its copy, with the list stored before, and once that list passes the bound the copy
+is in `access_stale` as well. The worker ages a list on the same bound, so a row it found
+past it whose copy exists is in both counts at once. The worker's turn count `acl_stale`
+counts the upstream documents it sent nothing of. The withheld reason of the same name
+counts copies: in an answer's coverage, the stored copies a reader was not shown for
+their list's age, and in `loom.knowledge.access.withheld`, the uploads that came with a
+list already past the bound.
 
 A read of a mirror is private work, so no read path counts a stale list in a shared
 metric. The `LoomAccessListStale` alert reads two counters kept outside it instead. The
@@ -556,8 +577,12 @@ An item that every read leaves out is `copy_withheld` and admits nobody: the cop
 source assigned to a worker whose connection nobody verified within the bound, one a
 switch to `access: mirrored` left in the namespace while its retirement waits
 ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
-or a document of a source set to withhold whose deletion clock is past its bound
-([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)).
+a document of a source set to withhold whose deletion clock is past its bound
+([a source past its deletion bound](document-sources.md#a-source-past-its-deletion-bound)),
+any mirrored copy while sign-in is off, or a connected or crawl source's copy while
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, as a read leaves it out whatever its
+list and the source's own authority say
+([access follows the source](document-sources.md#access-follows-the-source)).
 Each is judged at the namespace and address that store it, as a read judges it: a copy
 against the stamps a read compares, a source's document by the tags its stored rows carry.
 A mirror holds no stamp and no such withhold, so a mirrored copy is judged by its own list
@@ -584,29 +609,29 @@ access decision:
   state, which `knowledge.source.list` shows a viewer of an assigned source, and the
   catalogue a reader of a source set to withhold, as its deletion clock.
 
-| Code                 | Meaning                                                                                                                          |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                 |
-| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                             |
-| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                               |
-| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                     |
-| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                       |
-| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                 |
-| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                           |
-| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                     |
-| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, or is set to withhold past its deletion bound |
-| `list_unread`        | The copy has no current access list: nobody reads it                                                                             |
-| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                       |
-| `anyone`             | The list admits anyone                                                                                                           |
-| `listed_owner`       | The person owns the copy                                                                                                         |
-| `listed_email`       | A verified email of the person is on the list                                                                                    |
-| `listed_domain`      | The person's verified domain is on the list                                                                                      |
-| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                       |
-| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                      |
-| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                        |
-| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                           |
-| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                             |
-| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                   |
+| Code                 | Meaning                                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_not_found`     | No such item in the namespace, or one the caller may not explain                                                                                                            |
+| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                                                                                                        |
+| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                                                                                                          |
+| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it                                                                                                |
+| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace                                                                                                  |
+| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                                                                                                            |
+| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it                                                                                                      |
+| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches                                                                                                |
+| `copy_withheld`      | Reads leave the item out: its source went unverified, switched to mirrored access, is set to withhold past its deletion bound, or is a mirrored copy the deployment stopped |
+| `list_unread`        | The copy has no current access list: nobody reads it                                                                                                                        |
+| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound                                                                                                  |
+| `anyone`             | The list admits anyone                                                                                                                                                      |
+| `listed_owner`       | The person owns the copy                                                                                                                                                    |
+| `listed_email`       | A verified email of the person is on the list                                                                                                                               |
+| `listed_domain`      | The person's verified domain is on the list                                                                                                                                 |
+| `listed_group`       | The person is in a listed group whose membership was read within the bound                                                                                                  |
+| `membership_stale`   | A listed group holds the person, but its membership was read past the bound                                                                                                 |
+| `group_cap_exceeded` | A listed group holds the person, but they are in more of the source's groups than allowed                                                                                   |
+| `group_cap_unknown`  | A listed group holds the person, but the source's over-cap count is not known for them                                                                                      |
+| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone                                                                                        |
+| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them                                                                                              |
 
 `not_discoverable` follows the rule of [who discovers a copy](#who-discovers-a-copy): the
 copy is org-wide or link-shared, its source does not set `discover_org_wide`, and the

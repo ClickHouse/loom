@@ -3,6 +3,7 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import {
   getNamespace,
   reregisterNamespace,
+  setWriterProposals,
   deleteNamespace,
   type DocumentRulesOut,
   type MemoryProtection,
@@ -25,11 +26,11 @@ import { refusalLine } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
 import { saveProtection } from "../lib/memoryProtection";
 import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
-import { notApplied, requireApplied } from "../lib/notApplied";
+import { notApplied, NotAppliedError, requireApplied } from "../lib/notApplied";
 import { Loading, SectionHeading } from "../components/ui";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
-import type { PolicyControlsHandle, RereadOr, ReviewPolicy } from "./NamespacePolicyControls";
+import type { PolicyControlsHandle, RereadOr, ReviewPolicy, WriterProposals } from "./NamespacePolicyControls";
 import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
 import type { Hold } from "./namespaceSettings/fields";
@@ -89,6 +90,10 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const [unapplied, setUnapplied] = useState<readonly string[]>([]);
   // The open tab: local, since the dialog is not a route; each opening starts on General.
   const [tab, setTab] = useState<SettingsTab>("general");
+  // Whether this opening showed Answers: its list reads every collection the caller reads,
+  // so it mounts the first time it is shown, then stays mounted with its draft.
+  const [answersShown, setAnswersShown] = useState(false);
+  if (tab === "answers" && !answersShown) setAnswersShown(true);
   const headingId = useId();
   const openKey = `${key}:${open}`;
 
@@ -100,6 +105,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setCaptureConfidenceEdit(null);
       setUnapplied([]);
       setTab("general");
+      setAnswersShown(false);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -217,6 +223,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     setSaving(false);
     return refused;
   };
+  const saveWriterProposals = (value: WriterProposals) =>
+    saveRule({ writer_proposals: value }, async (row) => {
+      const result = await setWriterProposals({ org, namespace }, row, value);
+      const fields = ["writer_proposals"];
+      const opts = { labels: NAMESPACE_FIELD_LABELS, governance: true };
+      requireApplied("namespace.register", result, fields, opts);
+      if (result.writer_proposals !== value) throw new NotAppliedError("namespace.register", fields, opts);
+      toast("Settings saved", "ok");
+      return true;
+    });
   const saveReviewPolicy = (value: ReviewPolicy) =>
     saveRule({ review_policy: value }, async (row) => {
       await reregisterNamespace({ org, namespace }, row, { review_policy: value });
@@ -344,7 +360,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const tabs = tabsShown(subject, canManage);
   const stacked = readOnlySections(subject, canManage);
   const body = (t: SettingsTab, info: NamespaceInfo) => {
-    if (t === "answers") return <AnswersTab />;
+    if (t === "answers")
+      return answersShown ? (
+        <AnswersTab
+          key={`answers:${openKey}`}
+          subject={subject}
+          info={info}
+          admin={admin}
+          locked={locked}
+          reread={reread}
+          hold={hold}
+        />
+      ) : null;
     if (t === "governance")
       return (
         <GovernanceTab
@@ -367,7 +394,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         ns={info}
         isRepo={isRepo}
         canManage={canManage}
-        canDelete={admin}
+        admin={admin}
         saving={saving}
         locked={locked}
         lockedReason={lockedReason}
@@ -391,6 +418,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         unapplied={unapplied}
         save={save}
         register={register}
+        saveWriterProposals={saveWriterProposals}
         saveReviewPolicy={saveReviewPolicy}
         saveMemoryProtection={saveMemoryProtection}
         saveDocumentRules={saveDocumentRules}
@@ -429,8 +457,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 </TabTrigger>
               ))}
             </Tabs.TriggersList>
-            {/* Every tab stays mounted, the inactive ones hidden: a tab switch reads nothing
-                again and keeps what a tab read and its unsaved drafts. */}
+            {/* Every tab stays mounted, Answers from the first time it is shown, the inactive
+                ones hidden: a tab switch reads nothing again and keeps what a tab read and its
+                unsaved drafts. */}
             {tabs.map((t) => (
               <Tabs.Content key={t} value={t} forceMount className="data-[state=inactive]:hidden">
                 {body(t, ns)}

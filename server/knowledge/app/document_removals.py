@@ -10,11 +10,13 @@ walk, and the state changes the purge worker and the release write."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import ch_params, pg
+from server.core.ch import decision_reads
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.logging_config import log_value
@@ -34,6 +36,7 @@ from server.knowledge.domain.assigned_source import AssignedSourceRefused, assig
 from server.knowledge.domain.corrections import is_uuid
 from server.knowledge.domain.legal_holds import HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, worker_config
+from server.knowledge.domain.recording_copies import summary_address
 from server.knowledge.domain.removals import (
     MAX_CANDIDATES,
     NIL_DOC_ID,
@@ -52,10 +55,12 @@ from server.knowledge.domain.removals import (
     removal_id_for,
     retirement_id,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, home
 from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as store
+from server.knowledge.store import sources as source_store
 from server.knowledge.store.document_purge import PurgeResult
+from server.knowledge.store.pg_documents import HeadMoved
 from server.memory.domain.lineage import item_time_of, item_type_of
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import metrics
@@ -66,6 +71,8 @@ __all__ = [
     "RemoveResult",
     "Removal",
     "cancel_candidates",
+    "cancel_candidates_at",
+    "count_candidates",
     "decided_for",
     "defer_restorable",
     "deferred_namespaces",
@@ -75,6 +82,7 @@ __all__ = [
     "record_candidates",
     "record_purged",
     "record_retiring",
+    "refuse_unpublished",
     "removal_of",
     "removals_where",
     "removed_records_of",
@@ -164,6 +172,8 @@ def _new_row(
     rule_id: str = "",
     deletes_at: datetime | None = None,
 ) -> dict[str, Any]:
+    """A record in `state`. `removed_version` is the version of `head` on a record
+    written `removed` with a head, the head its removal read, and 0 on every other."""
     now = utc_now()
     metadata = head.metadata if head is not None else {}
     return {
@@ -191,6 +201,7 @@ def _new_row(
         "created_at": now,
         "changed_at": now,
         **decided.columns(),
+        "removed_version": head.version if state == "removed" and head is not None else 0,
     }
 
 
@@ -222,6 +233,21 @@ def _reusable(prior: Removal | None, head: HeadFacts | None) -> Removal | None:
     return None
 
 
+async def refuse_unpublished(
+    org: str, namespace: str, wanted: Sequence[str], heads: Mapping[str, HeadFacts]
+) -> None:
+    """HeadMoved (409) while an address of `wanted` has a head, live or deleted, above
+    the row `heads` holds of it, or a head and no row there: under the Postgres
+    authority, a head ClickHouse does not hold at its version, which the facts read
+    leaves out. The read a list delete refuses by (`writes.unpublished_head`), once
+    for each list of addresses a parameter carries; none under the ClickHouse
+    authority."""
+    for part in ch_params.chunks(wanted):
+        read = {u: heads[u].version if u in heads else 0 for u in part}
+        if kept := await writes.unpublished_head(org, namespace, read):
+            raise HeadMoved(kept)
+
+
 async def privacy_remove(
     org: str,
     namespace: str,
@@ -244,19 +270,36 @@ async def privacy_remove(
     the open record of the same cause, or a `removed` one of the same document, naming
     `rule_id` when given: the rule that removes it is the one a released deferral asks
     about. A new record names `decided`; one written over keeps how it was decided, and
-    takes `decided` only when it names nothing. Idempotent per (change or pass, address).
+    takes `decided` only when it names nothing. A record written `removed` holds the
+    version of the head this call read at its address (`removed_version`), from the read
+    that gave its `doc_id`: 0 with no row left there, and on a record left `deferred`.
+    Idempotent per (change or pass, address).
     With `expected` (address -> the doc_id the caller read at its head), an address whose
     head is now another document, or that `expected` does not name, is left alone and
     answered in `moved`: what was written there since is not what the caller decided to
-    remove. One it names with no row left is removed as without it. Writes the
-    `knowledge.document.removed` and `.deferred` audit rows."""
+    remove. One it names with no row left is removed as without it. A recording source's
+    transcript takes its live summary with it (`_summaries_of`). Writes the
+    `knowledge.document.removed` and `.deferred` audit rows. Under the Postgres authority
+    the call is refused whole (`HeadMoved`, 409) before any record while an address of
+    the call, the summary's address of a transcript it was given included, has a head
+    above the row the facts read answered, or a head and no row there
+    (`refuse_unpublished`). A summary's address with no live copy is asked about under
+    the Postgres authority and never removed."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
+    # Summary addresses with no live copy: asked about under the Postgres authority, not removed.
+    others: list[str] = []
+    if source is not None and source.kind == "recording":
+        taken, others = await _summaries_of(org, namespace, source, wanted)
+        wanted += taken
     result = RemoveResult()
     if not wanted:
         return result
-    heads = await document_state.head_facts(org, namespace, wanted)
+    # Under the ClickHouse authority no head is asked about, so `others` is not read.
+    asked = [*wanted, *others] if pg.enabled() else wanted
+    heads = await document_state.head_facts(org, namespace, asked)
+    await refuse_unpublished(org, namespace, asked, heads)
     if expected is not None:
         result.moved = [
             u
@@ -293,6 +336,7 @@ async def privacy_remove(
                 hold_ids=list(holds),
                 pass_id=pass_id,
                 actor=actor,
+                removed_version=head.version if state == "removed" and head is not None else 0,
                 **({"doc_id": head.doc_id or NIL_DOC_ID} if head is not None else {}),
                 **({"rule_id": rule_id} if rule_id else {}),
                 **({} if stored_row["mechanism"] else decided.columns()),
@@ -341,6 +385,23 @@ async def privacy_remove(
         org, namespace, [store.removal(r) for r in rows if r["state"] == "removed"]
     )
     return result
+
+
+async def _summaries_of(
+    org: str, namespace: str, source: KnowledgeSource, uris: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """The summary addresses (`recording_copies.summary_address`) of the recording
+    transcripts at `uris` that `uris` does not name, in two lists: those that hold a
+    live summary copy, which the removal takes, and the others, which it asks about
+    under the Postgres authority and leaves. One read of the source's copies, a
+    decision statement, since its answer is removed."""
+    named = set(uris)
+    summaries = {a for u in uris if (a := summary_address(u)) is not None and a not in named}
+    if not summaries:
+        return [], []
+    with decision_reads():
+        live = await source_store.copies_at(org, namespace, home(source)[1], sorted(summaries))
+    return sorted(live), sorted(summaries.difference(live))
 
 
 async def _tombstone(org: str, namespace: str, uris: Sequence[str], actor: str) -> list[str]:
@@ -404,7 +465,12 @@ async def _defer_refused(
         uri = by_hash.get(row["address_sha256"])
         if uri is not None and row["state"] == "removed":
             rows[i] = store.rewritten(
-                row, state="deferred", hold_ids=list(now[uri]), pass_id=pass_id, actor=actor
+                row,
+                state="deferred",
+                hold_ids=list(now[uri]),
+                pass_id=pass_id,
+                actor=actor,
+                removed_version=0,
             )
             deferred.append(rows[i])
     await store.insert(deferred)
@@ -488,6 +554,32 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
     return cancelled
 
 
+async def cancel_candidates_at(
+    org: str, namespace: str, uris: Set[str], *, cause: str, change_id: str
+) -> int:
+    """The open `candidate` of `cause` under `change_id` at any of `uris` written
+    `cancelled`; a record of another change or in another state stays. Pages the change's
+    open candidates, which are bounded and usually none, rather than reading every
+    address. Answers the records cancelled."""
+    cancelled = 0
+    after = ("", "")
+    while page := await store.removals_where(
+        org,
+        namespace,
+        state="candidate",
+        cause=cause,
+        change_id=change_id,
+        after=after,
+        limit=store.WHERE_MAX,
+    ):
+        at = [r for r in page if r.source_uri in uris]
+        cancelled += len(await set_state(org, namespace, at, "cancelled"))
+        if len(page) < store.WHERE_MAX:
+            break
+        after = (page[-1].address_sha256, page[-1].removal_id)
+    return cancelled
+
+
 async def removal_of(org: str, namespace: str, source_uri: str) -> Removal | None:
     """The address's newest privacy record that is not `cancelled`: what a removal
     request waits on, whatever a source's retirement wrote since."""
@@ -529,6 +621,16 @@ async def removals_where(
         source_name=source_name,
         after=after,
         limit=limit,
+    )
+
+
+async def count_candidates(
+    org: str, namespace: str, *, cause: str, change_id: str, source_name: str
+) -> int:
+    """How many open candidates of the source's change and cause the namespace holds
+    (`store.count_candidates`)."""
+    return await store.count_candidates(
+        org, namespace, cause=cause, change_id=change_id, source_name=source_name
     )
 
 
@@ -786,15 +888,18 @@ async def _defer_held(
     org: str, namespace: str, group: list[Removal], pass_id: str, deferrals: list[int]
 ) -> tuple[list[Removal], int]:
     """The records of `group` no active hold covers, and the addresses deferred: a record
-    a hold covers (by every source tag of its head, the record's source, or its address)
-    is written `deferred` with the holds' numbers and its `knowledge.document.deferred`
-    audit row. Each hold's count also goes to `deferrals` once its records are written,
-    before the next hold's and the audit row. HoldsUnreadable when the holds cannot be
-    read."""
+    a hold covers (by its address, by the record's source, or by every source tag of its
+    head, which is read as a decision statement) is written `deferred` with the holds'
+    numbers and its `knowledge.document.deferred` audit row. Each hold's count also goes
+    to `deferrals` once its records are written, before the next hold's and the audit
+    row. HoldsUnreadable when the holds cannot be read."""
     held = await legal_holds.held_set(org, namespace)
     if held.empty() or not group:
         return group, 0
-    facts = await document_state.head_facts(org, namespace, sorted({r.source_uri for r in group}))
+    with decision_reads():
+        facts = await document_state.head_facts(
+            org, namespace, sorted({r.source_uri for r in group})
+        )
     by_holds: dict[tuple[int, ...], list[Removal]] = {}
     for r in group:
         head = facts.get(r.source_uri)

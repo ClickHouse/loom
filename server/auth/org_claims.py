@@ -26,7 +26,7 @@ from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names, pg, pg_registry, write_deadline
+from server.core import org_admins, org_names, pg_registry, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -479,18 +479,9 @@ def _refusal(e: HTTPException) -> Response:
 
 
 async def _account_exists(org: str, namespace: str) -> bool:
-    from server.auth import jit
-    from server.core.ch import get_client, sequential_reads
+    from server.auth import jit, namespace_rows
 
-    if pg.enabled():
-        return await pg_registry.exists(org, namespace) or await jit.holds_state(org, namespace)
-    with sequential_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
-    return row is not None or await jit.holds_state(org, namespace)
+    return await namespace_rows.registered(org, namespace) or await jit.holds_state(org, namespace)
 
 
 def _no_free_name() -> Response:

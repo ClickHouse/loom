@@ -25,6 +25,8 @@ import re
 import sys
 from typing import Any, Literal, NamedTuple
 
+from clickhouse_connect.driver.exceptions import DatabaseError
+
 from server.cli._ch import (
     ClickHouseUnreachable,
     OrgNotHeld,
@@ -32,6 +34,7 @@ from server.cli._ch import (
     run_connected,
     writes,
 )
+from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import DEFAULT_READER, database, quote, telemetry_database
 from server.core.retirement import unfinished
@@ -139,6 +142,9 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
         # on Cloud plain REMOTE also grants writes to any host through remote();
         # a self-managed server shows it as REMOTE but still refuses those writes.
         f"GRANT READ ON REMOTE TO `{user}`",
+        # The settings a server applies: read by `loom doctor`, the vector index budget and
+        # `loom backup`, and under the Postgres authority also by the SQL surface.
+        f"GRANT SELECT ON system.server_settings TO `{user}`",
         *_sql_surface_grants(user),
         *reader_part,
     ]
@@ -146,8 +152,8 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
 
 def _sql_surface_grants(user: str) -> list[str]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres through
-    a named collection and PostgreSQL-engine tables the server makes, after reading each
-    replica's collection storage (server/insights/app/sql_surface_pg.py)."""
+    a named collection and PostgreSQL-engine tables the server makes
+    (server/insights/app/sql_surface_pg.py)."""
     from server.core import pg
 
     if not pg.enabled():
@@ -157,7 +163,6 @@ def _sql_surface_grants(user: str) -> list[str]:
     return [
         f"GRANT NAMED COLLECTION ADMIN ON `{collection(database())}` TO `{user}`",
         f"GRANT TABLE ENGINE ON PostgreSQL TO `{user}`",
-        f"GRANT SELECT ON system.server_settings TO `{user}`",
     ]
 
 
@@ -414,6 +419,10 @@ def _set_up(ch: Any, user: str, reader: str | None) -> int:
         if e.needs_admin:
             _print_admin_sql(user, reader)
         return 1
+    # Once the user holds Loom's grants: one without them may not read the record.
+    if moving := _moving(ch):
+        print(f"✗ {moving}", file=sys.stderr)
+        return 2
     print(f"✓ ClickHouse {server.version}; database {quote(database())} ready for {user!r}")
     # Strict, so only the telemetry tables can be left: name the grant itself.
     for table in server.unreadable:
@@ -484,6 +493,26 @@ def _write_analyst() -> None:
         print(f"· loom_analyst (insights.query): not written ({line}){advice}")
         return
     print("· loom_analyst (insights.query): written")
+
+
+def _moving(ch: Any) -> str | None:
+    """Why ch-setup must not run: while ClickHouse records `migrating`,
+    `loom authority migrate --apply` holds Loom's user fenced and locked, and a setup would
+    change users and grants under it. None before the record's table exists."""
+    try:
+        rows = ch.query(
+            f"SELECT authority, epoch FROM {quote(database())}.storage_authority FINAL "
+            f"SETTINGS select_sequential_consistency = 1, {WHOLE_SETTINGS}"
+        ).result_rows
+    except DatabaseError as e:
+        if error_code(e) in (60, 81):  # UNKNOWN_TABLE, UNKNOWN_DATABASE: a fresh service
+            return None
+        raise
+    if rows and rows[0][0] == "migrating":
+        from server.core.pg_profile import MIGRATING
+
+        return f"{MIGRATING.format(epoch=rows[0][1])}, before `loom ch-setup`"
+    return None
 
 
 def _cmd_ch_setup(args: argparse.Namespace) -> int:

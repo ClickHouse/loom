@@ -11,7 +11,7 @@ from server.memory import store
 from server.memory.store import write_fence
 from server.memory.store.rows import identity_key
 from tests.unit.memory_rows import CONTENT_KEY, sealed
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 
 @pytest.mark.parametrize("status", ["proposed", "rejected"])
@@ -195,12 +195,12 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
     if legacy:
         with pytest.raises(PermissionError):
             await pg_memory.commit_versions(
-                [replacement], [{}], writer="human:test", rules={}, protection=frozenset()
+                [replacement], [{}], writer="human:test", rules=RULE_OFF, protection=frozenset()
             )
         assert not any(sql == pg_memory._WRITE for sql, _ in wrote)
     else:
         await pg_memory.commit_versions(
-            [replacement], [{}], writer="human:test", rules={}, protection=frozenset()
+            [replacement], [{}], writer="human:test", rules=RULE_OFF, protection=frozenset()
         )
         args = next(args for sql, args in wrote if sql == pg_memory._WRITE)
         heads = pg_memory._WriteArgs(*args[: len(pg_memory._WriteArgs._fields)]).head_rows
@@ -226,6 +226,7 @@ def test_consolidation_cannot_drop_pending_proposal_provenance():
         version=2,
         now=naive_utc_now(),
         sensitivity="",
+        label=None,
     )
     assert row["requires_review"] == 1
     assert "m.requires_review = 0" in _CONSOLIDATION_CANDIDATES_SQL

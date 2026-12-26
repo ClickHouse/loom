@@ -28,8 +28,9 @@ from server.memory.store import (
     get_by_key,
     identity_key,
     list_by_namespace,
+    overlay_usage_totals_many,
 )
-from tests.unit.memory_rows import projection_row
+from tests.unit.memory_rows import bulk_located, projection_row
 
 # ----------------------------------------------------------------------
 # Test double: a stub CH client recording each call
@@ -143,9 +144,9 @@ async def test_get_by_key_returns_none_when_missing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_by_key_can_overlay_usage_totals() -> None:
-    """User-facing reads can derive counters from memory_usage_totals while
-    default repo reads preserve persisted loom.memory columns for RMT writers."""
+async def test_the_usage_totals_raise_a_read_rows_counters() -> None:
+    """User-facing reads derive counters from memory_usage_totals, while the repo's
+    reads keep the persisted loom.memory columns for RMT writers."""
 
     ch = StubCH()
     ch.query_one_returns.append(_sample_row())
@@ -166,15 +167,12 @@ async def test_get_by_key_can_overlay_usage_totals() -> None:
         user_id="alice@example.com",
     )
 
-    row = await get_by_key(
-        identity,
-        "deploy_window",
-        ch=ch,
-        include_usage_totals=True,
-        scope=WHOLE_NAMESPACE,
-    )
-
+    row = await get_by_key(identity, "deploy_window", ch=ch, scope=WHOLE_NAMESPACE)
     assert row is not None
+    # the repo's read keeps the stored columns: the write's own credit alone
+    assert (row.evidence_count, row.recall_count, row.last_recalled_at) == (1, 0, None)
+    [row] = await overlay_usage_totals_many([row], ch=ch)
+
     # The write's own credit plus four evidence events.
     assert row.evidence_count == 5
     assert row.recall_count == 7
@@ -186,27 +184,17 @@ async def test_get_by_key_can_overlay_usage_totals() -> None:
 
 @pytest.mark.asyncio
 async def test_a_usage_totals_read_that_fails_keeps_the_rows_counters_and_says_so() -> None:
-    from server.memory.store.reads import overlay_usage_totals_many
     from server.observability import degradations
 
     class _Down(StubCH):
-        async def query_one(self, sql: str, params: dict[str, Any] | None = None):
-            if "memory_usage_totals" in sql:
-                raise ConnectionError("totals unread")
-            return await super().query_one(sql, params)
-
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             raise ConnectionError("totals unread")
 
     ch = _Down()
     ch.query_one_returns.append(_sample_row())
     identity = Identity(org="clickhouse", namespace="personal-alice", agent="claude-desktop")
-    row = await get_by_key(
-        identity, "deploy_window", ch=ch, include_usage_totals=True, scope=WHOLE_NAMESPACE
-    )
-    assert row is not None and row.recall_count == 0
-    assert degradations.current() == ["memory: usage_totals_unread (ConnectionError)"]
-    degradations.begin()  # the two reads note alike: each is checked on its own
+    row = await get_by_key(identity, "deploy_window", ch=ch, scope=WHOLE_NAMESPACE)
+    assert row is not None
     assert await overlay_usage_totals_many([row], ch=ch) == [row]
     assert degradations.current() == ["memory: usage_totals_unread (ConnectionError)"]
 
@@ -367,18 +355,23 @@ async def test_get_many_by_keys_empty_input_skips_ch() -> None:
 
 @pytest.mark.asyncio
 async def test_get_many_by_keys_emits_array_filter() -> None:
-    """Bulk get uses `memory_key IN {keys:Array(String)}` — one round-trip
-    instead of N point lookups."""
+    """Bulk get locates with `memory_key IN {keys:Array(String)}` — one round-trip
+    instead of N point lookups — then fetches the rows it located."""
     from server.memory.store import get_many_by_keys
 
     ch = StubCH()
-    ch.query_all_returns.append([_sample_row(), _sample_row()])
+    rows = [
+        {**_sample_row(), "memory_key": key, "memory_id": f"11111111-2222-3333-4444-55555555555{i}"}
+        for i, key in enumerate(("k1", "k2", "k3"))
+    ]
+    ch.query_all_returns += [[bulk_located(r) for r in rows], rows]
     identity = Identity(org="clickhouse", namespace="ns", agent="bot")
     out = await get_many_by_keys(identity, ["k1", "k2", "k3"], ch=ch, scope=WHOLE_NAMESPACE)
     sql, params = ch.query_all_calls[0]
     assert "memory_key IN {keys:Array(String)}" in sql
     assert params["keys"] == ["k1", "k2", "k3"]
-    assert len(out) == 2
+    assert ch.query_all_calls[1][1]["pairs"] == [(r["memory_id"], r["version"]) for r in rows]
+    assert [r.memory_key for r in out] == ["k1", "k2", "k3"]
     assert all(isinstance(r, MemoryRow) for r in out)
 
 

@@ -185,6 +185,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_journal.py:<module>": "classification",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
         "server/auth/machines.py:_copy_page": "copy",
+        "server/auth/machines.py:orgs_of": "pg:server.auth.pg_machines.orgs_of",
         # The admin listing's bot orgs, read from the registry under Postgres.
         "server/auth/revocation.py:_ch_active": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_machines.orgs_of",
@@ -200,6 +201,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
         # _AGENT_TRUSTS_SQL; under Postgres the auth retention worker reads the trusts.
         "server/observability/otel_probes.py:<module>": "pg:server.auth.pg_machines.agent_trusts",
+        # _REGISTERED_WRITERS, which `_registered_bots` runs under ClickHouse alone; under
+        # Postgres it runs _REGISTERED_WRITERS_PG on the registry.
+        "server/cli/doctor_rollback.py:<module>": "pg:server.cli.doctor_rollback._registered_bots",
     },
     "namespace_invites": {
         # TABLE, which only the ClickHouse statements and the copy load.
@@ -316,6 +320,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
+        "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim.py:_write": "pg:server.auth.pg_scim.upsert",
@@ -382,6 +387,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/memory/app/extraction_queue.py:drop_waiting": (
             "pg:server.core.pg_model_calls.long_off"
         ),
+        # The export's left-behind leg (`_LEFT_BEHIND`): under Postgres `_left_behind`
+        # leaves it out and counts the table there (`_PG_LEFT_BEHIND`).
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -424,6 +432,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/alias_rows.py:own": "pg:server.auth.pg_alias_rows.own",
         "server/auth/alias_rows.py:_held_in_clickhouse": "pg:server.auth.pg_alias_rows.held",
         "server/auth/alias_rows.py:write": "pg:server.auth.pg_alias_rows.upsert",
+        "server/auth/alias_rows.py:directory_aliases": (
+            "pg:server.auth.pg_alias_rows.directory_page"
+        ),
+        "server/auth/alias_rows.py:remove_unchanged": "pg:server.auth.pg_alias_rows.upsert",
         "server/auth/alias_rows.py:copy_step": "copy",
         # The tie's statement with the alias rows, and its Postgres form beside it.
         "server/auth/aliases.py:_rows_in_clickhouse": "pg:server.auth.aliases._rows_in_postgres",
@@ -476,6 +488,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/retention_backfill.py:_org_items": (
             "pg:server.core.pg_org_retention.page"
         ),
+        # The export's left-behind leg, as for org_model_calls.
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
         "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
         "server/knowledge/store/conversations.py:session_reach_rows": (
@@ -515,7 +529,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
         # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
         "server/core/instances.py:_read_live_keeper": "ch_only",
-        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:read_below_both": "pg:server.core.pg_instances.below",
         "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
         "server/core/instances.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",

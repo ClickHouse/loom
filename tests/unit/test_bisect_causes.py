@@ -72,7 +72,7 @@ class Tracker:
             self.rows[ref(n, repo)] = {"repo": repo, "number": n, "is_pr": is_pr, "title": title}
         return self
 
-    def repos(self) -> list[str]:
+    async def repos(self) -> list[str]:
         return [APP, DOCS]
 
     async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, Any]:

@@ -16,6 +16,7 @@ from server.core.past_time import merged_coverage
 from server.core.read_envelope import (
     SERVED_STATES,
     UNREAD_REASONS,
+    Applied,
     Coverage,
     CoverageView,
     NextCall,
@@ -29,7 +30,13 @@ from server.knowledge.app.knowledge_search import refuse_past_facets
 from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
-from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS, SearchInput, SearchOutput
+from server.memory.api.models_loom_search import (
+    SEARCH_HIT_FIELDS,
+    SearchInput,
+    SearchOutput,
+    memory_filter,
+)
+from server.memory.api.models_search import TypeCheck
 from server.memory.app import private_notes, searched
 from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
@@ -53,9 +60,9 @@ from server.memory.app.loom_search.plan import (
     served_order,
 )
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.output import page_expired_output
-from server.memory.app.search_pages import PAGE_VERSION
+from server.memory.app.search_pages import PAGE_VERSION, ParkedPage
 from server.memory.domain.search_types import Looked, NotesRead, RecentNote
 from server.observability import metrics
 from server.observability.invocation import call_transport
@@ -112,6 +119,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         version = found[2].get("v") if found is not None else None
         if found is None or version not in _PAGE_VERSIONS:
             return _page_expired(input)
+        _refuse_another_type(input, found)
         if version == parked.PAGE_VERSION_REFS:
             page = await parked.search_query_page(input, found)
             if page is None:
@@ -151,13 +159,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             coverage_add_leg(cov, expanded)
         coverage, counted = _answer_coverage(plan, cov, pasts, payload)
         metrics.record_coverage("search.query", coverage)
-        applied = [
-            a
-            for a in (plan.order_applied, plan.live_applied, plan.recheck_applied)
-            if a is not None
-        ]
-        applied += payload.pop(SERVED_APPLIED, [])
-        applied += expanding.applied if expanding is not None else ()
+        applied = _applied(plan, payload, expanding)
         out = SearchOutput.model_validate(
             {
                 **payload,
@@ -171,9 +173,36 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._live_legs = live_legs
         out._repo_namespace = plan.repo_namespace
         out._named = plan.named
+        out._memory_home = memory_home(plan)
         out._recent = recent
         out._private_hits = private_hits
-        return _with_team_part(out, input, await _where(plan, cov, looked, out), team_block)
+        return _with_team_part(
+            out, input, await _where(plan, cov, looked, out), team_block, looked["memory"].home
+        )
+
+
+def _refuse_another_type(input: SearchInput, found: ParkedPage) -> None:
+    """Refuse a call for a page of the hits a reply budget cut or of a listing by date that
+    names another `entity_type` than its first call: these pages serve what that call kept,
+    by its stored arguments."""
+    blob = found[2]
+    if blob.get("v") in (parked.PAGE_VERSION_REFS, parked.PAGE_VERSION_RECENT):
+        type_check.refuse_another_type(
+            input.entity_type, (blob.get("args") or {}).get("entity_type")
+        )
+
+
+def _applied(
+    plan: SearchPlan, payload: dict[str, Any], expanding: links_expand.Expanding | None
+) -> list[Applied]:
+    """What the answer served in place of what was asked: the plan's order, live and
+    recheck clamps, the sections' (taken off `payload`) and `expand`'s."""
+    applied = [
+        a for a in (plan.order_applied, plan.live_applied, plan.recheck_applied) if a is not None
+    ]
+    applied += payload.pop(SERVED_APPLIED, [])
+    applied += expanding.applied if expanding is not None else ()
+    return applied
 
 
 def _with_team_part(
@@ -181,16 +210,22 @@ def _with_team_part(
     input: SearchInput,
     where: searched.Told,
     block: dict[str, str] | None = None,
+    home: str = "",
 ) -> SearchOutput:
     """`out`, saying `where` it looked, with what the team's ledger row counts of it
     (`private_notes.team_part`) when it serves private notes or says otherwise to the team:
     its memory section without them, those an `all_mine` search ranked among its results
-    included, whose reader fields are then `block`."""
+    included, whose reader fields are then `block`, and without `home`, the caller's home
+    an `entity_type` left unread or checked on its ranked hits alone, in its `type_check`."""
     out.searched = where.own
     ranked = out.memory.get("results") or []
     rows = private_notes.team_rows(ranked, input.namespace)
-    if len(rows) < len(ranked) or out.memory.get("private_results") or where.own != where.team:
+    named = out.memory.get("private_results") or home
+    if len(rows) < len(ranked) or named or where.own != where.team:
         memory = {k: v for k, v in out.memory.items() if k != "private_results"}
+        if home and isinstance(check := memory.get("type_check"), dict):
+            team_check = type_check.without(TypeCheck.model_validate(check), home)
+            memory["type_check"] = team_check.model_dump()
         team = {**memory, "results": rows, **(block or {})}
         out._team_part = out.model_copy(update={"memory": team, "searched": where.team})
     return out
@@ -413,7 +448,7 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
     if not settings.knowledge_gaps_enabled:
         return
     input, repo_namespace = plan.input, plan.repo_namespace
-    if input.reviewed_only or date_window.asked(input) or plan.filters:
+    if memory_filter(input) is not None or date_window.asked(input) or plan.filters:
         return  # a filtered search that finds nothing is no gap in the namespace
     if plan.instants is not None or plan.named is not None:
         return  # another time, or a named set, asks about other than today's namespace

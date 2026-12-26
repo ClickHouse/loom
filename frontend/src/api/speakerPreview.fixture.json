@@ -160,6 +160,25 @@
               "deleted": false,
               "deleted_at": null,
               "role": "commented"
+            },
+            {
+              "source_uri": "https://tracker.example.com/acme/app/issues/57",
+              "title": "Nightly export drops rows",
+              "item_time": "2026-10-05T08:30:00",
+              "item_type": "issue_thread",
+              "source_name": "Tracker",
+              "revision": 3,
+              "matched_names": ["Ana Ruiz"],
+              "selected_names": ["Ana Ruiz"],
+              "match_basis": "email",
+              "turns": 1,
+              "turn_sha256s": ["39e5d2f67514b5fa1020180822ed82adb2a219f74f48a1a7aaf17f7a922a27c2"],
+              "participant_only": false,
+              "on_hold": false,
+              "hold_ids": [],
+              "deleted": false,
+              "deleted_at": null,
+              "role": "commented"
             }
           ],
           "documents_more": 0,
@@ -220,7 +239,7 @@
         }
       ],
       "preview_id": "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
-      "preview_sha256": "4a77fd09b8c537a79b760c67b2f1fdc405fa678ddca8ed6c5c0f7903c0e40991",
+      "preview_sha256": "ca7bdb062337a1f4f915707112dee223066e11c996cb0fe4289882ba1bab8766",
       "leads_with_unchecked": false,
       "as_of": "2026-12-01T00:00:00",
       "truncated": true,
@@ -239,7 +258,7 @@
     "scope_type": "speaker",
     "scope_value": "{\"preview_id\":\"0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20\",\"namespaces\":[\"eng\",\"support\"],\"identifiers\":{\"emails\":[\"ana@acme.com\"],\"slack_user_ids\":[\"U0123\",\"U0456\",\"U0789\"],\"speaker_names\":[\"Ana R.\"],\"upstream_ids\":[\"github:octo-ana\"]},\"selection\":{\"eng\":{\"zoom://eng/2\":[],\"zoom://eng/3\":[\"Ana Ruiz\"]}},\"titles\":{\"eng\":{\"zoom://eng/1\":\"retitle\",\"zoom://eng/3\":\"keep\"}},\"mirrors\":{\"acl-0123456789abcdef0123abcd\":\"include\"},\"include_naming_decisions\":true,\"retitle_later\":true}",
     "requester": "dana@acme.com",
-    "preview_sha256": "4a77fd09b8c537a79b760c67b2f1fdc405fa678ddca8ed6c5c0f7903c0e40991",
+    "preview_sha256": "ca7bdb062337a1f4f915707112dee223066e11c996cb0fe4289882ba1bab8766",
     "reference": "PRIV-4411"
   }
 }

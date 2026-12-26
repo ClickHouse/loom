@@ -86,11 +86,13 @@
       "participants": [
         {
           "name": "Monitor",
-          "email": null
+          "email": null,
+          "person": null
         },
         {
           "name": "Ana Lima",
-          "email": null
+          "email": null,
+          "person": "entity:person/u0123abcd"
         }
       ],
       "turns": [

@@ -561,6 +561,64 @@ async def test_a_page_number_link_asked_at_its_own_size_is_sent_as_it_is(
         assert str(fake.requests[0].url) == url
 
 
+@pytest.mark.parametrize(
+    ("page", "per_page"),
+    [
+        ("\u00b2", "100"),
+        ("\u0663", "100"),
+        ("9" * 10, "100"),
+        ("9" * 5000, "100"),
+        ("-1", "100"),
+        ("1_0", "100"),
+        ("", "100"),
+        ("3", "\u00b2"),
+        ("3", "\u0663"),
+        ("3", "9" * 10),
+        ("3", "-1"),
+        ("3", "1_0"),
+    ],
+    ids=[
+        "superscript",
+        "arabic-indic",
+        "ten",
+        "5000",
+        "minus",
+        "underscore",
+        "empty",
+        "size-superscript",
+        "size-arabic-indic",
+        "size-ten",
+        "size-minus",
+        "size-underscore",
+    ],
+)
+async def test_a_page_number_link_whose_page_or_size_is_no_count_is_sent_as_it_is(
+    fake: FakeGitHub, page: str, per_page: str
+) -> None:
+    """Fails when a next link's `page` or `per_page` is converted at any length, from a
+    minus sign or an underscore, or from digits outside ASCII, which `int` refuses or
+    reads as a number the link does not write: the client raises, or asks another page
+    than the link names. A link whose `page` is blank is a page-number link too, sent
+    at its own size."""
+    # An answer of its own: the listing stand-in converts the page it is asked.
+    fake.queue("/repositories/1000/issues", httpx.Response(200, json=_entries(1, 1)))
+    url = f"https://api.github.com/repositories/1000/issues?per_page={per_page}&page={page}"
+    await github_issues.issue_page(_inst(), REPO, since="", url=url, per_page=12)
+    [request] = fake.requests
+    assert request.url.params.multi_items() == [("per_page", per_page), ("page", page)]
+
+
+def test_a_count_is_ascii_digits_of_at_most_nine() -> None:
+    """Fails when a `page` or `per_page` reads as a number from a sign, a space or an
+    underscore, each of which `int` reads through, from no text, from digits outside
+    ASCII (one `int` refuses, one it reads) or from more than nine digits, or when nine
+    digits read as none."""
+    refused = ("\u00b2", "\u0663", "9" * 10, "9" * 5000, "-1", "+1", " 1", "1 ", "1_0", "", None)
+    assert [int(value) for value in ("+1", " 1", "1 ", "1_0")] == [1, 1, 1, 10]
+    assert [github_issues._count(value) for value in refused] == [0] * len(refused)
+    assert github_issues._count("999999999") == 999_999_999
+
+
 async def test_a_cursor_link_asked_smaller_sends_the_same_cursor(fake: FakeGitHub) -> None:
     for n in range(1, 1051):
         fake.issue(REPO, n, updated=n)
@@ -896,11 +954,11 @@ async def test_a_retry_after_that_is_a_date_is_the_wait_the_caller_and_the_budge
 
 
 async def test_a_wait_is_whole_seconds_for_the_caller_and_the_budget(
-    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets, wall: ManualClock
+    fake: FakeGitHub, events: Events, wall: ManualClock
 ) -> None:
-    """Fails when the wait is not rounded up: the caller is told a fraction of a second,
-    and the budget, told whole seconds, pauses for less than the caller waits."""
-    wall.advance(0.25)
+    """Fails when the wait is not rounded up: cut or rounded to the nearest second, a
+    reset 119.25 s ahead is a wait of 119 s, which ends before the reset."""
+    wall.advance(0.75)
     headers = {"x-ratelimit-reset": str(WALL + 120)}
     fake.queue(f"/repos/{REPO}/issues", httpx.Response(429, headers=headers))
     with pytest.raises(github_issues.RateLimited) as limited:
@@ -908,14 +966,6 @@ async def test_a_wait_is_whole_seconds_for_the_caller_and_the_budget(
     assert limited.value.retry_after_s == 120
     [report] = [e for e in events if e[0] == "report"]
     assert report[1:] == (True, 120.0)
-
-
-@pytest.mark.parametrize("value", ["\u00b2", "9" * 10, "9" * 5000, "-1", ""])
-def test_a_page_count_that_is_no_number_of_nine_digits_reads_as_none(value: str) -> None:
-    """Fails when a next link's `page` or `per_page` is converted at any length or from
-    digits `int` refuses: the client raises where the link is asked as it is."""
-    assert github_issues._count(value) == 0
-    assert github_issues._count("999999999") == 999999999
 
 
 async def test_a_retry_after_date_that_has_passed_leaves_the_wait_to_the_reset(

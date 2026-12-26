@@ -43,7 +43,7 @@ class _CH:
             return {"in_use": 1} if p.get("ns") in self.used else None
         if "count()" in sql:
             return {"n": 0}
-        if "FROM loom.namespaces FINAL" in sql and p.get("ns") in self.registered:
+        if "AS present FROM loom.namespaces" in sql and p.get("ns") in self.registered:
             return {"owner": "someone", "x": 1}
         return None
 
@@ -303,6 +303,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
+        "loom.answer_feedback",  # its own predicate: an answer's record, by any namespace read
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
@@ -315,6 +316,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
         "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
+        "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

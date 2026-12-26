@@ -134,6 +134,7 @@ class _Repo:
         }
         self.misses = misses or {}
         self.scip_paths = {"src/A.cpp"} if scip_paths is None else scip_paths
+        self.repairs: dict[str, str] | Exception = {}
         self.coverage_asked: list[list[str]] = []
         self.edge_limits: list[int] = []
 
@@ -173,6 +174,13 @@ class _Repo:
 
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
+
+    async def get_states(self, org, ns, keys):
+        assert (org, ns) == ("o", "n")
+        assert set(keys) == {"dependents_owed", "dependents_pending", "dependents_scans"}
+        if isinstance(self.repairs, Exception):
+            raise self.repairs
+        return self.repairs
 
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set()
@@ -768,6 +776,38 @@ async def test_callers_carries_envelope_and_hop_counts(intel) -> None:
             )
         )
     assert out.epistemic == "exact" and out.by_hop_counts == {1: 2, 2: 3}
+
+
+@pytest.mark.parametrize(
+    "repairs, cause",
+    [
+        ({"dependents_owed": "1"}, "repair_pending"),
+        ({"dependents_pending": "2"}, "repair_pending"),
+        ({"dependents_scans": "1"}, "repair_pending"),
+        (RuntimeError("unreadable"), "repair_state_unread"),
+    ],
+)
+async def test_an_empty_walk_needs_a_drained_repair_queue(intel, repairs, cause) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    repo = _Repo()
+    repo.callers.clear()
+    ask = CodeCallersInput(org="o", namespace="n", name="DB::A::insert", include_ambiguous=False)
+    with patch.object(intel, "CodeRepo", return_value=repo):
+        for state, expected in (
+            (repairs, ("lower_bound", [cause])),
+            (
+                {"dependents_pending": "0", "dependents_scans": "0", "dependents_owed": ""},
+                ("exact", []),
+            ),
+        ):
+            repo.repairs = state
+            for answer in (
+                await intel.handle_code_callers(ask),
+                await intel.handle_code_callees(ask),
+                await _impact(impact, repo, name="DB::A::insert"),
+            ):
+                assert (answer.epistemic, answer.causes) == expected
 
 
 async def test_a_scip_edge_from_a_file_changed_since_the_compiler_run_is_no_proof(intel) -> None:

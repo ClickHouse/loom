@@ -40,9 +40,17 @@ class Records:
         self.schema_reads: list[tuple[str, str]] = []
         self.fail = False
 
-    def put(self, ns: str, key: str, fields: dict[str, Any], *, schema: str = "finding") -> str:
+    def put(
+        self,
+        ns: str,
+        key: str,
+        fields: dict[str, Any],
+        *,
+        schema: str = "finding",
+        source_class: str = "asserted",
+    ) -> str:
         self.heads[(ns, schema, key)] = RecordHead(
-            ns, schema, key, "r1", "bot", "bo@example.com", "s1", json.dumps(fields)
+            ns, schema, key, "r1", "bot", "bo@example.com", "s1", json.dumps(fields), source_class
         )
         self.schemas.setdefault((ns, schema), {"status": "active", "link_json": LINK_JSON})
         return finding_address(ns, schema, key)
@@ -73,10 +81,28 @@ def resolve(namespaces: tuple[str, ...], addresses: list[str]) -> dict[str, Reco
     return asyncio.run(findings.resolve_records(ORG, namespaces, addresses))
 
 
+@pytest.mark.parametrize(
+    ("stored_class", "named"),
+    [("imported", "imported"), ("external", "external"), ("", "imported"), ("asserted", "")],
+)
+def test_a_finding_s_record_names_the_class_of_its_title(
+    stored: Records, stored_class: str, named: str
+) -> None:
+    """Fails when a finding's record node names no class for a copied record: its title is
+    the record's own text, which the fence reads by the node's class, and a record written
+    before records stored a class reads as copied."""
+    from server.knowledge.app.item_links_read import _finding_end
+
+    address = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY}, source_class=stored_class)
+    node = resolve((NS,), [address])[address]
+    assert node == RecordNode(NS, SUMMARY, named)
+    assert _finding_end(address, node).source_class == named
+
+
 def test_a_finding_resolves_to_its_record_titled_with_its_own_text(stored: Records) -> None:
     address = stored.put(NS, "k1", {"item": ISSUE, "summary": SUMMARY})
 
-    assert resolve((NS,), [address, ISSUE]) == {address: RecordNode(NS, SUMMARY)}
+    assert resolve((NS,), [address, ISSUE]) == {address: RecordNode(NS, SUMMARY, "")}
     assert stored.schema_reads == [(NS, "finding")]
 
 
@@ -85,7 +111,7 @@ def test_a_percent_encoded_key_resolves_the_decoded_key(stored: Records) -> None
     assert address == "record:pub/finding/finding%3A3f9a"
     stored.put(NS, "finding%3A3f9a", {"item": ISSUE, "summary": "the undecoded key"})
 
-    assert resolve((NS,), [address]) == {address: RecordNode(NS, SUMMARY)}
+    assert resolve((NS,), [address]) == {address: RecordNode(NS, SUMMARY, "")}
     assert stored.head_reads == [[(NS, "finding", "finding:3f9a")]]
 
 
@@ -98,9 +124,9 @@ def test_one_head_read_and_one_schema_read_per_distinct_schema(stored: Records) 
     got = resolve((NS,), [a, b, c])
 
     assert got == {
-        a: RecordNode(NS, "one"),
-        b: RecordNode(NS, "two"),
-        c: RecordNode(NS, "cause/k3"),
+        a: RecordNode(NS, "one", ""),
+        b: RecordNode(NS, "two", ""),
+        c: RecordNode(NS, "cause/k3", ""),
     }
     assert len(stored.head_reads) == 1
     assert sorted(stored.schema_reads) == [(NS, "cause"), (NS, "finding")]

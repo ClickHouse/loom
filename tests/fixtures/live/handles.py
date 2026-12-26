@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
 from server.clients import upstream_draw
+from server.core import instances
 from server.core.datetimes import utc_now
 from server.live.app import broker, query, registrations
 from server.live.domain import jsonrows
@@ -82,11 +82,12 @@ def serve(
     *,
     namespaces: Sequence[str] = ("team",),
     who: ScriptedReach | None = None,
+    source: str = "events",
 ) -> ScriptedReach:
-    """Serve `operations` on a ClickHouse source `events` in each namespace, read by
+    """Serve `operations` on a ClickHouse source `source` in each namespace, read by
     `engine`, to the caller `who` (a namespace reader by default)."""
     held: dict[tuple[str, str], Registration] = {
-        (ns, "events"): clickhouse_registration("events", namespace=ns) for ns in namespaces
+        (ns, source): clickhouse_registration(source, namespace=ns) for ns in namespaces
     }
     ops = {op.id: op for op in operations}
     caller = who or reach(hidden=False)
@@ -141,7 +142,7 @@ class MemoryHandles:
         async def fleet_at_cached(migration: int) -> bool:
             return self.fleet
 
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         return self
 
     async def insert_pages(self, rows: Sequence[Mapping[str, Any]], token: str) -> None:

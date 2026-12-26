@@ -4,6 +4,8 @@ whose every replica runs this build.
 
 Its namespaces, each registered: `c`, which every caller reads; `r1` and `r2`, which the
 minted subject does not; `k`, for a default label; and `w`, bot x's working namespace.
+Beside them `col-all`, a collection granted to everyone in the org, which only x's token
+names: a write after reading it drops it from its label as a removal.
 
 Its callers, each a bearer minted with this process's secret (`World.bearer`), each with
 a token id of its own (`World.jti`):
@@ -17,7 +19,8 @@ a token id of its own (`World.jti`):
 
 A bot's subject carries the world's tag (`World.subject`): a bot's name is unique across
 orgs. `read_as` and `write_as` send one op as a caller, under a run when one is named
-(`X-Loom-Run-Id`), and `run_begin` begins one. Skips without LOOM_CH_HOST.
+(`X-Loom-Run-Id`), and `run_begin` begins one. `assert_derivation_required` checks the
+answer to a write that declares nothing after reading nothing. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -37,8 +40,21 @@ from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 NAMESPACES = ("c", "r1", "r2", "k", "w")
+EVERYONE_COLLECTION = "col-all"
 P1 = "p1@example.com"
 BASE_URL = "http://loom.test"
+
+
+def assert_derivation_required(r: httpx.Response) -> None:
+    """`r` refuses a bot's write that declares nothing after reading nothing: 422
+    `VALIDATION_FAILED` with reason `derivation_required`, naming no namespace."""
+    assert r.status_code == 422, r.text[:400]
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["namespaces"]) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+        [],
+    ), detail
 
 
 @dataclass
@@ -83,7 +99,8 @@ class World:
 
     def _roles(self, caller: str) -> dict[str, str]:
         if caller == "x":
-            return {ns: "writer" if ns in ("c", "w") else "viewer" for ns in NAMESPACES}
+            roles = {ns: "writer" if ns in ("c", "w") else "viewer" for ns in NAMESPACES}
+            return {**roles, EVERYONE_COLLECTION: "viewer"}
         if caller == "minted":
             return {ns: "writer" for ns in NAMESPACES if ns not in ("r1", "r2")}
         return dict.fromkeys(NAMESPACES, "viewer")
@@ -141,9 +158,12 @@ class World:
         return str(begun["run_id"])
 
     async def _seed(self, ch: Any) -> None:
-        """The namespaces, p1's grants and bot x's row."""
+        """The namespaces, p1's grants, the collection granted to everyone and bot x's
+        row."""
         from server.auth import machines
+        from server.core import grant_cache
         from server.identity.app import account_admin
+        from server.identity.store import collections as collections_repo
 
         now = datetime.now(UTC).replace(tzinfo=None)
         await register_rows(
@@ -159,8 +179,9 @@ class World:
                     "classification": "standard",
                     "created_at": now,
                     "updated_at": now,
+                    "kind": "collection" if ns == EVERYONE_COLLECTION else "memory",
                 }
-                for ns in NAMESPACES
+                for ns in (*NAMESPACES, EVERYONE_COLLECTION)
             ],
         )
         await grant_rows(
@@ -180,6 +201,25 @@ class World:
                 for ns in NAMESPACES
             ],
         )
+        # As collection.create and grants.create write them.
+        await collections_repo.write(collections_repo.collection_row(self.org, EVERYONE_COLLECTION))
+        await grant_cache.changed(self.org, kind=grant_cache.COLLECTIONS)
+        await grant_rows(
+            ch,
+            [
+                {
+                    "org": self.org,
+                    "namespace": EVERYONE_COLLECTION,
+                    "subject": "everyone",
+                    "role": "viewer",
+                    "granted_at": now,
+                    "granted_by": "owner@example.com",
+                    "revoked_at": None,
+                    "version": 1,
+                    "status": "active",
+                }
+            ],
+        )
         _, public = machines.generate_key()
         bot = account_admin.bot_from(
             name=self.subject("x").removeprefix("sa:"),
@@ -190,32 +230,55 @@ class World:
         await account_admin.create_bot(bot, by="label-world", replace=False)
 
 
+@pytest.fixture
+def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The label scope loader boot installs, with the memory plane's writer rules; put
+    back after."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+    from server.memory.app import run_reads
+
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
+    namespace_labels.install(bot_of=run_reads.bot_family)
+
+
 @pytest_asyncio.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     """A fresh world, served in this process, every replica at this build."""
-    from fastapi import FastAPI
-
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.core import instances
     from server.memory.app import run_reads
+    from server.memory.store import run_reads as run_reads_store
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def at_this_build(*_: Any) -> bool:
         return True
+
+    # The gate opens on that fleet, but its deployment-wide key reads absent and takes no write:
+    # a stored key makes a later process with no heartbeat refuse a bot 503 `fleet_unread`.
+    async def key_absent() -> bool:
+        return False
+
+    async def no_key_write() -> None:
+        return None
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(instances, "live_replicas_at", at_this_build)
-    monkeypatch.setattr(machines, "fleet_at_cached", at_this_build)
-    monkeypatch.setattr(run_reads._gate_state, "opened", False)
+    monkeypatch.setattr(instances, "fleet_at_cached", at_this_build)
+    monkeypatch.setattr(run_reads, "_gate_state", run_reads.GateState())
+    monkeypatch.setattr(run_reads_store, "gate_opened", key_absent)
+    monkeypatch.setattr(run_reads_store, "note_gate_opened", no_key_write)
     run_reads._seen.clear()
     run_reads._families.clear()
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL, timeout=60.0) as c:

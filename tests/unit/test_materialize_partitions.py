@@ -274,3 +274,11 @@ def test_the_probe_counts_the_parts_an_index_kept():
     unconsulted = json.dumps([{"Plan": {"Indexes": [{"Type": "Partition", "Selected Parts": 2}]}}])
     assert bc.parts_lacking_index(unconsulted, "i") == 2
     assert bc.parts_lacking_index(json.dumps([{"Plan": {"Node Type": "ReadNothing"}}]), "i") == 0
+
+
+def test_each_probe_looks_up_a_token_of_its_own() -> None:
+    # A fixed token ends up in stored text and keeps the part holding it.
+    probes = [bc.index_probe_sql("loom.t", "lowerUTF8(c)", in_partition=False) for _ in range(2)]
+    tokens = [re.search(r"\['([a-z]+)'\]", sql).group(1) for sql in probes]  # type: ignore[union-attr]
+    assert tokens[0] != tokens[1]
+    assert all(len(token) == 24 for token in tokens)

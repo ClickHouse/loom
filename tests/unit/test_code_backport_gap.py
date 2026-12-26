@@ -257,7 +257,7 @@ class _Source:
             down,
         )
 
-    def repos(self):
+    async def repos(self):
         return ["ClickHouse/ClickHouse"]
 
     async def items_by_number(self, org, ns, nums):

@@ -36,6 +36,8 @@ _NONE = "none"  # it sends nothing that draws
 _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.connected_oauth": (_NONE, "constants and a scope parser; token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.insights.app.compliance_sections": (_NONE, "each client's ORIGIN, a host a pack names"),
+    "server.knowledge.app.archive_leg": (_NONE, "the turn's error classes; its judge's turn"),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
@@ -45,9 +47,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
     "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
-    "server.knowledge.app.ingest_run": (_NONE, "dependency_checks.down with no source to probe"),
+    "server.knowledge.app.ingest_run": (
+        _NONE,
+        "dependency_checks.down with no source to probe; _vendor's errors",
+    ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
+    "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",
@@ -55,6 +62,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
+    "server.knowledge.app.recording_summaries": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.revalidation_github": (_UNDER, "source_sync._sync_turn's last phase"),
     "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),

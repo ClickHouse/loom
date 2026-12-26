@@ -99,6 +99,7 @@ export function changedSinceListed(listed: ListedDocument, live: LiveRevision): 
 const SOURCE_OWNERS = new Map([
   ["worker:knowledge-source-sync", "a document source's sync"],
   ["worker:code-repo-documents", "the code index, from a repository's Markdown file"],
+  ["worker:live-schema-cards", "a live source's schema cards"],
 ]);
 
 /** Who wrote a revision, as the server's notes name a writer: "dana (person)",

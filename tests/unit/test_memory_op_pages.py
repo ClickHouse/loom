@@ -19,7 +19,7 @@ from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import search_pages as sp
 from server.memory.app.search import guidance
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.transport.reply_budget import PARKERS
 from tests.unit._search_pages_fakes import PageStore, callers_namespaces, search_hit
@@ -118,19 +118,23 @@ def decisions(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             for key in params["keys"]
         ]
 
-    async def heads(idents: Any) -> dict[Any, Any]:
+    async def heads(idents: list[IdentityKey]) -> dict[IdentityKey, MemoryRow]:
         return {
-            ident: SimpleNamespace(
+            ident: MemoryRow(
                 memory_id=f"id-{ident[5]}",
-                version=1,
-                memory_type="decision",
+                org=ident[0],
                 namespace=ident[1],
                 agent=ident[2],
                 user_id=ident[3],
                 session_id=ident[4],
                 memory_key=ident[5],
+                memory_type="decision",
                 value="o",
-                source_resource_id="",
+                confidence=1.0,
+                version=1,
+                pinned=False,
+                created_at=datetime(2026, 1, 1),
+                expires_at=None,
             )
             for ident in idents
         }
@@ -370,6 +374,50 @@ async def test_a_demonstrations_page_serves_the_examples_and_their_block_without
 
 
 @pytest.mark.asyncio
+async def test_a_demonstrations_page_names_a_copied_example_s_class_and_fences_its_pair(
+    monkeypatch: pytest.MonkeyPatch, store: PageStore
+) -> None:
+    """A parked example keeps its memory's class: a page that serves a copied one names
+    that class on the example and on the answer, and its few-shot block fences that pair
+    under the sentence that says what the markers mean; a page of examples written in
+    Loom names none and holds no marker."""
+    from server.memory.domain.prompt_fence import DATA_FENCE_MARK, UNTRUSTED_NOTE
+
+    def example(key: str, rank: float, label: str, source_class: str) -> Any:
+        hit = _example(key, rank, label)
+        hit.source_class = source_class
+        return hit
+
+    _searched(
+        monkeypatch,
+        [
+            example("e1", 0.9, "spam", "asserted"),
+            example("e2", 0.8, "ham", "imported"),
+            example("e3", 0.7, "spam", "asserted"),
+            example("e4", 0.6, "ham", "asserted"),
+        ],
+    )
+    first = await _demonstrate()
+    assert first.source_class == "imported"
+    sent = MemoryDemonstrateInput(org="o", namespace="n", query="is this spam", k=4)
+    page = await _demonstrate(**(await _cut("memory.demonstrate", first, sent, 1)).arguments)
+    assert [(d.memory_key, d.source_class) for d in page.demonstrations] == [
+        ("e2", "imported"),
+        ("e3", ""),
+        ("e4", ""),
+    ]
+    assert page.source_class == "imported"
+    block = page.few_shot_block
+    assert block.startswith(f"{UNTRUSTED_NOTE}\n\n<<data example ")
+    assert len(DATA_FENCE_MARK.findall(block)) == 1
+    assert block.endswith("\n\nInput: about e3\nLabel: spam\n\nInput: about e4\nLabel: ham")
+    own = await _demonstrate(**(await _cut("memory.demonstrate", first, sent, 2)).arguments)
+    assert [d.memory_key for d in own.demonstrations] == ["e3", "e4"]
+    assert own.source_class == "" and not DATA_FENCE_MARK.search(own.few_shot_block)
+    assert UNTRUSTED_NOTE not in own.few_shot_block
+
+
+@pytest.mark.asyncio
 async def test_an_expired_demonstrations_page_abstains_with_page_expired(
     monkeypatch: pytest.MonkeyPatch, store: PageStore
 ) -> None:
@@ -412,7 +460,9 @@ def _procedure_rows(monkeypatch: pytest.MonkeyPatch, names: list[str]) -> dict[s
 
     async def by_keys(_ident: Any, keys: list[str], **_: Any) -> list[Any]:
         return [
-            SimpleNamespace(memory_key=k, value=rows[k], expires_at=None) for k in keys if k in rows
+            SimpleNamespace(memory_key=k, value=rows[k], expires_at=None, source_class="asserted")
+            for k in keys
+            if k in rows
         ]
 
     async def goal_sims(org: str, goal: str, keys_by_ns: dict[str, list[str]]) -> Any:

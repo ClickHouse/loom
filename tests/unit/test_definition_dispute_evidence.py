@@ -131,19 +131,19 @@ def _without_requests(out: Any) -> dict[str, Any]:
 
 async def test_a_claim_serves_its_writer_class_and_source(namespace: dict[str, Any]) -> None:
     namespace["heads"][A] = _head(
-        A, THIRTY, version=4, actor="human:ana", source_class="user", source_resource_id="doc-7"
+        A, THIRTY, version=4, actor="human:ana", source_class="asserted", source_resource_id="doc-7"
     )
     namespace["heads"][B] = _head(B, NINETY, actor="process:sync", source_class="imported")
     claim = disputes.head_claim(namespace["heads"][A], NOW)
     assert claim is not None
     assert (claim.actor, claim.source_class, claim.source_resource_id) == (
         "human:ana",
-        "user",
+        "asserted",
         "doc-7",
     )
     (dispute,) = (await _read()).disputes
     assert [(c.version, c.actor, c.source_class, c.source_resource_id) for c in dispute.claims] == [
-        (4, "human:ana", "user", "doc-7"),
+        (4, "human:ana", "asserted", "doc-7"),
         (1, "process:sync", "imported", ""),
     ]
 

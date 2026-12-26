@@ -273,8 +273,10 @@ async def _links_and_releases(
 # namespace: the key is that scope (org, principal, code namespace), and the value its
 # newest _RECENT_MAX answers as (answered at, the draft's words, the scope digest of each
 # tracker namespace it read, the answer), oldest first. A digest that changed since, an
-# audience or a repository list edited, retires the answer. The cap counts scopes, so one
-# busy scope never drops another's answers.
+# audience or a repository list edited, retires the answer. An answer that read a binding
+# on Loom's store is never kept: what it holds follows the caller's read scope and the
+# documents an erasure removes, which no digest here records. The cap counts scopes, so
+# one busy scope never drops another's answers.
 _RECENT_MAX = 16
 _Remembered = tuple[float, frozenset[str], tuple[tuple[str, str], ...], Any]
 _RECENT: TtlCache[tuple[str, str, str], tuple[_Remembered, ...]] = TtlCache(
@@ -295,12 +297,15 @@ def _recent_scope(org: str, code_ns: str) -> tuple[str, str, str]:
     return org, current_caller()[0], code_ns
 
 
-def _scope_key(org: str, namespace: str) -> str:
-    """The tracker namespace's scope digest now; "" for one that is not configured."""
+def _scope_key(org: str, namespace: str) -> str | None:
+    """The tracker namespace's scope digest now; "" for one that is not configured, None
+    for a binding on Loom's store, whose answers are never replayed."""
     from server.tracker.domain.namespaces import tracker_namespace
 
     ns = tracker_namespace(org, namespace)
-    return ns.scope_key if ns is not None else ""
+    if ns is None:
+        return ""
+    return None if ns.store == "loom" else ns.scope_key
 
 
 def remember_answer(
@@ -312,9 +317,13 @@ def remember_answer(
     now = time.monotonic()
     scope = _recent_scope(org, code_ns)
     ttl = settings.tracker_dupcheck_recent_ttl_s
-    keys = tuple((ns, _scope_key(org, ns)) for ns in dict.fromkeys(read))
+    keys: list[tuple[str, str]] = []
+    for ns in dict.fromkeys(read):
+        if (key := _scope_key(org, ns)) is None:
+            return  # a binding on Loom's store
+        keys.append((ns, key))
     kept = [a for a in _RECENT.get(scope, ()) if now - a[0] <= ttl and a[1] != words]
-    kept.append((now, words, keys, out))
+    kept.append((now, words, tuple(keys), out))
     _RECENT.put(scope, tuple(kept[-_RECENT_MAX:]))
 
 
@@ -354,7 +363,7 @@ async def _attach_links(
         src = tsource.tracker_source(org, ns)
         if not src.known:
             return
-        repos = src.repos()
+        repos = await src.repos()
         only = repos[0] if len(repos) == 1 else ""
         keys = {(dl.repo_of(r, only), int(r.get("number") or 0)) for r in group}
         found = await src.fix_prs_of_issues(org, ns, sorted(keys))

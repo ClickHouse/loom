@@ -4,7 +4,7 @@ import { SKILL_EVIDENCE_MAX, SKILL_NOTE_MAX } from "../api/skills";
 
 export const NOTE_LABEL = "Note (optional)";
 export const NOTE_ON_SAVE = "What this revision changes and why. Reviewers read it in History.";
-export const NOTE_ON_FORK = "What the fork is for.";
+export const NOTE_ON_FORK = "What the copy is for.";
 export const NOTE_ON_ARCHIVE = "Why the skill is archived.";
 /** Under the field of a note that is too long. */
 export const NOTE_TOO_LONG = `At most ${SKILL_NOTE_MAX} characters.`;

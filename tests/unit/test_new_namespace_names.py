@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -48,7 +49,7 @@ def _ch(*, registered: bool = False, stored_in: str = "") -> RecordingCH:
     """Answers the registry read (a row when `registered`) and the in-use read (a row
     when its statement reads the table `stored_in`, the one table holding the name)."""
     ch = RecordingCH(strict=False)
-    ch.on("FROM loom.namespaces\n", [{"present": 1}] if registered else [])
+    ch.on("AS present FROM loom.namespaces", [{"present": 1}] if registered else [])
     if stored_in:
         ch.on(re.compile(_reads_table(stored_in)), [{"in_use": 1}])
     return ch
@@ -188,8 +189,11 @@ def test_a_grant_on_a_new_name_of_another_alphabet_is_refused(
     async def _nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def _write(*_a: Any, **_k: Any) -> Any:
-        return "now", "bob"
+    written: list[str] = []
+
+    async def _write(inp: GrantsCreateInput, *_a: Any, **_k: Any) -> grants.Granted:
+        written.append(inp.namespace)
+        return grants.Granted(datetime(2026, 1, 1), "bob", [], None)
 
     _ch().install(monkeypatch)
     monkeypatch.setattr(grants, "_enforce_code_ceiling", _nothing)
@@ -198,6 +202,7 @@ def test_a_grant_on_a_new_name_of_another_alphabet_is_refused(
     with pytest.raises(ar.NewNameRefused):
         asyncio.run(grants.store_grant(inp))
     asyncio.run(grants.store_grant(inp.model_copy(update={"namespace": "team-x"})))
+    assert written == ["team-x"]
 
 
 @pytest.mark.parametrize("op_name", ["memory.copy_to", "memory.cross_promote"])

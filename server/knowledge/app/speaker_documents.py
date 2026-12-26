@@ -14,15 +14,16 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.clients import slack
-from server.core import pg
+from server.core import ch_params, label_scope, pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
+from server.core.listed_names import quoted_name
 from server.core.pg_lease import PublicationPending
 from server.erasure.domain.person_hash import key_prefix
 from server.erasure.domain.speaker_match import (
@@ -34,9 +35,11 @@ from server.erasure.domain.speaker_match import (
 )
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import (
+    copy_freshness,
     discussion_reads,
     document_removals,
     document_state,
+    hidden_reads,
     mirrors,
     removal_audit,
     source_draw,
@@ -61,6 +64,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR, paragraph_turn_map
 from server.knowledge.domain.transcripts import drive_export_turn_map
+from server.knowledge.domain.unfurl import CARRY, Carry, Sections
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import sources as sources_store
@@ -143,6 +147,14 @@ class LoadedDoc:
     source_name: str  # the first one, '' for none: attribution only
     item_type: str
     item_time: datetime | None
+
+    @property
+    def unfurled(self) -> Sections | None:
+        """The pages the head quotes after its item's text (`documents.unfurl_json`), over
+        `text`; None for none. A rewrite moves them, and cuts each one only its removed
+        turns linked (`speaker_text.remove_turns`)."""
+        raw = self.row.unfurl_json
+        return Sections.from_json(raw, self.text) if raw else None
 
 
 async def discussion_namespaces(
@@ -283,7 +295,10 @@ def _parsed_map(text: str, item_time: datetime | None) -> TurnMap | None:
     return drive_export_turn_map(text, item_time=item_time) or paragraph_turn_map(text)
 
 
-async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, LoadedDoc]:
+async def loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, LoadedDoc]:
+    """Each discussion document of `rows`, heads already read, with its turn map: the
+    stored one at its revision, else one read from the text (a Meet export's markers, or
+    `<label>: ` paragraphs); a document with neither is left out. One statement."""
     maps = await discussion_reads.turn_maps(org, ns, [(r.source_uri, r.revision) for r in rows])
     out: dict[str, LoadedDoc] = {}
     for row in rows:
@@ -323,7 +338,7 @@ async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), own_write=True)
-    return await _loaded(org, ns, rows)
+    return await loaded(org, ns, rows)
 
 
 async def turn_maps(
@@ -341,7 +356,7 @@ async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, Load
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), include_superseded=True)
-    return await _loaded(org, ns, [r for r in rows if r.superseded_at is not None])
+    return await loaded(org, ns, [r for r in rows if r.superseded_at is not None])
 
 
 async def unpublished_heads(org: str, ns: str, uris: Sequence[str]) -> list[str]:
@@ -404,6 +419,8 @@ class SpeakerSources:
     # whose copies there the switch is retiring.
     retiring: frozenset[tuple[str, str]] = frozenset()
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
+    # every active source, mirrored ones included, whose identity streams name accounts
+    active: tuple[KnowledgeSource, ...] = ()
     # Namespaces whose mirror copies were not counted (MAX_MIRRORS_COUNTED): none of their
     # sources is answered, and they are not searched.
     uncounted: frozenset[str] = frozenset()
@@ -460,6 +477,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
         },
         retiring=frozenset((s.namespace, s.name) for s in found if s.source_id in left),
         served=served_,
+        active=tuple(found),
         uncounted=uncounted,
     )
 
@@ -689,6 +707,7 @@ __all__ = [
     "label_counts",
     "load_current",
     "load_deleted",
+    "loaded",
     "namespaces_matching",
     "owed_heads",
     "pending_uris",
@@ -708,6 +727,35 @@ __all__ = [
 class SpeakerTurnsRunning(Exception):
     """Sync turns that read the suppression entries before the saga wrote them still run
     past the wait's bound: the step runs again."""
+
+
+class SpeakerHeadsUnpublished(Exception):
+    """Documents of a namespace that a step records as gone or removes have a head
+    ClickHouse does not hold at its version: the step waits for the reconcile after a
+    ClickHouse restore to publish them or, for a document whose privacy removal is
+    purged, for the reconcile after a Postgres restore to delete its head."""
+
+    def __init__(self, namespace: str, count: int) -> None:
+        super().__init__(
+            f"{count:,} documents of {quoted_name(namespace)} have a head ClickHouse does not "
+            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
+            "or, for a document whose privacy removal is purged, "
+            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
+        )
+
+
+async def _funnel[T](org: str, ns: str, uris: Sequence[str], call: Awaitable[T]) -> T:
+    """`call`, a write of the removal funnel for an erasure. The funnel's refusal over a
+    head ClickHouse does not hold at its version (`HeadMoved`, worded for the caller of
+    a delete) is raised as `SpeakerHeadsUnpublished`, with the documents of `uris` that
+    have such a head counted (`unpublished_heads`), at least the refused one."""
+    try:
+        return await call
+    except HeadMoved as e:
+        waiting = 0
+        for part in ch_params.chunks(sorted(uris)):
+            waiting += len(await unpublished_heads(org, ns, part))
+        raise SpeakerHeadsUnpublished(ns, max(waiting, 1)) from e
 
 
 @dataclass(frozen=True, slots=True)
@@ -860,7 +908,8 @@ async def rewrite_document(
     """A new revision of `d` without the person's turns and participants (and with a
     neutral title when `retitle_at`), stored by `store_rewrite`. A removed author takes
     `source_author` and their `author:` tag with them (`kinds.author_kept`). Nothing is
-    stored when the new text, title or topic still holds a removed turn's 8-word run."""
+    stored when the item's new text, title or topic still holds a removed turn's 8-word
+    run; the pages the text still quotes are their hosts' words, not a turn's."""
     r = speaker_text.remove_turns(
         d.text,
         d.turn_map,
@@ -868,9 +917,11 @@ async def rewrite_document(
         turn_ids=m.turn_ids,
         participants=m.participants,
         retitle_at=retitle_at,
+        unfurled=d.unfurled,
     )
     removed, kept = _bodies(d, m.turn_ids)
-    leaks = leaked_windows([r.text, r.title, r.turn_map.topic], removed, kept)
+    own = r.unfurled.item_text(r.text) if r.unfurled is not None else r.text
+    leaks = leaked_windows([own, r.title, r.turn_map.topic], removed, kept)
     if leaks:
         log.warning(
             "speaker rewrite refused: %d removed windows survive (erasure %s)", leaks, erasure_id
@@ -912,12 +963,15 @@ async def store_revision(
     turn_map: TurnMap | None = None,
     hidden: HiddenMarks | None = None,
     carry_original: bool = False,
+    unfurled: Sections | None | Carry = CARRY,
 ) -> StoredRevision:
     """`content` stored as the next revision of the head `row` through the document
     funnel, as the writer the head had when a source owns it, else as `writer`, and
     checked against the version read (`read_version`), so a write since is never
     overwritten: that, or an answer that stored nothing, is not written. `title`,
-    `description`, `tags` and `metadata` replace the head's (default: the head's own)."""
+    `description`, `tags` and `metadata` replace the head's (default: the head's own).
+    `unfurled`: the head's quoted sections moved onto `content`, None for none; left out,
+    the write carries them as `unfurl.carried` does."""
     org, ns = row.org, row.namespace
     body = KnowledgeUpsertInput(
         org=org,
@@ -947,6 +1001,7 @@ async def store_revision(
                 carry_original=carry_original,
                 turn_map=turn_map,
                 hidden=hidden,
+                unfurled=unfurled,
                 read_version=row.version,
                 permissions=access_list.from_json(row.access_json),
                 duplicate_hints=False,
@@ -985,7 +1040,8 @@ async def store_rewrite(
     owns it): unguarded, so a participant-only plan stores its reduced map. A write since,
     or an answer that stored nothing, is a `conflict`, audited as nothing; a stored one is
     audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the head's
-    (default: its metadata, a description of the new text, and its tags)."""
+    (default: its metadata, a description of the new text, and its tags); the quoted
+    sections are `r`'s (`speaker_text.Rewrite.unfurled`)."""
     stored = await store_revision(
         d.row,
         r.text,
@@ -996,6 +1052,7 @@ async def store_rewrite(
         turn_map=r.turn_map,
         review_route=review_route,
         writer=writer,
+        unfurled=r.unfurled,
     )
     if not stored.written:
         return Rewritten(False, True, stored.revision, 0, 0, False)
@@ -1127,20 +1184,27 @@ async def remove_deleted(
     (address -> the doc_id read at its head), so `knowledge.restore` answers it purged and
     the whole purge may run. An address whose head is another document by now is left
     alone and answered in `moved`: the removal record names the head it finds, and the
-    erasure's one record of the address would name what was written there since."""
+    erasure's one record of the address would name what was written there since.
+    `SpeakerHeadsUnpublished` when the funnel refuses the call over a head ClickHouse
+    does not hold at its version."""
     if not docs:
         return document_removals.RemoveResult()
-    return await document_removals.privacy_remove(
+    return await _funnel(
         org,
         ns,
         sorted(docs),
-        cause="erasure",
-        source=None,
-        pass_id=erasure_id,
-        actor=SPEAKER_ERASURE_ACTOR,
-        held=held,
-        decided=document_removals.decided_for(None, "erasure"),
-        expected=docs,
+        document_removals.privacy_remove(
+            org,
+            ns,
+            sorted(docs),
+            cause="erasure",
+            source=None,
+            pass_id=erasure_id,
+            actor=SPEAKER_ERASURE_ACTOR,
+            held=held,
+            decided=document_removals.decided_for(None, "erasure"),
+            expected=docs,
+        ),
     )
 
 
@@ -1161,7 +1225,9 @@ async def purge_deleted(
     """The whole purge of each deleted document (address -> the doc_id its removal record
     names): every version and copy of that document, what was written at the address
     since kept. Records go `purged` and each address done gets a purged audit row; an
-    address restored before its record joins `left` after a tombstone again."""
+    address restored before its record joins `left` after a tombstone again, and
+    `SpeakerHeadsUnpublished` is raised when the funnel refuses that tombstone over a
+    head ClickHouse does not hold at its version."""
     if not docs:
         return PurgeResult(done=[], left=[], statements=0)
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
@@ -1182,8 +1248,13 @@ async def purge_deleted(
     )
     if res.unremoved:
         again = [by_uri[u] for u in res.unremoved if u in by_uri]
-        await document_removals.tombstone_again(
-            org, ns, again, actor=SPEAKER_ERASURE_ACTOR, pass_id=erasure_id
+        await _funnel(
+            org,
+            ns,
+            res.unremoved,
+            document_removals.tombstone_again(
+                org, ns, again, actor=SPEAKER_ERASURE_ACTOR, pass_id=erasure_id
+            ),
         )
     done = [u for u in res.done if u not in set(res.unremoved)]
     open_records = [by_uri[u] for u in done if by_uri[u].state == "removed"]
@@ -1215,8 +1286,17 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
         return {}
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
     by_uri = _erasure_records(records, docs)
+    return await _removal_residue(org, ns, by_uri, len(docs) - len(by_uri))
+
+
+async def _removal_residue(
+    org: str, ns: str, by_uri: Mapping[str, Removal], missing: int
+) -> dict[str, int]:
+    """What the privacy records `by_uri` left: `missing` addresses counted in
+    `loom.documents`, and in each table the rows of the doc_id a record names still
+    stored (`versions:<table>`)."""
     out: dict[str, int] = {}
-    if missing := len(set(docs) - set(by_uri)):
+    if missing:
         out["loom.documents"] = missing
     if by_uri:
         removed_at = {u: r.changed_at for u, r in by_uri.items() if r.changed_at is not None}
@@ -1224,13 +1304,194 @@ async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[st
             org,
             ns,
             sorted(by_uri),
-            removed_doc_ids={u: {docs[u]} for u in by_uri},
+            removed_doc_ids={u: {r.doc_id} for u, r in by_uri.items()},
             removed_at=removed_at,
         )
         for table, n in left.items():
             if n:
                 out[f"versions:{table}"] = out.get(f"versions:{table}", 0) + n
     return out
+
+
+# ---- Documents derived from a person's items ----
+
+
+async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
+    """The newest row of each document of `uris`, of any kind, with its title and text,
+    a deleted one too (`superseded_at` set: its writer's delete left it restorable): what
+    a person erasure judges a document built from the person's items by. Read 20 at a
+    time; the head read answers a Postgres head ClickHouse does not have yet."""
+    # person-only: an admin's person preview and erasure judge the text of a derived page
+    out: dict[str, DocumentRow] = {}
+    wanted = sorted(set(uris))
+    for i in range(0, len(wanted), 20):
+        rows = await documents_store.get_many_by_uris(
+            org, ns, wanted[i : i + 20], include_superseded=True, own_write=True
+        )
+        out.update((r.source_uri, r) for r in rows)
+    return out
+
+
+# The read whose hidden passages a served head's text is counted under.
+_LISTING_OP = "erasure.speaker_preview"
+
+
+@dataclass(frozen=True, slots=True)
+class ServedHead:
+    """A live head as a read of its namespace serves it to the caller."""
+
+    row: DocumentRow  # its stored text in `row.content`: what the person is matched in
+    # A head the read withholds: a copy every read withholds while its source's connection
+    # is unverified, or a row the caller's label scope leaves out. No text is served.
+    withheld: bool = False
+
+    def served(self) -> str:
+        """The text the preview's listing serves a head not withheld: the stored one
+        without the passages its original hid (`hidden_reads.served`)."""
+        r = self.row
+        return hidden_reads.served(r.content, r.hidden_json, r.hidden_visible, op=_LISTING_OP).text
+
+
+async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, ServedHead]:
+    """`derived_heads` as a read of `ns` serves them to its caller: a copy every read
+    withholds (`copy_freshness`) and a row the caller's label scope leaves out
+    (`label_scope.admits`, as `knowledge.get` asks it) are `withheld`."""
+    heads = await derived_heads(org, ns, uris)
+    if not heads:
+        return {}
+    fresh = set(await copy_freshness.served(org, ns, sorted(heads)))
+    label = await label_scope.scope(org, [ns])
+    return {
+        u: ServedHead(h, withheld=u not in fresh or not label_scope.admits(h, label))
+        for u, h in heads.items()
+    }
+
+
+async def erase_derived(
+    org: str, ns: str, revisions: Mapping[str, int | None], *, erasure_id: str, held: HeldSet
+) -> tuple[PurgeResult, list[str]]:
+    """Every version and copy of each document of `revisions` (address -> the revision
+    its erasure judged, None for whatever its head is now; at most
+    `document_purge.MAX_ADDRESSES` addresses) whose head is still that revision, or is
+    gone: a privacy removal record (cause `erasure`) that takes the head out of every
+    read, then the whole purge (`purge_deleted`). Each record of a document a source syncs
+    names that source and how the erasure was decided for it (`decided_for(source,
+    "erasure")`), so a later sync of the same item is judged by the keep-out entry, not
+    written back as new. A document a hold covers gets a `deferred` record and stays, in
+    `left`; the caller records a wait for it rather than naming it here. Also answers the
+    addresses whose head a write has moved past the judged revision, left untouched: the
+    erasure never judged that text. `SpeakerHeadsUnpublished` when the funnel refuses a
+    removal over a head ClickHouse does not hold at its version."""
+    if not revisions:
+        return PurgeResult(done=[], left=[], statements=0), []
+    facts = await document_state.head_facts(org, ns, sorted(revisions))
+    revised = sorted(
+        u for u, f in facts.items() if revisions[u] is not None and f.revision != revisions[u]
+    )
+    by_source: dict[str, list[str]] = {}
+    for uri in sorted(set(revisions) - set(revised)):
+        head = facts.get(uri)
+        name = source_name_of(head.tags) if head is not None else None
+        by_source.setdefault(name or "", []).append(uri)
+    done: list[str] = []
+    left: list[str] = []
+    statements = 0
+    for name, group in sorted(by_source.items()):
+        src = await sources_store.get_source(org, ns, name) if name else None
+        removed = await _funnel(
+            org,
+            ns,
+            group,
+            document_removals.privacy_remove(
+                org,
+                ns,
+                group,
+                cause="erasure",
+                source=src,
+                pass_id=erasure_id,
+                actor=SPEAKER_ERASURE_ACTOR,
+                held=held,
+                decided=document_removals.decided_for(src, "erasure"),
+            ),
+        )
+        docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
+        res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
+        done += res.done
+        left += [*res.left, *removed.deferred]
+        statements += res.statements
+    return PurgeResult(done=sorted(done), left=sorted(set(left)), statements=statements), revised
+
+
+async def derived_residue(
+    org: str, ns: str, uris: Sequence[str], *, erasure_id: str
+) -> dict[str, int]:
+    """What the erasure `erasure_id` left of each erased derived document of `uris`, as
+    `deleted_residue` counts it, for the doc_id the newest privacy record that erasure
+    wrote names (the head its removal took, which a writer may have revised since the
+    erasure judged it), else the newest of any pass's (another removal took the document
+    first, so this one found nothing to record). An address with no privacy record
+    counts in `loom.documents` while a head is stored there."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return {}
+    records = await document_removals.removed_records_of(org, ns, wanted)
+    by_uri: dict[str, Removal] = {}
+    for u in wanted:
+        found = records.get(u, ())
+        own = [r for r in found if r.pass_id == erasure_id]
+        if (r := privacy_removal(own, None) or privacy_removal(found, None)) is not None:
+            by_uri[u] = r
+    unrecorded = [u for u in wanted if u not in by_uri]
+    stored = await document_state.head_facts(org, ns, unrecorded) if unrecorded else {}
+    return await _removal_residue(org, ns, by_uri, len(stored))
+
+
+def revision_plan_of(
+    revisions: Mapping[str, Sequence[int]],
+    versions: Mapping[str, Sequence[int]],
+    parses: Mapping[str, Sequence[int]],
+) -> document_purge.RevisionPlan:
+    """The plan of a revision purge as a caller recorded it before the purge: what
+    `revision_residue` counts after it."""
+    return document_purge.RevisionPlan(
+        pairs=sorted((u, int(r)) for u, rs in revisions.items() for r in rs),
+        vpairs=sorted((u, int(v)) for u, vs in versions.items() for v in vs),
+        ppairs=sorted((u, int(v)) for u, vs in parses.items() for v in vs),
+    )
+
+
+async def revision_plan(
+    org: str, ns: str, revisions: Mapping[str, Sequence[int]]
+) -> document_purge.RevisionPlan:
+    """The revisions of `revisions` below each head and the versions their rows carry,
+    read before a purge: `purge_revisions` deletes exactly these."""
+    return await document_purge.revision_plan(org, ns, revisions)
+
+
+# The addresses one `purge_revisions` call takes.
+PURGE_ADDRESSES_MAX = document_purge.MAX_ADDRESSES
+
+
+async def purge_revisions(
+    org: str, ns: str, revisions: Mapping[str, Sequence[int]], *, pass_id: str, actor: str
+) -> document_purge.RevisionPlan:
+    """The named revisions below each document's head (address -> revisions), every row
+    that holds them, and a `knowledge.document.purged` row (`older_versions`) for each
+    address that lost one: the head and the revisions not named stay. `pass_id` is the
+    erasure's, whose receipt counts the content keys the purge rotates."""
+    plan = await document_purge.purge_revisions(org, ns, revisions, sagas=[pass_id])
+    await removal_audit.audit_removed(
+        [_removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
+        event_type=removal_audit.PURGED,
+        pass_id=pass_id,
+        actor=actor,
+    )
+    return plan
+
+
+async def revision_residue(org: str, ns: str, plan: document_purge.RevisionPlan) -> dict[str, int]:
+    """The rows of a revision purge's plan still stored, per table."""
+    return await document_purge.revision_residue(org, ns, plan)
 
 
 async def running_turns(org: str, namespaces: Sequence[str]) -> dict[str, tuple[str, datetime]]:

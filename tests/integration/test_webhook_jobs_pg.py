@@ -31,6 +31,7 @@ from server.core import jobs, mode_steps, pg
 from server.core import webhooks as signed
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.ttl_cache import TtlCache
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_pg
 from server.memory.api.models_webhook import WebhookDeliveriesInput
@@ -75,18 +76,18 @@ class Registry:
         monkeypatch.setattr(store, "webhook_removed_since", self._removed_since)
         monkeypatch.setattr(store, "keys_with_history", self._history)
         monkeypatch.setattr(signed, "vet_host", self._public)
-        monkeypatch.setattr(worker, "_health", worker.TtlCache(float("inf"), name="t"))
+        monkeypatch.setattr(worker, "_health", TtlCache(float("inf"), name="t"))
 
         async def fresh() -> app.Registry:
-            by_ns: dict[tuple[str, str], list[tuple[str, frozenset[str]]]] = {}
+            by_ns: dict[tuple[str, str], list[app.Subscription]] = {}
             for h in self.hooks:
                 key = (h["org"], h["namespace"])
-                by_ns.setdefault(key, []).append((h["webhook_id"], frozenset(EVENT_TYPES)))
+                by_ns.setdefault(key, []).append(app._subscription(h))
             return {k: tuple(v) for k, v in by_ns.items()}
 
         monkeypatch.setattr(app, "_fresh_hooks", fresh)
 
-    def add(self, webhook_id: str, namespace: str = NS) -> None:
+    def add(self, webhook_id: str, namespace: str = NS, *, tag: str = "") -> None:
         self.hooks.append(
             {
                 "org": ORG,
@@ -94,7 +95,9 @@ class Registry:
                 "webhook_id": webhook_id,
                 "url": f"https://{namespace}.example/hooks/{webhook_id}",
                 "secret_ref": REF,
-                "events": list(EVENT_TYPES),
+                "events": [] if tag else list(EVENT_TYPES),
+                "required_tag": tag,
+                "tagged_events": ["memory.written", "memory.revised"] if tag else [],
                 "created_at": naive_utc_now(),
                 "is_deleted": 0,
                 "version": 1,
@@ -142,6 +145,14 @@ async def _announce(*keys: str, **kw: Any) -> None:
 async def _jobs() -> list[dict[str, Any]]:
     rows = await pg.fetch("SELECT * FROM loom.jobs ORDER BY created_at, id")
     return [dict(r) for r in rows]
+
+
+def _collect(seen: list[httpx.Request]) -> Callable[[httpx.Request], httpx.Response]:
+    def record(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(204)
+
+    return record
 
 
 async def _pass(handler: Callable[[httpx.Request], Any], env: dict[str, str] | None = None) -> Any:
@@ -200,12 +211,35 @@ async def test_an_announcement_is_one_job_per_event_and_webhook_and_a_repeat_add
     )
 
 
+async def test_only_an_exact_tag_queues_a_delivery(registry: Registry) -> None:
+    registry.add("team", tag="review")
+    assert await app.announce(
+        [
+            ("memory.written", _change("private")),
+            ("memory.written", {**_change("similar"), "tags": ["reviews"]}),
+            ("memory.revised", {**_change("chosen", version=2), "tags": ["other", "review"]}),
+            ("memory.revised", {**_change("chosen", version=3), "tags": []}),
+        ]
+    )
+
+    (job,) = await _jobs()
+    assert job["fair_key"] == "team"
+    assert job["payload"]["users"]["u1"]["memory_key"] == "chosen"
+    seen: list[httpx.Request] = []
+    result = await _pass(_collect(seen))
+    assert result.delivered == 1
+    (request,) = seen
+    body = json.loads(request.content)
+    assert (body["type"], body["memory_key"], body["version"]) == ("memory.revised", "chosen", 2)
+    assert "tags" not in body and "value" not in body
+
+
 async def test_a_pass_posts_an_event_under_its_id_and_ends_its_job(registry: Registry) -> None:
     registry.add("wh1")
     await _announce("k1")
     seen: list[httpx.Request] = []
 
-    result = await _pass(lambda r: seen.append(r) or httpx.Response(204))
+    result = await _pass(_collect(seen))
 
     (job,) = await _jobs()
     assert (result.delivered, result.failed, result.dead) == (1, 0, 0)
@@ -267,7 +301,7 @@ async def test_an_unsecured_webhooks_event_is_never_claimed_and_dies_after_the_d
     seen: list[httpx.Request] = []
 
     for _ in range(3):
-        assert (await _pass(lambda r: seen.append(r) or httpx.Response(204), env={})).waiting == 1
+        assert (await _pass(_collect(seen), env={})).waiting == 1
     (job,) = await _jobs()
     assert (job["state"], job["attempts"], seen) == ("ready", 0, [])
 
@@ -457,7 +491,11 @@ async def test_removed_unsecured_and_late_events_are_given_up(registry: Registry
     registry.hooks = [h for h in registry.hooks if h["webhook_id"] != "wh1"]
     seen: list[str] = []
 
-    await _pass(lambda r: seen.append(r.url.path) or httpx.Response(204))
+    def collect_path(r: httpx.Request) -> httpx.Response:
+        seen.append(r.url.path)
+        return httpx.Response(204)
+
+    await _pass(collect_path)
 
     state = {r["fair_key"]: (r["state"], r["last_error"]) for r in await _jobs()}
     assert state == {
@@ -608,7 +646,7 @@ async def test_the_first_boot_copies_the_events_not_delivered_once(
     # A copied event 1.4 had POSTed goes again under the id its receiver holds.
     registry.add("wh1")
     seen: list[httpx.Request] = []
-    await _pass(lambda r: seen.append(r) or httpx.Response(204))
+    await _pass(_collect(seen))
     assert seen[0].headers["webhook-id"] == f"{1:032x}"
     assert json.loads(seen[0].content)["event_id"] == f"{1:032x}"
 

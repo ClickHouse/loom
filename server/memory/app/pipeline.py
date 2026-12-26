@@ -948,7 +948,9 @@ async def _step_drop_activity_narration(
     """Drop extracted facts that narrate a session's tool activity ("User read
     lines 1-1000 of X", "Claude ran a command on …") with no durable outcome,
     and, in a trajectory replay, name the agent where the model wrote "User".
-    `state.skipped_activity` counts the drops."""
+    Outside a coding session only a sentence about the assistant, or one that
+    names code, files or Loom's tools, is dropped. `state.skipped_activity`
+    counts the drops."""
     del config
     from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
     from server.memory.domain import activity_facts
@@ -956,7 +958,7 @@ async def _step_drop_activity_narration(
     facts = list(state.extracted_facts or [])
     if not facts:
         return state
-    kept, dropped = activity_facts.partition(facts)
+    kept, dropped = activity_facts.partition(facts, coding=_is_coding_capture(state))
     if TRAJECTORY_EXTRACTION_INSTRUCTIONS in (state.extraction_instructions or ""):
         kept = [
             {**f, "value": activity_facts.subject_to_agent(f.get("value"), state.agent)}
@@ -1055,7 +1057,7 @@ def _verify_clients(state: WorkflowState) -> list[Any]:
     clients: list[Any] = []
     for name in (n for n in names if n):
         if provider_key_missing(settings.provider_of(name)):
-            continue  # a fake stand-in's vote would count as a real one
+            continue  # no key: a fake would vote, or the call would be refused
         client: Any = get_llm_client_for_model(name)
         if extractor_llm_cache_on(state.llm_cache):
             from server.llm.cache import CachedLLMClient
@@ -1499,14 +1501,16 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
 
-    if not review_policy.applies(review_gate.writer(), state.user_id, state.session_id):
+    writer = review_gate.writer()
+    if not review_policy.applies(state.user_id, state.session_id):
         return False
     try:
-        rules = await review_gate.rule_of(get_client(), state.org, state.namespace)
+        scope = state.org, state.namespace
+        rules = await review_gate.rule_of(get_client(), *scope)
+        return bool(await review_gate.rule_for(*scope, writer, rules[scope]))
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
-    return review_policy.rule_on(rules[(state.org, state.namespace)].review)
 
 
 async def _adopt_one(
@@ -1733,7 +1737,6 @@ async def _bulk_write(
 
     seen_global: set[str] = set()
     entries: list[_BulkSetEntry] = []
-    entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
     snap = await _write_snapshot(state, facts)
     suggested: ontology_notes.Suggested = {}
@@ -1825,8 +1828,6 @@ async def _bulk_write(
                 merged = [*merged, "foresight"]
             state.foresight += 1
         noted = _fact_notes(snap, fact, rels, suggested)
-        if noted.types:
-            entity_types[key] = noted.types
         entry = _BulkSetEntry(
             memory_key=key,
             value=str(fact.get("value", "")),
@@ -1850,9 +1851,10 @@ async def _bulk_write(
             grounding=str(fact.get("grounding") or ""),
         )
         entry._notes = tuple(noted.notes)
+        entry._types = noted.types or None
         entries.append(entry)
 
-    await _write_entries(state, entries, entity_types)
+    await _write_entries(state, entries)
     return state
 
 
@@ -1871,14 +1873,10 @@ async def drop_deleted_values(
     return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
-async def _write_entries(
-    state: WorkflowState,
-    entries: list[_BulkSetEntry],
-    entity_types: dict[str, dict[str, str]],
-) -> None:
+async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
-    deleted; `state.refused` lists those first, then the entries bulk_set refused.
-    `entity_types`: memory key -> {entity: an accepted type}."""
+    deleted; `state.refused` lists those first, then the entries bulk_set refused. Each
+    entry carries the types its fact gave its entities (`_BulkSetEntry._types`)."""
     from server.core.ch import get_client
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -1900,7 +1898,7 @@ async def _write_entries(
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        bulk_out = await handle_memory_bulk_set(bulk_input, entity_types=entity_types)
+        bulk_out = await handle_memory_bulk_set(bulk_input)
         _record_bulk_out(state, bulk_out)
         _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)

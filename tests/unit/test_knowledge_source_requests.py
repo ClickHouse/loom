@@ -57,14 +57,19 @@ class _Turns:
         # Documents each turn writes, and whether the pass bound cuts it short.
         self.changed = 0
         self.cut = False
+        # Whether each turn leaves an archive import leg's work for the next one, and the
+        # leg time each turn's pass gave.
+        self.continues = False
+        self.leg_s: list[float] = []
 
     async def __call__(self, src: KnowledgeSource, state: Any, run: Any) -> Any:
         self.ran.append(src.name)
         self.left.append(run.left)
+        self.leg_s.append(run.leg_time.left)
         run.left -= min(run.left, self.spend)
         if self.during is not None:
             await self.during(src)
-        turn = source_sync.TurnResult(changed=self.changed)
+        turn = source_sync.TurnResult(changed=self.changed, continues=self.continues)
         if self.status != "ok":
             turn.fail(self.status, "the provider refused")
         if self.cut:
@@ -644,6 +649,31 @@ def test_a_delivery_during_an_empty_turn_is_renewed_under_the_hold(
     assert setup.turns.ran == ["decks", "decks"]
 
 
+async def _import_left_work(src: KnowledgeSource) -> None:
+    """An archive import leg that stopped with work left: it asks for the next turn."""
+    await source_push.ask_sync(src)
+
+
+def test_a_turn_that_leaves_an_import_s_work_is_asked_again_and_holds_nothing(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A hold after each turn of a long import preview would space its turns a sync
+    # interval apart: the request is renewed and waits the gap alone.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    setup.turns.during, setup.turns.continues = _import_left_work, True
+    _pass()
+    detail = _detail(setup.world)
+    assert setup.turns.leg_s == [source_sync.ARCHIVE_PROMPT_LEG_MAX_S]
+    assert detail["requested_at"] != ASKED and setup.pending()
+    assert "request_idle_at" not in detail
+    setup.turns.during, setup.turns.continues = None, False
+    setup.clock.advance(120)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
 def test_a_delivery_during_a_full_turn_leaves_a_plain_request(setup: _Setup) -> None:
     # A renewal that kept `full` would list the whole source again for one edit.
     setup.ask(full=True)
@@ -707,6 +737,20 @@ def test_an_empty_poll_with_no_request_holds_nothing(setup: _Setup) -> None:
     setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
     _pass()
     assert setup.turns.ran == ["decks", "decks"]
+
+
+def test_each_pass_gives_its_turns_its_archive_leg_time(setup: _Setup) -> None:
+    # The leg time is the pass's, shared by its turns: the sync pass's is the longer, so a
+    # request worker pass holds a marker behind an import for well under a minute.
+    asyncio.run(source_sync.run_sync())
+    setup.ask()
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.leg_s == [
+        source_sync.ARCHIVE_LEG_MAX_S,
+        source_sync.ARCHIVE_PROMPT_LEG_MAX_S,
+    ]
+    assert source_sync.ARCHIVE_PROMPT_LEG_MAX_S < 60 < source_sync.ARCHIVE_LEG_MAX_S
 
 
 def test_sync_now_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:

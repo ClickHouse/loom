@@ -124,6 +124,22 @@ describe("MemoryInspector apply everywhere", () => {
     await waitFor(() => expect(toast).toHaveBeenLastCalledWith("Back to branch feat/x only.", "ok"));
   });
 
+  it("names no branch in the undo's toast for a branch row whose tag names none", async () => {
+    // The server leaves `fact_branch` out when no `branch:` tag is in a line's form, and the
+    // row's own tag is read only when `fact_scope` is absent (`scopeWords`).
+    const unnamed = { tags: ["scope:branch", "branch:Feature/Retry", "repo:0123456789"], fact_branch: undefined };
+    vi.mocked(getMemory).mockResolvedValue({ ...SCOPED, ...unnamed });
+    await open();
+    expect(screen.getByText("one branch only")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Apply everywhere" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    const [, , opts] = vi.mocked(toast).mock.calls[0];
+
+    vi.mocked(applyEverywhere).mockResolvedValueOnce({ ...APPLIED, scope_before: "everywhere", scope_after: "branch" });
+    opts?.action?.run();
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith("Back to one branch only.", "ok"));
+  });
+
   it("says who can read a person's memory on a button named for that", async () => {
     const mine = { fact_scope: "person" as const, fact_scope_label: "(applies to you)" };
     vi.mocked(getMemory).mockResolvedValue({ ...SCOPED, ...mine });

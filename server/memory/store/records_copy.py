@@ -34,7 +34,7 @@ from server.memory.store.rows import next_version
 _COPIED_RECORD = (
     "record_id, org, namespace, schema_id, schema_name, memory_key, memory_id, "
     "identity_agent, user_id, session_id, record_json, status, valid_at, valid_to, version, "
-    "created_at, updated_at, tombstoned_at"
+    "created_at, updated_at, tombstoned_at, source_class"
 )
 _COPIED_FIELD = (
     "org, namespace, record_id, field_name, field_type, value_string, value_number, "

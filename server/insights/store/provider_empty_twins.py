@@ -1,5 +1,6 @@
-"""Empty a private replacement of a table whose twin is published empty (the cache, a
-vector copy), never the currently served table."""
+"""Empty a private replacement of a table whose twin carries no live row (the cache, a
+vector copy, whose twin the copied table's pages then fill: `provider_copy_twin`), never
+the currently served table."""
 
 from uuid import UUID
 
@@ -23,7 +24,7 @@ async def _owned_empty_twin(
     client: _CHClient,
 ) -> None:
     if names.table not in EMPTY_TWIN_TABLES:
-        raise ValueError("Only a table whose twin is published empty is emptied")
+        raise ValueError("Only a table whose twin carries no live row is emptied")
     source = await _owned_snapshot(names, schema.table_uuid, client)
     if UUID(str(source["uuid"])) != snapshot_uuid or source["comment"] != completion_marker(
         names, schema
@@ -68,7 +69,8 @@ async def empty_staged_twin(
 
     Old model/cache keys must not survive a provider or endpoint change, even
     when the model's human-readable label remains the same, and a vector copy's
-    rows are copies of the old model's vectors. No text is embedded.
+    rows are copies of the old model's vectors: its twin is emptied before the
+    copied table's pages write the new ones. No text is embedded.
     """
     client = ch or _default_client()
     await _owned_empty_twin(names, schema, snapshot_uuid, target_uuid, fingerprint, client)

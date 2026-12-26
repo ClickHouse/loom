@@ -17,10 +17,12 @@ from typing import Any
 import pytest
 
 from server.core.errors import PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.memory.app import conflict_resolver as resolver
 from server.memory.app import intent_marks
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import conflict_resolver as queue
 from server.settings import Settings, settings
 from tests.unit import clickhouse_local
@@ -1813,6 +1815,47 @@ async def test_unlinking_a_pair_leaves_other_flags_and_reactivates_a_row_left_wi
     stored["m1"].conflict_with, stored["m2"].conflict_with = ["m9"], []
     written.clear()
     assert await resolver._clear("o", stored["m1"], stored["m2"]) is False and written == []
+
+
+@pytest.mark.parametrize(
+    ("change", "cleared"),
+    [
+        ({"content_sha256": sha256_value({"limit": 5})}, True),
+        ({"value_text": REDACTED_VALUE, "value_json": "{}"}, True),
+        (
+            {
+                "value_text": '{"limit": 6}',
+                "value_json": '{"limit": 6}',
+                "content_sha256": sha256_value({"limit": 6}),
+            },
+            False,
+        ),
+    ],
+    ids=["verified", "redacted", "revised"],
+)
+async def test_a_clear_lands_on_the_row_it_read_verified_or_redacted_since(
+    monkeypatch, change: dict[str, Any], cleared: bool
+) -> None:
+    """A clear reads no text, so a redacted row's flag goes too; the flags of a revision
+    are its own write's."""
+    import server.memory.store as memory_repo
+
+    flagged = {"status": "conflicted", "conflict_with": ["m2"], "version": 4}
+    value = {"value_text": '{"limit": 5.0}', "value_json": '{"limit": 5}'}
+    read = _mem("m1", content_sha256=sha256_value({"limit": 5.0}), **flagged, **value)
+    head = NS(**(vars(read) | {"version": 5} | change))
+
+    async def write(_org, _ids, update, *, skip, on_written, **_kw):
+        rows = [] if skip(head) else [{"status": head.status, **update(head)}]
+        on_written(rows)
+        return len(rows)
+
+    async def mirror(*_a, **_kw):
+        return 0
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
+    monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    assert await resolver._unlink("o", read, "m2") is cleared
 
 
 @pytest.fixture

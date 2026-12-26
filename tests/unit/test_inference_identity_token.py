@@ -231,7 +231,7 @@ def test_a_loopback_http_address_may_sign(monkeypatch: pytest.MonkeyPatch) -> No
 def test_a_process_running_no_refresh_loop_reads_the_keyring_to_sign(
     signs: _Gateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A CLI command calling models (`loom reembed`) never started the loop.
+    # `loom reembed` never started the loop.
     rs, _ = _row("r1", "RS256")
     keyring._reset_for_tests(loaded=False)
     real = keyring.refresh

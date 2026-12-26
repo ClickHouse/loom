@@ -17,19 +17,17 @@ A row of a namespace with a serving centroid generation takes its cluster, assig
 the process's cached centroids; any other row the fresh tier (`cid` 0), which every read
 probes, so a row is found by the first read after its write either way.
 
-A write takes copy rows once every live replica runs the copy's migration: an older
-replica's erasure has no step for the table. Until then it takes none, and the copy of
-a namespace written meanwhile is not complete. Once this process has seen every replica
-at that migration, or once the namespace's copy has been started (its `copy/documents`
-slot), a write that cannot confirm it refuses with a retryable 503 rather than leave a
-chunk out of the copy; a slot that cannot be read refuses the same way. A workers child
-writes no instance row and reads no replica list, so a process with no recent read of the
-list reads it itself, at most once a heartbeat interval as a heartbeat does, and that
-read answers its writes until the next one. It is kept here, not in the process's list
-(`instances.live_rows`): it opens no other gate of the process. The writes that find no
-list share one read of it, and a read that failed or found no live replica keeps the
-gate closed until the next one. A restore writes no copy row: the copy keeps the rows of
-retired versions.
+Every write takes its copy rows, with no gate: the runner applies the migration
+`VECTORS_IN_COPY_MIGRATION` only once every copy is complete, and the build before this
+one, which serves beside it during a rolling upgrade, erases the copy too. A restore
+writes no copy row: the copy keeps the rows of retired versions.
+
+Once every live replica of every deployment runs `VECTORS_IN_COPY_MIGRATION`
+(`vectors_dropped`), a chunk of a namespace that drops its vector
+(`vector_copy.drops_vector`) is stored with an empty vector beside its real width: its copy
+row, written first, holds the vector, and so does its index row. A copy of chunks (a
+move's, a re-flag's or a tag rewrite's) takes the vectors of its copy and index rows from
+the copy rows of the chunks it copies, and leaves them out of the chunks it writes.
 
 An index row has the width the table's index is declared for. Where the serving model
 has another width, as on a plain deployment whose model was chosen at another width
@@ -37,33 +35,34 @@ than the configured one until its next embedding rebuild, a write takes no index
 a part that holds a vector of another width cannot be merged into a part with a graph.
 
 A chunk write to a namespace with no method row costs one cached state lookup, its copy
-statement and its chunk statement; while the copy's gate is closed, one cached slot read
-for each namespace it writes replaces the copy statement. A tag rewrite copies many
-documents' chunks in one statement (`copy_revisions`), and their copy and index rows in
-one more each. Retiring and deleting chunks write nothing to the index table.
+statement and its chunk statement. A tag rewrite copies many documents' chunks in one
+statement (`copy_revisions`), and their copy and index rows in one more each. Retiring
+and deleting chunks write nothing to the index table.
+
+An index row carries its chunk's `created_at` and retention stamps, so the two expire
+together: a copy gives its three statements one time and the target's stamps.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
-import time
-from collections.abc import AsyncIterator, Collection, Iterable, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import ch, governance_journal, instances
+from server.core import governance_journal, instances
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
-from server.core.single_flight import SingleFlight
 from server.core.vectors.index import domain as index_domain
-from server.core.vectors.index import ivf, methods
+from server.core.vectors.index import ivf
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.identity.app import retention_stamp
 from server.knowledge.app import ivf_routers
 from server.knowledge.domain import vector_copy, vector_index
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -72,7 +71,6 @@ from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_copy as vector_copy_repo
 from server.knowledge.store import vector_index as vector_index_repo
 from server.memory.app.provenance import writer_actor
-from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.store.chunks import ChunkInsertRow
@@ -80,88 +78,14 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-# Set once this process has seen every live replica at the copy's migration: from then
-# on a write that cannot confirm it refuses instead of leaving a chunk out of the copy.
-_copy_seen_open = False
-# The read of the replica list that the writes finding none share, and the last one: when
-# it ended (monotonic) and the live rows it found, none when it failed. Kept here, not in
-# the process's list (`instances.live_rows`), which every other gate reads.
-_replica_reads: SingleFlight[None, None] = SingleFlight()
-_own_read: tuple[float, list[dict[str, Any]]] = (-math.inf, [])
-
-
-async def _copy_slot(org: str, namespace: str) -> str | None:
-    """The namespace's copy slot value: present once its copy has been started, `ready`
-    once the copy holds a row for each chunk row with a vector; '' for none, None when
-    the state cannot be read."""
-    values = await index_state.slot_values(DOCUMENT_INDEX, org)
-    return None if values is None else values.get((namespace, methods.COPY_SLOT), "")
-
-
-async def _replicas_at_copy() -> bool:
-    """Whether every live replica runs the copy's migration
-    (`instances.every_live_replica_at`). A process whose heartbeat holds no read of the
-    replica list inside the live window reads it here, for its writes alone: a workers
-    child writes no instance row and reads none, and a server whose last heartbeat read
-    failed has none. A read answers for one heartbeat interval, as a heartbeat read does,
-    and a write joins the read in flight; after a read that failed or found no live
-    replica the answer is no until the next one."""
-    live = instances.live_rows() or _own_rows()
-    if not live and (
-        _replica_reads.running(None) is not None
-        or time.monotonic() - _own_read[0] >= settings.instance_heartbeat_seconds
-    ):
-        await _replica_reads.run(None, _read_replicas)
-        live = _own_rows()
-    return instances.every_live_replica_at(vector_copy.COPY_MIGRATION, live)
-
-
-def _own_rows() -> list[dict[str, Any]]:
-    """The live rows of this process's own read for one heartbeat interval after it
-    ended: the next read is due then."""
-    ended, rows = _own_read
-    return rows if time.monotonic() - ended < settings.instance_heartbeat_seconds else []
-
-
-async def _read_replicas() -> None:
-    global _own_read
-    try:
-        rows = await instances.read_live(ch.get_client(), cache=False)
-    except Exception as e:  # noqa: BLE001 — an unread replica list keeps the gate closed
-        log.warning("knowledge write: the replica list was not read: %s", error_summary(e))
-        rows = []
-    _own_read = (time.monotonic(), rows)
-
-
-async def _copy_on(scopes: Iterable[tuple[str, str]]) -> bool:
-    """Whether a write to these (org, namespace) scopes takes copy rows: every live
-    replica runs the copy's migration (`_replicas_at_copy`). Where that cannot be
-    confirmed, a write refuses with a retryable 503 once this process has seen it, or
-    once a scope's copy has been started or its state cannot be read: such a copy is to
-    hold every chunk. Every scope is checked before any statement, so a refusal writes
-    nothing."""
-    global _copy_seen_open
-    if await _replicas_at_copy():
-        _copy_seen_open = True
-        return True
-    asked = sorted(set(scopes))
-    if not _copy_seen_open and not await _any_copy_started(asked):
-        return False
-    log.warning(
-        "knowledge write refused: the vector copy of %s needs every replica at its "
-        "migration, which is not confirmed",
-        log_value(sorted({ns for _, ns in asked})),
-    )
-    raise BackendUnavailableError(vector_copy.COPY_NOT_WRITTEN, operation="knowledge.vector_copy")
-
-
-async def _any_copy_started(scopes: Sequence[tuple[str, str]]) -> bool:
-    """Whether the copy of one of these (org, namespace) scopes has started, or its state
-    cannot be read."""
-    for org, namespace in scopes:
-        if await _copy_slot(org, namespace) != "":  # a slot value, or None: unreadable
-            return True
-    return False
+async def vectors_dropped() -> bool:
+    """Whether a chunk of a namespace that drops its vector (`vector_copy.drops_vector`)
+    is stored without it: every live replica of every deployment runs
+    `VECTORS_IN_COPY_MIGRATION`, so none reads the chunks' vectors. The answer is kept
+    `instances.FLEET_CACHE_S`, so writes read the fleet once a period, and a replica of an
+    older build that comes back closes it again; a fleet that cannot be read is closed,
+    which only stores bytes."""
+    return await instances.fleet_at_cached(vector_copy.VECTORS_IN_COPY_MIGRATION)
 
 
 @asynccontextmanager
@@ -220,11 +144,12 @@ async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
     """Insert a chunk batch: first its copy rows, none of a derived shadow's, each with its
     cluster in a clustered namespace (`_assigned`), then the index rows of its namespaces
     whose method is `hnsw` (the rows of the serving document model, at the width the
-    index is declared for), then the chunks."""
+    index is declared for), then the chunks, each copied one without its vector once the
+    fleet stores none (`vectors_dropped`)."""
     if not rows:
         return 0
     copied = [r for r in rows if vector_copy.holds(r["namespace"])]
-    if copied and await _copy_on((r["org"], r["namespace"]) for r in copied):
+    if copied:
         copies = vector_copy.copy_rows(copied, clusters=await _assigned(copied))
         if copies:
             async with _copy_write({c["namespace"] for c in copies}):
@@ -245,6 +170,15 @@ async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
     if index_rows:
         async with _index_write(index_rows[0]["namespace"]):
             await vector_index_repo.insert_index_rows(index_rows)
+    if any(vector_copy.drops_vector(r["namespace"]) for r in copied) and await vectors_dropped():
+        # The copy row holds the vector; the width stays the vector's. The caller's rows
+        # keep theirs, so a retry of the write takes its copy rows again.
+        rows = [
+            cast("ChunkInsertRow", {**r, "embedding": []})
+            if vector_copy.drops_vector(r["namespace"]) and vector_copy.carries_vector(r)
+            else r
+            for r in rows
+        ]
     return await chunks_repo.insert_chunks(rows)
 
 
@@ -259,12 +193,15 @@ async def copy_revision(
     to_version: int,
     to_revision: int,
     flags: chunks_repo.ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
 ) -> bool:
     """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
-    re-flagged with `flags` (`chunks.copy_revision`): its copy rows first, then its
-    index rows when that namespace's method is `hnsw`. Whether every chunk landed."""
-    stamp = await _target_stamp(org, to_namespace)
-    if vector_copy.holds(to_namespace) and await _copy_on([(org, to_namespace)]):
+    re-flagged with `flags` or relabelled with `labels` (`chunks.copy_revision`): its copy
+    rows first, then its index rows when that namespace's method is `hnsw`, then the
+    chunks, without their vectors once the fleet stores none (`vectors_dropped`). Whether
+    every chunk landed."""
+    stamp, created_at = await _copy_stamp(org, to_namespace)
+    if vector_copy.holds(to_namespace):
         async with _copy_write([to_namespace]):
             await vector_copy_repo.copy_revision_rows(
                 org,
@@ -275,7 +212,9 @@ async def copy_revision(
                 to_namespace=to_namespace,
                 to_version=to_version,
                 stamp=stamp,
+                created_at=created_at,
                 flags=flags,
+                labels=labels,
             )
     width = await _width_of_index(org, to_namespace)
     if width:
@@ -295,6 +234,8 @@ async def copy_revision(
                 to_version=to_version,
                 model=get_embedder().model_name,
                 dim=width,
+                stamp=stamp,
+                created_at=created_at,
                 shown=shown,
             )
     return await chunks_repo.copy_revision(
@@ -307,7 +248,10 @@ async def copy_revision(
         to_version=to_version,
         to_revision=to_revision,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
+        labels=labels,
+        drop_vector=await _drops(to_namespace),
     )
 
 
@@ -316,44 +260,75 @@ async def copy_revisions(
 ) -> bool:
     """A tag rewrite's copy of many documents' chunks to their new versions with their new
     tags (`chunks.copy_revisions`): their copy rows first, then their index rows when the
-    namespace's method is `hnsw`. Whether every chunk landed."""
+    namespace's method is `hnsw`, then the chunks, without their vectors once the fleet
+    stores none (`vectors_dropped`). Whether every chunk landed."""
     if not moves:
         return True
-    stamp = await _target_stamp(org, namespace)
-    if vector_copy.holds(namespace) and await _copy_on([(org, namespace)]):
+    stamp, created_at = await _copy_stamp(org, namespace)
+    if vector_copy.holds(namespace):
         async with _copy_write([namespace]):
-            await vector_copy_repo.copy_revisions_rows(org, namespace, moves, stamp=stamp)
+            await vector_copy_repo.copy_revisions_rows(
+                org, namespace, moves, stamp=stamp, created_at=created_at
+            )
     width = await _width_of_index(org, namespace)
     if width:
         async with _index_write(namespace):
             await vector_index_repo.copy_revisions_rows(
-                org, namespace, moves, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                moves,
+                model=get_embedder().model_name,
+                dim=width,
+                stamp=stamp,
+                created_at=created_at,
             )
-    return await chunks_repo.copy_revisions(org, namespace, moves, stamp=stamp)
+    return await chunks_repo.copy_revisions(
+        org,
+        namespace,
+        moves,
+        stamp=stamp,
+        created_at=created_at,
+        drop_vector=await _drops(namespace),
+    )
+
+
+async def _drops(namespace: str) -> bool:
+    """Whether a chunk written to `namespace` now stores no vector: the namespace drops
+    it (`vector_copy.drops_vector`) and the fleet stores none (`vectors_dropped`)."""
+    return vector_copy.drops_vector(namespace) and await vectors_dropped()
 
 
 async def unretire(
     org: str, namespace: str, source_uri: str, versions: Sequence[int], at: datetime
 ) -> None:
     """A restore's un-retirement of a document's ingestions (`restore.unretire`), their
-    index rows filled first when the namespace's method is `hnsw`. Their copy rows were
-    kept when they were retired."""
+    index rows filled first when the namespace's method is `hnsw`: of the chunks not
+    past their expiry, as a build fills them. Their copy rows were kept when they were
+    retired."""
     width = await _width_of_index(org, namespace)
     if width:
+        scope = (org, namespace)
+        days = await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope})
         async with _index_write(namespace):
             await vector_index_repo.fill_versions(
-                org, namespace, source_uri, versions, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                source_uri,
+                versions,
+                model=get_embedder().model_name,
+                dim=width,
+                days=days[scope],
             )
     await restore_repo.unretire(org, namespace, source_uri, versions, at)
 
 
-async def _target_stamp(org: str, namespace: str) -> tuple[int, int, int]:
-    """The retention stamps (`retention_days`, `org_retention_days`, `warm_days`) of the
-    rows a copy writes into the namespace: its copy rows' and its chunks'."""
-    from server.identity.app import retention_stamp
-
-    stamped = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
-    return stamped.retention_days, stamped.org_retention_days, stamped.warm_days
+async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], datetime]:
+    """What a copy into `namespace` gives every row it writes, its copy rows, index rows
+    and chunks: the namespace's retention stamps (`retention_days`, `org_retention_days`,
+    `warm_days`) and one time, to the second, so the three cross their expiry together."""
+    found = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
+    stamp = (found.retention_days, found.org_retention_days, found.warm_days)
+    return stamp, naive_utc_now_seconds()
 
 
 async def _width_of_index(org: str, namespace: str) -> int:

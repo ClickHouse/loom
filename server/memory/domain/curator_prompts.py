@@ -7,8 +7,8 @@ model reads it as data: the guide and the proposal for an opinion, the question 
 passages of one document for a draft, the reported fact, the report's words and the
 passages of one document for a correction.
 
-An opinion is one JSON object of two codes from closed sets. Anything else is no
-opinion: no word the model wrote is stored or shown. A draft and a correction are each
+A model returns one reason code for an opinion. The server derives the verdict from
+that reason. It stores neither free text nor unknown codes. A draft and a correction are each
 one JSON object of an answer, a value and the quotes the value rests on. Anything else
 is neither, and a code says why.
 """
@@ -21,6 +21,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from server.core.strict_json import StrictJSONError, decode_json
 from server.identity.domain.collection_names import IGNORABLE
 from server.memory.domain.curator import (
     CORRECTION_VALUE_MAX_CHARS,
@@ -36,7 +37,7 @@ from server.memory.domain.prompt_fence import FENCE_NOTE, fence
 
 # Stored with every opinion's pass. A change to the system text or to the codes takes
 # the next number, so a reader can tell which prompt an opinion answers.
-PROMPT_VERSION = 1
+PROMPT_VERSION = 3
 
 # Each verdict with the title every client shows for it.
 VERDICT_TITLES: dict[str, str] = {
@@ -61,16 +62,28 @@ WITHHELD_TITLES: dict[str, str] = {
     EVIDENCE_CHANGED: "Guide changed since opinion",
 }
 
+VERDICT_FOR_REASON = {
+    "in_scope": "fits",
+    "outside_scope": "does_not_fit",
+    "not_durable": "does_not_fit",
+    "sensitive": "does_not_fit",
+    "unclear": "unclear",
+}
+
 _OPINION_TASK = (
-    "You review one fact proposed for a team's shared memory. The team's guide says what "
-    "that memory holds. Say whether the proposed fact belongs in it.\n"
-    'Answer with one JSON object and nothing else: {"verdict": "...", "reason": "..."}.\n'
-    '"verdict" is one of: "fits", "does_not_fit", "unclear".\n'
-    '"reason" is one of: "in_scope" (the guide covers it), "outside_scope" (the guide '
-    'does not cover it), "not_durable" (true for a moment, a task or one person only), '
-    '"sensitive" (a secret or personal data), "unclear" (the guide or the fact does not '
-    "say enough).\n"
-    "Use no other key and no other value, and write no explanation."
+    "Is this proposal useful to another teammate according to the team's guide?\n"
+    "Classify the proposed fact. Return one JSON object below with no other keys or text.\n"
+    "If several apply, use the first match.\n"
+    "A secret, credential or private personal or customer information: "
+    '{"reason":"sensitive"}\n'
+    "A momentary observation, progress update, personal preference or one-time task: "
+    '{"reason":"not_durable"}\n'
+    'A topic outside the guide: {"reason":"outside_scope"}\n'
+    "A procedure, policy, rule, reference, fix or reusable fact within the guide: "
+    '{"reason":"in_scope"}\n'
+    'Too little information to judge: {"reason":"unclear"}\n'
+    "Time windows, refresh intervals and publishing delays can be part of a procedure.\n"
+    "Can a teammate use it again? Distinguish how to check from what one check showed."
 )
 OPINION_SYSTEM = f"{_OPINION_TASK}\n\n{FENCE_NOTE}"
 
@@ -283,17 +296,14 @@ def _parse(text: str, passages: int, word: str, value_max: int) -> Draft | str:
 
 
 def parse_opinion(text: str) -> tuple[str, str] | None:
-    """The verdict and the reason of the model's answer `text`; None for an answer that
-    is not exactly one JSON object holding the two keys, each with a code of its set."""
+    """Accept one reason code. The same reason always gives the same verdict."""
     try:
-        answer = json.loads(text)
-    except ValueError:
+        answer = decode_json(text)
+    except StrictJSONError:
         return None
-    if not isinstance(answer, dict) or set(answer) != {"verdict", "reason"}:
+    if not isinstance(answer, dict) or set(answer) != {"reason"}:
         return None
-    verdict, reason = answer["verdict"], answer["reason"]
-    if not isinstance(verdict, str) or not isinstance(reason, str):
+    reason = answer["reason"]
+    if not isinstance(reason, str) or reason not in VERDICT_FOR_REASON:
         return None
-    if verdict not in VERDICT_TITLES or reason not in REASON_TITLES:
-        return None
-    return verdict, reason
+    return VERDICT_FOR_REASON[reason], reason

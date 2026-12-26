@@ -85,13 +85,16 @@ masked in a listing (above) matches as `--expect` (the dashboard sends it). Of a
 setting, only a value the process started with (from the environment, the dotenv file or
 the settings file) shows masked, since no override holds an `@` after a URL's `//`.
 
-A change can answer `warnings`: what the stored value means for sources already there. A
-warning never refuses or fails the change. A copy bound of assigned document sources
+A change can answer `warnings`: what the stored value means. A warning never refuses or
+fails the change. A copy bound of assigned document sources
 (`knowledge_source_worker_copy_withhold_seconds`,
 `knowledge_source_worker_copy_max_age_seconds`) set below the time between a source's
 turns names up to 20 such sources and counts the rest, and
 `knowledge_source_sync_full_interval_seconds` set at or above a bound says so
 ([what each warning means](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+`audit_reads_required` set to `bots` or `all` on two self-hosted replicas says that one
+replica's loss refuses every read it covers
+([required receipts](../architecture/read-receipts.md#required-receipts)).
 `loom settings set` and `reset` print each warning after their own line, with the command
 that takes the change back:
 
@@ -140,6 +143,11 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' -d '{"name": "memory_ask_recency_weight", "clear": true}'
 ```
+
+The `settings.list` answer also carries `notices`, in the shape of a change's warnings:
+what holds while a value is in force, such as `audit_reads_required` in force before every
+live process runs the release that applies it (`fleet_not_ready`). Deployment settings
+shows each beside its setting, and `loom doctor` names them (`settings_notices`).
 
 `POST /v1/admin/settings.history` takes `{"name": "...", "limit": 50}`. The Python SDK
 has `agent.deployment.settings()`, `set_setting(name, value, expected=...)`,

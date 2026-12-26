@@ -23,7 +23,7 @@ from server.live.app import broker
 from server.live.domain import outcomes
 from server.live.domain.model import CANCEL_WAIT_S, EngineAnswer, Leg, LegContext
 from server.settings import settings
-from tests.fixtures.live.audit import audit_rows
+from tests.fixtures.live.audit import audit_rows, drained
 from tests.fixtures.live.engine import Answer, Fail, Hang, RateLimit, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach, registration
 from tests.unit.clock_fake import ManualClock
@@ -37,11 +37,6 @@ def engine() -> ScriptedEngine:
 @pytest.fixture
 def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return audit_rows(monkeypatch)
-
-
-async def _drain() -> None:
-    while pending := [t for t in broker._TASKS if not t.done()]:
-        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _states(results: list[Any]) -> list[tuple[str, str | None]]:
@@ -134,7 +129,7 @@ async def test_breaker_transitions_are_audited_and_counted(
     engine.script("live:docs", Fail())
     for _ in range(3):
         await broker.run([leg(reg, engine)], time.monotonic() + 2, reach())
-    await _drain()
+    await drained()
     [transition] = [r for r in rows if r["event"] == "live.breaker"]
     assert transition["subject"] == {
         "source_id": reg.source_id,
@@ -159,7 +154,7 @@ async def test_a_breaker_transition_names_the_source_as_it_is_now(
     await broker.run([leg(first, engine)], time.monotonic() + 2, reach())
     for _ in range(2):
         await broker.run([leg(moved, engine)], time.monotonic() + 2, reach())
-    await _drain()
+    await drained()
     [transition] = [r for r in rows if r["event"] == "live.breaker"]
     assert transition["namespace"] == "other"
     assert transition["subject"]["source_name"] == "renamed"
@@ -285,7 +280,7 @@ async def test_a_leg_on_another_orgs_registration_is_audited_in_the_callers_org_
     for caller in (reach(), reach(unreadable=True)):
         rows.clear()
         await broker.run(legs, time.monotonic() + 2, caller)
-        await _drain()
+        await drained()
         assert {row["org"] for row in rows} == {"acme"}
         foreign, own = rows
         assert foreign["namespace"] == ""
@@ -505,7 +500,7 @@ async def test_one_audit_row_per_leg_holds_no_value(
     ]
     engine.script("live:hangs", Hang())
     await broker.run(legs, time.monotonic() + 0.6, reach(theirs=False))
-    await _drain()
+    await drained()
     subjects = [r["subject"] for r in rows if r["event"] == "live.leg"]
     assert [(s["source_name"], s["state"], s["reason"]) for s in subjects] == [
         ("tripped", "unavailable", "breaker_open"),
@@ -535,7 +530,7 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
             legs = [leg(answers, engine), leg(fails, engine)]
             owner = reach(reader="alice@example.com")
             results = await broker.run(legs, time.monotonic() + 2, owner)
-    await _drain()
+    await drained()
     assert [(r.state, r.rows) for r in results] == [("searched", 2), ("unavailable", 0)]
     assert broker._breaker(fails).state == "OPEN"
     assert [r["event"] for r in rows] == ["live.leg"] * 6
@@ -573,7 +568,7 @@ async def test_a_leg_with_an_audit_namespace_files_its_row_there_with_its_outcom
     engine.script(rechecked.id, Fail())
     with private_work():
         await broker.run([rechecked, plain], time.monotonic() + 2, reach())
-    await _drain()
+    await drained()
     filed = {r["subject"]["source_name"]: r for r in rows if r["event"] == "live.leg"}
     assert filed["rechecked"]["namespace"] == mirror
     assert filed["plain"]["namespace"] == "team"
@@ -593,7 +588,7 @@ async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_requ
     with request_work.bind(work):
         await broker.run_service_legs([leg(registration(), engine)], time.monotonic() + 2)
         assert broker.request_legs() == ()
-    await _drain()
+    await drained()
     [row] = rows
     assert (row["event"], row["actor"]) == ("live.service_run", "system:live")
     assert engine.contexts["live:docs"].principal == "service"
@@ -687,7 +682,7 @@ async def test_a_cancelled_run_cancels_its_legs_and_audits_each(
         await task
     await asyncio.sleep(0)
     assert engine.cancelled == {"live:slow", "live:slower"}
-    await _drain()
+    await drained()
     assert [(r["subject"]["source_name"], r["subject"]["state"]) for r in rows] == [
         ("done", "searched"),
         ("slow", "cut_off"),
@@ -716,7 +711,7 @@ async def test_a_cancel_while_the_rows_are_masked_still_audits_every_leg(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await _drain()
+    await drained()
     assert [(r["subject"]["source_name"], r["subject"]["state"]) for r in rows] == [
         ("a", "searched"),
         ("b", "searched"),
@@ -743,7 +738,7 @@ async def test_a_cancel_during_the_audit_insert_still_writes_every_row(
     with pytest.raises(asyncio.CancelledError):
         await task
     gate.set()
-    await _drain()
+    await drained()
     assert sorted(written) == ["a", "b"]
 
 
@@ -793,8 +788,13 @@ async def test_a_leg_runs_in_a_span_named_after_it_and_sends_its_traceparent(
         time.monotonic() + 2,
         reach(),
     )
-    spans = {s.name: s for s in exporter.get_finished_spans()}
+    finished = exporter.get_finished_spans()
+    # Each leg runs in a trace of its own, under its `live.leg` root.
+    leg_roots = {s.context.span_id: s for s in finished if s.name == "live.leg"}
+    spans = {s.name: s for s in finished if s.name != "live.leg"}
+    assert len(leg_roots) == 2
     assert set(spans) == {"live search docs", "live recent"}
+    assert {s.parent.span_id for s in spans.values()} == set(leg_roots)
     span = spans["live search docs"]
     context = span.get_span_context()
     assert engine.traceparents["live:docs"] == (

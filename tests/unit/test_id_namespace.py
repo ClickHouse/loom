@@ -74,6 +74,26 @@ async def test_the_one_reachable_holder_answers(monkeypatch: pytest.MonkeyPatch)
     assert wired.noted == []
 
 
+async def test_a_head_under_a_target_and_its_shadow_resolves_to_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an id held under a namespace and its derived shadow counts as two
+    holders (answered None), or the caller is authorized on the shadow's reserved name."""
+    asked: list[str] = []
+
+    async def _reach(org: str, ns: str, role: Role) -> bool | None:
+        asked.append(ns)
+        return ns == "a"
+
+    _wire(monkeypatch, ["a", "a~derived"], {})
+    monkeypatch.setattr("server.auth.authz.row_reach", _reach)
+    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "a"
+    _wire(monkeypatch, ["a~derived"], {})
+    monkeypatch.setattr("server.auth.authz.row_reach", _reach)
+    assert await namespace_for_id("o", "m", Role.WRITER, strong=True) == "a"
+    assert asked == ["a", "a"]
+
+
 async def test_two_reachable_holders_answer_none(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, ["a", "b"], {"a": True, "b": True})
     assert await namespace_for_id("o", "m", Role.WRITER, strong=True) is None

@@ -146,27 +146,44 @@ _TRACKER = {
     "user": "u",
     "namespaces": [{"namespace": "n"}],
 }
+# `_TRACKER` without `name`, which the model requires: the `missing` error's input is the
+# whole call, the password included.
+_UNNAMED_TRACKER = {k: v for k, v in _TRACKER.items() if k != "name"}
 _WORKER = {"org": "o", "namespace": "n", "name": "w", "blob": _CANARY * 10_000}
 
 
 @pytest.mark.parametrize(
-    "real, body",
+    "real, body, expected",
     [
-        ("tracker.source.add", {**_TRACKER, "password": _CANARY}),
-        ("tracker.source.add", {**_TRACKER, "password": {"secret": _CANARY}}),
-        ("knowledge.source.worker_register", _WORKER),
-        ("memory.search", {**IDENT, "query": "q", "top_k": _CANARY * 10_000}),
+        (
+            "tracker.source.add",
+            {**_UNNAMED_TRACKER, "password": _CANARY},
+            ("missing", ["name"]),
+        ),
+        (
+            "tracker.source.add",
+            {**_TRACKER, "password": {"secret": _CANARY}},
+            ("string_type", ["password"]),
+        ),
+        ("knowledge.source.worker_register", _WORKER, ("missing", ["worker_id"])),
+        (
+            "memory.search",
+            {**IDENT, "query": "q", "top_k": _CANARY * 10_000},
+            ("int_parsing", ["top_k"]),
+        ),
     ],
     ids=["a-string-beside-an-absent-field", "an-object", "an-unread-field", "a-refused-string"],
 )
 def test_a_listed_error_holds_no_value_of_the_call(
-    env: dict[str, Any], real: str, body: dict[str, Any]
+    env: dict[str, Any], real: str, body: dict[str, Any], expected: tuple[str, list[str]]
 ) -> None:
-    """Fails when an error a refusal lists, over HTTP or over MCP, carries `input` or any
-    text of the call's values, or when the HTTP answer holds that text elsewhere."""
+    """Fails when the refusal does not list the error whose input holds the call's value
+    (`expected`, its type and place), when an error it lists, over HTTP or over MCP,
+    carries `input` or any text of the call's values, or when the HTTP answer holds that
+    text elsewhere."""
     over_http, over_mcp = _refused(env["wired"], env["ops"][real], body)
     errors = over_http.json()["detail"]["errors"]
-    assert errors
+    assert expected in [(error["type"], error["loc"]) for error in errors], errors
     for listed in (errors, over_mcp["structuredContent"]["errors"]):
         assert all(set(error) <= {"type", "loc", "msg", "ctx"} for error in listed)
         assert _CANARY not in json.dumps(listed)
@@ -179,15 +196,9 @@ def test_a_listed_error_holds_no_value_of_the_call(
 _NOT_A_STRING = "Input should be a valid string"
 
 
-@pytest.mark.parametrize(
-    "key", ["", "k" * 2045, "k" * 100_000], ids=["empty", "past-the-bound", "far-past-the-bound"]
-)
-def test_a_key_no_answer_can_repeat_ends_an_errors_path_at_its_parent(
-    env: dict[str, Any], key: str
-) -> None:
-    """Fails when `loc` holds a key the caller chose that no answer can repeat
-    (`shown_name`), cut or whole, or when the message does not say the path stops at such
-    a key."""
+def _assert_placed_at_the_filter(env: dict[str, Any], key: str) -> None:
+    """A `memory.aggregate` call refused for a value under `filter`'s `key` places the
+    error at `filter`, and its message says the path stops at a key not shown."""
     op = env["ops"]["memory.aggregate"]
     over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
     told = _NOT_A_STRING + KEY_NOT_SHOWN
@@ -195,6 +206,34 @@ def test_a_key_no_answer_can_repeat_ends_an_errors_path_at_its_parent(
         assert [(e["loc"], e["msg"]) for e in errors] == [(["filter"], told)]
     assert over_mcp["content"][0]["text"].splitlines()[1] == f"filter: {told} [string_type]"
     assert len(over_http.content) < 1024 and _wire_size(over_mcp) < 2048
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["", "k" * 2045, "k" * 100_000],
+    ids=["empty", "past-the-bound", "far-past-the-bound"],
+)
+def test_a_key_no_answer_can_repeat_ends_an_errors_path_at_its_parent(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when `loc` holds a key the caller chose that no answer can repeat
+    (`shown_loc`), cut or whole, or when the message does not say the path stops at such
+    a key."""
+    _assert_placed_at_the_filter(env, key)
+
+
+@pytest.mark.parametrize(
+    "key", ["\ud800", "k\ufffdk"], ids=["lone-surrogate", "replacement-character"]
+)
+def test_a_key_written_with_u_fffd_is_one_whose_name_is_not_shown(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when `loc` names a key that holds U+FFFD in the error's place, though an
+    answer could repeat one of its length, or when the message does not say the path
+    stops at a key whose name is not shown. The validation writes a lone surrogate as
+    replacement characters, a key the caller never sent, and a key sent with U+FFFD is
+    not told apart from it."""
+    _assert_placed_at_the_filter(env, key)
 
 
 @pytest.mark.parametrize("key", ["k" * 65, "k" * 2044], ids=["past-64", "at-the-bound"])

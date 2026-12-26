@@ -1,22 +1,28 @@
 """`item_links_write.assert_lineage_links`, the one writer of the decision relations: a
 decision's whole set of lineage links replaces its live set, each row strong and declared
-under the lineage asserter, with the writer's identity tuple; `erase` deletes every
-version of each lineage key the write does not keep, ends first, whether this call or an
-earlier one tombstoned it; the item cap holds; a set that does not fit its
-decision raises; the gate refuses before any read; a mirror owner reads the collection's
-registry. The flows run over the in-memory store of the link writer's tests; the delete
-statements run on clickhouse-local too.
+under the lineage asserter, with the writer's identity tuple; `erase` deletes, ends
+first, every version of each lineage key the decision holds that the write does not keep
+(outside the set, or dropped from it by the item cap or a check), whether this call or an
+earlier one tombstoned it and whatever identity and revision wrote it, and no other
+asserter's row; the item cap holds; a set that does not fit its decision raises; the gate
+refuses before any read; a mirror owner reads the collection's registry. The flows run
+over the in-memory store of the link writer's tests; the delete statements run on
+clickhouse-local too.
 
 A defect these fail on: a lineage row settled lead or under another asserter; a call that
-tombstones a key of another asserter or keeps a removed source live; an erase that leaves
-a tombstone or an end row naming the removed item, or deletes a key still in the set; a
-retry after a failed delete that finds nothing to delete; a cap that writes past the
-limit or logs nothing."""
+tombstones a key of another asserter or keeps a removed source live; a retry after a
+failed delete that finds nothing to delete; a cap that writes past the limit or logs
+nothing. An erase defect they fail on: one that leaves a tombstone or an end row naming
+the removed item; one that leaves a key the cap or a check drops from the set, a key whose
+ends kept links still name, or a key whose rows another identity or revision wrote or
+tombstoned; one that deletes a version of a key the write keeps or of a declarer's link,
+live or retracted; one that names a key the decision never held."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +135,29 @@ async def _assert(
     return await assert_lineage_links(owner, links, writer=LINEAGE, erase=erase)
 
 
+def _decided_in(sources: Iterable[str]) -> list[LineageLink]:
+    return [LineageLink("decided_in", source, DECISION) for source in sources]
+
+
+def _lineage_key(link: LineageLink) -> OwnedKey:
+    """The key of the lineage asserter's row for `link`."""
+    return OwnedKey(
+        LINEAGE_ASSERTER, link.relation, key(ORG, link.to_address), key(ORG, link.from_address)
+    )
+
+
+async def _declared(asserter: str, to: str) -> None:
+    """`asserter` declares a `mentions` link from the decision to `to`."""
+    declared = assertion(to, relation="mentions", from_address=DECISION, asserter=asserter)
+    await item_links_write.assert_links(OWNER, [declared], asserters=asserter, writer=LINEAGE)
+
+
+async def _declared_and_retracted(asserter: str, to: str) -> None:
+    """`asserter` declares a `mentions` link from the decision to `to`, then retracts it."""
+    await _declared(asserter, to)
+    await item_links_write.assert_links(OWNER, [], asserters=asserter, writer=LINEAGE)
+
+
 async def test_a_decisions_lineage_is_written_strong_and_declared_under_its_asserter(
     lineage: Deleting,
 ) -> None:
@@ -167,12 +196,7 @@ async def test_a_call_without_a_source_tombstones_its_key_and_erase_deletes_it(
 ) -> None:
     await _assert(*FULL)
     # Another writer's row on the decision is never the lineage writer's.
-    await item_links_write.assert_links(
-        OWNER,
-        [assertion(A, relation="mentions", from_address=DECISION)],
-        asserters="person:ada",
-        writer=LINEAGE,
-    )
+    await _declared("person:ada", A)
     without_b = [link for link in FULL if link.from_address != B]
     counts = await _assert(*without_b)
     assert (counts.written, counts.retracted) == (0, 1)
@@ -185,7 +209,7 @@ async def test_a_call_without_a_source_tombstones_its_key_and_erase_deletes_it(
     assert (counts.written, counts.retracted) == (0, 0)
     [(namespace, owner, gone)] = lineage.deletes
     assert (namespace, owner) == (NS, DECISION)
-    assert gone == {OwnedKey(LINEAGE_ASSERTER, "decided_in", key(ORG, DECISION), key(ORG, B))}
+    assert gone == set(map(_lineage_key, _decided_in([B])))
     assert lineage.naming(B) == []
     assert sorted((r["asserter"], r["relation"], r["from_address"]) for r in lineage.held()) == [
         (LINEAGE_ASSERTER, "decided_in", A),
@@ -193,6 +217,59 @@ async def test_a_call_without_a_source_tombstones_its_key_and_erase_deletes_it(
         (LINEAGE_ASSERTER, "supersedes", V2),
         ("person:ada", "mentions", DECISION),
     ]
+
+
+async def test_erase_leaves_every_version_of_a_link_a_declarer_retracted(
+    lineage: Deleting,
+) -> None:
+    """A declarer's link on the decision keeps its row and its tombstone once the declarer
+    retracts it, though it names the source the erase drops: only the lineage asserter's
+    keys are the erase's to delete."""
+    await _assert(*FULL)
+    await _declared_and_retracted("person:bob", A)
+    await _assert(*FULL[1:], erase=True)
+    [(_, _, gone)] = lineage.deletes
+    assert gone == set(map(_lineage_key, _decided_in([A])))
+    assert lineage.owned() == {
+        ("decided_in", B, DECISION): [0],
+        ("supersedes", V2, V1): [0],
+        ("revises", DECISION, EARLIER): [0],
+        ("mentions", DECISION, A): [0, 1],
+    }
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "dropped"),
+    [
+        # a rewired chain: V3 -> V2 and V2 -> V1 name both ends of V3 -> V1 under its relation
+        (
+            (*FULL, LineageLink("supersedes", V3, V1)),
+            (*FULL, LineageLink("supersedes", V3, V2)),
+            LineageLink("supersedes", V3, V1),
+        ),
+        # `restates` in place of `revises`: the kept link has both ends of the dropped one
+        (
+            FULL,
+            (*FULL[:3], LineageLink("restates", DECISION, EARLIER)),
+            LineageLink("revises", DECISION, EARLIER),
+        ),
+    ],
+    ids=["rewired", "relabelled"],
+)
+async def test_erase_deletes_a_dropped_key_whose_ends_kept_links_still_name(
+    lineage: Deleting,
+    before: tuple[LineageLink, ...],
+    after: tuple[LineageLink, ...],
+    dropped: LineageLink,
+) -> None:
+    """The erase compares whole keys, not the ends or relation a kept key shares."""
+    await _assert(*before)
+    await _assert(*after, erase=True)
+    [(_, _, gone)] = lineage.deletes
+    assert gone == {_lineage_key(dropped)}
+    assert lineage.owned() == {
+        (link.relation, link.from_address, link.to_address): [0] for link in after
+    }
 
 
 async def test_an_empty_set_retracts_the_whole_lineage(lineage: Deleting) -> None:
@@ -214,13 +291,98 @@ async def test_a_retry_after_a_failed_delete_deletes_the_tombstoned_key(
     assert lineage.naming(A) == []
 
 
-async def test_erase_reaches_a_source_an_earlier_call_retired(lineage: Deleting) -> None:
+async def test_erase_reaches_a_source_other_identities_wrote_and_retired(lineage: Deleting) -> None:
     await _assert(*FULL)
-    await _assert(*FULL[1:])
-    assert lineage.owned()[("decided_in", A, DECISION)] == [0, 1]
-    await _assert(*FULL[1:], erase=True)
+    # another actor's call retires A: its tombstone names that actor
+    await assert_lineage_links(OWNER, FULL[1:], writer=replace(LINEAGE, actor="ops2@example.com"))
+    assert [(r["removed"], r["actor"]) for r in lineage.links if r["from_address"] == A] == [
+        (0, "ops@example.com"),
+        (1, "ops2@example.com"),
+    ]
+    # the erasing call runs at a later revision of the decision, under a writer that differs
+    # from both of A's rows in every identity column
+    other = Writer(
+        actor="ops3@example.com",
+        source_class="imported",
+        agent="lineage-2",
+        user_id="bob@example.com",
+        session_id="s2",
+    )
+    await assert_lineage_links(replace(OWNER, revision=2), FULL[1:], writer=other, erase=True)
     assert lineage.naming(A) == []
     assert len(lineage.held()) == 3
+
+
+async def test_erase_deletes_the_decisions_keys_the_cap_cuts_a_restated_tombstone_among_them(
+    lineage: Deleting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_per_item_max", 100)
+    # a declarer's retracted link takes no room under the cap; it is written first, since
+    # once the lineage fills the cap a declarer's write finds no room
+    old = [f"kb://docs/{n}.md" for n in range(100)]
+    await _declared_and_retracted("person:bob", old[0])
+    await _assert(*_decided_in(old))
+    await _assert(*_decided_in(old[1:]))  # tombstones old[0]
+    # a declarer's live link takes the place old[0]'s tombstone freed: the lineage has
+    # room for 99
+    await _declared("person:ada", old[99])
+    new = [f"kb://docs/new-{n}.md" for n in range(5)]
+    # 105 links: the cap keeps the first 99 and cuts old[96:], held live; old[0], stated
+    # again over its tombstone; and new[4], never held
+    wanted = [*new[:4], *old[1:], old[0], new[4]]
+    counts = await _assert(*_decided_in(wanted), erase=True)
+    assert (counts.written, counts.retracted, counts.capped) == (4, 4, 6)
+    [(_, _, gone)] = lineage.deletes
+    assert gone == set(map(_lineage_key, _decided_in([old[0], *old[96:]])))
+    # the erased keys leave no row, each kept key keeps the one version written for it,
+    # and the declared links, which name erased sources, keep every version
+    assert lineage.owned() == {
+        **{("decided_in", s, DECISION): [0] for s in wanted[:99]},
+        ("mentions", DECISION, old[99]): [0],
+        ("mentions", DECISION, old[0]): [0, 1],
+    }
+
+
+async def test_erase_deletes_the_decisions_keys_a_check_refuses_a_restated_tombstone_among_them(
+    lineage: Deleting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check drops a link the decision holds once the check's rule changes; here the
+    address check refuses, on the erasing call, B, held live; A, stated again over its
+    tombstone; and `c`, never held."""
+    c = "kb://docs/c.md"
+    await _assert(*FULL)
+    await _assert(*FULL[1:])  # tombstones A
+    stored = item_links_write.stored_address
+
+    def refusing(raw: str) -> tuple[str, bool]:
+        if raw in (A, B, c):
+            raise ValueError("address refused")
+        return stored(raw)
+
+    monkeypatch.setattr(item_links_write, "stored_address", refusing)
+    counts = await _assert(*FULL, *_decided_in([c]), erase=True)
+    assert (counts.written, counts.retracted, counts.invalid) == (0, 1, 3)
+    [(_, _, gone)] = lineage.deletes
+    assert gone == set(map(_lineage_key, _decided_in([A, B])))
+    assert lineage.owned() == {("supersedes", V2, V1): [0], ("revises", DECISION, EARLIER): [0]}
+
+
+async def test_erase_keeps_every_version_of_a_key_the_write_keeps(lineage: Deleting) -> None:
+    """A source an earlier call tombstoned and this one states again keeps every version:
+    its first row, its tombstone and the row this call writes. Only the source left out
+    is deleted."""
+    await _assert(*FULL)
+    await _assert(*FULL[1:])  # tombstones A
+    counts = await _assert(*(link for link in FULL if link.from_address != B), erase=True)
+    assert (counts.written, counts.retracted) == (1, 1)
+    [(_, _, gone)] = lineage.deletes
+    assert gone == set(map(_lineage_key, _decided_in([B])))
+    assert lineage.owned() == {
+        ("decided_in", A, DECISION): [0, 1, 0],
+        ("supersedes", V2, V1): [0],
+        ("revises", DECISION, EARLIER): [0],
+    }
+    assert sorted(r["from_address"] for r in lineage.held()) == sorted([A, V2, DECISION])
 
 
 async def test_an_empty_erase_after_earlier_tombstones_leaves_no_row(lineage: Deleting) -> None:
@@ -251,9 +413,8 @@ async def test_links_past_the_cap_are_counted_and_logged(
     lineage: Deleting, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_links_per_item_max", 100)
-    sources = [LineageLink("decided_in", f"kb://docs/{n}.md", DECISION) for n in range(120)]
     with caplog.at_level(logging.WARNING, logger="loom.knowledge.item_links_write"):
-        counts = await _assert(*sources)
+        counts = await _assert(*_decided_in(f"kb://docs/{n}.md" for n in range(120)))
     assert (counts.written, counts.capped) == (100, 20)
     assert len(lineage.held()) == 100
     [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]

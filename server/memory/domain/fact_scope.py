@@ -154,14 +154,46 @@ def private_to(tags: Iterable[str]) -> str:
 
 
 def wire_of(tags: Iterable[str]) -> tuple[FactScope, str]:
-    """(scope, branch) as a read serves them: the branch of a branch row as a branch name
-    (`normalize_branch`), "" for any other row or a tag that names none. A write without
-    `only_for` keeps its tags as sent, so a copied row's `branch:` tag is its writer's
-    text: a read, and every label that quotes the branch, serves only a name a request's
-    line could match (`in_line`)."""
+    """(scope, branch) as a read serves them: the branch of a branch row is its first
+    `branch:` tag, as stored, that is a branch name in its normalized form
+    (`normalize_branch`), "" for any other row and when no tag is. A write without
+    `only_for` keeps its tags as sent, so a copied row's `branch:` tags are its writer's
+    text: a read, and every label that quotes the branch, serves only a name whose line
+    serves the row (`in_line` compares each stored tag exactly, so a line matches only a
+    tag in that form)."""
     tags = [str(t) for t in tags]
     scope = fact_scope_of(tags)
-    return scope, normalize_branch(tag_value(tags, BRANCH_PREFIX)) if scope == "branch" else ""
+    if scope != "branch":
+        return scope, ""
+    named = (t[len(BRANCH_PREFIX) :] for t in tags if t.startswith(BRANCH_PREFIX))
+    return scope, next((b for b in named if _in_line_form(b)), "")
+
+
+def _in_line_form(branch: str) -> bool:
+    """Whether `branch` is a branch name as a line names one (`normalize_branch` keeps it
+    as it is)."""
+    return bool(branch) and normalize_branch(branch) == branch
+
+
+def branch_tag(tags: Iterable[str]) -> str:
+    """The `branch:` tag whose merge ends a branch row: the first whose branch is in a
+    line's form, the one a read serves (`wire_of`) and a label quotes, else the first;
+    "" for none. `branch_tag_sql` is its twin."""
+    held = [t for t in map(str, tags) if t.startswith(BRANCH_PREFIX)]
+    named = (t for t in held if _in_line_form(t[len(BRANCH_PREFIX) :]))
+    return next(named, held[0] if held else "")
+
+
+def branch_tag_sql(alias: str = "") -> str:
+    """`branch_tag` as a ClickHouse expression. The pattern is `_BRANCH` with its length
+    bound as a length test: a tag that matches is ASCII, so its length is its bytes."""
+    a, prefix = alias, BRANCH_PREFIX
+    first = f"arrayFirst(t -> startsWith(t, '{prefix}'), {a}tags)"
+    named = (
+        f"arrayFirst(t -> length(t) <= {len(prefix) + 200}"
+        f" AND match(t, '^{prefix}[a-z0-9._/+-]+$'), {a}tags)"
+    )
+    return f"if({named} != '', {named}, {first})"
 
 
 def kept_tags(tags: Sequence[str]) -> list[str]:
@@ -355,7 +387,8 @@ def lineage_sql(alias: str = "") -> str:
 # memory.list's `applies` filter: the rows of one scope, by precedence. Positive `has`
 # terms let the `tags_skip` index prune granules. `ended` takes the session lineages that
 # ended (`fs_ended_lineages`) and the merged branches as (repo tag, branch tag, merged at)
-# (`fs_merged`), both resolved before the list reads.
+# (`fs_merged`), both resolved before the list reads; a branch row matches by the tag its
+# merge is read for (`branch_tag_sql`).
 _APPLIES_SQL: Final[dict[str, str]] = {
     "session": "has(tags, 'scope:session')",
     "branch": "has(tags, 'scope:branch') AND NOT has(tags, 'scope:session')",
@@ -363,8 +396,8 @@ _APPLIES_SQL: Final[dict[str, str]] = {
     "ended": (
         f"(has(tags, 'scope:session') AND {lineage_sql()} IN {{fs_ended_lineages:Array(String)}})"
         " OR (has(tags, 'scope:branch') AND NOT has(tags, 'scope:session')"
-        " AND arrayExists(m -> has(tags, m.1) AND has(tags, m.2) AND created_at <= m.3,"
-        " {fs_merged:Array(Tuple(String, String, DateTime))}))"
+        f" AND arrayExists(m -> has(tags, m.1) AND {branch_tag_sql()} = m.2"
+        " AND created_at <= m.3, {fs_merged:Array(Tuple(String, String, DateTime))}))"
     ),
 }
 

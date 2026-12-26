@@ -30,10 +30,12 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      checked sources: mirror access reads, chunk and search-candidate
                      statements, document reads and discovery, source history,
                      item link end and alias reads, field-class declarations and the
-                     values items hold under a hidden field
+                     values items hold under a hidden field, and the one-column card
+                     reads
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
-                     admin readers, boot reads
-  tracker.py         tracker links, daily roll-up, backport report and record-vector readers
+                     admin readers, boot reads, the instance export's shadow probe
+  tracker.py         tracker links, daily roll-up, backport report and record-vector
+                     readers, and the projections of a tracker binding on Loom's store
   auth.py            server/auth/: grant and revocation reads, the sign-in state's
                      compare-and-set, the JIT registry reads, SCIM reads, the
                      namespace label state reads
@@ -56,7 +58,9 @@ test_corpus.py       the tests CI runs
    one shape; a different SELECT list, join or predicate is a new one.
 3. `check()` hands each unique shape to `EXPLAIN QUERY TREE` with typed
    parameters (the builder's where they fit the placeholder type, a dummy
-   otherwise). `INSERT … SELECT` contributes its SELECT; `ALTER … UPDATE a = x
+   otherwise). If the builder attached an external table to the statement,
+   the check sends that table with the request. The digest and the file of
+   shapes contain no table data. `INSERT … SELECT` contributes its SELECT; `ALTER … UPDATE a = x
    WHERE p` becomes `SELECT (x) AS a FROM t WHERE p` and a DELETE its
    predicate as `SELECT count()`; DDL, `SYSTEM`, `OPTIMIZE` and VALUES inserts
    are listed as unchecked. A vector-ranked read is rendered with the

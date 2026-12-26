@@ -324,3 +324,28 @@ def test_rrf_scores_are_a_function_of_the_hits_not_their_arrival_order() -> None
     assert base["lex_b"] > base["lex_a"]
     # and among the lex_score-0 crowd the nearest wins on both legs
     assert base["k00"] > base["k11"]
+
+
+@pytest.mark.parametrize(
+    ("named", "held", "served"),
+    [
+        ({"source_class": ""}, True, "derived"),
+        ({"source_class": "external"}, False, "external"),
+        ({"source_class": "external"}, True, "external"),
+        ({}, True, "imported"),
+    ],
+)
+def test_derived_evidence_takes_the_class_of_the_aggregate(
+    named: dict[str, str], held: bool, served: str
+) -> None:
+    """An aggregate that names no class is served as copied. An external one is kept by
+    the pool's probation only when read for memory.ask's pool (`held`), which counts no
+    external memory nobody attested; the wire's `verified` names no attestation either way."""
+    from server.memory.domain import probation
+
+    agg = {"op": "count", "count": 1, "items": [], **named}
+    with probation.holding_out(held):
+        hit = _derived_evidence_hit(agg, [], namespace="ns")
+    assert (hit.source_class, hit.verified) == (served, False)
+    assert "_probation_read" not in hit.model_dump() and "verified" in hit.model_dump()
+    assert probation.exclude_unverified_external([hit])[1] == (served == "external" and not held)

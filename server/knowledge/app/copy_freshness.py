@@ -305,8 +305,9 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
 @dataclass(frozen=True)
 class Withheld:
     """What one request leaves out of the documents and chunks it reads. A caller asks
-    `namespaces`, `hides_address` (through `kept` when it holds addresses alone) or `sql`,
-    never the fields, so a field a later change adds is honoured by every caller."""
+    `namespaces`, `hides_address` (through `kept` when it holds addresses alone), `sql` or
+    `past_bound_only`, never the fields, so a field a later change adds is honoured by
+    every caller."""
 
     # (namespace, source id) of each source past the bound.
     pairs: frozenset[tuple[str, str]] = frozenset()
@@ -389,6 +390,13 @@ class Withheld:
             return ""
         params["aud_wh"] = sorted({*self.audience, *map(shadow_of, self.audience)})
         return "has({aud_wh:Array(String)}, namespace)"
+
+    def past_bound_only(self) -> Withheld:
+        """The copies of sources past the bound alone: what a read of candidates ahead of
+        the search legs leaves out. Unread stamps, a native withhold and the audience cut
+        stay candidates, since each leg applies the whole withhold and may read what this
+        read could not."""
+        return Withheld(pairs=self.pairs)
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its

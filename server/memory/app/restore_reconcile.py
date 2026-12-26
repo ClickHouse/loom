@@ -10,18 +10,21 @@ after it less the margin; every head too when the journal may lack some of those
 (`covers`). Then each redaction made after the point is run again (`replay_redaction`),
 which scrubs what ClickHouse restored and the caches and precedents quoting it. After a
 Postgres restore each redaction ClickHouse records after the point is run again on the
-restored copy. After either, once every erasure and redaction ran again, the shared
-copies' projection is made to follow their heads (`shared_follow_heads`).
+restored copy, and each removal entry a ClickHouse row carries that the restored summary
+lacks is stored again (`record_carried_removals`). After either, once every erasure and
+redaction ran again, the shared copies' projection is made to follow their heads
+(`shared_follow_heads`).
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import mode_steps, pg
-from server.memory.store import pg_journal, pg_memory, pg_shared, restore_backlog
+from server.core import mode_steps, naming, pg
+from server.memory.store import label_sets, pg_journal, pg_memory, pg_shared, restore_backlog
 from server.memory.store import redaction as redaction_store
 
 if TYPE_CHECKING:
@@ -66,11 +69,17 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     lost): it is scrubbed in place, so its text is not served, and so is the plan item of
     the correction that published it, which the restored copy may hold. That scrub runs
     inside the removal path `memory.redact` (`curation.redaction_removal`), which writes
-    its record first, as the scrub of a version below the head does."""
+    its record first, as the scrub of a version below the head does. A person erasure's
+    scrub of a version of a decision it keeps purges only the typed records that state the
+    redacted text, as when it was made: the erasure, run again before the redactions,
+    emptied the records it scrubbed and keeps the others as written. Its reason is one
+    `memory.redact` refuses from a caller, so no other redaction is replayed by that
+    rule."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
     from server.memory.app.curation import redact_version, redaction_removal
     from server.memory.domain.delete_marks import correction_of
+    from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 
     org, memory_id, version = entry["org"], str(entry["memory_id"]), int(entry["version"])
     blob = str(entry.get("redaction_reason") or "")
@@ -79,7 +88,14 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     if target is None:
         return "gone"
     out = await redact_version(
-        org, target, version, memory_id=memory_id, reason=reason, redacted_by=by, gated=False
+        org,
+        target,
+        version,
+        memory_id=memory_id,
+        reason=reason,
+        redacted_by=by,
+        gated=False,
+        stated_only=reason == ERASURE_SCRUB_REASON,
     )
     if out.redacted:
         return "redacted"
@@ -117,6 +133,22 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
 
             await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
     return "redacted"
+
+
+async def record_carried_removals(*, actor: str) -> int:
+    """After a Postgres restore: each removal entry a ClickHouse row carries, stored in its
+    target's summary under the Postgres authority (`labels.record_write`, which skips one
+    the summary holds). ClickHouse keeps the rows published after the point, and a row
+    whose entry the restored summary lacks would be read by every reader its removal
+    leaves out. The entries found."""
+    from server.memory.app import labels, snapshot_rows
+
+    by_target: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for org, namespace, entry in await label_sets.carried_removals():
+        by_target[(org, naming.target_of(namespace))].add(entry)
+    for (org, target), entries in sorted(by_target.items()):
+        await labels.record_write(org, target, snapshot_rows.removals(entries), actor=actor)
+    return sum(len(entries) for entries in by_target.values())
 
 
 async def shared_heads_follow() -> bool:

@@ -61,6 +61,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
     "mirror row, its update's or confirmation's keys merged into the detail read under the "
     "lease",
+    ("knowledge/app/source_sync_mirror.py", "save_own_detail", 0): "a mirrored turn's save "
+    "of some keys, merged into the mirror row read again under the lease",
 }
 # The calls that start a new detail, and why that is right.
 RESETS: dict[tuple[str, str, int], str] = {
@@ -161,7 +163,7 @@ def test_the_pure_steps_of_the_carrying_writers_keep_unknown_keys() -> None:
     assert held is not None
     _keeps(holds.admit(held, "source-doc:s-1:page-1"))
     native = dict(_KEPT)
-    source_sync._record_turn(native, source_sync.TurnResult(), now.isoformat())
+    source_sync._record_turn(native, source_sync.TurnResult(), now.isoformat(), transcribing=False)
     _keeps(native)
 
 

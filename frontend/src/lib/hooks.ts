@@ -13,7 +13,11 @@ const LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="list
  *  pressed inside an open dialog, menu or listbox belongs to that layer; and a key a
  *  focused widget already handled (a menu trigger's ArrowDown) is not handled twice.
  *  A binding that returns `false` declines the key, which keeps its default (scrolling). */
-export function useKeyboard(bindings: Record<string, () => boolean | void>, enabled: boolean = true): void {
+export function useKeyboard(
+  bindings: Record<string, () => boolean | void>,
+  enabled: boolean = true,
+  scope?: HTMLElement | null,
+): void {
   useEffect(() => {
     if (!enabled) return;
     const isTyping = (): boolean => {
@@ -31,20 +35,23 @@ export function useKeyboard(bindings: Record<string, () => boolean | void>, enab
         (el.matches(INTERACTIVE) || (el.tabIndex >= 0 && el.hasAttribute("tabindex")))
       );
     };
-    const insideLayer = (e: KeyboardEvent): boolean => {
+    const outsideScope = (e: KeyboardEvent): boolean => {
       const t = e.target;
-      return t instanceof Element && !!t.closest(LAYER);
+      if (!(t instanceof Element)) return !!scope;
+      const layer = t.closest(LAYER);
+      // A list in a dialog owns its rows, but not a menu opened over one.
+      return scope ? !scope.contains(t) || scope.closest(LAYER) !== layer : !!layer;
     };
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isTyping()) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return; // skip when modifiers
-      if (activatesFocusedControl(e) || insideLayer(e)) return;
+      if (activatesFocusedControl(e) || outsideScope(e)) return;
       const handler = bindings[e.key];
       if (handler && handler() !== false) e.preventDefault();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [bindings, enabled]);
+  }, [bindings, enabled, scope]);
 }
 
 /** A data effect whose read is cancelled when its view moves on. `run` gets an
@@ -74,35 +81,35 @@ export function useAbortableEffect(
   }, deps);
 }
 
-/** A poll that sleeps while the tab is hidden. Ticks every `ms` while `document.hidden`
- *  is false; a tick that falls while the tab is in the background is skipped, and the
- *  first `visibilitychange` back to visible fires `fn` once so the view catches up
- *  immediately instead of waiting out the interval. `fn` is read through a ref, so the
- *  latest closure runs without re-arming the timer. `enabled=false` arms nothing. */
+/** Skip ticks while the tab is hidden. On return, catch up once if a tick was missed. */
+export function pollWhileVisible(fn: () => void, ms: number): () => void {
+  let missed = false;
+  const tick = (): void => {
+    if (document.hidden) {
+      missed = true;
+      return;
+    }
+    fn();
+  };
+  const onVisible = (): void => {
+    if (document.hidden || !missed) return;
+    missed = false;
+    fn();
+  };
+  const id = window.setInterval(tick, ms);
+  document.addEventListener("visibilitychange", onVisible);
+  return () => {
+    window.clearInterval(id);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}
+
+/** Keep the timer running across renders and call the latest callback on each tick. */
 export function useVisiblePoll(fn: () => void, ms: number, enabled: boolean = true): void {
   const fnRef = useRef(fn);
   fnRef.current = fn;
   useEffect(() => {
-    if (!enabled) return;
-    let missed = false;
-    const tick = (): void => {
-      if (document.hidden) {
-        missed = true;
-        return;
-      }
-      fnRef.current();
-    };
-    const onVisible = (): void => {
-      if (document.hidden || !missed) return;
-      missed = false;
-      fnRef.current();
-    };
-    const id = window.setInterval(tick, ms);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    if (enabled) return pollWhileVisible(() => fnRef.current(), ms);
   }, [ms, enabled]);
 }
 

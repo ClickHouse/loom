@@ -19,7 +19,7 @@ import server.memory.store as memory_repo
 from server.auth.authz import Role, check_authorized
 from server.auth.context import current_auth
 from server.auth.single_user import acting_subject
-from server.core import governance_journal, label_scope, pg, request_work
+from server.core import governance_journal, label_scope, naming, pg, request_work
 from server.core.ch import get_client
 from server.core.error_summary import error_summary
 from server.core.errors import KeyTakenError, NotFoundError
@@ -38,6 +38,7 @@ from server.memory.app.update import land_verdict, refuse_blacklisted, row_verdi
 from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.conflicts import ConflictResult, WriteConfig, canonical, conflict_date
 from server.memory.domain.expire_reasons import MOVED_TO_TEAM
+from server.memory.domain.labels import refuse_labelled_copy
 from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES, VALUE_STATUSES
 from server.memory.domain.webhook_events import EventType, memory_change
 from server.memory.store.conflict_candidates import pinned_key_holders
@@ -78,7 +79,12 @@ async def handle_move_to_team(input: MemoryMoveToTeamInput) -> MemoryMoveToTeamO
     await check_authorized(current_auth(), Role.WRITER, to.org, to.home)
     note = await _note(to, input.memory_key)
     if note is None:
+        await _refuse_labelled_note(to, input.memory_key)
         return await _moved_before(to, input.memory_key)
+    # The team's row would keep the note's label columns: the team's reads check no label
+    # set, and test a removal only against the team's summary, which lists none of the
+    # note's; a removal of the team itself would stop the team's snapshot and export.
+    refuse_labelled_copy(note, OP, into=to.team)
     lock.assert_unlocked(note, "delete", op=OP)
     row = _team_row(note, to, input.new_key or note.memory_key)
     # Read before the team's memories of the key, so one written since refuses the insert.
@@ -101,6 +107,17 @@ async def _note(to: PrivateReach, memory_key: str) -> MemoryRow | None:
     text the note had then."""
     found = await private_notes.heads(to.org, to.home, [memory_key], team=to.team)
     return await _first_served(to.org, to.home, [str(r["memory_id"]) for r in found])
+
+
+async def _refuse_labelled_note(to: PrivateReach, memory_key: str) -> None:
+    """Refuse the move of a note stored in the home's derived shadow that the caller is
+    served: a labelled note of the caller's own, which would otherwise answer as missing.
+    One the caller is not served answers as missing, as its read does."""
+    shadow = naming.shadow_of(to.home)
+    found = await private_notes.heads(to.org, shadow, [memory_key], team=to.team)
+    note = await _first_served(to.org, shadow, [str(r["memory_id"]) for r in found])
+    if note is not None and label_scope.admits(note, await label_scope.scope(to.org, [to.home])):
+        refuse_labelled_copy(note, OP, into=to.team)
 
 
 async def _first_served(
@@ -350,14 +367,15 @@ async def _judged(
         cfg_task=config,
         op=OP,
         undecided=memory_stage.row_stage(row) == "undecided",
+        ended=False,  # `_note` finds no note past its end
         new_valid_at=conflict_date(row["valid_at"], row["valid_to"]),
     )
     if verdict.verdict == "merge":
         held = await _first_served(row["org"], row["namespace"], [str(verdict.existing_memory_id)])
         if held is not None and canonical(json.dumps(held.value)) == canonical(row["value"]):
             return verdict, None, held
-        # The check judges ended memories too, and this one may have changed since: the team
-        # is not served the text, so the note's becomes its memory.
+        # It ended or changed since the check read it: the team is not served the text, so the
+        # note's becomes its memory.
         verdict = ConflictResult(verdict="clear", peers=[])
     verdict = memory_stage.undisputed(
         verdict, row["memory_type"], row["tags"], source_trace=row["source_trace"]

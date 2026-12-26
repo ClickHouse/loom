@@ -93,7 +93,9 @@ Test the step's statement shape with a stub client, as `tests/unit/test_erasure_
 
 An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why. A ClickHouse lightweight `UPDATE … SET` is counted the same way against `_EXPECTED_LIGHTWEIGHT_UPDATES`; none goes on a governance or sync path.
 
-Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant of its module, because a lightweight delete only masks rows, and a part masked before an upgrade can keep them in its projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement, through a constant its module assigns or imports, or by a loop over such constants, because a lightweight delete only masks rows, and a part masked before an upgrade can keep them in its projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. The test names every table such a loop walks, so the loop walks only tables that take a lightweight delete, and a table that carries a projection goes in a list of its own (`decision_purge.MUTATION_TABLES`). Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+
+A `DELETE FROM` whose table the test cannot name (a parameter, a loop over a list it does not follow) fails until you list it in `_UNRESOLVED_LIGHTWEIGHT_DELETES` with its reason, once you have checked that no table it can reach carries a projection: the test does not check a listed one's tables. For the same reason a new projection fails the test until you add its table to `_PROJECTED`, once no listed `DELETE FROM` reaches it. A module-level function that deletes from the table its caller passes is a helper (`run_lightweight_delete`, `purge_tombstones`), and so is one that passes its own table on to a helper, as it took it or as `f"loom.{table}"` (`delete_counted`), other than only under `if table in LIGHTWEIGHT_PURGE_TABLES`: the test fails on a call that passes a helper a table that carries a projection, when it can read that table (a constant, a loop over constants, the helper's default). A call whose table it cannot read (a parameter of a method or a nested function, a loop over a list it does not follow) fails until you list it in `_UNREAD_HELPER_CALLS` with its reason, and a listed call the test now reads, or that is gone, fails until you remove it. The test does not check a listed call's tables, nor a table you add to a list a listed loop walks (`decision_purge._DERIVED_DELETES`): pass or add no table of `_PROJECTED` there.
 
 ## Checklist
 
@@ -104,7 +106,9 @@ Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lig
       `memory_versions_mv` in the same migration.
 - [ ] Erasure classification: `_CENSUS` + saga step, `STEP_ONLY_TABLES`, or
       `NO_MEMORY_CONTENT` with a reason.
-- [ ] Any new mutation listed in the inventory test.
+- [ ] Any new mutation, projection (`_PROJECTED`), `DELETE FROM` the test cannot name
+      (`_UNRESOLVED_LIGHTWEIGHT_DELETES`) or helper call whose table it cannot read
+      (`_UNREAD_HELPER_CALLS`) listed in the inventory test.
 - [ ] A row in [storage layout](../architecture/storage-layout.md), in its family's table
       for a ClickHouse table (the `_` tables' section for a name that starts with `_`),
       with every column filled. `tests/unit/test_storage_layout_rows.py` checks that the

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
+from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.errors import ValidationError
@@ -17,6 +18,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
     pg_validation,
@@ -24,6 +26,7 @@ from server.memory.app.search import (
     settled_first,
     taken_up,
     term_leg,
+    type_check,
 )
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
@@ -31,6 +34,7 @@ from server.memory.app.search.guidance import (
     attach_search_guidance,
     flag_replaced,
     hit_in_read_scope,
+    label_withheld,
 )
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.payload import (
@@ -64,7 +68,13 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_sql import hard_tag_filter
-from server.memory.domain.search_types import PageFilters, hit_row_key, is_shared_row
+from server.memory.domain.search_types import (
+    PageFilters,
+    ParkedLabelRow,
+    hit_row_key,
+    is_shared_row,
+    stored_namespace,
+)
 from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
@@ -153,6 +163,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
         )
+    type_check.refuse_another_type(input.entity_type, payload.get("entity_type"))
     if _tag_filter_changed(parked_tag_filter(input), payload):
         # The parked tail holds the rows the first page's hard tag filter kept alone.
         raise ValidationError(
@@ -162,11 +173,19 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
-    hits, nxt, stale_dropped = await _parked_slice(input, payload, offset, readable)
     # Count authorized first-page hits as well as the tail when access changed.
-    parked_rows = (payload.get("first_page_scope") or []) + (payload.get("hits") or [])
+    first_page = payload.get("first_page_scope") or []
+    parked_rows = first_page + (payload.get("hits") or [])
     same_scope = _same_parked_scope(payload)
-    withheld = sum(
+    # A row the reader's label condition leaves out is withheld, not stale: neither count
+    # tells the reader how many rows it cannot read.
+    label_denied, tail_denied = await _label_withheld_rows(
+        input, first_page, payload.get("hits") or [], readable, same_scope
+    )
+    hits, nxt, stale_dropped = await _parked_slice(
+        input, payload, offset, readable, label_denied=tail_denied
+    )
+    withheld = label_denied + sum(
         1
         for row in parked_rows
         if row.get("namespace", "") not in readable
@@ -203,7 +222,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     )
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
-        bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
+        bool(payload.get("reviewed_only")),
+        payload.get("date_window"),
+        payload.get("tag_filter"),
+        payload.get("entity_type"),
     )
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
@@ -312,6 +334,36 @@ async def _parked_shared_flags(
     return [flags.get(i, False) for i in range(len(hits))]
 
 
+async def _label_withheld_rows(
+    input: MemorySearchInput,
+    first_page: Sequence[dict[str, Any]],
+    tail: Sequence[dict[str, Any]],
+    readable: set[str],
+    same_scope: bool,
+) -> tuple[int, set[int]]:
+    """How many rows of a parked page's first page and tail the reading caller's label
+    condition leaves out (`guidance.label_withheld`), among those of a namespace it still
+    reads and inside its read scope, and the indexes in `tail` of the tail's. Each row is
+    tested as stored (`search_pages.label_row`), with no hit built: the page tests every
+    row it holds. A first-page row kept without its key (`search_pages.first_page_row`)
+    is not tested."""
+    from server.memory.app import search_pages as _pages
+
+    tested: list[tuple[bool, int, ParkedLabelRow]] = []
+    for in_tail, rows in ((False, first_page), (True, tail)):
+        for i, row in enumerate(rows):
+            if row.get("namespace", "") not in readable:
+                continue
+            hit = _pages.label_row(row)
+            if hit is not None and hit_in_read_scope(
+                hit._row_identity,
+                allow_unidentified=same_scope and hit.source not in ("fact", "anchor"),
+            ):
+                tested.append((in_tail, i, hit))
+    denied = [tested[k] for k in await label_withheld(input, [hit for _, _, hit in tested])]
+    return len(denied), {i for in_tail, i, _ in denied if in_tail}
+
+
 def _same_parked_scope(payload: dict[str, Any]) -> bool:
     # Identity-less results cannot be re-scoped row by row. Only a page created
     # under these same predicates can supply one to a narrowed caller.
@@ -325,12 +377,15 @@ async def _parked_slice(
     readable: set[str],
     *,
     served_at: list[int] | None = None,
+    label_denied: Collection[int] = (),
 ) -> tuple[list[_MemorySearchHit], int, int]:
     """Up to `top_k` readable, still-served hits from `offset`; the next offset (-1 at the
     end) and how many were stale. Checked in two windows at most: `top_k` readable rows,
     then, when the page is still short, `REFILL_PER_MISSING_HIT` for each hit missing.
     On every page the current checks can withhold inaccessible content. `served_at`, when
-    given, gets the index of each served hit's row."""
+    given, gets the index of each served hit's row. The rows at `label_denied` (the
+    reader's label condition leaves them out, `_label_withheld_rows`) are skipped as an
+    unreadable namespace's are, and counted as neither served nor stale."""
     from server.memory.app import search_pages as _pages
 
     rows = list(payload.get("hits") or [])
@@ -347,7 +402,8 @@ async def _parked_slice(
         size = REFILL_PER_MISSING_HIT * (top_k - len(hits)) if refill else top_k
         window: list[tuple[int, _MemorySearchHit]] = []
         while j < len(rows) and len(window) < size:
-            hit = _pages.unparked(rows[j]) if rows[j].get("namespace", "") in readable else None
+            open_row = rows[j].get("namespace", "") in readable and j not in label_denied
+            hit = _pages.unparked(rows[j]) if open_row else None
             if hit is not None and hit_in_read_scope(
                 hit._row_identity,
                 allow_unidentified=same_scope and hit.source not in ("fact", "anchor"),
@@ -403,7 +459,24 @@ async def _parked_slice(
                 if served_at is not None:
                     served_at.append(at)
     await flag_replaced(input, hits)
+    _note_row_labels(input.namespace, hits)
     return hits, (j if j < len(rows) else -1), dropped
+
+
+def _note_row_labels(namespace: str, hits: Sequence[_MemorySearchHit]) -> None:
+    """Note for the run's record each served hit the receipt names no row of (a record,
+    an observation, a chunk with no parent memory), with the label columns its leg read:
+    its leg notes it at fetch, and a parked page runs no leg. A fact or anchor hit, and a
+    chunk of a parent memory, goes to the record as its receipt item
+    (`read_receipts.hit_item`)."""
+    for hit in hits:
+        label = hit._row_label
+        if label is not None and hit_item(hit, namespace) is None:
+            request_work.note_served_row(
+                stored_namespace(hit) or hit.namespace,
+                label_set_id=label[0],
+                reach_removed=label[1],
+            )
 
 
 async def _review_window(
@@ -451,7 +524,7 @@ async def flag_upstream(
     if input.as_of is not None or input.known_as_of is not None:
         return
     refs = {
-        id(h): RowRef(h.namespace or input.namespace, *h._row_identity, h.memory_key)
+        id(h): RowRef(*pg_validation.doc_key(h, input.namespace))
         for h in hits
         if h.source in ("fact", "anchor") and h._row_identity is not None and not is_shared_row(h)
     }
@@ -734,7 +807,7 @@ def _build_search_output(
             abstain_code,
         ),
         recipe=getattr(input, "recipe", "") or "",
-        score_explanation=f"{_score_explanation(input)}; plan={search_plan.explain()}",
+        score_explanation=_explained(ctx),
         retrieval_confidence=calibration.confidence,
         retrieval_risk=cast(
             Literal["low", "medium", "high", "abstain"],
@@ -749,6 +822,7 @@ def _build_search_output(
         retrieval_cost_estimate=run.retrieval_cost_estimate,
         retrieval_work=_actual_work_payload(actual_work, search_budget, clock=_clock),
         term_leg=ctx.term_leg_status,
+        type_check=None if ctx.type_scope is None else ctx.type_scope.answer(),
     )
     if getattr(input, "render", "") == "reader":
         # in memory.ask's order, not `kinds_first`'s
@@ -756,6 +830,13 @@ def _build_search_output(
         _render_reader_block(_output, input)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
+
+
+def _explained(ctx: SearchContext) -> str:
+    """The answer's `score_explanation`: the request's scoring, its plan and, under
+    `entity_type`, how the type was applied (`TypeScope.explain`)."""
+    said = f"{_score_explanation(ctx.input)}; plan={ctx.search_plan.explain()}"
+    return said if ctx.type_scope is None else f"{said}; {ctx.type_scope.explain()}"
 
 
 def _render_reader_block(out: MemorySearchOutput, input: MemorySearchInput) -> None:
@@ -783,6 +864,7 @@ async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the reads of other namespaces the pass made beside its own, whose hits `output`
     answers apart from its results: the taken-up ones and the caller's private notes."""
     await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
+    private.name_home(output)
 
 
 async def _finish_search_output(
@@ -806,6 +888,10 @@ async def _finish_search_output(
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
         return
+    # A consistency retry replaces its parent only with hits. An empty retry is
+    # discarded, so only the parent records this search and its possible gap.
+    if input._pass_depth and not _output.results:
+        return
     if getattr(input, "paging", False) and ctx.page_tail:
         try:
             from server.memory.app import search_pages as _pages
@@ -827,6 +913,7 @@ async def _finish_search_output(
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
+                entity_type=input.entity_type,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
@@ -881,6 +968,7 @@ _HARD_FILTERS = (
     "reviewed_only",
     "since",
     "until",
+    "entity_type",
 )
 
 

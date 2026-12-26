@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +21,12 @@ import pydantic
 import pytest
 
 from server.core import keyed_hash
-from server.core.errors import LoomServerError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerBudget,
@@ -30,6 +37,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import identity_stream, source_draw
 from server.knowledge.app import source_worker_identities as handler
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import with_options
 from server.knowledge.domain.group_cap import ALL_READERS, CAP_GROUP, GROUP_MEMBERS_MAX
@@ -196,16 +204,16 @@ def _identity_claim(**fields: Any) -> Any:
     return answer
 
 
-def _page(claim: str, seq: int = 1, **fields: Any) -> Any:
+async def _put_page(claim: str, seq: int = 1, **fields: Any) -> Any:
     body = {"org": ORG, "namespace": HOME, "name": "notes", "claim": claim, "seq": seq, **fields}
+    with acting_as(_worker()):
+        return await handler.handle_knowledge_source_worker_put_identities(
+            KnowledgeSourceWorkerPutIdentitiesInput(**body)
+        )
 
-    async def call() -> Any:
-        with acting_as(_worker()):
-            return await handler.handle_knowledge_source_worker_put_identities(
-                KnowledgeSourceWorkerPutIdentitiesInput(**body)
-            )
 
-    return asyncio.run(call())
+def _page(claim: str, seq: int = 1, **fields: Any) -> Any:
+    return asyncio.run(_put_page(claim, seq, **fields))
 
 
 def _renew(claim: str) -> Any:
@@ -401,6 +409,22 @@ def test_every_refused_record_counts_once_and_names_nobody(
     assert "u9" not in out.model_dump_json()
 
 
+def test_the_users_refused_are_answered_by_their_position(world: _World, stream: Any) -> None:
+    """Fails when the positions of the users whose entity records were refused, which the
+    org identity source's page does not count again, miss one `record_input` could not
+    build or name a position other than that of the user `put_records` refused."""
+    records, _groups = stream
+    records.answer = PutResult(1, 0, (), {"person_excluded": 1}, {}, refused_rows=(1,))
+    src = _identity_source(world, mirrored=False)
+    users = [
+        SimpleNamespace(id=uid, name="", email=f"{uid}@example.com", email_verified=True)
+        for uid in ("u1", "Not A Key!", "u3")
+    ]
+    written = identity_stream.Written()
+    assert asyncio.run(identity_stream.write_users(src, users, written)) == {1, 2}
+    assert written.users_refused == 2
+
+
 def test_members_are_stored_normalized_and_an_incomplete_group_admits_nobody(
     world: _World, upstream_budgets: FakeBudgets, mirror: Any, stream: Any
 ) -> None:
@@ -422,6 +446,31 @@ def test_members_are_stored_normalized_and_an_incomplete_group_admits_nobody(
     assert eng["members"] == ["ana@example.com"]
     assert eng["read_at"] == claimed_at
     assert groups.rows[(MIRROR, src.source_id, "ops")]["members"] == []
+
+
+def test_groups_written_into_a_live_mirror_set_the_latch_first(
+    world: _World,
+    upstream_budgets: FakeBudgets,
+    mirror: Any,
+    stream: Any,
+    mirror_latch_world: Any,
+) -> None:
+    """Fails when a page of groups is stored in a mirror the namespace already has without
+    the deployment's mirror latch set first, or is stored when the latch cannot be set."""
+    _records, groups = stream
+    mirror.live = MIRROR
+    src = _identity_source(world)
+    claim = _identity_claim().claim
+    world.tick(5)
+    eng = {"id": "eng@example.com", "members": ["ana@example.com"]}
+    mirror_latch_world.fault = "wrong_engine"
+    with pytest.raises(BackendUnavailableError):
+        _page(claim, groups=[eng])
+    assert groups.rows == {} and not mirror_latch_world.enabled
+    mirror_latch_world.fault = ""
+    assert _page(claim, groups=[eng]).groups_written == 1
+    assert mirror_latch_world.enabled
+    assert groups.rows[(MIRROR, src.source_id, "eng@example.com")]["members"] == ["ana@example.com"]
 
 
 def test_a_blank_or_repeated_group_id_is_counted_as_not_stored(
@@ -455,20 +504,26 @@ def test_a_member_longer_than_an_email_is_refused_without_echoing_it() -> None:
     assert long not in str(refused.value)
 
 
-def test_a_group_past_one_rows_members_admits_nobody_and_room_bounds_a_turn(
+def test_a_group_past_one_rows_members_is_sent_incomplete_and_room_bounds_a_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A page with a group of more members than one row holds is refused; the worker
+    sends such a group incomplete, with none, and it is stored with no member."""
+    members = [f"m{n}@example.com" for n in range(GROUP_MEMBERS_MAX + 1)]
+    with pytest.raises(pydantic.ValidationError):
+        KnowledgeSourceWorkerIdentityGroup.model_validate({"id": "big", "members": members})
     store = _Groups()
     monkeypatch.setattr(identity_stream, "store", store)
     src: Any = SimpleNamespace(
         org=ORG, access=MIRRORED_ACCESS, mirror=MIRROR, source_id="s1", name="notes"
     )
-    members = [f"m{n}@example.com" for n in range(GROUP_MEMBERS_MAX + 1)]
-    big = SimpleNamespace(id="big", members=members, complete=True)
-    small = SimpleNamespace(id="small", members=["a@example.com"], complete=True)
+    big = KnowledgeSourceWorkerIdentityGroup.model_validate({"id": "big", "complete": False})
+    small = KnowledgeSourceWorkerIdentityGroup.model_validate(
+        {"id": "small", "members": ["a@example.com"]}
+    )
     written = identity_stream.Written()
     fit = asyncio.run(identity_stream.write_groups(src, [big, small], START, written, room=1))
-    # Only one group fits the turn's room; the one stored past one row's members is empty.
+    # Only one group fits the turn's room; the one sent incomplete is stored empty.
     assert not fit
     assert written.groups_incomplete == 2 and written.groups_written == 1
     assert store.rows[(MIRROR, "s1", "big")]["members"] == []
@@ -732,6 +787,39 @@ def test_a_page_that_landed_writes_nothing_again(
     assert (len(records.calls), len(groups.inserts), world.state_writes) == writes
     assert again.groups_written == 0
     assert _state(world).seq == 1
+
+
+def test_a_copy_of_a_page_that_lands_while_it_is_written_counts_once(
+    world: _World,
+    upstream_budgets: FakeBudgets,
+    mirror: Any,
+    stream: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two deliveries of one page both find it not landed before they write: the one
+    that takes the sources lease second writes no state, so the turn's counts, which
+    bound the room left for its groups, hold the page once."""
+    mirror.live = MIRROR
+    _identity_source(world)
+    claim = _identity_claim().claim
+    page: dict[str, Any] = {"users": _users(), "groups": [{"id": "eng"}]}
+    lease, racing = source_ops.sources_lease, True
+
+    @asynccontextmanager
+    async def raced(org: str, namespace: str, **kwargs: Any) -> AsyncIterator[None]:
+        nonlocal racing
+        if racing:  # the copy runs whole before this delivery takes the lease
+            racing = False
+            await _put_page(claim, **page)
+        async with lease(org, namespace, **kwargs):
+            yield
+
+    monkeypatch.setattr(source_ops, "sources_lease", raced)
+    writes = world.state_writes
+    _page(claim, **page)
+    state = _state(world)
+    assert (state.seq, state.users, state.groups) == (1, len(_users()), 1)
+    assert world.state_writes == writes + 1
 
 
 def test_an_error_needs_done_and_a_known_code(

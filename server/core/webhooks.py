@@ -10,6 +10,8 @@ variable a registration names, and only a name of the registering org's own
 A delivery goes to the address `vet_host` vetted, so a second DNS answer
 cannot point it inward; the URL's name stays the Host header, the SNI and the
 name the certificate is checked against. Redirects are not followed.
+
+An inbound delivery signed the same way is proven by `verify`.
 """
 
 from __future__ import annotations
@@ -21,9 +23,11 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import ssl
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import Final
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -33,6 +37,11 @@ from server.core.webhook_secrets import webhook_secret_ref_ok
 from server.settings.catalog import ascii_host
 
 log = logging.getLogger(__name__)
+
+TIMESTAMP_TOLERANCE_S: Final = 300  # not a setting: the spec's tolerance for a delivery's timestamp
+MAX_SIGNATURES: Final = 8  # not a setting: bounds the digests compared for one delivery
+_ID_RE: Final = re.compile(r"[\x21-\x7e]{1,128}")
+_TS_RE: Final = re.compile(r"[1-9][0-9]{0,11}")
 
 
 @functools.cache
@@ -76,6 +85,51 @@ def sign(secret: bytes, *, msg_id: str, timestamp: int, body: bytes) -> str:
     signed = f"{msg_id}.{timestamp}.".encode() + body
     digest = hmac.new(secret, signed, hashlib.sha256).digest()
     return "v1," + base64.b64encode(digest).decode("ascii")
+
+
+class WebhookRefused(ValueError):
+    """Why an inbound delivery is not proven; the text names a check, never a value."""
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedEvent:
+    msg_id: str
+    timestamp: int
+
+
+def verify(
+    secret: bytes,
+    headers: Mapping[str, str],
+    body: bytes,
+    *,
+    now: float,
+    tolerance_s: int = TIMESTAMP_TOLERANCE_S,
+) -> VerifiedEvent:
+    """The proof of an inbound delivery signed as `sign` signs, from its lowercase
+    `headers`: `webhook-id` of 1 to 128 printable ASCII characters, `webhook-timestamp`
+    in unix seconds with no leading zero and at most `tolerance_s` from `now`, and a
+    `webhook-signature` whose space-separated entries hold a `v1,` one equal to the one
+    `sign` makes. Only the first MAX_SIGNATURES entries are read, and each is compared in
+    constant time. An empty secret proves nothing. WebhookRefused names the failed check."""
+    if not secret:
+        raise WebhookRefused("no secret")
+    msg_id = headers.get("webhook-id", "")
+    stamp = headers.get("webhook-timestamp", "")
+    signatures = headers.get("webhook-signature", "")
+    if not (msg_id and stamp and signatures):
+        raise WebhookRefused("missing header")
+    if not _ID_RE.fullmatch(msg_id):
+        raise WebhookRefused("bad id")
+    if not _TS_RE.fullmatch(stamp):
+        raise WebhookRefused("bad timestamp")
+    timestamp = int(stamp)
+    if abs(now - timestamp) > tolerance_s:
+        raise WebhookRefused("timestamp outside tolerance")
+    expected = sign(secret, msg_id=msg_id, timestamp=timestamp, body=body).encode()
+    for entry in signatures.split(" ", MAX_SIGNATURES)[:MAX_SIGNATURES]:
+        if entry.startswith("v1,") and hmac.compare_digest(entry.encode(), expected):
+            return VerifiedEvent(msg_id, timestamp)
+    raise WebhookRefused("no matching signature")
 
 
 def signed_headers(

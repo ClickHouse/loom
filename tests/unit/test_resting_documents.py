@@ -33,6 +33,7 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     removed = ("docs", "page-07.md")
     untitled = ("docs", "page-03.md")  # deleted after its head was read
     asked: dict[str, Any] = {}
+    classes = {"page-01.md": "external", "page-02.md": "asserted"}
 
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         asked["pages"] = (org, namespace, list(keys), limit)
@@ -53,6 +54,9 @@ async def test_lists_twenty_readable_and_counts_readable_only(
                 "source_uri": uri,
                 "title": "" if uri == "page-00.md" else uri.upper(),
                 "revision": 1,
+                # a synced page, one written in Loom, and the rest written before
+                # documents stored a class
+                "source_class": classes.get(uri, ""),
             }
             for ns, uri in addresses
             if (ns, uri) != untitled
@@ -76,6 +80,9 @@ async def test_lists_twenty_readable_and_counts_readable_only(
         namespace="docs", source_uri="page-00.md", title="page-00.md"
     )
     assert out.listed[1].title == "PAGE-01.MD" and out.listed[3].title == "page-03.md"
+    # A title names its document's copied class, so the fence reaches a synced page's
+    # title, and one of no stored class reads as copied; a source_uri names none.
+    assert [d.source_class for d in out.listed[:5]] == ["", "external", "", "", "imported"]
 
 
 @pytest.fixture

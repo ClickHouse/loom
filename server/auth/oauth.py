@@ -59,7 +59,8 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import admission, pg, shielded
+from server.auth.route_models import OAuthErrorBody, TokenExchangeAnswer
+from server.core import admission, instances, pg, shielded
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -94,8 +95,9 @@ connect_router = APIRouter()
 class OAuthError(Exception):
     """An OAuth error answer: `{"error": …, "error_description": …}` at the top
     of the body (RFC 6749 §5.2, RFC 8628 §3.5), which OAuth clients read to
-    tell "keep polling" from "stop". `extra` adds fields beside them (a refusal's
-    `reason`), only strings the server built, never a client's value."""
+    tell "keep polling" from "stop". `extra` adds fields beside them, only strings the
+    server built, never a client's value: a refusal's `reason`, and with
+    `delegation_required` its `consent_link` (`OAuthErrorBody`)."""
 
     def __init__(
         self,
@@ -123,12 +125,13 @@ SESSIONS_HEADER = "Loom-Sessions"
 
 
 def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
+    """The OAuth error body, checked against its pinned model (`OAuthErrorBody`)."""
     assert isinstance(exc, OAuthError)
     body = {"error": exc.error, **exc.extra}
     if exc.description:
         body["error_description"] = exc.description
     headers = {"Cache-Control": "no-store", SESSIONS_HEADER: "1", **exc.headers}
-    return JSONResponse(body, status_code=exc.status_code, headers=headers)
+    return JSONResponse(OAuthErrorBody.answered(body), status_code=exc.status_code, headers=headers)
 
 
 _CODE_TTL = 60  # auth code: short-lived, single-use
@@ -1816,6 +1819,7 @@ async def _dashboard_signed_in(
         first_party=True,
         issued_at=issued_at,
         sign_in_client=sign_in_client.DASHBOARD,
+        credential_kind="person",
     )
     await audit.emit(
         "auth.sso_signin",
@@ -1922,6 +1926,7 @@ async def issue_tokens(
         # A third-party MCP client's session mints nothing that outlives it.
         first_party=client_id == DEVICE_CLIENT_ID,
         issued_at=issued_at,
+        credential_kind="person",
     )
     body = {
         "access_token": access,
@@ -2587,7 +2592,7 @@ async def _delegation_admitted() -> None:
     is proved yet, so any caller could raise the count."""
     from server.auth import consent
 
-    if not await machines.fleet_at_cached(consent.DELEGATION_MIGRATION):
+    if not await instances.fleet_at_cached(consent.DELEGATION_MIGRATION):
         raise OAuthError(
             "temporarily_unavailable",
             503,
@@ -2663,7 +2668,7 @@ async def _delegation_exchange_grant(
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
     # Before either assertion is spent, so the bot resends both while they are fresh.
-    if member and not await machines.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+    if member and not await instances.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
         raise OAuthError(
             "temporarily_unavailable",
             503,
@@ -2839,6 +2844,8 @@ async def _machine_tokens(
         # unflagged bot's.
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
         cnf_jkt=jkt,
+        # An agent of a workload trust, or the bot itself.
+        credential_kind="workload" if agent else "registered_bot",
     )
     await audit.emit(
         "auth.machine_token",
@@ -2901,6 +2908,8 @@ async def token(request: Request) -> JSONResponse:
     if grant_type not in grants:
         raise OAuthError("unsupported_grant_type")
     body = await grants[grant_type](f)  # Keeper not answering is _busy_response's
+    if grant_type == machines.TOKEN_EXCHANGE:  # the pinned answer (`route_contracts`)
+        body = TokenExchangeAnswer.answered(body)
     return JSONResponse(body, headers={"Cache-Control": "no-store", SESSIONS_HEADER: "1"})
 
 

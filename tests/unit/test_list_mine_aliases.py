@@ -2,7 +2,9 @@
 the email the directory ties to the login handle (an operator's, an
 invitation's, a sync's — before the person ever signed in) is listed when
 they arrive under the handle, as the read gate already counts it; a
-namespace granted under both spellings is one row, the highest role wins."""
+namespace granted under both spellings is one row, the highest role wins. A namespace
+whose default label the person does not hold is not listed, as the gate reads it as
+missing to them."""
 
 from __future__ import annotations
 
@@ -141,6 +143,43 @@ async def test_a_subject_with_no_aliases_lists_its_own_rows_only(
     rows = await _list_mine(monkeypatch, fake)
     assert set(rows) == {other}
     assert fake.subs[0] == [other]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_whose_default_label_the_person_does_not_hold_is_not_listed(
+    person: AuthInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`team`'s default label names `vault`. The gate answers `team` as missing to a member
+    who does not read `vault`, and `namespace.join` as an absent name, so the member's own
+    grant is not listed either; a member who reads `vault` is listed it. With the label
+    state unread the list is refused 503."""
+    from server.auth import authz, namespace_labels
+    from server.core import grant_cache
+
+    held: set[str] = set()
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "team", "default_label": ["vault"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace in held
+
+    async def down(org: str) -> None:
+        raise namespace_labels.LabelStateUnavailable()
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    fake = _FakeCH([_grant(HANDLE, HANDLE, "admin"), _grant("team", EMAIL, "viewer")])
+    assert set(await _list_mine(monkeypatch, fake)) == {HANDLE}
+    held.add("vault")
+    namespace_labels.reads_memo.set(None)  # a new request
+    assert set(await _list_mine(monkeypatch, fake)) == {HANDLE, "team"}
+
+    monkeypatch.setattr(namespace_labels, "_load", down)
+    grant_cache.clear()
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+        await _list_mine(monkeypatch, fake)
+    assert refused.value.status_code == 503
 
 
 @pytest.mark.asyncio

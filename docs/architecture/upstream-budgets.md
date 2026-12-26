@@ -240,31 +240,34 @@ Its credential id is `connection:<digest>/<connection id>`, the digest being `sh
 of the worker subject and the connection id the one the subject named its connection by
 (the assignment's `ref`), so every turn on one worker connection shares one budget, two
 subjects never share one by naming the same id, and no subject is stored in clear. Its
-upstream is the source's kind, and a turn draws the one method class `default`.
+upstream is the source's kind. A document turn draws the method class `default`, and an
+identity turn the method class `identity`.
 
 - **Claim.** A claim that asks for a share (`budget_want_rps`) reserves it under the turn
   lease, for the principal `sync` and the turn lease's holder. A reservation that fails
   gives the lease back. A claim that asks for none, from a worker that does not pace,
   holds no share. Every claim answer lists `budget_reservations` in `server_features`, so
   a worker sends the fields below only to a server that reads them.
-- **Renewal.** `knowledge.source.worker.stored`, `put` and `commit` renew the share when
-  they carry `budget_want_rps`, and `knowledge.source.worker.renew` renews it between
-  them: it proves the turn, takes no sources lease and writes no turn state. The turn's
-  last commit releases the share, and one not released ends a lease after its last
-  renewal.
-- **Rate-limit answers.** `put`, `commit` and `renew` may carry `rate_limit_answers`: at
-  most 16 upstream answers the turn met since its last exchange, each a status and its
-  rate-limit headers alone, of 11 names (`Retry-After`, `Date`, `RateLimit*` and
-  `X-RateLimit-*`) with values of printable ASCII up to 64 characters. Once the
-  exchange's own work is done, and before the share is renewed or released, each counts
-  in the throttle and unreadable-header metrics as an answer to a replica's own draw
-  does, and the budget learns all of them in one write: throttled when any was, the
-  longest wait any asked for and the lowest limit any stated. The share answered then
-  already waits as the upstream asked, and every process drawing on the budget waits with
-  it. `stored` takes none: the field's name holds `limit`, a field `stored` already has,
-  which a server without the field reads as a misspelling and refuses. The worker package
-  reports a rate limit that ended its turn on the turn's last commit, and never sends the
-  field on `put`, whose size it measured against its channel's bound without it.
+- **Renewal.** `knowledge.source.worker.stored`, `put`, `commit` and `put_identities`
+  renew the share when they carry `budget_want_rps`, and `knowledge.source.worker.renew`
+  renews it between them: it proves the turn, takes no sources lease and writes no turn
+  state. The turn's last commit, or an identity turn's last page, releases the share,
+  and one not released ends a lease after its last renewal.
+- **Rate-limit answers.** `put`, `commit`, `put_identities` and `renew` may carry
+  `rate_limit_answers`: at most 16 upstream answers the turn met since its last
+  exchange, each a status and its rate-limit headers alone, of 11 names (`Retry-After`,
+  `Date`, `RateLimit*` and `X-RateLimit-*`) with values of printable ASCII up to 64
+  characters. Once the exchange's own work is done, and before the share is renewed or
+  released, each counts in the throttle and unreadable-header metrics as an answer to a
+  replica's own draw does, and the budget learns all of them in one write: throttled
+  when any was, the longest wait any asked for and the lowest limit any stated.
+  `put_identities` counts them, and renews the share, before it writes its page. The
+  share answered then already waits as the upstream asked, and every process drawing on
+  the budget waits with it. `stored` takes none: the field's name holds `limit`, a field
+  `stored` already has, which a server without the field reads as a misspelling and
+  refuses. The worker package reports a rate limit that ended its turn on the turn's
+  last commit, and never sends the field on `put`, whose size it measured against its
+  channel's bound without it.
 - **The answer.** `budget` holds `rps`, `ends_in_s` and `paused_for_s`, times relative to
   the answer since the worker's clock is not the store's, and `declared`, whether the
   rate is one a namespace admin declared for the source. A store that does not answer,
@@ -289,19 +292,26 @@ table reader, paces only to a declared rate: at the unknown-limit rate a databas
 would take hours with nothing to learn from. The readers keep their own delays, so the
 slower of the two paces a turn.
 
-Most steps send one request. A step that sends more sends the rest at the reader's own
+Most steps send one request. The mapped reader waits for the share before each call of a
+step after its first (`sync_types.CallsPerStep`): a page of a listing level above the
+documents', a restart after an expired cursor and a follow-up of a fetch. Its removal
+check is no step of the turn, so it waits before every call of the check, the first
+included, and a check that calls nothing spends none. The share then counts every call
+it sends. Any other reader's step that sends more sends the rest at the reader's own
 pace, which the share does not count, so the upstream may see a short run of requests
 faster than the share's rate, a declared one included:
 
 - A reader's first step also reads what it checks once a turn: the sitemap reader's
   `robots.txt` and sitemap, the table reader's read-only setting and freshness, the
-  mapped reader's tool list.
+  mapped reader's tool list and, over a service's protocol session, the `initialize`
+  request and the `initialized` notice that open the session. A service's protocol
+  session spaces each of those requests by the mapping's `pacing`, as it does the calls;
+  beside a host the tool list shares the slot of the first call, back to back with it.
 - A sitemap fetch may read the page's Markdown source before the page and, once a turn,
   the Markdown index; a fetch or move check of a page that redirects reads again at the
   path the redirect names.
-- A removal check that finds a document gone asks again whether the scope answers before
-  it says so: the sitemap reader reads the sitemap, the mapped reader its listing and,
-  failing that, the document it read last.
+- A removal check of the sitemap reader that finds a page gone reads the sitemap again
+  before it says so.
 
 A step may send none, too: a sitemap page whose entries come from a file already read.
 A rate-limit answer of the upstream ends the turn, at a removal check as at any other

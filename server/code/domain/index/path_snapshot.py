@@ -44,7 +44,7 @@ from server.settings import settings
 
 # The format this build writes and reads. A change to a record model, to the header or to
 # the shape's keys is another number (tests/unit/snapshots/path_snapshot_format.json).
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # The longest payload, as text. A client chooses its part size under it.
 # not a setting: the cap on a request is LOOM_MAX_REQUEST_BYTES
 MAX_PART_CHARS = 4 * 1024 * 1024
@@ -63,6 +63,9 @@ LIVE_PATHS_PER_LINE = 2000
 
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _SHA64 = re.compile(r"[0-9a-f]{64}")
+# A stage or language family name: it names a state row (`stage_stamp_key`), so it holds
+# no `_`, and a stage named `lang_x` never names a family's row.
+_STAMP_NAME = re.compile(r"[a-z0-9]+")
 _LIVE_PATHS_LINE = re.compile(rb'\s*\{\s*"live_paths"\s*:')
 # How much of one side's value a mismatch sentence shows.
 _SHOWN_CHARS = 160
@@ -130,8 +133,9 @@ class PathsHeader(ClosedModel):
 
     @model_validator(mode="after")
     def _fits(self) -> Self:
-        """The commits are commit ids (they reach state rows and later git arguments),
-        and the header says one thing: a delta on its base, or a complete snapshot."""
+        """The commits are commit ids (they reach state rows and later git arguments), the
+        stages and families are names (they reach state row keys), and the header says one
+        thing: a delta on its base, or a complete snapshot."""
         if not _SHA40.fullmatch(self.commit_sha):
             raise ValueError("commit_sha must be 40 hex characters")
         for name in ("base_sha", "remote_head"):
@@ -144,6 +148,9 @@ class PathsHeader(ClosedModel):
                 raise ValueError("chain holds [40 hex characters, unix seconds] pairs")
         if self.chain and self.chain[0][0] != self.commit_sha:
             raise ValueError("chain starts at commit_sha")
+        for name in ("stage_stamps", "language_stamps"):
+            if not all(_STAMP_NAME.fullmatch(k) for k in getattr(self, name)):
+                raise ValueError(f"{name} keys are lower-case letters and digits")
         bounds = (
             ("stage_stamps", 64),
             ("language_stamps", 64),
@@ -335,7 +342,19 @@ class SymbolRecord(_Strict):
         return self.symbol_id
 
 
-class EdgeRecord(_PathRow):
+class _Sites(_PathRow):
+    site_ranges: list[tuple[_U32, _U32]] = []
+
+    @model_validator(mode="after")
+    def _ordered_sites(self) -> Self:
+        if any(a >= b for a, b in self.site_ranges) or self.site_ranges != sorted(
+            set(self.site_ranges)
+        ):
+            raise ValueError("expected distinct ordered nonempty invocation ranges")
+        return self
+
+
+class EdgeRecord(_Sites):
     """A parser-tier `loom.code_edges` row."""
 
     edge_kind: EdgeKind
@@ -348,7 +367,7 @@ class EdgeRecord(_PathRow):
     indexed_commit: str = ""
 
 
-class MissRecord(_PathRow):
+class MissRecord(_Sites):
     """A `loom.code_call_sites_unresolved` row."""
 
     callee_name: str
@@ -588,6 +607,7 @@ def _symbol_record(row: dict[str, Any]) -> SymbolRecord:
 
 def _edge_record(row: dict[str, Any]) -> EdgeRecord:
     return EdgeRecord(
+        site_ranges=row.get("site_ranges", []),
         edge_kind=cast(EdgeKind, _text(row.get("edge_kind"))),
         to_symbol_id=_text(row.get("to_symbol_id")),
         from_symbol_id=_text(row.get("from_symbol_id")),
@@ -601,6 +621,7 @@ def _edge_record(row: dict[str, Any]) -> EdgeRecord:
 
 def _miss_record(row: dict[str, Any]) -> MissRecord:
     return MissRecord(
+        site_ranges=row.get("site_ranges", []),
         callee_name=_text(row.get("callee_name")),
         line=int(row.get("line") or 0),
         from_symbol_id=_text(row.get("from_symbol_id")),

@@ -166,6 +166,19 @@ def test_a_map_with_no_identity_writes_no_person_keys() -> None:
     assert all(p.person_keys == () for p in turn_map_of(row, with_turns=False).participants)
 
 
+def test_a_verified_email_round_trips_and_an_unverified_one_writes_no_key() -> None:
+    """Fails when the flag is lost on the way back, lands on another participant, or a map
+    with no verified email is written other than as a build without the flag writes it."""
+    ana, bot = _chat().participants
+    tm = replace(_chat(), participants=(replace(ana, email_verified=True), bot))
+    row = turn_row(_doc(), tm, version=1)
+    assert [p.get("email_verified") for p in json.loads(row["participants"])] == [True, None]
+    assert turn_map_of(row, with_turns=True) == tm
+    plain = turn_row(_doc(), _chat(), version=1)
+    assert all("email_verified" not in p for p in json.loads(plain["participants"]))
+    assert turn_map_of(plain, with_turns=False).participants == _chat().participants
+
+
 @pytest.mark.parametrize("stored", [None, [], ["person"], ["person", "robot"]])
 def test_a_row_whose_kinds_do_not_match_its_turns_reads_unknown(stored: list[str] | None) -> None:
     row: dict[str, Any] = dict(turn_row(_doc(), _chat(), version=1))

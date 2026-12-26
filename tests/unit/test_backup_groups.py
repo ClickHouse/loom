@@ -13,6 +13,7 @@ from server.core import backup_groups as bg
 from server.core.backup_groups import HeadRow
 from server.core.governance_fields import GOVERNED_FIELDS
 from server.core.paths import MIGRATIONS_DIR
+from server.core.schema import table_rebuild as tr
 from server.core.schema.journal import live_tables, migration_number, object_ddl, through_target
 from tests.unit.schema_ddl import ddl, schema_text, tables, views
 
@@ -135,6 +136,15 @@ def test_every_governed_table_is_backed_up_every_30_minutes() -> None:
     assert sorted(governed - frequent) == []
 
 
+def test_the_address_history_is_restored_to_the_point_of_the_person_stores_beside_it() -> None:
+    """Fails when the address history is backed up apart from the provisioning users and
+    the keep-out entries: a restore then takes a user row newer than the history, and an
+    address a write dropped in between is in neither, so the mail guard admits a mailbox
+    that was a person's."""
+    guarded = ("loom.scim_users", "loom.speaker_suppressions", "loom.person_address_history")
+    assert {bg.group_of(t) for t in guarded} == {"governance"}
+
+
 def test_one_failed_30_minute_backup_stays_inside_the_recovery_point() -> None:
     for group in ("governance", "memory"):
         assert bg.BACKUP_INTERVAL[group] == timedelta(minutes=30)
@@ -162,6 +172,26 @@ def test_a_table_no_list_names_is_content() -> None:
     existing = ["loom.namespace_grants", "loom.memory", "loom.chunks", "loom.a_table_added_later"]
     assert bg.tables_of("content", existing) == ["loom.a_table_added_later", "loom.chunks"]
     assert bg.tables_of("governance", existing) == ["loom.namespace_grants"]
+
+
+def test_a_rebuilds_twin_and_rollback_copy_are_left_out_of_every_group() -> None:
+    """A restore restores only the tables the migrations create, and the rollback copy is
+    the rebuild tool's to keep or drop."""
+    live = ["loom.code_chunks", "loom.shared", "loom.namespace_grants"]
+    copies = [t + suffix for t in live for suffix in (tr.TWIN_SUFFIX, tr.PRE_SUFFIX)]
+    assert {group: bg.tables_of(group, [*live, *copies]) for group in bg.GROUPS} == {
+        "governance": ["loom.namespace_grants"],
+        "memory": ["loom.shared"],
+        "content": ["loom.code_chunks"],
+    }
+
+
+def test_every_table_a_migration_creates_is_backed_up_but_coordination_state() -> None:
+    """So no table of the schema has a name `tables_of` leaves out as a rebuild's copy."""
+    created = _created_tables()
+    taken = {t for group in bg.GROUPS for t in bg.tables_of(group, created)}
+    left = created - taken - bg.NOT_BACKED_UP.keys()
+    assert sorted(t for t in left if not t.startswith("loom._")) == []
 
 
 @pytest.mark.parametrize(

@@ -105,6 +105,15 @@ def open_fields(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     return out
 
 
+def rekey(sealed: str, old: bytes, new: bytes) -> str:
+    """`seal_content`'s ciphertext `sealed`, opened with `old` and sealed again under `new`
+    with a fresh nonce: the compressed content is neither decompressed nor parsed."""
+    blob = base64.b64decode(sealed)
+    plain = AESGCM(old).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None)
+    nonce = os.urandom(_NONCE_BYTES)
+    return base64.b64encode(nonce + AESGCM(new).encrypt(nonce, plain, None)).decode()
+
+
 @dataclass(frozen=True, kw_only=True)
 class SealedTable:
     """A table whose writer stores `column` sealed, a JSON object holding `enc`: the boot
@@ -123,6 +132,9 @@ class SealedTable:
     seal: Callable[[Any, bytes], Any]
     # The columns `key_ref` reads beside the key.
     extra: tuple[str, ...] = ()
+    # The SQL test, over `t.<column>`, of a stored value the boot takes as plain (empty: any
+    # value that is not a JSON object holding `enc`).
+    plain: str = ""
     # How an update stores the sealed value `s.sealed` (empty: `column = s.sealed`).
     write: str = ""
     # The key of each of the refs given, made where missing, in the caller's transaction

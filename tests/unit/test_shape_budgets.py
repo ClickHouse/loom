@@ -10,9 +10,11 @@ from server.observability.budget_shape import (
     budget_shape_var,
     current_budget_shape,
     note_budget_shape,
+    note_costlier_budget_shape,
 )
 from server.observability.budgets import declared_budget_ms, effective_budget_ms
 from server.operations.registry import ALL_OPERATIONS
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +51,22 @@ def test_note_is_bounded_and_clears():
     assert len(current_budget_shape()) == 32
     note_budget_shape(None)
     assert current_budget_shape() == ""
+
+
+def test_a_second_shape_noted_as_costlier_keeps_the_larger_budget():
+    """A request that serves two priced shapes is held to the larger budget, whichever
+    is noted last; a shape the op does not price counts at its base budget."""
+    priced = OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
+    assert priced["links"] < priced["persons"] < priced["links_walk"]
+    note_budget_shape("persons")
+    note_costlier_budget_shape("knowledge.get", "links")
+    assert current_budget_shape() == "persons"
+    note_costlier_budget_shape("knowledge.get", "links_walk")
+    assert current_budget_shape() == "links_walk"
+    for first in ("", "unpriced"):
+        note_budget_shape(first)
+        note_costlier_budget_shape("knowledge.get", "links")
+        assert current_budget_shape() == "links"
 
 
 def test_code_symbol_prices_the_ranked_brief_lead_group_and_working_tree_shapes():

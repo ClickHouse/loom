@@ -4,12 +4,13 @@
 current rows. A namespace admin registers a live source and approves its spec
 ([register another ClickHouse](../guides/live-clickhouse-registration.md),
 [a Postgres database](../guides/live-postgres-registration.md) or a
-[Prometheus-compatible API](../guides/live-promql-registration.md)); a reader of the
+[Prometheus-compatible API](../guides/live-promql-registration.md), or
+[run mapped live operations](../guides/live-mapped-operations.md)); a reader of the
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
-call may send one SQL statement instead ([ad hoc SQL](#ad-hoc-sql)). The op is
-experimental.
+call may send one SQL statement instead ([ad hoc SQL](#ad-hoc-sql)). The op is stable,
+at [contract 1](../reference/operations.md#stable-contracts).
 
 ## Call an operation
 
@@ -44,6 +45,11 @@ With `calls`, the request can send `deadline_ms`, the longest it waits for them,
 and `handle_ttl_s`, how long a result it stores stays readable
 ([reply budget and handles](#reply-budget-and-handles)).
 
+A call of `<namespace>/composite/<name>` runs a namespace's approved composite read, a
+set of reads declared once with parameters, its parts each run as a direct call of its op
+and answered in the call's `parts`
+([running a composite read](knowledge.md#running-a-composite-read)).
+
 Parameters keep their JSON types: the string `"10"` is not an int, and is refused. A time
 is `now`, `now-1h` or `now+2d` (units `s`, `m`, `h`, `d`, `w`), or an ISO 8601 time with
 `Z` or an offset. Values are sent to the source as bound query parameters, never in the
@@ -56,8 +62,8 @@ operations has an index line of its own, so `search.query` (`loom_search`) finds
 operation by what it does. An operation's hit has `type: "operation"`, its address as
 `name`, its `kind`, the first sentence of its description, the source's `state`, and
 `probe_state`, what its last golden-parameter probe found (`ok`, `failing` or `unknown`).
-Its `next` is a `live.query` call with the spec's golden parameters, which can be sent
-unchanged:
+Its `next` is a `live.query` call with the spec's golden parameters, and with the
+`audience` the search named when it named one, which can be sent unchanged:
 
 ```json
 {
@@ -71,14 +77,15 @@ unchanged:
 ```
 
 `knowledge.get` of `catalog://<namespace>/registration/<live source>`, the `next` of the
-source's own hit, reads the source's card: its operations with their parameters and last
-probe, an example call of each, the addresses of its tables' schema cards, and whether it
-runs ad hoc SQL. A reader sees only the operations whose audience admits them, in hits
-and on the card. `knowledge.catalog` lists the card beside the document sources' (kind
-`live_clickhouse`), narrowed by `sources` and `kinds` as theirs are. The index lines hold
-no probe state, so a probe that changes state embeds nothing again. During an upgrade to
-the release that adds them, no live source or operation is a hit until every Loom server
-runs it; `knowledge.catalog` lists the cards before then.
+source's own hit, reads the source's card: its operations with their parameters, whose
+credential each reads with (`reads as`) and last probe, an example call of each, the
+addresses of its tables' schema cards, and whether it runs ad hoc SQL. A reader sees only
+the operations whose audience admits them, in hits and on the card. `knowledge.catalog`
+lists the card beside the document sources' (kind `live_clickhouse`), narrowed by
+`sources` and `kinds` as theirs are. The index lines hold no probe state, so a probe that
+changes state embeds nothing again. During an upgrade to the release that adds them, no
+live source or operation is a hit until every Loom server runs it; `knowledge.catalog`
+lists the cards before then.
 
 ## Probes
 
@@ -136,7 +143,8 @@ One operation per live source keeps one `live:<live source>` leg per source in
 `coverage`, listed after the connected sources' legs. An operation joins a search when
 the search's words alone can call it:
 
-- it answers the columns `id`, `title` and `url`, and may answer `content`;
+- it answers the columns `id`, `title` and `url`, or a mapped operation the columns its
+  `item` roles name for them, and may answer `content`;
 - it takes the words as a `string` parameter named `query`, whose `max_length` and
   `pattern`, when set, the words must pass;
 - every other parameter is optional and not part of a time range;
@@ -265,32 +273,67 @@ A call that does not answer `ok` says why in `reason`, a fixed word, and how to 
 No answer holds the source's own error text, host or user. The request's `request_id` is
 in every answer.
 
-| `status`       | `reason`                  | `rewrite`                                                                                                | What to do                                                                                                                                                                                                                                                   |
-| -------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `not_found`    | `unknown_operation`       | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address.                                                                                                                                                                                                                |
-| `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer. `param` is `reduce.<field>` for a plan the result's columns refuse ([reduce](#reduce-a-result)).                                                      |
-| `refused`      | `sql_disabled`            | `rule` (null), `operations`, `excerpt`                                                                   | Use one of the operations: ad hoc SQL is off for this source.                                                                                                                                                                                                |
-| `refused`      | `sql_refused`             | `rule`, `operations`, `excerpt`                                                                          | Fix the statement as `text` says, or use one of the operations ([ad hoc SQL](#ad-hoc-sql)).                                                                                                                                                                  |
-| `refused`      | `required_filter_missing` | `text`, `params`: the two ends of the time range                                                         | Send both ends, no further apart than the operation's widest range ([time ranges](#time-ranges)).                                                                                                                                                            |
-| `refused`      | `estimate_over_budget`    | `text`, `params`: the parameters that narrow the call                                                    | Narrow `params` and call again: the estimate is over the operation's ceiling, and the statement did not run ([estimates](#estimates-and-ceilings)).                                                                                                          |
-| `unavailable`  | `upstream_error`          | `class`, `identifier`                                                                                    | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares. |
-| `unavailable`  | `breaker_open`            |                                                                                                          | Retry after `retry_after_s`: the source failed repeatedly.                                                                                                                                                                                                   |
-| `unavailable`  | `registration_refused`    |                                                                                                          | A namespace admin fixes the source's checks or approves its spec.                                                                                                                                                                                            |
-| `unavailable`  | `reach_unverified`        |                                                                                                          | Retry: Loom could not check your access.                                                                                                                                                                                                                     |
-| `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                         |
-| `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                 |
-| `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. A reduction cut off answers no groups, with the handle it read.                                                                                |
-| `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).          |
-| `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
-| `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                            |
-| `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                    |
-| `not_found`    | `handle_not_found`        |                                                                                                          | Run the call that made the handle again: the handle is unknown, or another caller's.                                                                                                                                                                         |
+| `status`       | `reason`                  | `rewrite`                                                                                                | What to do                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------- | ------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`    | `unknown_operation`       | `operations`: up to five close matches the caller can call, each with its parameters and an example call | Use one of the matches, or check the address.                                                                                                                                                                                                                                                                                                                                    |
+| `refused`      | `param_invalid`           | `param`, `schema`, `value`                                                                               | Send the parameter as its schema says. `param` is `fields` for a column the operation does not answer. `param` is `reduce.<field>` for a plan the result's columns refuse ([reduce](#reduce-a-result)).                                                                                                                                                                          |
+| `refused`      | `sql_disabled`            | `rule` (null), `operations`, `excerpt`                                                                   | Use one of the operations: ad hoc SQL is off for this source.                                                                                                                                                                                                                                                                                                                    |
+| `refused`      | `sql_refused`             | `rule`, `operations`, `excerpt`                                                                          | Fix the statement as `text` says, or use one of the operations ([ad hoc SQL](#ad-hoc-sql)).                                                                                                                                                                                                                                                                                      |
+| `refused`      | `required_filter_missing` | `text`, `params`: the two ends of the time range                                                         | Send both ends, no further apart than the operation's widest range ([time ranges](#time-ranges)).                                                                                                                                                                                                                                                                                |
+| `refused`      | `estimate_over_budget`    | `text`, `params`: the parameters that narrow the call                                                    | Narrow `params` and call again: the estimate is over the operation's ceiling, and the statement did not run ([estimates](#estimates-and-ceilings)).                                                                                                                                                                                                                              |
+| `unavailable`  | `upstream_error`          | `class`, `identifier`                                                                                    | `class` is `unknown_identifier`, `access_denied`, `timeout`, `limit`, `columns_mismatch` (the source's columns no longer match the approved spec) or `other`; `identifier` names the column, parameter or table at fault when it is one the source declares.                                                                                                                     |
+| `unavailable`  | `breaker_open`            |                                                                                                          | Retry after `retry_after_s`: the source failed repeatedly.                                                                                                                                                                                                                                                                                                                       |
+| `unavailable`  | `registration_refused`    |                                                                                                          | A namespace admin fixes the source's checks or approves its spec.                                                                                                                                                                                                                                                                                                                |
+| `unavailable`  | `tier_mismatch`           |                                                                                                          | A namespace admin sets the source's environment tier, or records an override reason: its tier does not match this deployment's, so Loom sent nothing ([environment tier](../guides/live-clickhouse-registration.md#environment-tier)).                                                                                                                                           |
+| `unavailable`  | `reach_unverified`        |                                                                                                          | Retry: Loom could not check your access.                                                                                                                                                                                                                                                                                                                                         |
+| `unavailable`  |                           |                                                                                                          | Retry: the store that counts the source's calls did not answer, so nothing was sent.                                                                                                                                                                                                                                                                                             |
+| `rate_limited` |                           |                                                                                                          | Retry after `retry_after_s`.                                                                                                                                                                                                                                                                                                                                                     |
+| `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read, except a mapped operation the source worker cut at its byte bound, which answers none. A reduction cut off answers no groups, with the handle it read.                                                                                                             |
+| `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).                                                                                                                              |
+| `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                                                                                                                                                 |
+| `skipped`      | `audience`                |                                                                                                          | The operation reads a person's account, which no audience reads: call it without the audience ([read for an audience](#read-for-an-audience)).                                                                                                                                                                                                                                   |
+| `refused`      | `mapping_changed`         | `text`                                                                                                   | Nothing was sent: the mapped operation's tool or endpoint changed. The operator mounts the new mapping and an admin approves it ([a changed tool](../guides/live-mapped-operations.md#a-changed-tool)).                                                                                                                                                                          |
+| `skipped`      | `identity`                |                                                                                                          | Nothing was sent: the call reads as a person, and a `connected` call has no person behind it, an `obo` call has no person or no consent (a bot alone, another token of the person, or acting for a person without a delegation), or the person has no account on the mapped source's account profile ([credential modes](../guides/live-mapped-operations.md#credential-modes)). |
+| `skipped`      | `owner`                   |                                                                                                          | Nothing was sent: a `connected` operation reads only for its account's owner, in their own sign-in session or under their personal agent token that carries `live_accounts`, never through another token of theirs, a bot's delegation or acting-for.                                                                                                                            |
+| `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                                                                                                                                                |
+| `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                                                                                                                                        |
+| `not_found`    | `handle_not_found`        |                                                                                                          | Run the call that made the handle again: the handle is unknown, or another caller's.                                                                                                                                                                                                                                                                                             |
 
 An address in a namespace you cannot read answers exactly as one that names nothing:
 `not_found`, with close matches drawn only from the namespaces you read. Close matches are
 listed for the first four distinct addresses of a request. Past 512 operations you can
 call, they come from the sources whose address is nearest the one sent. A call whose close
 matches cannot be read answers its sentence alone.
+
+## Read for an audience
+
+A request sent for an audience (its `audience` field, over HTTP the `X-Loom-Audience`
+header, or a token bound to one by its `aud_principal` claim) runs a call only in a
+namespace both you and the audience read
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). A call to
+an operation in any other namespace answers `not_found`, as an operation that does not
+exist does, and nothing is sent to its source. So does an operation whose spec keeps it
+to a role or a subject (`role:writer`, `role:admin`, `subject:<s>`), whatever your own
+role: the audience reads as a viewer and is no subject. Close matches, handle pages and
+the search operations a search runs follow the same rule. A call to an operation that
+reads a person's account (`connected` or `obo`, by its own credential mode or else its
+source's) answers `skipped` with reason `audience`: that account reads for its person
+alone, and close matches list no such operation. Its leg keeps the answer's `coverage`
+incomplete, and the summary does not name it.
+
+Every `next` the answer names (a cut's next page, a reduction's wider plan, an expired
+handle's call made again) carries the audience. A handle is paged only for the audience
+its call was cut for; for another, or for none, it answers `handle_not_found`. Under an
+audience, a search lists the hit of each operation the audience may call, and the
+source's card lists those operations alone: none that reads a person's account, whose
+calls answer `skipped: audience`, none its spec keeps to a role or a
+subject, and none in a namespace the audience does not read, such as a bot's working
+namespace in its delegated or strict run, whose calls answer `not_found`. The hit's
+`next` and the card's example call of each operation carry the audience, so a call made
+from either reads for it too, and the hit's `audience_label` is its namespace's as read
+for the audience ([result labels](../architecture/security.md#result-labels)). The
+search's live leg runs the search operations the audience may read. A token pinned to
+one user (`read_user_id`) is refused `live.query`, with an audience or without one.
 
 ## Estimates and ceilings
 
@@ -349,7 +392,10 @@ The calls of a request share the reply budget, the `reply_chars` the request sen
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
 were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
 around its text, and the reply with the line before the text that says what they mean.
-The budget left after the reply's other fields is shared in equal parts, and a
+The budget left after the reply's other fields is shared in equal parts. Over MCP those
+fields are measured as the reply writes them: each cut's `next` as the connection calls
+it (through `loom_op` it is longer than its dump), the coverage sentence on its line
+before the JSON and what the reply adds from the request, with room kept for a hint. A
 part a call does not need goes back to the others: a call within its share answers whole
 beside a large one, which answers the rest. A call larger than its share answers the
 whole rows that fit, a preview, never a row cut in two, with:
@@ -670,6 +716,27 @@ handle's `rows_total` and a page's `cut.remaining` count those alone. Where ad h
 is on, a call may send `source` and `promql` in place of an operation, with the same
 checks.
 
+## Mapped operations
+
+A mapped live source runs operations that the source worker sends to an upstream from a
+live profile the operator mounted: each one HTTP request or one tool call, with the source
+worker holding every upstream credential
+([run mapped live operations](../guides/live-mapped-operations.md)). Each operation names
+its own credential mode: `service` and `none` operations read for every caller the
+namespace admits, while `connected` and `obo` operations read with the calling person's
+own account. A `connected` operation runs only in that person's own sign-in session or
+under their personal agent token that carries `live_accounts`, and reads `skipped: owner`
+for any other request that carries a person, such as a bot reading for them. An `obo`
+operation also runs for a bot holding the person's delegation, and under their personal
+agent token with that token as the bot. Either reads `skipped: identity` for a request
+with no person behind it or no consent, and for a person with no account. A call draws on
+the source's upstream budget before it is sent, so an upstream's 429 reads `rate_limited`
+with `retry_after_s` and the calls inside the pause are not sent. An operation whose tool
+or endpoint changed reads `refused: mapping_changed` until it is approved again. A mapped
+`search` operation joins a search's live legs as any [search operation](#search-operations)
+does, its hits read from the columns its `item` roles name. A mapped operation is not
+estimated: a call with `estimate_only` answers `estimable` false and sends nothing.
+
 ## What the source sees
 
 Every statement Loom sends to a source carries, in the source's `system.query_log`:
@@ -775,4 +842,5 @@ revision and title are fenced as its other copied text is
   live operations with `loom live query` or `loom call live.query`, with
   `agent.live.query` in the Python SDK, or over MCP as `loom_query` on a `context`
   connection (`?toolset=context`, `core+context` or `coding+context`) and through
-  `loom_op` elsewhere.
+  `loom_op` elsewhere. The same call runs an approved composite read:
+  `loom live query <namespace>/composite/<name> <param>=<text>`.

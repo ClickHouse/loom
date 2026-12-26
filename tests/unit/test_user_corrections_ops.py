@@ -52,6 +52,7 @@ def _group(n: int = 2, **over: Any) -> dict[str, Any]:
         "stated_key": "",
         "repo_tag": REPO,
         "reopened": 0,
+        "source_class": "derived",
         **over,
     }
 
@@ -412,7 +413,7 @@ def _row(
         expires_at=None,
         tags=tags,
         content_sha256="c" * 64,
-        **over,
+        **{"source_class": "asserted", **over},
     )
 
 
@@ -546,6 +547,38 @@ async def test_stated_offer_me_writes_person_row(
         "stored",
         "Pinned for you: your sessions in this namespace get it at start.",
     )
+
+
+@pytest.mark.parametrize("apply_to", ["me", "team"])
+async def test_a_copied_offer_is_named_so_and_its_accept_writes_it_copied(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, apply_to: str
+) -> None:
+    """An offer names the class of its newest correction, `imported` for one it does not
+    know, and an accept writes the instruction with that class, so a memory pinned from a
+    copied correction is fenced as the correction is; an offer of the capture's own turns
+    writes `derived`. A `me` accept that copies a stated memory's words writes that
+    memory's copied class, `imported` for one that names no class."""
+    from server.memory.app.user_corrections_ops import handle_user_corrections_list
+
+    _caller(monkeypatch)
+    for stored, named in (("imported", "imported"), ("", "imported"), ("derived", "")):
+        table.groups[DANA] = [_group(source_class=stored)]
+        out = await handle_user_corrections_list(
+            UserCorrectionsListInput(org="o", namespace="n", offers_only=True)
+        )
+        assert [o.source_class for o in out.offers] == [named]
+        writes.sets.clear()
+        table.inserted.clear()
+        await _accept(apply_to)
+        ((written, _),) = writes.sets
+        assert written.source_class == (named or "derived")
+    for stated, copied in (("external", "external"), ("", "imported")):
+        _stated(table, writes, _row("staging url", ["scope:session"], source_class=stated))
+        writes.sets.clear()
+        table.inserted.clear()
+        await _accept(apply_to)
+        ((written, _),) = writes.sets
+        assert written.source_class == (copied if apply_to == "me" else "derived")
 
 
 async def test_stated_own_person_row(

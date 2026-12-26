@@ -654,6 +654,15 @@ def test_history_run_also_namespace_sends_the_names_and_says_where_an_item_is_he
     )
 
 
+def test_an_id_with_nothing_to_list_says_it_may_be_another_readers() -> None:
+    """Fails when the line for `found: false` says the id left nothing, which a request
+    whose receipts are all another reader's does not."""
+    text = cli_history.render_run({"found": False}, content=False, namespace="team")
+    assert text.splitlines()[0] == (
+        "no run or request with this id in the namespace, or none that you may list"
+    )
+
+
 def test_a_run_of_the_personal_collection_marks_only_what_another_namespace_holds(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -9,14 +9,15 @@ of, named by share alone since any viewer of the org polls it, and this process'
 limiter errors per gate (`limiter_errors.status`), named by count and error kind alone.
 Beside the incidents it names the org's document sources whose last sync failed and its
 Slack sources with a followed channel that waits too long for its notice (their sync
-states), which are the org's to fix, and in the ClickHouse-only mode the org's request
-objectives from the same rollup read; neither makes the answer `degraded`. A source that
-breaks its contract (`source_contract`, from the catalogue's newest clocks, probe and
-contract rows) is an incident, read beside the failing sources. Nothing names another
-org: a provider or worker incident carries an error's kind, never its text, and the
-request counts and the sources are those of the org the call acts in, read only by a
-token over every namespace of it (the rollup keeps no namespace or user; a source names
-its namespace). In each process, each of its reads runs at most once per `_READ_TTL_S` (the
+states), and to a namespace's admins its sources whose archive import failed, which are
+the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
+same rollup read; neither makes the answer `degraded`. A source that breaks its contract
+(`source_contract`, from the catalogue's newest clocks, probe and contract rows) is an
+incident, read beside the failing sources. Nothing names another org: a provider or
+worker incident carries an error's kind, never its text, and the request counts and the
+sources are those of the org the call acts in, read only by a token over every namespace
+of it (the rollup keeps no namespace or user; a source names its namespace). In each
+process, each of its reads runs at most once per `_READ_TTL_S` (the
 ping, the worker streaks, and per org the request counts and the limits' usage), and the
 failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so clients
 polling during an outage do not add load. Each read is cut at a readiness check's bound
@@ -42,6 +43,7 @@ from server.core.errors import LoomServerError, caller_text, error_kind
 from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
     OpsFailingSource,
+    OpsHeldCatalogue,
     OpsIncident,
     OpsIncidentsInput,
     OpsIncidentSources,
@@ -420,23 +422,28 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsInc
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits, how many and the latest few, and its Slack sources whose oldest followed
-    channel has waited `knowledge_source_pending_notice_incident_days` or longer for its
-    notice, how many and the longest waiting."""
+    admits, how many and the latest few, its Slack sources whose oldest followed channel
+    has waited `knowledge_source_pending_notice_incident_days` or longer for its notice,
+    how many and the longest waiting, and its entity catalogue partitions the removal
+    guard holds, how many and the longest held."""
+    from server.knowledge.app.entity_catalog import held_catalogues
     from server.knowledge.app.sources import failing_sources, notice_waiting_sources
 
     cutoff = utc_now() - timedelta(days=settings.knowledge_source_pending_notice_incident_days)
-    (failing, sample), (waiting, waits) = await asyncio.gather(
+    (failing, sample), (waiting, waits), (held, holds) = await asyncio.gather(
         failing_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
         notice_waiting_sources(
             org, sample=MAX_SOURCE_SAMPLE, cutoff=cutoff, scope=scope, scope_params=params
         ),
+        held_catalogues(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
     )
     return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource.model_validate(row) for row in sample],
         notice_waiting=waiting,
         notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
+        catalogues_held=held,
+        catalogues_held_sample=[OpsHeldCatalogue.model_validate(row) for row in holds],
         read="read",
     )
 
@@ -478,7 +485,7 @@ async def _sources_read(org: str) -> _SourceReads:
     # The readable collections the statements run with; no clause reads every one.
     reach = ",".join(params["col_readable"]) if scope else "*"
     key = f"{org}\n{reach}"
-    (sources, _), (contract, _) = await asyncio.gather(
+    (sources, _), (contract, _), imports = await asyncio.gather(
         _cached(
             "sources",
             key,
@@ -493,8 +500,53 @@ async def _sources_read(org: str) -> _SourceReads:
             list[OpsIncident](),
             ttl=_SOURCES_TTL_S,
         ),
+        _imports_failed(org),
     )
-    return _SourceReads(sources, contract)
+    return _SourceReads(_with_imports(sources, imports), contract)
+
+
+async def _imports_failed(org: str) -> list[OpsFailingSource]:
+    """The org's sources whose archive import failed, in the namespaces the caller
+    administers. The org's read is cached per org, a failed one too, with its polls held
+    behind it (`_cached`); the admin filter runs for each caller, outside the reach-keyed
+    cache: two callers of one reach can administer different namespaces. A read or a
+    filter that fails or passes the readiness bound answers none and is named in
+    `degraded`; the sync failures still answer."""
+    from server.knowledge.app import archive_import
+
+    rows, _ = await _cached(
+        "archive_imports",
+        org,
+        lambda: archive_import.failed_in(org),
+        list[dict[str, str]](),
+        ttl=archive_import.FAILING_TTL_S,
+    )
+    if not rows:
+        return []
+    try:
+        async with asyncio.timeout(settings.readiness_check_timeout_s):
+            mine = await archive_import.administered(org, rows)
+    except Exception as e:  # noqa: BLE001 — an unread grant leaves the sync failures answered
+        degradations.partial("ops.incidents", "archive_imports_unread", error_kind(e))
+        return []
+    return [OpsFailingSource.model_validate(r) for r in mine]
+
+
+def _with_imports(
+    sources: OpsIncidentSources, imports: list[OpsFailingSource]
+) -> OpsIncidentSources:
+    """The failing sources with the import failures added to the count, and to the
+    sample after the sync failures; a source failing both ways is listed once for each.
+    Sources that were not read take none."""
+    if sources.read != "read" or not imports:
+        return sources
+    room = max(MAX_SOURCE_SAMPLE - len(sources.sample), 0)
+    return sources.model_copy(
+        update={
+            "failing": sources.failing + len(imports),
+            "sample": [*sources.sample, *imports[:room]],
+        }
+    )
 
 
 async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, _SourceReads]:

@@ -146,6 +146,15 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
     "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
+    "loom.deployment_moves": (
+        "deployment",
+        "the deployment moves and absorbs this store took part in.",
+    ),
+    "loom.move_partitions": (
+        "deployment",
+        "the partitions or whole tables a deployment move or an absorb copied here, and an "
+        "absorb's claim and record of its orgs and its abandon mark.",
+    ),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
         "dropped",
@@ -190,6 +199,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         leased=True,
     ),
     Batch("loom.knowledge_heads", (("namespace", "text"), ("source_uri", "text"))),
+    Batch(
+        "loom.knowledge_published",
+        (
+            ("namespace", "text"),
+            ("source_uri", "text"),
+            ("version", "bigint"),
+            ("published_at", "timestamptz"),
+        ),
+    ),
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
@@ -204,6 +222,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
+    Batch(
+        "loom.label_item_sets",
+        (("item_set_id", "bigint"), ("mirror", "text"), ("source_uri", "text")),
+    ),
     Batch(
         "loom.label_removals",
         (
@@ -429,6 +451,37 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
+    # The cursor carries `subjects` as text, like every key: an array's text form reads back
+    # as the same array.
+    Batch(
+        "loom.run_reads",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
+    Batch(
+        "loom.run_read_items",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("item", "text"),
+            ("reader_person", "text"),
+            ("delegator", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

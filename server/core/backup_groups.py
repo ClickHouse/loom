@@ -6,7 +6,10 @@ revocations, the audit log, rules, the erasure ledger) and `memory` (live memory
 versions and read receipts) are backed up every 30 minutes, `content` (every other table,
 so a new one is backed up the day it lands) once a day. A restore takes one path per group,
 all of one migration head (`restorable_set`). KeeperMap tables and the migration runner's
-`_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`).
+`_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`). A rebuild's
+twin `<t>_rebuild` and rollback copy `<t>_pre_rebuild` (`server/core/schema/table_rebuild.py`)
+are left out too: a restore restores only the tables the migrations create, and the rollback
+copy is the rebuild tool's to keep or drop.
 
 The retention ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
 `loom.retention_tables`) are content tables that record writes to the tables of every
@@ -31,6 +34,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal, get_args
+
+from server.core.schema.table_rebuild import PRE_SUFFIX, TWIN_SUFFIX
 
 Group = Literal["governance", "memory", "content"]
 GROUPS: Final[tuple[Group, ...]] = get_args(Group)
@@ -77,6 +82,9 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
         "loom.legal_holds",
         "loom.revoked_tokens",
         "loom.scim_users",
+        # At the point of the provisioning users whose dropped addresses it keeps: a restore
+        # takes no user row newer than the history that outlives it.
+        "loom.person_address_history",
         "loom.principal_groups",
         "loom.org_admins",
         "loom.org_directory",
@@ -160,11 +168,19 @@ def group_of(table: str) -> Group:
 def tables_of(group: Group, existing: Iterable[str]) -> list[str]:
     """The tables of `group` among `existing`, the schema's MergeTree-family tables
     (`system.tables`, as `loom.<name>`), in name order. Content is every table in neither
-    list: a new table is backed up the day it lands."""
+    list: a new table is backed up the day it lands. A rebuild's twin `<t>_rebuild` and
+    rollback copy `<t>_pre_rebuild` are in no group: every twin a rebuild fills and exchanges
+    in takes its name from these suffixes, and no migration creates a table under either
+    (`tests/unit/test_backup_groups.py` checks the second). No `loom._` table is in any group
+    either: the migration runner's tables, a provider change's copies and a restore's
+    structure copies."""
     return sorted(
         t
         for t in set(existing)
-        if group_of(t) == group and t not in NOT_BACKED_UP and not t.startswith("loom._")
+        if group_of(t) == group
+        and t not in NOT_BACKED_UP
+        and not t.startswith("loom._")
+        and not t.endswith((TWIN_SUFFIX, PRE_SUFFIX))
     )
 
 

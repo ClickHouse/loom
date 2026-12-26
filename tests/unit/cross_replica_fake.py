@@ -199,7 +199,7 @@ class FakeReplica:
             pair = (r["kind"], r["key_sha256"])
             if pair in pairs:
                 n[pair] = n.get(pair, 0) + 1
-        return [{"kind": k, "key_sha256": d, "n": c} for (k, d), c in n.items()]
+        return [{"now": datetime.now(), "tallies": [(k, d, c) for (k, d), c in n.items()]}]
 
     def _signing_keys(self, kid: str | None) -> list[dict[str, Any]]:
         """`FINAL`: the last visible row of each kid."""

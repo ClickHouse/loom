@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
@@ -28,7 +28,7 @@ from server.memory.domain.copy_outcome import destination_outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING, STOPPED_LISTED
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -325,6 +325,49 @@ async def test_the_answer_holds_at_most_limit_rows_and_counts_all(preview: Any) 
     assert sum(out.reasons.values()) == out.noop + out.refused
 
 
+def _labelled(key: str, namespace: str, columns: str, values: str) -> str:
+    """An INSERT of the source memory at `key` stored in `namespace` with the label
+    `columns` set to `values`."""
+    row = _source(key, namespace=namespace)
+    return f"INSERT INTO loom.memory ({_COLUMNS}, {columns}) VALUES {row[:-1]}, {values})"
+
+
+@needs_clickhouse
+async def test_the_candidates_are_read_in_the_callers_label_scope(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row of the source that carries another namespace's removal the caller holds is a
+    candidate as any other: its copy carries the removal. One whose removal lapsed for the
+    caller is no candidate, as for a missing row. No row of the source's derived shadow is
+    one, served to the caller or not, since a rule never copies it, and neither is one of
+    the destination's shadow. Fails when the read leaves out the label condition or reads
+    a shadow."""
+    shadow = naming.shadow_of(SOURCE)
+    preview.ch = LocalCH(
+        *_setup(_source("a/new")),
+        _labelled("b/served", shadow, "label_set_id, input_namespaces", "7, ['r1#0']"),
+        _labelled("c/removal", SOURCE, "reach_removed", "['finance#0:default_label']"),
+        _labelled("d/unserved", shadow, "label_set_id, input_namespaces", "8, ['r2#0']"),
+        _labelled("e/team", naming.shadow_of(TEAM), "label_set_id", "7"),
+        _labelled("f/lapsed", SOURCE, "reach_removed", "['r9#0:default_label']"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
+    assert _rows(await run()) == {
+        ("a/new", "writer", "-"): ("would_apply", ""),
+        ("c/removal", "writer", "-"): ("would_apply", ""),
+    }
+
+
+async def _serves_set_7(org: str, targets: Any) -> label_scope.LabelScope:
+    """A caller served label set 7 of the source's shadow, for whom the source's removal of
+    `r9` lapsed."""
+    return label_scope.LabelScope(
+        targets=targets,
+        unheld={SOURCE: ("r9#0:default_label",)},
+        shadows={naming.shadow_of(SOURCE): (7,)},
+    )
+
+
 def _others(key: str, *deleted: bool) -> list[str]:
     """The destination's rows at `key` under three identities that are not a copy's,
     each deleted where `deleted` says so. The first two sort before a copy's identity in
@@ -409,6 +452,35 @@ async def test_more_than_1000_matches_answer_truncated(preview: Any) -> None:
     preview.ch = LocalCH(*_bulk(MAX_CANDIDATES))
     whole = await run()
     assert (whole.truncated, whole.matched, len(whole.rows)) == (False, 1000, 100)
+
+
+@needs_clickhouse
+async def test_the_candidates_read_takes_the_source_alone_under_a_plain_limit(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1,000 of the source's own memories and two rows of its derived shadow the caller
+    is served, sorted before and after them: the statement reads the source namespace
+    alone and stops at the bound with a plain `LIMIT`, which lets ClickHouse sort only the
+    rows it keeps, so the evaluation is whole and names no shadow row. Fails when the read
+    takes the shadow too, or bounds each namespace apart (`LIMIT BY`), which sorts every
+    match."""
+    shadow = naming.shadow_of(SOURCE)
+    label = ("label_set_id, input_namespaces", "7, ['r1#0']")
+    preview.ch = RecordedCH(
+        *_bulk(MAX_CANDIDATES),
+        _labelled("a/served", shadow, *label),
+        _labelled("z/served", shadow, *label),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
+    out = await run(limit=1000)
+    assert (out.truncated, out.matched, out.refused) == (False, MAX_CANDIDATES, 0)
+    assert [out.rows[0].memory_key, out.rows[-1].memory_key] == ["bulk/0000", "bulk/0999"]
+    [(sql, params, answer)] = [a for a in preview.ch.answers if "{lim:UInt32}" in a[0]]
+    # The label condition names the source alone, and binds no shadow.
+    assert "namespace = {ls_t0:String}" in sql and params["ls_t0"] == SOURCE
+    assert shadow not in repr(params)
+    assert sql.rstrip().endswith("LIMIT {lim:UInt32}") and " BY namespace" not in sql
+    assert {row["namespace"] for row in answer} == {SOURCE}
 
 
 # ---------------------------------------------------------------- refusals: nothing is read

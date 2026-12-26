@@ -94,6 +94,7 @@ async def test_pages_fill_from_current_sources(monkeypatch, order, withheld, qua
             session_id=row["session_id"],
             memory_key="k",
             value=row["summary_text"],
+            source_class="asserted",
         )
         for row in rows[withheld:]
     ]
@@ -104,10 +105,46 @@ async def test_pages_fill_from_current_sources(monkeypatch, order, withheld, qua
     monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
     ch = Pages(rows, order)
     result = await listing(ch)
-    assert result == rows[withheld:]
+    assert result == [
+        {**row, "source_class": "", "repeats_unattested_external": False} for row in rows[withheld:]
+    ]
     assert len(ch.calls) >= 2
     if order == "session":
         assert all("LIMIT 1 BY session_id" in sql for sql, _ in ch.calls)
+
+
+@pytest.mark.parametrize(
+    ("classes", "served"),
+    [
+        (["asserted", "derived"], ""),
+        (["asserted", "external"], "external"),
+        (["asserted", ""], "imported"),
+    ],
+)
+async def test_a_page_names_the_strictest_class_of_a_digests_sources(monkeypatch, classes, served):
+    rows = candidates(1, "oldest")
+    rows[0]["derived_from"] = ["k1", "k2"]
+    rows[0]["key_facts"] = ["fact 0", "fact 1"]
+    rows[0]["summary_text"] = "fact 0\nfact 1"
+    heads = [
+        _row(
+            namespace="n",
+            agent="a",
+            user_id="subject",
+            session_id=rows[0]["session_id"],
+            memory_key=f"k{i + 1}",
+            value=f"fact {i}",
+            source_class=cls,
+        )
+        for i, cls in enumerate(classes)
+    ]
+
+    async def read(keys, **kwargs):
+        return {identity_key(row): row for row in heads if identity_key(row) in keys}
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
+    result = await listing(Pages(rows, "oldest"))
+    assert [row["source_class"] for row in result] == [served]
 
 
 async def test_scan_budget_refuses_instead_of_reporting_no_more_digests(monkeypatch):

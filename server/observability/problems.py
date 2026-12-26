@@ -152,6 +152,9 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why the online answer judge grades nothing while its sample rate is above 0
+    # (`answer_judge.readiness()`): '' when it is ready or off.
+    answer_judge_unready: str = ""
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
@@ -211,9 +214,12 @@ class HealthState:
     # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
     # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
     out_of_date_names: bool = False
-    # Rows of this process's fail-open audit writes that raised, by event type
+    # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Trace roots this process exported in the last hour that no entry point or registered
+    # origin opened (`roots.orphan_roots_last_hour()`); None = no trace census here.
+    trace_orphans: int | None = None
     # Each model endpoint host this process called over plain HTTP or with no key in the
     # last hour, with the worse of the two: `plain_http` or `keyless`
     # (`endpoint_posture.observed()`). Empty before boot.
@@ -1405,11 +1411,13 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
             "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
             "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
-            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
-            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
-            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
-            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
-            "the error.",
+            "ClickHouse is slow or short of memory; BACKEND_TIMEOUT is also what a "
+            "ClickHouse that accepts no connection within LOOM_READINESS_CHECK_TIMEOUT_S "
+            "shows (a paused service, a network that drops packets); a DatabaseError whose "
+            "log line has code 202 means ClickHouse is at one of its concurrent-query "
+            "limits, and ClickHouse's line names which ('Requests fail with "
+            "BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). This "
+            "server's log names the error.",
             source="runtime",
         )
     ]
@@ -1901,10 +1909,10 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
 
 
 def _audit_problems(st: HealthState) -> list[Problem]:
-    """One `audit_writes_dropped` warning while this process counts a fail-open audit
-    write that raised: the total and the event types with the most rows, which the server
-    names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: the
-    operations succeeded, and an `error` would fail every health gate over a past loss."""
+    """One `audit_writes_dropped` warning while this process counts an audit row it could
+    not write (`audit.stats`): the total and the event types with the most rows, which the
+    server names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: every
+    caller was answered, and an `error` would fail every health gate over a past loss."""
     dropped = st.audit_dropped or {}
     total = sum(dropped.values())
     if not total:
@@ -1917,11 +1925,41 @@ def _audit_problems(st: HealthState) -> list[Problem]:
             "audit_writes_dropped",
             "warn",
             f"This process could not write {total} {noun} since it started ({types}): each "
-            "operation succeeded and its row may be missing from the audit log.",
+            "row may be missing from the audit log. Under the ClickHouse authority a memory "
+            "write that failed with 503 (memory.set.audit) stored its memory and is counted "
+            "under memory.set; every other operation succeeded.",
             "Read this process's log for the `audit.emit` failure lines, which name the "
-            "event type and the error, and ClickHouse's system.asynchronous_insert_log for "
-            "rows that failed after ClickHouse queued them, which this count leaves out. "
-            "The count returns to 0 when the process restarts.",
+            "event type and the error, and for the `memory.set: audit receipt was not "
+            "acknowledged` lines of the memory writes that failed with 503. Read "
+            "ClickHouse's system.asynchronous_insert_log for rows that failed after "
+            "ClickHouse queued them, which this count leaves out. The count returns to 0 "
+            "when the process restarts.",
+            source="runtime",
+        )
+    ]
+
+
+def _trace_problems(st: HealthState) -> list[Problem]:
+    """One `trace_orphans` warning while this process exported trace roots, in the last
+    hour, that no entry point or registered origin opened. A `warn`: every request was
+    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    n = st.trace_orphans or 0
+    if n <= 0:
+        return []
+    noun = "trace root" if n == 1 else "trace roots"
+    return [
+        Problem(
+            "trace_orphans",
+            "warn",
+            f"This process exported {n} {noun} in the last hour that no request, worker "
+            "pass or registered origin opened: their spans show apart from the work that "
+            "caused them.",
+            "Find them in the trace store your exporter writes to (otel_exporter: the "
+            "ClickHouse otel_traces table or the OTLP endpoint), by the span attribute "
+            "`loom.trace.orphan` = true; the span name and instrumentation scope name the "
+            "code that opened them, which needs a root or to run untraced. The count is "
+            "this process's; LoomTraceOrphans fires on it above the chart's "
+            "traceOrphansThreshold and clears an hour after the last one.",
             source="runtime",
         )
     ]
@@ -2115,6 +2153,60 @@ def _sql_surface_problems(state: HealthState) -> list[Problem]:
     return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
 
 
+# Each reason the online answer judge is not ready, in words, and what clears it. The
+# calibration fixes name the docs section first: a chart or image install has no `bench/`
+# until its operator takes a source checkout, which that section says.
+_JUDGE_WHY: Final[Mapping[str, str]] = {
+    "llm_disabled": "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+    "no_model": "no judge model is set",
+    "no_key": "the judge model's provider has no API key",
+    "same_family": "the judge model is of the assistant model's family",
+    "no_calibration": "it has no calibration snapshot",
+    "calibration_mismatch": "its calibration snapshot is for another judge",
+    "calibration_failing": "its calibration snapshot fails the trust thresholds",
+}
+_JUDGE_FIX: Final[Mapping[str, str]] = {
+    "llm_disabled": "Choose an LLM in Settings → Models & keys or set LOOM_LLM_PROVIDER, or "
+    "set answer_judge_sample_rate to 0.",
+    "no_model": "Set a judge model of another family than the assistant's with `loom settings "
+    "set answer_judge_model <model>`, or set answer_judge_sample_rate to 0.",
+    "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
+    "answer_judge_model to a model whose provider key is set.",
+    "same_family": "Set a judge model of another family than the assistant's with `loom "
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is "
+    "anthropic's, with gpt, o1, o3, o4 or chatgpt openai's, and any other is of the "
+    "provider it runs on.",
+    "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
+    "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
+    "online-judge, write its snapshot with --mode snapshot, and set "
+    "answer_judge_calibration to it; or set answer_judge_sample_rate to 0.",
+    "calibration_mismatch": "Follow docs/architecture/assistant.md#calibrate-the-judge for "
+    "the fingerprint /v1/health shows under answer_judge, and set answer_judge_calibration "
+    "to its snapshot.",
+    "calibration_failing": "Follow docs/architecture/assistant.md#calibrate-the-judge with "
+    "more labels or another judge model, or set answer_judge_sample_rate to 0.",
+}
+
+
+def _answer_judge_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """An online answer judge that is on but grades nothing, named in words."""
+    del settings
+    reason = state.answer_judge_unready
+    if not reason:
+        return []
+    return [
+        Problem(
+            "answer_judge_unready",
+            "warn",
+            f"The online answer judge judges nothing: {_JUDGE_WHY.get(reason, 'it is not ready')}.",
+            _JUDGE_FIX.get(reason, "See docs/architecture/assistant.md#online-answer-judge."),
+            # Readiness is read at run time: the assistant's model and the key, not the
+            # settings alone.
+            source="runtime",
+        )
+    ]
+
+
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:
     """Every known problem for this process, worst-first. Pure: reads
     `settings`, `state` and `state.env` only."""
@@ -2139,6 +2231,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _answer_judge_problems(settings, st)
         + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)
@@ -2150,6 +2243,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _trace_problems(st)
         + _model_endpoint_problems(settings, st)
         + _rerank_problems(settings)
         + _egress_problems(settings, st)

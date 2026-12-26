@@ -142,6 +142,7 @@ export const MIRROR_SYNCED_MODES: Record<string, readonly string[]> = {
   gdrive: ["shared", "connected", "crawl"],
   linear: ["shared", "connected"],
   notion: ["connected"],
+  recording: ["shared"],
   slack: ["shared"],
 };
 

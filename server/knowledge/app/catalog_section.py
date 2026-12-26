@@ -51,14 +51,15 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import machines, reach
-from server.core import governance_journal, leases
+from server.auth import audience_label, reach
+from server.core import governance_journal, instances, leases
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import error_code, error_kind
 from server.core.evidence import MatchedBy, card_ref, ordered_matches
 from server.core.hashing import sha256_text
+from server.core.ifc import ITEM_ACCESS
 from server.core.read_envelope import LegCoverage, NextCall, fanout_leg
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -270,11 +271,11 @@ def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCa
 class CatalogSection:
     """The catalogue cards the query names or means, over the namespaces of the knowledge
     section's scope (`scope`). It needs words, and a request that filters by literal
-    text, tags, dates or review, or orders by date, is left out: a card holds none of them
-    and is ranked by relevance alone. A source filter keeps the selected sources' cards.
-    A request at another time is left out too, since a card is read as it is now. It runs
-    beside the other sections (`run_sections`), and `mcp_loom_search_catalog_enabled`
-    turns it off."""
+    text, tags, dates, review or an entity type, or orders by date, is left out: a card
+    holds none of them and is ranked by relevance alone. A source filter keeps the
+    selected sources' cards. A request at another time is left out too, since a card is
+    read as it is now. It runs beside the other sections (`run_sections`), and
+    `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
 
@@ -284,7 +285,13 @@ class CatalogSection:
         if (skipped := time_skip(self.name, plan)) is not None:
             return skipped
         asked = plan.input
-        if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
+        if (
+            asked.reviewed_only
+            or asked.entity_type is not None
+            or asked.tags
+            or asked.exclude_tags
+            or date_window.asked(asked)
+        ):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")
         # A filter first, then the words and the order (`order_skip`), as every section
         # checks them: a source filter keeps the selected sources' cards, and cards are
@@ -475,10 +482,10 @@ async def _provided(org: str, namespaces: Sequence[str], names: Sequence[str]) -
 
 
 async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_Shown]:
-    """The first `limit` of `ranked` the reader is shown, each with its hit from its card,
-    noted in the request's ref book for a cut to park. A hit's card is a source's, or a
-    provider's for a line of another type, found by its type as well as its name, since
-    cards of two types may share a name."""
+    """The first `limit` of `ranked` the reader is shown, each with its hit from its card
+    and its audience label (`_label`), noted in the request's ref book for a cut to park. A
+    hit's card is a source's, or a provider's for a line of another type, found by its type
+    as well as its name, since cards of two types may share a name."""
     if not ranked:
         return []
     namespaces = sorted({r.namespace for r in ranked})
@@ -498,8 +505,27 @@ async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_S
             shown.append(_Shown(r, hit, (card.namespace, card_receipt_key(card.type, card.name))))
             if len(shown) == limit:
                 break
+    await _label(org, [s.hit for s in shown])
     _note(shown)
     return shown
+
+
+async def _label(org: str, hits: Sequence[CatalogSearchHit]) -> None:
+    """Set each of `hits`' audience label, from one lookup over their namespaces: its
+    namespace's as the request reads it (`audience_labels`), but `item_access` for an
+    operation's under no audience that narrows the read. Read so, its live source's card
+    lists the operations the caller's role and subject admit, which another reader of the
+    namespace may not be admitted to, and the hit does not say which. Under an audience
+    that narrows the read, the card lists only an operation every reader of the namespace
+    may call (`LiveReach.audience_admits`), of a source that reads no person's account
+    (`cards._admitted`), so the namespace's label holds for it as for the card."""
+    narrowed = reach.narrowed()
+    named = {h.namespace for h in hits if narrowed or h.type != "operation"}
+    labels = await audience_label.audience_labels(org, named) if named else {}
+    for h in hits:
+        h.audience_label = (
+            ITEM_ACCESS if h.type == "operation" and not narrowed else labels[h.namespace]
+        )
 
 
 def _note(shown: Sequence[_Shown]) -> None:
@@ -554,9 +580,14 @@ def _parked_card(ref: Mapping[str, Any]) -> RankedCard | None:
 
 def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of an operation's line from its live source's card, the card its
-    `source_uri` names, whose `next` calls the operation with its golden parameters; None
-    when the card does not list it, as for an operation the reader's role or subject is not
-    admitted to."""
+    `source_uri` names, whose `next` is the card's call of the operation: its golden
+    parameters, for the audience the search named. None when the card does not list it,
+    as for an operation the reader's role or subject is not admitted to, and under an
+    audience that narrows the request for one its spec keeps to a role or a subject
+    (`LiveReach.audience_admits`), for every one of a source that reads a person's
+    account, and for every one in a namespace `LiveReach.admits` does not admit, such as
+    a bot's working namespace in its delegated or strict run that the audience does not
+    read (`cards._admitted`)."""
     ops = card.live.operations if card.live is not None else []
     op = next((o for o in ops if o.id == r.item_key), None)
     if op is None:
@@ -579,11 +610,9 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
 
 def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of `r` from the card its reader is shown; None for an item or an operation
-    it is not, and for every operation under an audience that narrows the request: its
-    `next` calls the live source, which refuses such an audience (`audience_unsupported`),
-    and the card lists the operations the caller's own role and subject are admitted to."""
+    it is not."""
     if r.card_type == "operation":
-        return None if reach.narrowed() else _operation_hit(r, card)
+        return _operation_hit(r, card)
     name, description, full = card.name, card.description, True
     if r.item_key:
         item = next((i for i in card.items if i.key == r.item_key), None)
@@ -642,7 +671,7 @@ async def refresh_index(
     another refresh holds the lease past `wait_s`. A read, an embed or a write that fails
     raises, keeping the lines written so far."""
     with query_tag(ROUTE), customer.for_org(org, namespace=namespace):
-        if not await machines.fleet_at_cached(catalog_store.INDEX_MIGRATION):
+        if not await instances.fleet_at_cached(catalog_store.INDEX_MIGRATION):
             return False
         try:
             async with leases.cluster_lease(

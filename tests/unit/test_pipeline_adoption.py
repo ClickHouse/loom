@@ -183,7 +183,7 @@ class _World:
                 raise self.revise
             return self.revise
 
-        async def write(state: WorkflowState, entries: list[_BulkSetEntry], types: Any) -> None:
+        async def write(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
             self.written.extend(entries)
 
         async def usage(**kw: Any) -> None:
@@ -203,6 +203,9 @@ class _World:
                 raise review_rule
             return {(org, namespace): NamespaceRules(review="hold" if review_rule else "")}
 
+        async def no_home(*_a: Any, **_kw: Any) -> None:
+            return None
+
         monkeypatch.setattr(mp, "_verify_clients", lambda state: [self.verifier])
         monkeypatch.setattr(mp, "_stored_neighbours", near)
         monkeypatch.setattr(mp, "_write_entries", write)
@@ -212,6 +215,8 @@ class _World:
         monkeypatch.setattr("server.memory.store.usage.record_usage_event", usage)
         monkeypatch.setattr("server.memory.app.drops.record_drop", drop)
         monkeypatch.setattr("server.memory.store.review_gate.rule_of", rule_of)
+        # The capturing person keeps no private notes, so no fact repeats one.
+        monkeypatch.setattr("server.memory.app.private_notes.home_of", no_home)
         monkeypatch.setattr("server.core.ch.get_client", lambda: None)
 
     async def capture(

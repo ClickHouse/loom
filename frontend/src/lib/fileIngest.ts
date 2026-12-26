@@ -191,6 +191,8 @@ export const WAIT_CODES: ReadonlySet<string> = new Set([
   "extractor_unavailable",
   "extractor_busy",
   "optout_unreadable",
+  "rate_limited",
+  "source_busy",
 ]);
 
 /** Whether a job's file, or a picked file's verdict, is audio or video, which the server

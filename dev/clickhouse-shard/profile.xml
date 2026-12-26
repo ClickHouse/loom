@@ -1,0 +1,10 @@
+<!-- Merges take the server's settings, not an insert's, so the default profile writes
+     through the cache; and logs every cache read. -->
+<clickhouse>
+  <profiles>
+    <default>
+      <enable_filesystem_cache_on_write_operations>1</enable_filesystem_cache_on_write_operations>
+      <enable_filesystem_cache_log>1</enable_filesystem_cache_log>
+    </default>
+  </profiles>
+</clickhouse>

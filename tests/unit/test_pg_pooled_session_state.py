@@ -24,6 +24,8 @@ _SESSION_STATE = re.compile(
 # pool too (pg_migrate reads `pending()` through `pg.fetch`), so the count is pinned.
 _DEDICATED = {
     "server/cli/authority_mover.py": 1,  # the pre-copy pass lock (`pg.dedicated`)
+    # An absorb's hold of the hourly tables' partition locks, on the copy's own connection
+    "server/cli/consolidate_pg.py": 1,
     "server/cli/cell_attach_pg.py": 4,  # the attach session (`connect_dedicated`)
     "server/cli/cell_restore.py": 2,  # the restore session (`connect_dedicated`)
     "server/core/mode_steps.py": 2,  # a one-time step's locks (`pg.migration_session`)
@@ -31,6 +33,8 @@ _DEDICATED = {
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/schema/pg_online_index.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/content_keys.py": 1,  # the boot seal lock (`pg.migration_session`)
+    # the partition drops' lock and lock timeout (`pg.dedicated`)
+    "server/core/hourly_partitions.py": 2,
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
     # the key tables' rewrite: its lock timeout and local commit (`pg.dedicated`)
     "server/erasure/store/key_tables.py": 2,
@@ -45,7 +49,7 @@ _DEDICATED = {
     "server/knowledge/store/pg_source_lock.py": 3,  # the source lease (`pg.lock_session`)
     # the journal partitions' drops (`pg.dedicated`) and the deliveries' commit time
     # (`pg.migration_session`)
-    "server/memory/store/pg_journal.py": 3,
+    "server/memory/store/pg_journal.py": 2,
 }
 
 

@@ -215,6 +215,9 @@ def _harness_env(
     env = {
         **passthrough_env(cfg),
         **git_config_env(),
+        # Keep the shipped pnpm from fetching a repository's pinned packageManager
+        # version during install or the harness's offline `pnpm ls` call.
+        "pnpm_config_pm_on_fail": "ignore",
         # the binary's directory first: an npm-installed scip-typescript sits
         # beside the pnpm / node shims the harness needs
         "PATH": f"{binary.parent}:{os.environ.get('PATH', os.defpath)}",

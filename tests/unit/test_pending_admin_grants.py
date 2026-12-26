@@ -64,13 +64,14 @@ async def test_active_admin_subjects_leaves_out_subjects_lower_cased(ch: _Record
     another case is named, when the read stops skipping pending and revoked rows, or
     when it names a service account's grant, whose holder publishes nothing that needs a
     person."""
+    from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
 
     left_out = ["Alice@Example.com", "sa:Nightly"]
     assert await grants_repo.active_admin_subjects("o", "ns", excluding=left_out, limit=4) == []
     (sql,), (params,) = ch.sql, ch.params
     assert "lower(subject) NOT IN {subs:Array(String)}" in sql
-    assert "role = 'admin'" in sql and "revoked_at IS NULL AND status = 'active'" in sql
+    assert "role = 'admin'" in sql and LIVE_GRANT in sql
     assert "NOT startsWith(lower(subject), 'sa:')" in sql
     assert params == {
         "org": "o",

@@ -205,6 +205,75 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
 
 
 @pytest.mark.asyncio
+async def test_index_status_reads_the_namespace_state_once_a_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call reads the namespace's state for its own fields and hands that read to the
+    status computation: with no kept status it sends one state statement, not two, and
+    with one kept its own read alone."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    reads: list[str] = []
+
+    class Counted(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            reads.append(ns)
+            return await super().all_state(org, ns)
+
+    monkeypatch.setattr(index_status, "CodeRepo", Counted)
+    cold = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert cold.git_head == "a" * 40 and reads == ["code-clickhouse"]
+    await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert reads == ["code-clickhouse"] * 2
+
+
+@pytest.mark.asyncio
+async def test_index_status_dates_its_status_before_its_state_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call takes its status's date before it reads the state the status is built on.
+    After a state read that took 10 s of a 30 s TTL the status answers for the 20 s left,
+    and the call after that computes: a date taken after the read would serve that head
+    at 40 s of age."""
+    from types import SimpleNamespace
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ttl_cache
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(index_status, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    monkeypatch.setattr(settings, "code_status_ttl_s", 30.0)
+    latency = [10.0]  # of the first state read
+    computed: list[str] = []
+
+    class Slow(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            if latency:
+                clock.advance(latency.pop())
+            return await super().all_state(org, ns)
+
+    compute = index_status._repo_status
+
+    async def counted(cfg: Any, **read: Any) -> Any:
+        computed.append(cfg.namespace)
+        return await compute(cfg, **read)
+
+    monkeypatch.setattr(index_status, "CodeRepo", Slow)
+    monkeypatch.setattr(index_status, "_repo_status", counted)
+    ask = CodeIndexStatusInput()
+    await index_status.handle_code_index_status(ask)
+    clock.advance(19)
+    await index_status.handle_code_index_status(ask)
+    assert len(computed) == 1
+    clock.advance(1)
+    await index_status.handle_code_index_status(ask)
+    assert len(computed) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("primary", "extra", "go_warning"),
     [
@@ -596,6 +665,57 @@ async def test_code_repos_filters_to_readable_entries(monkeypatch: pytest.Monkey
     assert ok.indexed_at == "2026-09-08 10:00:00"
     ask = by_ns["code-clickhouse"]
     assert ask.readable is False and ask.git_head == "" and ask.counts == {}
+
+
+@pytest.mark.asyncio
+async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A listing with a status that is refused its slot answers 503 OVERLOADED (`reason`
+    `status_busy`) once its warm-ups have ended, before it builds a row: the entry listed
+    before the refused one has a kept status, and gets no row either. With the slots free
+    again the same call builds a row for each entry."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import server.auth.context as actx
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ttl_cache
+    from server.core.errors import OverloadedError
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(index_status, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    rows: list[str] = []
+
+    class Counted(repos.CodeRepoSummary):
+        def __init__(self, **fields: Any) -> None:
+            rows.append(fields["namespace"])
+            super().__init__(**fields)
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(repos, "CodeRepoSummary", Counted)
+    monkeypatch.setattr(repos, "_default_branches", _no_branches)
+    monkeypatch.setattr(actx, "current_auth", lambda: None)
+    # the first entry's status is kept, so only the second one's is computed
+    await index_status.handle_code_index_status(CodeIndexStatusInput())
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))  # no free slot
+    ask = CodeReposInput(org="clickhouse")
+    with idle_time(asyncio.get_running_loop(), clock):
+        with pytest.raises(OverloadedError) as refused:
+            await repos.handle_code_repos(ask)
+    assert refused.value.status_code == 503
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "status_busy"}
+    assert rows == []
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(2))
+    await repos.handle_code_repos(ask)
+    assert rows == ["code-clickhouse", "code-clickhouse-25-8"]
+    index_status.reset_repo_status_cache()  # statuses dated on this test's clock
 
 
 @pytest.mark.parametrize(
@@ -1331,3 +1451,53 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     assert full.state and full.ops
     plain = await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert plain.commit_coverage is None and plain.state and plain.ops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+async def test_status_warns_until_dependent_repairs_finish(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    detail = json.dumps({"since": 12, "scans": [["imports", ["target"], "last.ts"]]})
+    monkeypatch.setitem(_STATE, key, {"value": "1", "detail": detail})
+    pending = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert any("Dependent files" in warning for warning in pending.quality_warnings)
+    if key == "dependents_scans":
+        assert json.loads(pending.state[key]["detail"]) == {"since": 12}
+    index_status.reset_repo_status_cache()
+    monkeypatch.setitem(_STATE, key, {"value": "0", "detail": ""})
+    settled = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any("Dependent files" in warning for warning in settled.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_names_a_full_repair_queue_the_commits_wait_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.dependents import ScanQueueFull
+    from server.code.domain.index import tier_health
+    from server.core.errors import caller_text
+
+    at = datetime(2026, 9, 8, 10, tzinfo=UTC)
+    full = tier_health.failed(
+        None, "ingest", f"commit {'c' * 12}: {caller_text(ScanQueueFull(19, 57))}", at
+    )
+    key = tier_health.state_key("ingest")
+    monkeypatch.setitem(_STATE, key, {"value": full.to_json(), "detail": full.kind})
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    (row,) = [t for t in out.tier_health if t.tier == "ingest"]
+    assert row.kind == "dependents_backlog"
+    assert row.error_line == f"commit {'c' * 12}: ScanQueueFull"
+    assert "LOOM_CODE_RECONCILE_HEAL_PER_PASS" in row.fix
+    assert any(w.startswith("The dependents repair queue is full") for w in out.quality_warnings)
+
+    index_status.reset_repo_status_cache()
+    other = tier_health.failed(None, "ingest", f"commit {'c' * 12}: ValueError", at)
+    monkeypatch.setitem(_STATE, key, {"value": other.to_json(), "detail": other.kind})
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any("repair queue is full" in w for w in out.quality_warnings)

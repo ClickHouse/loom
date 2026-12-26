@@ -3,7 +3,7 @@ copy-rule | proposals | review | history | corrections | reports | worklist | ho
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
 agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
 stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
-questions | parity`:
+questions | parity | scip-upload`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -48,14 +48,16 @@ SDK_COMMANDS = {
     "covers and what a release lets run (`loom holds --help`).",
     "audit": "Check whether and why one document was deleted, and print a team vocabulary "
     "term's history (`loom audit --help`).",
-    "compliance": "Export an org's evidence pack and verify a pack offline (loom compliance "
-    "--help); the operator's loom compliance verify-chain checks the audit chain with "
-    "database access.",
-    "erasure": "Erase or export what is filed under a user id or namespaces; preview one "
-    "person's words and items across a namespace's sources, with the accounts matched, what "
-    "could not be checked, names they may appear under and titles that name them, and erase "
-    "what the preview answered; follow the erasures, and list or remove the words they keep "
-    "out of later syncs (`loom erasure --help`).",
+    "compliance": "Export an org's evidence pack and verify a pack offline; remove "
+    "namespaces from the labels of a target's labelled rows, or mark a run's Declared "
+    "complete writes reviewed, after a dry run (loom compliance --help); the operator's "
+    "loom compliance verify-chain checks the audit chain with database access.",
+    "erasure": "Erase what is filed under a user id or namespaces; preview one person's "
+    "words and items across a namespace's sources, with the accounts matched, what could not "
+    "be checked, names they may appear under and titles that name them, and erase what the "
+    "preview answered; export what Loom holds for a user, namespaces or a preview into one "
+    "file; follow the erasures, and list or remove the words they keep out of later syncs "
+    "(`loom erasure --help`).",
     "sources": "Read and change one source's retention and exclusion rules, previewed and "
     "confirmed, turn a Zoom source's recording links on or off, and print the catalogue's "
     "cards with their lint findings (`loom sources --help`); adding a source or its channels "
@@ -92,8 +94,8 @@ SDK_COMMANDS = {
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
-    "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
-    "prompt (`loom ontology --help`).",
+    "refs, parent types, transitive verbs), list its entity types as a tree, follow a "
+    "transitive relation, confirm stale terms and try a prompt (`loom ontology --help`).",
     "facts": "Read a namespace's entity graph under its registered relation names: facts, "
     "an entity's neighbours, a walk and a path (`loom facts --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "
@@ -124,6 +126,8 @@ SDK_COMMANDS = {
     "(`loom questions --help`).",
     "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
     "coverage, recall and identifier parity (`loom parity --help`).",
+    "scip-upload": "Send a SCIP index or delta built on this host to a code namespace's "
+    "compiler tier (`loom scip-upload --help`).",
 }
 # The SDK families whose name a server command family shares: `loom --help` lists the
 # server's parser, whose help is the SDK's line, and `main` hands every subcommand but the

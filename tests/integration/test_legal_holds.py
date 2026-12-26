@@ -245,6 +245,16 @@ async def test_the_hold_ops_read_change_and_release_a_hold(
 
         doc = await _post(a, "knowledge.get", ns, source_uri=a1)
         assert (doc["on_hold"], doc["hold_ids"]) == (True, ["H-1"])
+        # A list that names its fields, as the Documents page sends it, keeps both.
+        rows = (await _post(a, "knowledge.list", ns, fields=["title"]))["rows"]
+        assert len(rows) == 3
+        assert all((r["on_hold"], r["hold_ids"]) == (True, ["H-1"]) for r in rows)
+        assert not any("content_preview" in r for r in rows)  # the projection held
+        folder = await _post(
+            a, "knowledge.list", ns, uri_prefix=["doc://"], delimiter="/", fields=["title"]
+        )
+        assert sorted(r["source_uri"] for r in folder["rows"]) == sorted([a1, a2, named])
+        assert all((r["on_hold"], r["hold_ids"]) == (True, ["H-1"]) for r in folder["rows"])
 
         draft = await _post(
             a,

@@ -16,6 +16,8 @@ The parser's canonical behaviour:
 
 from __future__ import annotations
 
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, overload
 
@@ -106,6 +108,20 @@ def naive_utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+# The clock `elapsed_s` reads: Linux's CLOCK_BOOTTIME, and macOS's CLOCK_MONOTONIC, which
+# counts sleep there (`time.monotonic` counts neither system's suspend).
+_ELAPSED_CLOCK: int | None = getattr(time, "CLOCK_BOOTTIME", None)
+if _ELAPSED_CLOCK is None and sys.platform == "darwin":
+    _ELAPSED_CLOCK = time.CLOCK_MONOTONIC
+
+
+def elapsed_s() -> float:
+    """Seconds on a clock that a step of the wall clock does not move and that counts the
+    time the host was suspended, so the difference of two readings is the time that passed
+    between them; `time.monotonic` where the platform has no such clock."""
+    return time.monotonic() if _ELAPSED_CLOCK is None else time.clock_gettime(_ELAPSED_CLOCK)
+
+
 def to_whole_ms(dt: datetime) -> datetime:
     """`dt` truncated to whole milliseconds, what a DateTime64(3) column keeps, so a write
     answers the time a read of its row returns."""
@@ -167,3 +183,29 @@ def as_aware_utc(value: Any) -> datetime | None:
     if not isinstance(value, datetime):
         return None
     return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+# What a list or tuple must hold before it is rebuilt: a datetime, or a container
+# that may hold one. A vector (a long list of floats) is passed through as it is.
+_NESTED = (datetime, list, tuple, dict)
+
+
+def as_utc_instant(value: Any) -> Any:
+    """`value` with every naive datetime in it (also inside a list, tuple or dict) marked
+    UTC, the instant Loom's convention means: clickhouse-connect inserts a naive datetime
+    as the host's local time."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, list | tuple) and any(isinstance(v, _NESTED) for v in value):
+        marked = [as_utc_instant(v) for v in value]
+        return marked if isinstance(value, list) else tuple(marked)
+    if isinstance(value, dict):
+        return {as_utc_instant(k): as_utc_instant(v) for k, v in value.items()}
+    return value
+
+
+def iso_seconds(value: Any) -> str:
+    """A datetime as ISO 8601 to the second with its offset, a naive one (read back from
+    ClickHouse) as UTC; '' for anything that is not a datetime."""
+    at = as_aware_utc(value)
+    return at.isoformat(timespec="seconds") if at is not None else ""

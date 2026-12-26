@@ -55,6 +55,7 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         reviewed_only=False,
         since=None,
         until=None,
+        entity_type=None,
         tags=None,
         memory_type=None,
         explain=False,
@@ -149,6 +150,7 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "reviewed_only": False,
         "since": None,
         "until": None,
+        "entity_type": None,
         "tags": None,
         "memory_type": None,
         "explain": False,
@@ -405,6 +407,41 @@ def test_an_ignored_date_window_prints_no_hit_and_exits_1(
     assert printed.out == ""
 
 
+def test_an_entity_type_is_sent_and_its_type_check_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--entity-type` does not reach the request, when a search without it sends
+    the field, or when the text or the agent envelope leaves out what `type_check` says."""
+    check = {"ranked_only": ["team-a"], "skipped": ["team-b"], "partial": True}
+    hit = {"memory_key": "acct", "content_excerpt": "acme renews in May", "similarity": 0.9}
+    sent = _answering(monkeypatch, {"results": [hit], "type_check": check})
+    assert shell._cmd_memory_search(_search_args(entity_type="account")) == 0
+    assert sent[0]["entity_type"] == "account"
+    out = capsys.readouterr().out
+    assert "  account is not an accepted entity type in team-b; not searched\n" in out
+    assert "  account checked on the ranked hits alone in team-a, so fewer hits may show\n" in out
+    assert "Some hits could not be type-checked and were left out." in out
+    assert shell._cmd_memory_search(_search_args(entity_type="account", json_agent=True)) == 0
+    assert json.loads(capsys.readouterr().out)["type_check"] == check
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "entity_type" not in sent[2]
+    parsed = _parser().parse_args([*_SEARCH, "--entity-type", "account"])
+    assert parsed.entity_type == "account"
+
+
+def test_an_ignored_entity_type_prints_no_hit_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server that does not know `entity_type` answers hits of every type and names it in
+    `ignored_args`. Fails when the command prints one of them or exits 0."""
+    hit = {"memory_key": "untyped", "content_excerpt": "of any type", "similarity": 0.9}
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ["entity_type"]})
+    assert shell._cmd_memory_search(_search_args(entity_type="account")) == 1
+    printed = capsys.readouterr()
+    assert printed.err.strip() == "this server did not apply --entity-type"
+    assert printed.out == ""
+
+
 @pytest.mark.parametrize(
     "left_out",
     [
@@ -483,16 +520,16 @@ def test_the_human_output_prints_the_dispute_items(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a disputed definition is printed alone, when another claim is printed
-    without its writer or the lead, when its body spans lines, passes 160 characters or
-    carries a control character to the terminal, or when the read that lists every
-    claim is named on no item or on more than the first."""
+    without its writer or the lead, when its body spans lines, passes 160 characters,
+    is cut with no mark of the cut or carries a control character to the terminal, or
+    when the read that lists every claim is named on no item or on more than the first."""
     lead = (
         'DISPUTED with definition/a (name "active%20user"): none is preferred, so show '
         "both or ask which applies."
     )
     _answering(monkeypatch, {"results": [_disputed_hit()]})
     assert shell._cmd_memory_search(_search_args()) == 0
-    body = ("ninety days [2J " + "x" * 300)[:160]
+    body = ("ninety days [2J " + "x" * 300)[:159] + "…"
     assert capsys.readouterr().out.splitlines() == [
         "  1 hit(s) for 'secret query text':",
         "   1. definition/a  (sim=0.900)",
@@ -520,6 +557,23 @@ def test_the_human_output_prints_the_dispute_items(
     assert capsys.readouterr().out.splitlines()[-1] == (
         '      DISPUTED with definition/a (name "active user"): none is preferred, so show '
         "both or ask which applies. ninety days"
+    )
+
+
+@pytest.mark.parametrize(("chars", "printed"), [(160, "n" * 160), (161, "n" * 159 + "…")])
+def test_the_human_output_cuts_a_claims_body_past_160_characters(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], chars: int, printed: str
+) -> None:
+    """Fails when a claim's body that is exactly as long as an excerpt may be is cut, or
+    one a character longer is printed whole or cut with no mark."""
+    hit = _disputed_hit()
+    hit["use_guidance"]["definition_dispute"]["others"][0]["body"] = "n" * chars
+    _answering(monkeypatch, {"results": [hit]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out.splitlines()[3] == (
+        '      - [definition/b by=agent:b] DISPUTED with definition/a (name "active%20user"): '
+        f"none is preferred, so show both or ask which applies. {printed}"
+        " (every claim: memory.definitions.disputes)"
     )
 
 

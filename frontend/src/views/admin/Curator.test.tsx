@@ -371,13 +371,105 @@ describe("CuratorPanel", () => {
   const OVER_CAP = "More proposals are pending than the Proposals tab lists at once.";
   const queue = (over: Partial<CuratorProposals>): CuratorStatus => ({
     ...FULL,
-    proposals: { pending: 3, oldest_days: 12, filed_7d: 5, decided_7d: 2, unavailable: "", ...over },
+    proposals: {
+      pending: 3,
+      oldest_days: 12,
+      filed_7d: 5,
+      decided_7d: 2,
+      opinion_withheld: 0,
+      unavailable: "",
+      ...over,
+    },
   });
 
   // Fails when a queue longer than one listing of the Proposals tab reads as all of it.
   it("says when more proposals wait than the Proposals tab lists", async () => {
     await show(queue({ over_scan_cap: true }));
     expect(within(card("Proposals")).getByText(OVER_CAP)).toBeInTheDocument();
+  });
+
+  const assisted = (count: number) => ({
+    mode: "assist",
+    opinions: {
+      items: Array.from({ length: count }, (_, i) => ({
+        memory_id: String(i),
+        reason: { code: "in_scope", title: "The guide covers it" },
+        verdict: { code: "fits", title: "Fits the guide" },
+      })),
+    },
+  });
+
+  it("leaves out coverage when a verdict disagrees with its reason", async () => {
+    const reply = assisted(1);
+    reply.opinions.items[0].verdict = { code: "does_not_fit", title: "Does not fit the guide" };
+    await show({ ...queue({ pending: 1, with_opinion: 1 }), ...reply });
+    expect(within(card("Proposals")).queryByText(/Model opinions cover/)).toBeNull();
+  });
+
+  it("counts only the opinions it can check across server versions", async () => {
+    await show({ ...queue({ pending: 84, with_opinion: 60 }), ...assisted(50) });
+    const cardBody = within(card("Proposals"));
+    expect(cardBody.getByText(/Model opinions cover at least 50 of 84 pending proposals/)).toBeInTheDocument();
+    await showNext({ ...queue({ pending: 4, with_opinion: 2 }), ...assisted(0) });
+    expect(within(card("Proposals")).queryByText(/Model opinions cover/)).toBeNull();
+  });
+
+  it("shows how many proposals have a current model opinion and lets the reviewer proceed", async () => {
+    const note = () => within(card("Proposals")).queryByText(/Model opinions/);
+    await show({ ...queue({ with_opinion: 1 }), ...assisted(1) });
+    expect(note()).toHaveTextContent(
+      "Model opinions cover 1 of 3 pending proposals. You can review a proposal without an opinion.",
+    );
+    await showNext({ ...queue({ pending: 1, with_opinion: 0 }), ...assisted(0) });
+    expect(note()).toHaveTextContent("Model opinions cover 0 of 1 pending proposal.");
+    await showNext({ ...queue({ with_opinion: 3 }), ...assisted(3) });
+    expect(note()).toHaveTextContent(
+      "Model opinions cover 3 of 3 pending proposals. Check each source before deciding.",
+    );
+    await showNext({ ...queue({ with_opinion: 0 }), ...assisted(0), mode: "findings" });
+    expect(note()).toBeNull();
+    await showNext({ ...queue({ pending: 0, with_opinion: 0 }), ...assisted(0) });
+    expect(note()).toBeNull();
+  });
+
+  it("leaves out coverage when older opinions can count as current beyond this page", async () => {
+    const previous = { ...queue({ pending: 1, with_opinion: 1, opinion_withheld: undefined }), mode: "assist" };
+    const earlier = {
+      memory_id: "m1",
+      earlier_guide: true,
+      reason: { code: "in_scope", title: "The guide covers it" },
+      verdict: { code: "fits", title: "Fits the guide" },
+    };
+    const line = () => within(card("Proposals")).queryByText(/Model opinions cover/);
+    await show({ ...previous, opinions: { items: [earlier] } });
+    expect(line()).toBeNull();
+    await showNext({ ...previous, opinions: { items: [] } });
+    expect(line()).toBeNull();
+    await showNext({ ...queue({ with_opinion: 1 }), mode: "assist", opinions: { items: [earlier] } });
+    expect(line()).toBeNull();
+  });
+
+  it("keeps proposal history in the full report while showing current coverage in the overview", async () => {
+    await show({ ...queue({ with_opinion: 2 }), ...assisted(2) }, "overview");
+    await userEvent.click(screen.getByRole("button", { name: "Proposals (3)" }));
+    const focused = within(card("Proposals"));
+    expect(focused.getByText(/Model opinions cover 2 of 3/)).toBeVisible();
+    expect(focused.getByText("Oldest waiting")).toBeVisible();
+    expect(focused.queryByText("Filed in 7 days")).toBeNull();
+    expect(focused.queryByText(/Last 7 days/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(within(card("Proposals")).getByText("Filed in 7 days")).toBeVisible();
+  });
+
+  it("does not treat an unread opinion count as zero", async () => {
+    const assist = { ...queue({ with_opinion: 0 }), mode: "assist" };
+    await show({ ...assist, opinions: { items: [], unavailable: "too_large" } });
+    expect(within(card("Proposals")).getByText(/Too many proposals to count model opinions/)).toBeInTheDocument();
+    expect(within(card("Proposals")).queryByText(/cover 0/)).toBeNull();
+    await showNext({ ...assist, opinions: { items: [], unavailable: "unavailable" } });
+    expect(within(card("Proposals")).getByText(/Model opinions are unavailable/)).toBeInTheDocument();
+    await showNext({ ...assist, opinions: null });
+    expect(within(card("Proposals")).queryByText(/Model opinions/)).toBeNull();
   });
 
   // Fails when the proposals whose stored opinion is no longer served are not counted, or
@@ -1216,6 +1308,8 @@ describe("CuratorPanel's scheduled pass", () => {
     );
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText(/Some checks were incomplete/)).toBeVisible();
+    expect(screen.getByText("loom curator run --org=acme --namespace=team")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy team review command" })).toBeVisible();
     const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
     expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
     expect(summary.queryByText(/Worth pinning/)).toBeNull();
@@ -1595,7 +1689,7 @@ describe("CuratorPanel's Stewardship card", () => {
     unavailable: "",
     ...over,
   });
-  const stewardCard = () => within(card("Stewardship"));
+  const stewardCard = () => within(card("Owners & review dates"));
   const NOT_POSTED = "Reminders are not posted: the inbox ops does not belong to the namespace.";
 
   // Fails when a state is drawn as its raw word or left out, or a number is not the server's.
@@ -1610,7 +1704,7 @@ describe("CuratorPanel's Stewardship card", () => {
       stewardship: stewardship({ by_state: Object.fromEntries(states.map((s, i) => [s, i + 1])), nobody_to_act: 40 }),
     });
     // After the Proposals card, in the order the server sent the states.
-    expect(cards()).toEqual(["Proposals", "Stewardship", ...CARDS.slice(1)]);
+    expect(cards()).toEqual(["Proposals", "Owners & review dates", ...CARDS.slice(1)]);
     const shown = stewardCard();
     states.forEach((state, i) => {
       expect(shown.queryByText(state)).toBeNull();
@@ -1624,7 +1718,7 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(await axeViolations(container)).toEqual([]);
 
     // The card's link opens the tab that lists the items.
-    await userEvent.click(shown.getByRole("button", { name: "Open Stewardship" }));
+    await userEvent.click(shown.getByRole("button", { name: "Open Owners & review dates" }));
     expect(useStore.getState().view).toBe("admin:review_queue");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
   });
@@ -1721,11 +1815,11 @@ describe("CuratorPanel's Stewardship card", () => {
   it("a server without the section shows no card", async () => {
     await show(FULL);
     expect(cards()).toEqual(CARDS);
-    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Owners & review dates" })).toBeNull();
     expect(vi.mocked(curatorStatus).mock.calls[0][1]).not.toHaveProperty("sections");
     cleanup();
     await show({ ...FULL, stewardship: null });
-    expect(screen.queryByRole("region", { name: "Stewardship" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Owners & review dates" })).toBeNull();
   });
 });
 

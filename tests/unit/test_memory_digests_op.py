@@ -40,7 +40,9 @@ class _FakeCH:
         return rows[: int(self.params["lim"])]
 
 
-def _wire_sources(monkeypatch, rows):
+def _wire_sources(monkeypatch, rows, classes=None):
+    """Each digest of `rows` repeats one memory, of the class `classes` names for its
+    session (`asserted` by default)."""
     from tests.unit.test_memory_verify import _row
 
     for row in rows:
@@ -56,6 +58,7 @@ def _wire_sources(monkeypatch, rows):
                 session_id=r["session_id"],
                 memory_key="k1",
                 value=r["summary_text"],
+                source_class=(classes or {}).get(r["session_id"], "asserted"),
             )
             for r in rows
         ]
@@ -144,3 +147,29 @@ async def test_withheld_pages_do_not_hide_current_digests(monkeypatch, withheld,
     )
     assert [row.session_id for row in out.rows] == [rows[withheld]["session_id"]]
     assert out.truncated is (qualified > 1)
+
+
+@pytest.mark.asyncio
+async def test_a_digest_names_the_class_of_the_memories_it_repeats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest is served with the class of the memories its key facts were verified
+    against, so a copied one is fenced over MCP: copied when its memory is, and when that
+    memory names no class; none for a memory written in Loom."""
+    rows = [
+        {
+            "session_id": f"s{i}",
+            "summary_text": f"digest {i}",
+            "created_at": datetime(2026, 9, 12),
+            "version": 1,
+        }
+        for i in range(3)
+    ]
+    _wire_sources(monkeypatch, rows, {"s0": "external", "s1": "asserted", "s2": ""})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(rows))
+    out = await cur.handle_memory_digests(MemoryDigestsInput(org="o", namespace="n", agent="a"))
+    assert [(r.session_id, r.source_class) for r in out.rows] == [
+        ("s0", "external"),
+        ("s1", ""),
+        ("s2", "imported"),
+    ]

@@ -363,8 +363,14 @@ def follow_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     ) -> set[str]:
         return {i for i in ids if i in e.live}
 
+    async def no_usage(rows: list[Any], **kw: Any) -> list[Any]:
+        # memory.get lays the usage totals over the row it read (`handlers._counted_row`);
+        # none are recorded here, so the row keeps its own counters.
+        return rows
+
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", canonical_rows_by_ids)
     monkeypatch.setattr(memory_repo, "live_ids_in_scope", live_ids_in_scope)
+    monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", no_usage)
     monkeypatch.setattr("server.memory.app.query._record_read_exposure", lambda *a, **k: None)
     return e
 

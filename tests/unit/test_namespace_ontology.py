@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.auth import context as auth_ctx
+from server.core import instances
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
@@ -28,9 +29,18 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
     OntologyKind,
 )
-from server.identity.app import code_refs, ontology_lease, ontology_refs
+from server.identity.api.models_namespace_tune import NamespaceTuneInput, TuneEvidence
+from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
+from server.identity.app import (
+    code_refs,
+    namespace_tune_ontology,
+    ontology_inherited,
+    ontology_lease,
+    ontology_refs,
+)
 from server.identity.app import namespace_ontology as onto
-from server.identity.domain import relation_map, relations
+from server.identity.app.namespace_tune import TuneRun
+from server.identity.domain import ontology_layers, relation_map, relations
 from server.identity.domain.type_tree import TypeLookup
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
@@ -46,7 +56,7 @@ from tests.unit.claims_fake import memory_claims
 from tests.unit.ontology_refs_fake import RefsTable
 from tests.unit.ontology_refs_fake import row as ref_row
 from tests.unit.test_cli_curator import _wired
-from tests.unit.test_cli_ontology import REGISTER, _sent
+from tests.unit.test_cli_ontology import REGISTER, SET_INHERITED, _sent
 from tests.unit.test_cli_ontology import Server as CliServer
 from tests.unit.test_cli_ontology import _run as _cli
 
@@ -158,6 +168,7 @@ class Ontology:
                 for r in self._scoped(params)
                 if r["status"] == "accepted"
                 or r["kind"] == "relation_verb"
+                or (r["kind"], r["status"]) == ("entity_type", "pending")
                 or (r["kind"], r["name"]) in keys
             ],
         )
@@ -168,9 +179,13 @@ class Ontology:
             [
                 r
                 for r in self._scoped(params)
-                if params.get("kind", r["kind"]) == r["kind"]
-                and (
-                    r["kind"] == "relation_verb" or params.get("status", r["status"]) == r["status"]
+                if (r["kind"], r["status"]) == ("entity_type", "accepted")
+                or (
+                    params.get("kind", r["kind"]) == r["kind"]
+                    and (
+                        r["kind"] == "relation_verb"
+                        or params.get("status", r["status"]) == r["status"]
+                    )
                 )
             ],
         )
@@ -181,6 +196,12 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Ontology:
     onto._ontology_cache.clear()
     # The scope's claim, held in process memory: the fake has no lease table.
     memory_claims(monkeypatch)
+
+    async def no_facts(*_: Any, **__: Any) -> dict[str, int]:
+        return {}
+
+    # A memory-facts action counts stored facts, which the fake holds none of.
+    monkeypatch.setattr(ontology_inherited.namespace_tune, "relation_form_counts", no_facts)
     return Ontology(monkeypatch)
 
 
@@ -198,7 +219,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return await fleet_at(None, migration)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     return asked
 
 
@@ -206,6 +227,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
     now = [T0]
     monkeypatch.setattr(onto, "naive_utc_now_seconds", lambda: now[0])
+    monkeypatch.setattr(ontology_inherited, "naive_utc_now_seconds", lambda: now[0])
     return now
 
 
@@ -241,6 +263,14 @@ def admin(monkeypatch: pytest.MonkeyPatch) -> None:
 def _register(**fields: Any) -> Any:
     body = {"org": "acme", "namespace": "eng", "kind": "relation_verb", **fields}
     return onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body))
+
+
+def _inherited(action: str, **fields: Any) -> Any:
+    """namespace.set_inherited_ontology of a seed relation in acme/eng."""
+    body = {"org": "acme", "namespace": "eng", "kind": "relation_verb", "action": action}
+    return ontology_inherited.handle_namespace_set_inherited_ontology(
+        NamespaceSetInheritedOntologyInput(**{**body, **fields})
+    )
 
 
 async def _list(**fields: Any) -> list[Any]:
@@ -290,14 +320,16 @@ async def test_a_registration_stores_every_relation_field(
         attributes=[{"name": "sev", "type": "enum", "enum": ["low", "high"], "required": True}],
         aliases=["closes"],
     )
-    assert fleet == [relations.RELATION_REGISTRY_MIGRATION]
+    # A seed name's first row follows the seed's memory-facts use: a status N-1 cannot read.
+    layer = ontology_layers.ONTOLOGY_LAYER_MIGRATION
+    assert fleet == [relations.RELATION_REGISTRY_MIGRATION, layer]
     [row] = table.ch.inserted("namespace_ontology")
     assert row == {
         "org": "acme",
         "namespace": "eng",
         "kind": "relation_verb",
         "name": "fixes",
-        "status": "accepted",
+        "status": "follows",
         "description": "A change resolves an issue.",
         "cardinality": "",
         "created_by": "admin@example.com",
@@ -316,11 +348,14 @@ async def test_a_registration_stores_every_relation_field(
         "ever_accepted": 1,
         "entity_spec": "",
         "derived_json": "",
+        "parent_type": "",
+        "source": "",
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
-    assert out.entry is not None
-    assert out.entry.origin == "namespace" and out.entry.aliases == ["closes"]
+    assert out.entry is not None and out.layer_effect == "copies"
+    assert (out.entry.origin, out.entry.copy_of, out.entry.status) == ("seed", "seed", "accepted")
+    assert out.entry.aliases == ["closes"] and out.entry.memory_facts is False
     assert out.entry.attributes[0].model_dump() == {
         "name": "sev",
         "type": "enum",
@@ -410,52 +445,78 @@ async def test_a_bad_definition_is_refused_with_its_text(table: Ontology, fleet:
 
 
 @pytest.mark.parametrize("status", ["accepted", "pending", "tombstoned"])
-async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable_once_retired(
+async def test_a_memory_verb_of_an_inverse_spelling_keeps_the_relation_off_memory_facts_until_retired(
     table: Ontology, fleet: list[int], clock: list[datetime], status: str
 ) -> None:
     # Links read `fixed_by` as the inverse of `fixes` whatever the memory verb's status. In
-    # memory facts both store as `fix_by`, so a live memory verb refuses the relation: the
-    # triple writer could not tell its facts from the inverse's.
+    # memory facts both store as `fix_by`, so while the memory verb is live memory facts
+    # cannot use the relation: the triple writer could not tell its facts from the inverse's.
     await _register(name="fixed_by", status=status)
-    ix = await onto.load_relations("acme", "eng")
-    assert ix.spellings["fixed_by"] == ("fixes", True)
+    # A seed relation memory facts do not use claims no stored form: its copy registers.
     fixes = {"name": "fixes", "inverse": "fixed_by", "direction": "item:change->item:issue"}
-    if status != "tombstoned":
-        with pytest.raises(ValidationError) as refused:
-            await _register(**fixes)
-        extra = refused.value.extra
-        assert (extra["reason"], extra["field"], extra["other"]) == (
-            "relation_spelling_taken",
-            "inverse",
-            "fixed_by",
-        )
-        assert refused.value.message == (
-            "Not registered: fixed_by would be stored as the same verb as the relation "
-            "fixed_by; choose another spelling."
-        )
-        clock[0] += timedelta(seconds=5)
-        await _register(name="fixed_by", status="tombstoned")
-    out = await _register(**fixes)
-    assert out.registered
+    assert (await _register(**fixes)).registered
     ix = await onto.load_relations("acme", "eng")
     assert ix.spellings["fixed_by"] == ("fixes", True)
     assert ix.relations["fixes"].direction == ("item:change", "item:issue")
+    if status != "tombstoned":
+        with pytest.raises(ValidationError) as refused:
+            await _inherited("use_for_memory_facts", name="fixes")
+        extra = refused.value.extra
+        assert (extra["reason"], extra["field"], extra["other"]) == (
+            "relation_spelling_taken",
+            "action",
+            "fixed_by",
+        )
+        assert refused.value.message == (
+            "Not changed: fixes would store its inverse fixed_by as eng's fixed_by does; "
+            "retire eng's fixed_by and register the verb under another name, or keep fixes "
+            "unused."
+        )
+        clock[0] += timedelta(seconds=5)
+        await _register(name="fixed_by", status="tombstoned")
+    assert (await _inherited("use_for_memory_facts", name="fixes")).written
+    snap = await onto.load_snapshot("acme", "eng")
+    assert snap.relation_map.by_stored["fix_by"] == ("fixes", True)
 
 
-# `caused_by`'s and `member_of`'s inverse is their seed's only relation field: a save that
-# sends `inverse: ""` alone has no relation field and follows the seed again, so the
-# refusal asks for another inverse or another field.
+# `caused_by`'s inverse is its seed's only relation field: a save that sends `inverse: ""`
+# alone has no relation field and follows the seed again, so the refusal asks for another
+# inverse or another field.
 _BARE = "another inverse; with no inverse, it follows the seed unless another relation field is set"
 
 
 @pytest.mark.parametrize(
-    ("verb", "relation", "field", "way", "way_out"),
+    ("verb", "spelling", "relation", "field", "way", "way_out"),
     [
-        ("fixed_by", "fixes", "inverse", "an inverse of its own ('' for none)", {"inverse": ""}),
-        ("backports", "backport_of", "aliases[0]", "", {"aliases": []}),
-        ("causes", "caused_by", "inverse", _BARE, {"inverse": "effect_of"}),
-        ("causes", "caused_by", "inverse", _BARE, {"inverse": "", "from_types": ["item"]}),
-        ("has_member", "member_of", "inverse", _BARE, {"inverse": "holds"}),
+        (
+            "fixed_by",
+            "fixed_by",
+            "fixes",
+            "inverse",
+            "an inverse of its own ('' for none)",
+            {"inverse": ""},
+        ),
+        # The alias `backports` itself is a word the seed relation holds; `backported` is
+        # another word stored as the same verb.
+        ("backported", "backports", "backport_of", "aliases[0]", "", {"aliases": []}),
+        ("causes", "causes", "caused_by", "inverse", _BARE, {"inverse": "effect_of"}),
+        (
+            "causes",
+            "causes",
+            "caused_by",
+            "inverse",
+            _BARE,
+            {"inverse": "", "from_types": ["item"]},
+        ),
+        # `member_of`'s seed holds attributes too, so a save may clear its inverse alone.
+        (
+            "has_member",
+            "has_member",
+            "member_of",
+            "inverse",
+            "an inverse of its own ('' for none)",
+            {"inverse": "holds"},
+        ),
     ],
     ids=["fixes", "backport_of", "caused_by-new-inverse", "caused_by-other-field", "member_of"],
 )
@@ -464,21 +525,23 @@ async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_co
     fleet: list[int],
     clock: list[datetime],
     verb: str,
+    spelling: str,
     relation: str,
     field: str,
     way: str,
     way_out: dict[str, Any],
 ) -> None:
-    # A first save of a seed relation that sends no relation field stores the seed's
-    # inverse and aliases, one of which the memory verb holds: the caller never sent it.
+    # A pending copy claims the stored forms of its spellings, as a relation memory facts
+    # use does. A first save of one that sends no relation field stores the seed's inverse
+    # and aliases, one of which the memory verb holds: the caller never sent it.
     await _register(name=verb)
     with pytest.raises(ValidationError) as refused:
-        await _register(name=relation, description="Ours.")
+        await _register(name=relation, description="Ours.", status="pending")
     role = "inverse" if field == "inverse" else "alias"
-    named = f"give {relation} {way}" if way else f"send {relation} its aliases without {verb}"
+    named = f"give {relation} {way}" if way else f"send {relation} its aliases without {spelling}"
     assert refused.value.message == (
-        f"Not registered: {relation} takes the {role} {verb} from the seed, and {verb} would be "
-        f"stored as the same verb as the relation {verb}; retire {verb}, or {named}."
+        f"Not registered: {relation} takes the {role} {spelling} from the seed, and {spelling} "
+        f"would be stored as the same verb as the relation {verb}; retire {verb}, or {named}."
     )
     extra = refused.value.extra
     assert (extra["reason"], extra["field"], extra["other"]) == (
@@ -487,7 +550,33 @@ async def test_a_seed_spelling_a_memory_verb_holds_is_refused_naming_where_it_co
         verb,
     )
     # The way out the refusal names lands.
-    assert (await _register(name=relation, description="Ours.", **way_out)).written
+    assert (
+        await _register(name=relation, description="Ours.", status="pending", **way_out)
+    ).written
+
+
+async def test_a_seed_spelling_a_seed_relation_holds_names_its_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the refusal of a seed spelling another seed relation holds names its
+    retire, which a register refuses for a seed relation: a hide frees the spelling."""
+    # `cause` is stored as `causes` is, the inverse of `caused_by`, which memory facts do not
+    # use yet: the copy of `blocks` that memory facts use claims it.
+    await _inherited("use_for_memory_facts", name="blocks")
+    clock[0] += timedelta(seconds=5)
+    await _register(name="blocks", aliases=["cause"])
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="caused_by", description="Ours.", status="pending")
+    assert refused.value.message == (
+        "Not registered: caused_by takes the inverse causes from the seed, and causes would be "
+        "stored as the same verb as cause, an alias of blocks; hide blocks, or give caused_by "
+        f"{_BARE}."
+    )
+    extra = refused.value.extra
+    assert (extra["other"], extra["other_origin"]) == ("blocks", "seed")
+    clock[0] += timedelta(seconds=5)
+    await _inherited("hide", name="blocks")
+    assert (await _register(name="caused_by", description="Ours.", status="pending")).written
 
 
 async def test_a_seed_inverse_sent_empty_with_no_other_field_is_refused_again(
@@ -497,20 +586,24 @@ async def test_a_seed_inverse_sent_empty_with_no_other_field_is_refused_again(
     # and its inverse `causes` again: the refusal names another inverse, not ''.
     await _register(name="causes")
     with pytest.raises(ValidationError) as refused:
-        await _register(name="caused_by", description="Ours.", inverse="")
+        await _register(name="caused_by", description="Ours.", inverse="", status="pending")
     assert refused.value.extra["field"] == "inverse"
     assert refused.value.message.endswith(f"or give caused_by {_BARE}.")
     assert [r["name"] for r in table.ch.inserted("namespace_ontology")] == ["causes"]
+    # Following the seed, memory facts do not use it: it claims no stored form.
+    assert (await _register(name="caused_by", description="Ours.", inverse="")).written
 
 
 async def test_a_seed_spelling_in_a_field_the_save_leaves_out_is_refused_as_the_seeds(
     table: Ontology, fleet: list[int]
 ) -> None:
-    # A first save of `fixes` that sends only aliases, as `loom ontology set --add-alias`
-    # does, takes the seed's inverse `fixed_by`, which the caller never sent.
+    # A first save of `fixes` as a pending copy that sends only aliases, as `loom ontology
+    # set --add-alias --status pending` does, takes the seed's inverse `fixed_by`, which the
+    # caller never sent.
     await _register(name="fixed_by")
+    copy = {"name": "fixes", "aliases": ["resolves"], "status": "pending"}
     with pytest.raises(ValidationError) as refused:
-        await _register(name="fixes", aliases=["resolves"])
+        await _register(**copy)
     assert refused.value.message == (
         "Not registered: fixes takes the inverse fixed_by from the seed, and fixed_by would be "
         "stored as the same verb as the relation fixed_by; retire fixed_by, or give fixes an "
@@ -518,19 +611,13 @@ async def test_a_seed_spelling_in_a_field_the_save_leaves_out_is_refused_as_the_
     )
     assert refused.value.extra["field"] == "inverse"
     # The same spelling sent is the caller's own.
-    taken = (
+    with pytest.raises(ValidationError) as refused:
+        await _register(**copy, inverse="fixed_by")
+    assert refused.value.message == (
         "Not registered: fixed_by would be stored as the same verb as the relation fixed_by; "
         "choose another spelling."
     )
-    with pytest.raises(ValidationError) as refused:
-        await _register(name="fixes", aliases=["resolves"], inverse="fixed_by")
-    assert refused.value.message == taken
-    assert (await _register(name="fixes", aliases=["resolves"], inverse="")).written
-    # A restore takes the inverse its retired entry stores, not the seed's, equal as they are.
-    await _register(name="fixes", inverse="fixed_by", status="tombstoned")
-    with pytest.raises(ValidationError) as refused:
-        await _register(name="fixes", status="accepted")
-    assert refused.value.message == taken
+    assert (await _register(**copy, inverse="")).written
 
 
 async def test_a_memory_verb_keeps_registering_without_relation_fields(
@@ -586,7 +673,7 @@ async def test_a_new_relation_past_the_limit_is_refused_but_an_edit_or_retire_is
     with pytest.raises(ValidationError) as refused:
         await _register(name="opens")
     assert refused.value.extra == {"reason": "relations_max", "count": 16, "limit": 16}
-    assert refused.value.message.startswith("Not registered: the namespace holds 16 relations")
+    assert refused.value.message.startswith("Not saved: the namespace holds 16 relations")
     clock[0] += timedelta(seconds=5)
     await _register(name="closes", description="edited")
     await _register(name="closes", status="tombstoned")
@@ -749,7 +836,9 @@ async def test_a_preview_whose_checks_read_no_relation_verb_warns_of_none(
         org="acme", namespace="eng", kind="entity_type", name="customer"
     )
     with caplog.at_level(logging.WARNING, logger=onto.log.name):
-        row, _view, _live = await onto.preview_entry(term, status=None, description="Pays us.")
+        row, _view, _live, _effect = await onto.preview_entry(
+            term, status=None, description="Pays us."
+        )
     assert (row["name"], row["description"]) == ("customer", "Pays us.")
     assert [r for r in caplog.records if "cannot be read" in r.msg] == []
 
@@ -771,14 +860,17 @@ async def test_the_list_merges_the_seed_under_the_namespace(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="fixes", inverse="fixed_by", direction="item:change->item:issue")
-    await _register(name="backport_of", status="tombstoned")
+    await _inherited("hide", name="backport_of")
     await _register(name="mentions", description="ours")
     await _register(kind="entity_type", name="service")
+    await _register(name="works_at")
     listed = {(e.kind, e.name): e for e in await _list(status=None)}
     seed = {d.name for d in relations.seed()}
-    assert {n for k, n in listed if k == "relation_verb"} == seed
-    assert listed[("relation_verb", "fixes")].origin == "namespace"
-    assert listed[("relation_verb", "fixes")].direction == "item:change->item:issue"
+    assert {n for k, n in listed if k == "relation_verb"} == seed | {"works_at"}
+    # A stored row of a seed name is the seed relation's, a copy where it sets a field.
+    fixes = listed[("relation_verb", "fixes")]
+    assert (fixes.origin, fixes.copy_of, fixes.memory_facts) == ("seed", "seed", False)
+    assert fixes.direction == "item:change->item:issue"
     blocks = listed[("relation_verb", "blocks")]
     assert (blocks.origin, blocks.created_by, blocks.updated_at) == (
         "seed",
@@ -787,24 +879,18 @@ async def test_the_list_merges_the_seed_under_the_namespace(
     )
     # A namespace entry of a seed name with no relation fields serves the seed's.
     mentions = listed[("relation_verb", "mentions")]
-    assert (mentions.origin, mentions.authority_class, mentions.description) == (
-        "namespace",
+    assert (mentions.origin, mentions.copy_of, mentions.authority_class, mentions.description) == (
+        "seed",
+        None,
         "lead",
         "ours",
     )
     accepted = await _list()
     assert ("relation_verb", "backport_of") not in {(e.kind, e.name) for e in accepted}
     retired = await _list(status="tombstoned")
-    assert [(e.name, e.origin) for e in retired] == [("backport_of", "namespace")]
-    assert {e.name for e in await _list(origin="seed")} == seed - {
-        "fixes",
-        "backport_of",
-        "mentions",
-    }
-    assert [e.name for e in await _list(origin="namespace", kind="relation_verb")] == [
-        "fixes",
-        "mentions",
-    ]
+    assert [(e.name, e.origin, e.hidden) for e in retired] == [("backport_of", "seed", True)]
+    assert {e.name for e in await _list(origin="seed")} == seed - {"backport_of"}
+    assert [e.name for e in await _list(origin="namespace", kind="relation_verb")] == ["works_at"]
     assert [e.name for e in await _list(kind="entity_type")] == ["service"]
     assert await _list(origin="seed", kind="entity_type") == []
     names = [(e.kind, e.name) for e in await _list(status=None)]
@@ -913,6 +999,28 @@ def _entity(**fields: Any) -> Any:
     return _register(kind="entity_type", **fields)
 
 
+async def _held(table: Ontology, name: str, status: str = "accepted", **fields: Any) -> None:
+    """An entity type stored as a namespace may hold one from before seed relations held
+    their words: beside a seed relation's alias, which a register refuses."""
+    ever = int(status != "pending")
+    row = _stored(name, kind="entity_type", status=status, ever_accepted=ever, **fields)
+    await table.ch.insert("loom.namespace_ontology", [row | {"usage_notes": "", "code_refs": []}])
+    onto.forget("acme", "eng")
+
+
+async def _registered_all(table: Ontology, terms: list[dict[str, Any]]) -> None:
+    """Registers each of `terms` in order; one marked `held` is stored as `_held` does,
+    and `{"hide": name}` hides that seed relation."""
+    for fields in terms:
+        if "hide" in fields:
+            await _inherited("hide", name=fields["hide"])
+        elif fields.get("held"):
+            rest = {k: v for k, v in fields.items() if k not in ("held", "kind")}
+            await _held(table, **rest)
+        else:
+            await _register(**fields)
+
+
 async def test_a_vocabulary_field_waits_for_the_fleet_only_when_sent(
     table: Ontology, clock: list[datetime], refs: Refs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -954,7 +1062,7 @@ async def test_a_code_refs_write_waits_for_the_code_refs_gate(
         cached.append(migration)
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", behind)
+    monkeypatch.setattr(instances, "fleet_at_cached", behind)
     with pytest.raises(OverloadedError) as waiting:
         await _entity(name="customer", code_refs=[])
     assert waiting.value.extra["reason"] == "rollout_incomplete"
@@ -1155,37 +1263,67 @@ async def test_a_row_written_before_the_column_restores_as_accepted(
     assert table.final()[0]["ever_accepted"] == 1
 
 
-async def test_a_seed_relation_retired_was_accepted(
+async def test_a_seed_relation_is_hidden_never_retired(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
-    # The namespace stores no `blocks`: the seed relation of the name, accepted, answered.
-    out = await _register(name="blocks", status="tombstoned")
-    assert out.previous is not None and out.previous.origin == "seed"
-    assert out.entry is not None and not out.entry.rejected
+    # A register does not change a seed relation's status: the refusal names the hide.
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="blocks", status="tombstoned")
+    assert refused.value.extra["reason"] == "inherited_term"
+    assert refused.value.extra["action"] == "hide"
+    assert table.ch.inserted("namespace_ontology") == []
+    out = await _inherited("hide", name="blocks")
+    assert out.previous.origin == "seed" and out.written
+    assert table.final()[0]["status"] == "tombstoned_follows"
     assert table.final()[0]["ever_accepted"] == 1
     [listed] = await _list(names=["blocks"], status=None)
-    assert (listed.status, listed.origin, listed.rejected) == ("tombstoned", "namespace", False)
+    assert (listed.status, listed.origin, listed.hidden, listed.rejected) == (
+        "tombstoned",
+        "seed",
+        True,
+        False,
+    )
     # A relation of no seed's name, retired as it is first stored, was never accepted.
     out = await _register(name="unblocks", status="tombstoned")
     assert out.entry is not None and out.entry.rejected
 
 
-def test_the_cli_restores_a_retired_seed_relation_as_accepted(
+async def test_a_register_that_accepts_a_pending_copy_waits_for_the_layer_fleet(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when accepting a pending seed copy stores `follows`, which an older build reads
+    as not accepted, before every live process runs the layer migration."""
+    layer = ontology_layers.ONTOLOGY_LAYER_MIGRATION
+    await _register(name="blocks", status="pending", inverse="unblocked_by")
+    assert layer not in fleet  # every build reads `pending`
+    ready = [False]
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return ready[0] or migration != layer
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(OverloadedError) as waiting:
+        await _register(name="blocks", status="accepted")
+    assert waiting.value.extra["reason"] == "rollout_incomplete"
+    assert table.final()[0]["status"] == "pending"
+    ready[0] = True
+    assert (await _register(name="blocks", status="accepted")).written
+    assert table.final()[0]["status"] == "follows"
+
+
+def test_the_cli_hides_a_seed_relation_the_namespace_stores_no_row_of(
     table: Ontology,
+    fleet: list[int],
     clock: list[datetime],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    asyncio.run(_register(name="blocks", status="tombstoned"))
-    [served] = asyncio.run(_list(names=["blocks"], status=None))
-    cli_server = _wired(monkeypatch, tmp_path, CliServer(served.model_dump(mode="json")))
-    # Retired, not rejected: a rejected term would come back pending.
-    code, _, err = _cli(capsys, "retire", "blocks", "--kind", "relation_verb")
-    assert (code, err) == (0, "loom ontology retire: blocks is retired; nothing to retire\n")
-    code, out, _ = _cli(capsys, "restore", "blocks", "--kind", "relation_verb", "--apply")
-    assert (code, out) == (0, "Restored blocks.\n")
-    assert cli_server.bodies(REGISTER)[-1]["status"] == "accepted"
+    # The list serves `blocks` with the digest `absent`, which the hide sends back.
+    command = "loom ontology hide blocks --kind relation_verb --namespace eng"
+    _cli_register(monkeypatch, tmp_path, capsys, command)
+    assert table.final()[0]["status"] == "tombstoned_follows"
 
 
 async def test_a_draft_that_folds_as_an_accepted_name_is_rejected_and_checked_once_accepted(
@@ -1279,28 +1417,39 @@ async def test_a_relation_that_follows_the_seed_is_checked_with_the_seeds_aliase
     # alias `related_to`: the names filter finds it by that alias, and a register refuses a
     # name or an alias that folds as it, as the dashboard's name check does before the save.
     await _register(name="references", description="Ours.")
-    found = await _list(names=["RelatedTo"], origin="namespace", status=None)
+    found = await _list(names=["RelatedTo"], origin="seed", status=None)
     assert [(e.name, e.aliases) for e in found] == [("references", ["related_to"])]
     with pytest.raises(ValidationError) as refused:
         await _entity(name="RelatedTo")
     assert refused.value.message == (
-        "Not registered: RelatedTo is already an alias of relation references; edit "
-        "references instead, or remove that alias from it first: in Structure, or with `loom "
-        "ontology set references --kind relation_verb --namespace eng` (add `--remove-alias "
-        "related_to` to remove it)."
+        "Not registered: RelatedTo matches the same words as related_to, an alias of the seed "
+        "relation references; hide references in eng with namespace.set_inherited_ontology "
+        '{action: "hide"} if eng does not use it, or choose another name.'
     )
-    assert (refused.value.extra["reason"], refused.value.extra["other"]) == (
+    extra = refused.value.extra
+    assert (extra["reason"], extra["other"], extra["other_origin"]) == (
         "alias_taken",
         "references",
+        "seed",
     )
     with pytest.raises(ValidationError) as refused:
         await _entity(name="invoice", aliases=["related to"])
+    assert refused.value.message == (
+        "Not registered: alias related to is an alias of the seed relation references; hide "
+        'references in eng with namespace.set_inherited_ontology {action: "hide"}, or save a '
+        "copy of references without it."
+    )
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
         "alias_taken",
         "aliases[0]",
     )
-    # A seed relation the namespace never stored is compared by neither.
-    assert await _list(names=["Backport"], origin="namespace", status=None) == []
+    # A seed relation the namespace never stored holds its words too, until it is hidden.
+    found = await _list(names=["Backport"], status=None)
+    assert [(e.name, e.origin, e.sha256) for e in found] == [("backport_of", "seed", "absent")]
+    with pytest.raises(ValidationError) as refused:
+        await _entity(name="Backport")
+    assert refused.value.extra["reason"] == "alias_taken"
+    await _inherited("hide", name="backport_of")
     assert (await _entity(name="Backport")).registered
 
 
@@ -1389,7 +1538,7 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
     # refused though it sends no alias, whether it sends a description or a relation field.
     # The refusal names that alias, which the request does not hold, where it comes from and
     # how to remove it.
-    await _entity(name="RelatedTo")
+    await _held(table, "RelatedTo")
     taken = {
         "reason": "alias_taken",
         "field": "aliases[0]",
@@ -1439,16 +1588,24 @@ def _cli_register(
     noted: str = "",
 ) -> None:
     """Runs a `loom ontology` command against the terms the list serves, and sends the
-    register it makes to the handler, in the namespace the command names. `noted` is what
-    the command prints on standard error: the other terms its name matches."""
+    register or the inherited-term action it makes to its handler, in the namespace the
+    command names. `noted` is what the command prints on standard error: the other terms
+    its name matches."""
     listed = asyncio.run(_list(status=None))
     wire = _wired(monkeypatch, tmp_path, CliServer(*(e.model_dump(mode="json") for e in listed)))
     argv = shlex.split(command)[2:]
     code, _, err = _cli(capsys, *argv, "--apply")
     assert (code, err) == (0, noted)
     namespace = argv[argv.index("--namespace") + 1]
-    body = {**_sent(wire.bodies(REGISTER)[-1]), "org": "acme", "namespace": namespace}
-    asyncio.run(onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body)))
+    op, sent = [(o, b) for o, b in wire.sent if o in (REGISTER, SET_INHERITED)][-1]
+    body = {**_sent(sent), "org": "acme", "namespace": namespace}
+    if op == SET_INHERITED:
+        handled = ontology_inherited.handle_namespace_set_inherited_ontology(
+            NamespaceSetInheritedOntologyInput(**body)
+        )
+    else:
+        handled = onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body))
+    asyncio.run(handled)
 
 
 # `references` stored with its own relation fields and no alias, so serving none; and
@@ -1500,23 +1657,16 @@ UNSENT_ALIAS = pytest.mark.parametrize(
         (
             {**ONLY_ALIAS, "status": "pending"},
             {"name": "RelatedTo"},
-            {"inverse": ""},
+            {"inverse": "", "status": "accepted"},
             STORED_LAST,
             REMOVED_AND_INVERSE,
         ),
-        # A term held or retired with the alias as its only relation field, accepted with
-        # another one, serves the alias it stores; the same write without it keeps that
-        # other field set. `loom ontology set`, which cannot send that field, is not named:
-        # its `--remove-alias` alone would leave the term following the seed.
+        # A pending copy with the alias as its only relation field, saved with another one,
+        # serves the alias it stores; the same write without it keeps that other field set.
+        # `loom ontology set`, which cannot send that field, is not named: its
+        # `--remove-alias` alone would leave the term following the seed.
         (
             {**ONLY_ALIAS, "status": "pending"},
-            {"name": "RelatedTo"},
-            {"inverse": "cited_by"},
-            STORED_KEPT,
-            REMOVED,
-        ),
-        (
-            {**ONLY_ALIAS, "status": "tombstoned"},
             {"name": "RelatedTo"},
             {"inverse": "cited_by"},
             STORED_KEPT,
@@ -1539,7 +1689,7 @@ async def test_the_same_write_a_refusal_of_an_unsent_alias_names_registers(
 ) -> None:
     if stored is not None:
         await _register(name="references", **stored)
-    await _entity(**other)
+    await _held(table, **other)
     with pytest.raises(ValidationError) as refused:
         await _register(name="references", **fields)
     assert refused.value.message == message
@@ -1569,7 +1719,7 @@ def test_the_command_a_refusal_of_an_unsent_alias_names_lets_the_write_register(
 ) -> None:
     if stored is not None:
         asyncio.run(_register(name="references", **stored))
-    asyncio.run(_entity(**other))
+    asyncio.run(_held(table, **other))
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(name="references", **fields))
     assert refused.value.message == message
@@ -1604,17 +1754,19 @@ async def test_a_relation_with_only_aliases_others_hold_is_told_to_set_another_f
     await _register(name="references", **{**ONLY_ALIAS, "aliases": aliases}, status="pending")
     await _entity(name="Foo")
     await _entity(name="RelatedTo")
+    accept = {"name": "references", "status": "accepted"}
     with pytest.raises(ValidationError) as refused:
-        await _register(name="references", inverse="")
+        await _register(**accept, inverse="")
     assert refused.value.message == message
     # The aliases removed alone leave the term following the seed, refused for its alias;
-    # with another relation field set too, the same write registers.
+    # with another relation field set too, the same write registers. An accepted copy
+    # follows the seed's memory-facts use, which is not used.
     with pytest.raises(ValidationError) as refused:
-        await _register(name="references", inverse="", **REMOVED)
+        await _register(**accept, inverse="", **REMOVED)
     assert refused.value.message == SEED_FOLLOWED
-    assert (await _register(name="references", **REMOVED_AND_INVERSE)).registered
+    assert (await _register(**accept, **REMOVED_AND_INVERSE)).registered
     [row] = [r for r in table.final() if r["name"] == "references"]
-    assert (row["status"], row["aliases"], row["inverse"]) == ("accepted", [], "cited_by")
+    assert (row["status"], row["aliases"], row["inverse"]) == ("follows", [], "cited_by")
 
 
 # The `--remove-alias` flags a refusal names for the `loom ontology set` command that sent
@@ -1641,7 +1793,7 @@ SET_WRITE = pytest.mark.parametrize(
     [
         # A description written to `references`, which follows the seed: the seed's alias.
         (
-            [{"kind": "entity_type", "name": "RelatedTo"}],
+            [{"kind": "entity_type", "name": "RelatedTo", "held": True}],
             {"name": "references", "description": "Ours."},
             "loom ontology set references --kind relation_verb --namespace eng --description Ours.",
             SEED_KEPT_SET,
@@ -1681,8 +1833,7 @@ def test_the_flags_a_refusal_names_added_to_the_set_command_that_sent_the_write_
     message: str,
     stored: dict[str, Any],
 ) -> None:
-    for fields in before:
-        asyncio.run(_register(**fields))
+    asyncio.run(_registered_all(table, before))
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(**write))
     assert refused.value.message == message
@@ -1704,8 +1855,7 @@ async def test_the_aliases_a_refusal_names_sent_in_the_same_write_let_it_registe
     message: str,
     stored: dict[str, Any],
 ) -> None:
-    for fields in before:
-        await _register(**fields)
+    await _registered_all(table, before)
     with pytest.raises(ValidationError) as refused:
         await _register(**write)
     assert refused.value.message == message
@@ -1778,14 +1928,16 @@ CITATION_PENDING: dict[str, Any] = {
     "name": "Citation",
     "aliases": ["related_to"],
     "status": "pending",
+    "held": True,
 }
 SEED_FOLLOWED_BY_COPY: dict[str, Any] = {"name": "references", "description": "Ours."}
 SEED_ALIAS_LEFT: dict[str, Any] = {"name": "references", "inverse": "", "from_types": []}
 ACCEPT_CITATION: dict[str, Any] = {"kind": "entity_type", "name": "Citation"}
 SET_REFERENCES_COMMAND = "loom ontology set references --kind relation_verb --namespace eng"
 REMOVE_FROM_REFERENCES_COMMAND = f"{SET_REFERENCES_COMMAND} --remove-alias related_to"
-RETIRE_REFERENCES_COMMAND = "loom ontology retire references --kind relation_verb --namespace eng"
-RETIRE_REFERENCES = f"retire references: in Structure, or with `{RETIRE_REFERENCES_COMMAND}`"
+# A seed relation is hidden, never retired.
+HIDE_REFERENCES_COMMAND = "loom ontology hide references --kind relation_verb --namespace eng"
+HIDE_REFERENCES = f"hide references in eng: in Structure, or with `{HIDE_REFERENCES_COMMAND}`"
 CITATION_HELD = (
     "Not registered: Citation would serve its stored alias related_to, which is already an "
     "alias of relation references; remove the alias from Citation in the same write: in "
@@ -1796,7 +1948,7 @@ CITATION_FREED = (
     f"{CITATION_HELD}remove the alias from references: in Structure, or with "
     f"`{REMOVE_FROM_REFERENCES_COMMAND}`."
 )
-CITATION_RETIRED = f"{CITATION_HELD}{RETIRE_REFERENCES}."
+CITATION_RETIRED = f"{CITATION_HELD}{HIDE_REFERENCES}."
 # A term stored pending with the alias `cites`, then a relation stored with that alias as its
 # only relation field, which follows its seed once it gives `cites` up. `blocks` then serves
 # no alias and `references` serves the seed's `related_to`, so the message names the removal
@@ -1845,11 +1997,11 @@ REFERENCES_CITES_FREED = _cites_held(
     "remove the alias from references: in Structure, or with "
     f"`{REMOVE_CITES_FROM_REFERENCES_COMMAND}`",
 )
-REFERENCES_CITES_RETIRED = _cites_held("Citation", "relation references", "[]", RETIRE_REFERENCES)
+REFERENCES_CITES_RETIRED = _cites_held("Citation", "relation references", "[]", HIDE_REFERENCES)
 CITES_TWICE_RETIRED = _cites_held(
-    "Citation", "relation references", '["related_to"]', RETIRE_REFERENCES
+    "Citation", "relation references", '["related_to"]', HIDE_REFERENCES
 )
-RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]", RETIRE_REFERENCES)
+RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]", HIDE_REFERENCES)
 
 
 # A write refused for an alias it did not send, the command that has the term holding that
@@ -1880,7 +2032,7 @@ RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]",
         ),
         (
             BOTH_HELD,
-            {"name": "references", "inverse": ""},
+            {"name": "references", "inverse": "", "status": "accepted"},
             RETIRE_RELATED_TO_COMMAND,
             "",
             STORED_BOTH_LAST,
@@ -1937,7 +2089,7 @@ RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]",
         (
             [CITATION_PENDING, SEED_ALIAS_LEFT],
             ACCEPT_CITATION,
-            RETIRE_REFERENCES_COMMAND,
+            HIDE_REFERENCES_COMMAND,
             "",
             CITATION_RETIRED,
             None,
@@ -1961,7 +2113,7 @@ RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]",
         (
             [CITES_PENDING, REFERENCES_ONLY_CITES, RELATED_TO],
             ACCEPT_CITATION,
-            RETIRE_REFERENCES_COMMAND,
+            HIDE_REFERENCES_COMMAND,
             "",
             REFERENCES_CITES_RETIRED,
             None,
@@ -1977,7 +2129,7 @@ RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]",
         (
             [RELATED_TO_CITES_PENDING, REFERENCES_ONLY_CITES],
             RELATED_TO,
-            RETIRE_REFERENCES_COMMAND,
+            HIDE_REFERENCES_COMMAND,
             "",
             RELATED_TO_CITES_RETIRED,
             None,
@@ -1998,8 +2150,7 @@ def test_a_refusal_names_the_fix_on_another_term_only_when_it_frees_every_held_a
     message: str,
     then: str | None,
 ) -> None:
-    for fields in before:
-        asyncio.run(_register(**fields))
+    asyncio.run(_registered_all(table, before))
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(**write))
     assert refused.value.message == message
@@ -2013,22 +2164,14 @@ def test_a_refusal_names_the_fix_on_another_term_only_when_it_frees_every_held_a
     assert refused.value.extra["alias"] == then
 
 
-# The refusal of a new entity type `RelatedTo`, whose name `references` holds as its alias
-# `related_to`, names the removal of that alias where `references` then copies the seed's
-# other relation fields, and its retire where the alias is its only relation field, as
-# without it `references` follows the seed, which serves `related_to` again. Run anyway, that
-# removal leaves `references` following the seed, so the refusal comes back naming it.
+# The refusal of a new entity type `RelatedTo`, whose name the seed relation `references`
+# holds as its alias `related_to`, names the hide that frees it. Removing the alias frees it
+# too where `references` then copies the seed's other relation fields; where the alias is its
+# only relation field, `references` then follows the seed, which serves `related_to` again.
 RELATED_TO_NAME_HELD = (
-    "Not registered: RelatedTo is already an alias of relation references; edit references "
-    "instead, or "
-)
-RELATED_TO_NAME_FREED = (
-    f"{RELATED_TO_NAME_HELD}remove that alias from it first: in Structure, or with "
-    f"`{SET_REFERENCES_COMMAND}` (add `--remove-alias related_to` to remove it)."
-)
-RELATED_TO_NAME_RETIRED = (
-    f"{RELATED_TO_NAME_HELD}retire it first: in Structure, or with `{SET_REFERENCES_COMMAND}` "
-    f"or `{RETIRE_REFERENCES_COMMAND}`."
+    "Not registered: RelatedTo matches the same words as related_to, an alias of the seed "
+    "relation references; hide references in eng with namespace.set_inherited_ontology "
+    '{action: "hide"} if eng does not use it, or choose another name.'
 )
 # A term that holds the word as its name and as an alias is refused `name_taken`, which
 # names its retire, and one holding it as two aliases is told its retire, as removing one
@@ -2051,6 +2194,8 @@ RELATED_TO_CITATION_RETIRED = (
     f"instead, or retire it first: in Structure, or with `{SET_CITATION_COMMAND}` or "
     f"`{RETIRE_CITATION_COMMAND}`."
 )
+# `references` hidden, so that the entity types below may hold its alias `related_to`.
+HIDDEN_REFERENCES: dict[str, Any] = {"hide": "references"}
 ALIASED_BY_TWO: list[dict[str, Any]] = [
     {"kind": "entity_type", "name": "Citation", "aliases": ["related to"]},
     {"kind": "entity_type", "name": "Citation", "status": "tombstoned"},
@@ -2084,7 +2229,7 @@ CITATION_NOTED = "also matches: Citation (accepted)\n"
         (
             [SEED_FOLLOWED_BY_COPY],
             RELATED_TO,
-            RELATED_TO_NAME_FREED,
+            RELATED_TO_NAME_HELD,
             REMOVE_FROM_REFERENCES_COMMAND,
             "",
             None,
@@ -2092,21 +2237,21 @@ CITATION_NOTED = "also matches: Citation (accepted)\n"
         (
             [SEED_ALIAS_LEFT],
             RELATED_TO,
-            RELATED_TO_NAME_RETIRED,
-            RETIRE_REFERENCES_COMMAND,
+            RELATED_TO_NAME_HELD,
+            HIDE_REFERENCES_COMMAND,
             "",
             None,
         ),
         (
             [SEED_ALIAS_LEFT],
             RELATED_TO,
-            RELATED_TO_NAME_RETIRED,
+            RELATED_TO_NAME_HELD,
             REMOVE_FROM_REFERENCES_COMMAND,
             "",
-            RELATED_TO_NAME_FREED,
+            RELATED_TO_NAME_HELD,
         ),
         (
-            [RELATED_TO_ALIASED],
+            [HIDDEN_REFERENCES, RELATED_TO_ALIASED],
             RELATED_DASH_TO,
             RELATED_DASH_TO_NAME_TAKEN,
             RETIRE_RELATED_TO_COMMAND,
@@ -2114,7 +2259,7 @@ CITATION_NOTED = "also matches: Citation (accepted)\n"
             None,
         ),
         (
-            [CITATION_ALIASED_TWICE],
+            [HIDDEN_REFERENCES, CITATION_ALIASED_TWICE],
             RELATED_TO,
             RELATED_TO_CITATION_RETIRED,
             RETIRE_CITATION_COMMAND,
@@ -2122,7 +2267,7 @@ CITATION_NOTED = "also matches: Citation (accepted)\n"
             None,
         ),
         (
-            ALIASED_BY_TWO,
+            [HIDDEN_REFERENCES, *ALIASED_BY_TWO],
             RELATED_TO,
             RELATED_TO_CITATION_RETIRED,
             RETIRE_CITATION_COMMAND,
@@ -2130,7 +2275,7 @@ CITATION_NOTED = "also matches: Citation (accepted)\n"
             RELATED_TO_SOURCE_FREED,
         ),
         (
-            NAMED_AND_ALIASED_APART,
+            [HIDDEN_REFERENCES, *NAMED_AND_ALIASED_APART],
             RELATED_DASH_TO,
             RELATED_DASH_TO_NAME_TAKEN,
             RETIRE_RELATED_TO_COMMAND,
@@ -2153,8 +2298,7 @@ def test_a_name_another_term_holds_as_an_alias_is_told_the_fix_that_frees_it(
     noted: str,
     then: str | None,
 ) -> None:
-    for fields in before:
-        asyncio.run(_register(**fields))
+    asyncio.run(_registered_all(table, before))
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(**write))
     assert refused.value.message == message
@@ -2175,9 +2319,9 @@ def test_a_name_another_term_holds_as_an_alias_is_told_the_fix_that_frees_it(
 FOO_SPELLS_RELATED_TO: dict[str, Any] = {"name": "foo", "inverse": "related_to"}
 CITES_TERM: dict[str, Any] = {"kind": "entity_type", "name": "Cites"}
 CITES_NAME_RETIRED = (
-    "Not registered: Cites is already an alias of relation references; edit references "
-    f"instead, or retire it first: in Structure, or with `{SET_REFERENCES_COMMAND}` or "
-    f"`{RETIRE_REFERENCES_COMMAND}`."
+    "Not registered: Cites matches the same words as cites, an alias of the seed relation "
+    "references; hide references in eng with namespace.set_inherited_ontology "
+    '{action: "hide"} if eng does not use it, or choose another name.'
 )
 PAPER_BESIDE_ZINE: list[dict[str, Any]] = [
     {"kind": "entity_type", "name": "Zine", "aliases": ["article"]},
@@ -2215,7 +2359,7 @@ PAPER_WITHOUT_CITES: dict[str, Any] = {
             REFERENCES_CITES_RETIRED,
             REFERENCES_WITHOUT_CITES,
             "relation_alias_conflict",
-            RETIRE_REFERENCES_COMMAND,
+            HIDE_REFERENCES_COMMAND,
         ),
         (
             [REFERENCES_ONLY_CITES, FOO_SPELLS_RELATED_TO],
@@ -2223,7 +2367,7 @@ PAPER_WITHOUT_CITES: dict[str, Any] = {
             CITES_NAME_RETIRED,
             REFERENCES_WITHOUT_CITES,
             "relation_alias_conflict",
-            RETIRE_REFERENCES_COMMAND,
+            HIDE_REFERENCES_COMMAND,
         ),
         (
             [CITES_PENDING, *PAPER_BESIDE_ZINE],
@@ -2249,8 +2393,7 @@ def test_a_removal_its_own_checks_refuse_is_not_named(
     reason: str,
     retire: str,
 ) -> None:
-    for fields in before:
-        asyncio.run(_register(**fields))
+    asyncio.run(_registered_all(table, before))
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(**write))
     assert refused.value.message == message
@@ -2356,15 +2499,17 @@ async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
     await table.ch.insert("loom.namespace_ontology", later)
     await _entity(name="order", aliases=["purchase order"])
     await _register(name="references", description="Ours.")
-    listed = {e.name: e.aliases for e in await _list(origin="namespace", status=None)}
+    listed = {e.name: e.aliases for e in await _list(status=None)}
     for name, alias, spelling in (
         ("order", "purchase order", "Purchase-Orders"),
         ("references", "related_to", "RelatedTo"),
         ("closes", "shuts", "Shut"),
         ("severity", "sev", "SEV"),
+        # a seed relation the namespace stores no row of
+        ("backport_of", "backports", "Backport"),
     ):
         assert listed[name] == [alias]
-        found = await _list(names=[spelling], origin="namespace", status=None)
+        found = await _list(names=[spelling], status=None)
         assert [e.name for e in found] == [name]
         with pytest.raises(ValidationError) as refused:
             await _entity(name=spelling)
@@ -2511,6 +2656,9 @@ async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
     await _register(name="depends_on", transitive=True, inverse="needed_by")
     await _register(name="part_of", transitive=True, status="pending")
     await _register(name="blocks")
+    # A seed relation's row reaches the map only while memory facts use it.
+    assert "blocks" not in (await onto.load_snapshot("acme", "eng")).relation_map.defs
+    await _inherited("use_for_memory_facts", name="blocks")
     rmap = (await onto.load_snapshot("acme", "eng")).relation_map
     assert dict(rmap.by_stored) == {
         "depend_on": ("depends_on", False),
@@ -2520,9 +2668,11 @@ async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
         "block_by": ("blocks", True),
     }
     assert rmap.defs["depends_on"].transitive and not rmap.defs["blocks"].transitive
-    # The other readers of the snapshot answer as before.
+    # The other readers of the snapshot answer as before; a seed relation's row that sets no
+    # description offers the seed's.
+    blocks = ontology_layers.SEED_BY_NAME["blocks"].description
     assert await onto.load_ontology("acme", "eng") == (
-        onto.OntologyEntry("relation_verb", "blocks", "", ""),
+        onto.OntologyEntry("relation_verb", "blocks", blocks, ""),
         onto.OntologyEntry("relation_verb", "depends_on", "", ""),
     )
     index = await onto.load_relations("acme", "eng")
@@ -2533,13 +2683,17 @@ async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
     assert table.final()[1]["transitive"] == 1
 
 
-async def test_a_seed_relation_reaches_the_relation_map_only_under_a_namespace_entry(
+async def test_a_seed_relation_reaches_the_relation_map_only_while_memory_facts_use_it(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     snapshot = await onto.load_snapshot("acme", "eng")
     assert "caused_by" in snapshot.relations.relations  # links read the seed
     assert not snapshot.relation_map.by_stored
     await _register(name="caused_by", cardinality="one")
+    following = await onto.load_snapshot("acme", "eng")
+    assert not following.relation_map.by_stored and following.cold
+    assert following.relations.relations["caused_by"].status == "accepted"
+    await _inherited("use_for_memory_facts", name="caused_by")
     rmap = (await onto.load_snapshot("acme", "eng")).relation_map
     assert rmap.resolve("caus") == relation_map.Resolved(  # `causes` as stored
         "caused_by", "causes", is_inverse=True, via="inverse"
@@ -2620,10 +2774,24 @@ async def test_an_entry_of_a_seed_name_declares_its_cardinality_for_the_seeds_al
     # An entry with no relation field takes the seed's aliases, so `references` covers
     # the `related_to` facts tracker rows store; its inverse `referenced_by` declares none.
     await _register(name="references", cardinality="one")
+    assert await onto.load_relation_cardinality("acme", "eng") == {}
+    await _inherited("use_for_memory_facts", name="references")
     assert await onto.load_relation_cardinality("acme", "eng") == {
         "refer": "one",
         "relat_to": "one",
     }
+
+
+async def test_a_fresh_snapshot_read_sees_another_replicas_registration(
+    table: Ontology,
+) -> None:
+    # Fails when a check that must see every registration, such as the one that keeps a
+    # spec from giving a bound operation an audience, is served this process's cache.
+    assert "renews_on" not in (await onto.load_snapshot("acme", "eng")).relations.relations
+    # Another replica's register: this process's cached snapshot is not dropped.
+    await table.ch.insert("loom.namespace_ontology", [_stored("renews_on")])
+    assert "renews_on" not in (await onto.load_snapshot("acme", "eng")).relations.relations
+    assert "renews_on" in (await onto.load_snapshot("acme", "eng", fresh=True)).relations.relations
 
 
 async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
@@ -2693,37 +2861,33 @@ async def test_relation_fields_on_a_decision_relation_are_refused_and_nothing_is
     assert table.ch.inserted("namespace_ontology") == []
 
 
-async def test_a_memory_verb_of_a_decision_relations_name_is_stored_and_answered_as_stored(
+async def test_a_decision_relations_row_is_stored_and_answered_as_stored(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     """Fails when the register answers, and so audits, the seed entry in place of the row
-    it stored, when the row takes the decision relation's fields, or when the plain memory
-    verb, the memory plane's alone, reads as shadowed and so is offered for retire."""
+    it stored, when the row takes the decision relation's fields, when the row reads as
+    shadowed and so is offered to drop, or when memory facts read it before the namespace
+    chooses that."""
     out = await _register(name="restates", description="A memory says another again.")
     [row] = table.final()
-    assert (row["name"], row["inverse"], row["status"]) == ("restates", "", "accepted")
+    assert (row["name"], row["inverse"], row["status"]) == ("restates", "", "follows")
     assert out.entry is not None and out.previous is not None
-    assert (out.entry.origin, out.entry.reserved, out.entry.shadowed) == (
-        "namespace",
-        True,
-        False,
-    )
+    assert (out.entry.origin, out.entry.reserved, out.entry.shadowed) == ("seed", True, False)
     assert (out.entry.description, out.entry.inverse) == ("A memory says another again.", "")
     assert (out.previous.origin, out.previous.inverse) == ("seed", "restated_by")
     assert out.previous.reserved and not out.previous.shadowed
-    # The list still answers the seed entry for the name, and the row under its origin.
+    # The list answers the seed entry for the name.
     [seed] = await _list(names=["restates"])
     assert (seed.origin, seed.to_types, seed.shadowed) == ("seed", ["item:decision"], False)
-    [own] = await _list(origin="namespace", names=["restates"])
-    assert (own.origin, own.reserved, own.description) == (
-        "namespace",
-        True,
-        "A memory says another again.",
-    )
-    # The memory plane reads the row; links read the seed relation.
-    assert onto.OntologyEntry("relation_verb", "restates", "", "") in await onto.load_ontology(
-        "acme", "eng"
-    )
+
+    def verbs(entries: Any) -> list[str]:
+        return [e.name for e in entries if e.kind == "relation_verb"]
+
+    assert verbs(await onto.load_ontology("acme", "eng")) == []
+    # Memory facts read the row once the namespace chooses it; links read the seed relation.
+    clock[0] += timedelta(minutes=1)
+    await _inherited("use_for_memory_facts", name="restates")
+    assert verbs(await onto.load_ontology("acme", "eng")) == ["restates"]
     index = await onto.load_relations("acme", "eng")
     assert index.relations["restates"] == relations.seed_entry("restates")
     subject = onto.register_audit_subject(
@@ -2734,7 +2898,6 @@ async def test_a_memory_verb_of_a_decision_relations_name_is_stored_and_answered
     )
     before, after = subject["before"], subject["after"]
     assert before["reserved"] and after["reserved"]
-    assert (before["origin"], after["origin"]) == ("seed", "namespace")
     assert after["description_chars"] == len("A memory says another again.")
 
 
@@ -2774,39 +2937,24 @@ async def test_a_namespace_relation_of_a_decision_relations_name_reads_as_shadow
     assert (listed["supersedes"].origin, listed["supersedes"].shadowed) == ("seed", True)
     assert listed["supersedes"].inverse == "superseded_by"
     assert not listed["revises"].shadowed and not listed["restates"].shadowed
-    # The namespace's own rows are still what it stored.
-    stored = [e for e in await _list(origin="namespace", status=None) if e.name == "supersedes"]
-    assert [e.inverse for e in stored] == ["replaced_by"]
+    # Every row of a seed relation's name is the seed's term: none lists as the namespace's.
+    assert [e.name for e in await _list(origin="namespace", status=None)] == []
 
-    # Retire it as Structure does: no relation field, the description and cardinality
-    # cleared; the stored relation fields are carried and the write is taken by its status.
+    # Drop the copy as Structure does: follow, over the row's digest the list served, keeps
+    # the row's status.
+    assert listed["supersedes"].copy_of == "seed"
     clock[0] += timedelta(minutes=1)
-    out = await _register(name="supersedes", description="", cardinality="", status="tombstoned")
-    assert out.previous is not None and out.previous.shadowed
-    assert out.entry is not None and not out.entry.shadowed
-    # The audit row records what the retire changed: the namespace's row, before and after.
-    subject = onto.register_audit_subject(
-        NamespaceRegisterOntologyInput(
-            org="acme", namespace="eng", kind="relation_verb", name="supersedes"
-        ),
-        out.model_dump(),
-    )
-    before, after = subject["before"], subject["after"]
-    assert (before["status"], before["shadowed"], before["inverse"]) == (
-        "accepted",
-        True,
-        "replaced_by",
-    )
-    assert (after["status"], after["shadowed"]) == ("tombstoned", False)
+    digest = listed["supersedes"].sha256
+    assert (await _inherited("follow", name="supersedes", if_match_sha256=digest)).written
     newest = [r for r in table.final() if r["name"] == "supersedes"]
-    assert [(r["status"], r["inverse"]) for r in newest] == [("tombstoned", "replaced_by")]
+    assert [(r["status"], r["inverse"]) for r in newest] == [("accepted", "")]
     listed = await served()
     assert (listed["supersedes"].status, listed["supersedes"].shadowed) == ("accepted", False)
-    # Restoring it with its relation fields is refused.
+    # Giving it relation fields again is refused.
     clock[0] += timedelta(minutes=1)
-    with pytest.raises(ValidationError) as restore:
-        await _register(name="supersedes", status="accepted")
-    assert restore.value.extra["reason"] == "relation_reserved"
+    with pytest.raises(ValidationError) as again:
+        await _register(name="supersedes", inverse="replaced_by")
+    assert again.value.extra["reason"] == "relation_reserved"
 
 
 async def test_a_namespace_relation_named_as_a_decision_relations_inverse_reads_as_shadowed(
@@ -2882,9 +3030,179 @@ async def test_a_memory_verb_of_a_decision_relations_name_stays_transitive(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     await _register(name="supersedes", transitive=True)
+    clock[0] += timedelta(minutes=1)
+    await _inherited("use_for_memory_facts", name="supersedes")
     rmap = (await onto.load_snapshot("acme", "eng")).relation_map
     assert rmap.by_stored["supersed"] == ("supersedes", False)
     assert rmap.defs["supersedes"].transitive
+
+
+async def test_a_decision_relations_row_lists_its_memory_facts_use_and_digest(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the list answers the seed entry for a decision relation the namespace
+    stores a row of: Use then reads as unused, and a change sent back with the digest
+    the list served is refused as moved."""
+    await _inherited("use_for_memory_facts", name="supersedes")
+    [listed] = await _list(names=["supersedes"])
+    assert (listed.origin, listed.reserved, listed.memory_facts, listed.memory_facts_own) == (
+        "seed",
+        True,
+        True,
+        True,
+    )
+    assert listed.sha256 != "absent" and listed.created_by == "admin@example.com"
+    # Links read the seed's relation fields, which the row does not store.
+    assert (listed.inverse, listed.to_types) == ("superseded_by", ["item:decision"])
+    clock[0] += timedelta(minutes=1)
+    stopped = await _inherited(
+        "stop_using_for_memory_facts", name="supersedes", if_match_sha256=listed.sha256
+    )
+    assert stopped.written
+    [listed] = await _list(names=["supersedes"])
+    assert (listed.memory_facts, listed.memory_facts_own) == (False, True)
+    assert listed.sha256 == stopped.entry.sha256
+
+
+def test_the_cli_stops_memory_facts_use_of_a_decision_relation(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The command sends back the digest the list serves for the row Use stored.
+    asyncio.run(_inherited("use_for_memory_facts", name="supersedes"))
+    clock[0] += timedelta(minutes=1)
+    command = "loom ontology set supersedes --no-memory-facts --namespace eng"
+    _cli_register(monkeypatch, tmp_path, capsys, command)
+    assert table.final()[0]["status"] == "unused"
+
+
+async def test_a_decision_relations_retired_row_is_shown_again_and_never_hidden(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a row of a decision relation's name an earlier build retired, which
+    reads hidden, cannot be shown, or when a decision relation can be hidden."""
+    retired = _stored("restates", status="tombstoned", derived_json="")
+    await table.ch.insert("loom.namespace_ontology", [retired])
+    [listed] = await _list(names=["restates"], status=None)
+    assert (listed.status, listed.hidden, listed.reserved) == ("tombstoned", True, True)
+    clock[0] += timedelta(minutes=1)
+    shown = await _inherited("show", name="restates", if_match_sha256=listed.sha256)
+    assert shown.written and (shown.entry.status, shown.entry.hidden) == ("accepted", False)
+    # Memory facts use it again, as before the retire.
+    assert [e.name for e in await onto.load_ontology("acme", "eng")] == ["restates"]
+    clock[0] += timedelta(minutes=1)
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("hide", name="restates")
+    assert refused.value.extra["reason"] == "relation_reserved"
+    assert refused.value.message == (
+        "Not changed: restates is a decision relation that Loom writes from decision lineage, "
+        "so eng cannot hide it; it can drop a copy of its fields with follow, and choose its "
+        "memory-facts use."
+    )
+    assert table.final()[0]["status"] == "accepted"
+
+
+async def test_a_word_a_decision_relation_holds_is_refused_naming_no_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a refusal over a decision relation tells the admin to hide it, which
+    namespace.set_inherited_ontology refuses."""
+    with pytest.raises(ValidationError) as name:
+        await _entity(name="Supersedes")
+    assert name.value.message == (
+        "Not registered: Supersedes matches the same words as the seed relation supersedes, "
+        "a decision relation that Loom writes from decision lineage, which eng cannot hide; "
+        "choose another name."
+    )
+    assert name.value.extra == {
+        "reason": "name_taken",
+        "field": "name",
+        "other_kind": "relation_verb",
+        "other": "supersedes",
+        "other_origin": "seed",
+        "other_reserved": True,
+    }
+    with pytest.raises(ValidationError) as alias:
+        await _entity(name="ruling", aliases=["revises"])
+    assert alias.value.message == (
+        "Not registered: alias revises is the name of the decision relation revises, which "
+        "Loom writes from decision lineage and eng cannot hide; choose another alias."
+    )
+    assert alias.value.extra["other_reserved"] is True
+    with pytest.raises(ValidationError) as status:
+        await _register(name="decided_in", status="tombstoned")
+    assert (status.value.extra["reason"], status.value.extra["action"]) == (
+        "inherited_term",
+        "hide",
+    )
+    assert status.value.message == (
+        "Not registered: decided_in is a decision relation that Loom writes from decision "
+        "lineage, which eng cannot hide, and a register does not change its status."
+    )
+    # A seed relation that is no decision relation keeps the hide that frees its name.
+    with pytest.raises(ValidationError) as seed:
+        await _entity(name="Blocks")
+    assert "hide blocks" in seed.value.message and "other_reserved" not in seed.value.extra
+    assert table.ch.inserted("namespace_ontology") == []
+
+
+async def test_a_spelling_a_decision_relations_row_holds_is_refused_naming_no_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a refusal over the spellings of a decision relation's row, which an
+    earlier build stored with an alias, names a hide of it as the way out."""
+    # Removing the alias leaves the row an inverse, which a decision relation's name
+    # refuses, so no command on the row frees the alias.
+    legacy = {"inverse": "replaced_by", "aliases": ["related_to"], "derived_json": ""}
+    await table.ch.insert("loom.namespace_ontology", [_stored("supersedes", **legacy)])
+    # A save that follows the seed serves its alias, which the row holds as words.
+    with pytest.raises(ValidationError) as words:
+        await _register(name="references", description="Ours.")
+    assert words.value.message == (
+        "Not registered: references would serve the seed relation's alias related_to, which "
+        "is already an alias of relation supersedes; remove the alias from references in the "
+        "same write: in Structure, or by sending `aliases: []`, or, if `loom ontology set` "
+        "sent this write, by adding `--remove-alias related_to` to that command."
+    )
+    # A copy that drops its own fields takes the seed's alias, whose stored form the row
+    # holds while memory facts use it.
+    copy = _stored("references", inverse="cited_by", derived_json="")
+    await table.ch.insert("loom.namespace_ontology", [copy])
+    clock[0] += timedelta(minutes=1)
+    with pytest.raises(ValidationError) as form:
+        await _register(name="references", inverse="")
+    assert "; stop using supersedes for memory facts, or " in form.value.message
+    assert "hide" not in form.value.message
+
+
+async def test_a_seed_change_over_a_decision_relations_spelling_names_no_hide(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when namespace.set_inherited_ontology, refusing a change over a spelling a
+    decision relation holds, names a hide of it as the way out."""
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("supersedes", status="pending", aliases=["related_to"], derived_json=""),
+            _stored("mentions", status="tombstoned_follows", aliases=["restates"], derived_json=""),
+        ],
+    )
+    with pytest.raises(ValidationError) as pending:
+        await _inherited("use_for_memory_facts", name="references")
+    assert pending.value.message == (
+        "Not changed: references would store its alias related_to as supersedes does, a "
+        "pending copy in eng; drop that copy with follow first, or keep references unused."
+    )
+    with pytest.raises(ValidationError) as words:
+        await _inherited("show", name="mentions")
+    assert words.value.message == (
+        "Not changed: mentions would match the same words (restates) as the decision "
+        "relation restates in eng, which is never hidden; keep mentions hidden."
+    )
 
 
 async def test_a_register_hands_its_rows_to_the_writer_only_when_its_refs_or_acceptance_change(
@@ -3037,6 +3355,48 @@ async def _listed(**fields: Any) -> Any:
     return await onto.handle_namespace_list_ontology(NamespaceListOntologyInput(**body))
 
 
+async def test_a_filtered_list_counts_the_accepted_entity_types(table: Ontology) -> None:
+    """Fails when a list filtered to another kind or status serves its extraction offer,
+    or an entity type its warnings, without the accepted entity types the filter leaves
+    out of its entries."""
+    await _held(table, "customer", aliases=["client"])
+    await _held(table, "account", aliases=["client"])
+    await _held(table, "lead", status="pending")
+    verbs = await _listed(kind="relation_verb")
+    assert verbs.extraction is not None and verbs.extraction.types_accepted == 2
+    pending = await _listed(status="pending")
+    assert [e.name for e in pending.entries] == ["lead"]
+    assert pending.extraction is not None and pending.extraction.types_accepted == 2
+    types = await _listed(kind="entity_type")
+    assert {e.name: [w.code for w in e.warnings] for e in types.entries} == {
+        "account": ["alias_ambiguous"],
+        "customer": ["alias_ambiguous"],
+    }
+
+
+async def test_a_list_with_counts_counts_every_accepted_entity_type(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the counts miss an accepted type the filter leaves out of the entries,
+    or are read for a list that did not ask for them."""
+    from server.memory.app import type_filter
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def counts(org: str, namespace: str, accepted: Any) -> dict[str, int]:
+        asked.append((org, namespace, sorted(accepted)))
+        return {"account": 0, "customer": 7}
+
+    monkeypatch.setattr(type_filter, "type_counts", counts)
+    await _held(table, "customer")
+    await _held(table, "account")
+    await _held(table, "lead", status="pending")
+    out = await _listed(kind="entity_type", status="pending", counts=True)
+    assert out.type_counts == {"account": 0, "customer": 7}
+    assert asked == [("acme", "eng", ["account", "customer"])]
+    assert (await _listed()).type_counts is None and len(asked) == 1
+
+
 async def test_the_list_says_which_entries_agents_are_told(
     table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3145,6 +3505,100 @@ async def test_the_precondition_answers_a_landed_save_before_it_compares_the_dig
     assert len(table.ch.inserted("namespace_ontology")) == 1
     saved = await _register(name="blocks", description="Mine.", if_match_sha256=out.sha256)
     assert saved.written
+
+
+async def test_a_save_over_a_seed_relation_hidden_since_it_was_read_is_told_who_hid_it(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save sent before another admin hid the relation is refused
+    `inherited_term` for the status it sends back, a show it never asked for, rather than
+    told the relation changed since it was read."""
+    read = await _read_term("relation_verb", "blocks")
+    _as(monkeypatch, "ann@example.com")
+    hidden = await _inherited("hide", name="blocks", if_match_sha256=read.sha256)
+    _as(monkeypatch, "bob@example.com")
+    clock[0] += timedelta(minutes=1)
+    stale = {"name": "blocks", "description": "Ours.", "status": "accepted"}
+    with pytest.raises(PreconditionFailedError) as moved:
+        await _register(**stale, if_match_sha256=read.sha256)
+    assert moved.value.extra["reason"] == "ontology_entry_moved"
+    assert moved.value.extra["changed_by"] == "ann@example.com"
+    assert moved.value.extra["current_sha256"] == hidden.entry.sha256
+    # Over the digest held now, the status sent asks for a show.
+    with pytest.raises(ValidationError) as refused:
+        await _register(**stale, if_match_sha256=hidden.entry.sha256)
+    assert (refused.value.extra["reason"], refused.value.extra["action"]) == (
+        "inherited_term",
+        "show",
+    )
+    # Left out, the relation stays hidden and the edit lands.
+    saved = await _register(name="blocks", description="Ours.", if_match_sha256=hidden.entry.sha256)
+    assert saved.written
+    assert (table.final()[0]["status"], table.final()[0]["description"]) == (
+        "tombstoned_follows",
+        "Ours.",
+    )
+
+
+def _draft_writes(name: str) -> tuple[Any, Any]:
+    """The accept and the reject of a tune draft of entity type `name`, as the register
+    reads each."""
+    run = TuneRun(NamespaceTuneInput(org="acme", namespace="eng"))
+    draft = namespace_tune_ontology.ontology_draft(
+        run,
+        "entity_type",
+        name,
+        "",
+        title="t",
+        rationale="r",
+        evidence=TuneEvidence(),
+        limits="",
+        refs=[],
+    )
+    assert draft.reject is not None
+    accept, reject = (
+        NamespaceRegisterOntologyInput(**write.args) for write in (draft.apply, draft.reject)
+    )
+    return accept, reject
+
+
+async def test_a_tune_draft_is_refused_over_an_entry_stored_since_and_a_repeat_writes_nothing(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept or a reject sent from drafts read earlier stores over the entry
+    another admin registered since: both writes name the state the draft was read at."""
+    accept, reject = _draft_writes("customer")
+    _as(monkeypatch, "ann@example.com")
+    await _entity(name="customer", status="pending", description="Pays us.")
+    _as(monkeypatch, "bob@example.com")
+    clock[0] += timedelta(minutes=1)
+    for write in (accept, reject):
+        with pytest.raises(PreconditionFailedError) as moved:
+            await onto.handle_namespace_register_ontology(write)
+        assert (moved.value.extra["reason"], moved.value.extra["changed_by"]) == (
+            "ontology_entry_moved",
+            "ann@example.com",
+        )
+    (held,) = table.final()
+    assert (held["status"], held["description"], held["created_by"]) == (
+        "pending",
+        "Pays us.",
+        "ann@example.com",
+    )
+    assert len(table.ch.inserted("namespace_ontology")) == 1
+    # A name the namespace stores nothing of: the accept lands, its repeat writes nothing,
+    # and a reject after it is refused over the accepted entry.
+    accept, reject = _draft_writes("vendor")
+    assert (await onto.handle_namespace_register_ontology(accept)).written
+    assert (await onto.handle_namespace_register_ontology(accept)).written is False
+    with pytest.raises(PreconditionFailedError) as moved:
+        await onto.handle_namespace_register_ontology(reject)
+    assert moved.value.extra["changed_by"] == "bob@example.com"
+    assert [(r["name"], r["status"]) for r in table.final()] == [
+        ("customer", "pending"),
+        ("vendor", "accepted"),
+    ]
+    assert len(table.ch.inserted("namespace_ontology")) == 2
 
 
 async def test_the_audit_row_of_a_save_that_wrote_nothing_says_so(
@@ -3262,7 +3716,9 @@ async def test_a_save_checks_the_rows_it_reads_not_a_warm_snapshot(
 async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
+    # A seed relation claims the stored forms of its spellings while memory facts use it.
     await _register(name="member_of", inverse="has_member")
+    await _inherited("use_for_memory_facts", name="member_of")
     with pytest.raises(ValidationError) as refused:
         await _register(name="member")
     assert refused.value.message == (
@@ -3276,12 +3732,14 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
         "stored": "member",
         "other_kind": "relation_verb",
         "other": "member_of",
+        "other_origin": "seed",
         "other_spelling": "has_member",
     }
     with pytest.raises(ValidationError) as refused:
         await _register(name="is_a", status="pending")
     assert refused.value.message == (
-        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of."
+        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of, or set a "
+        "parent type on the entity type."
     )
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
         "relation_name_unstorable",
@@ -3299,13 +3757,21 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
         "Not registered: monitor would be stored as the same verb as monitors, an alias of "
         "watches; choose another spelling."
     )
+    assert (refused.value.extra["other"], refused.value.extra["other_origin"]) == (
+        "watches",
+        "namespace",
+    )
     assert sorted(r["name"] for r in table.final()) == ["member_of", "watches"]
 
 
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"name": "is"}, "is would be stored as ''. Use instance_of or kind_of."),
+        (
+            {"name": "is"},
+            "is would be stored as ''. Use instance_of or kind_of, or set a parent type on the "
+            "entity type.",
+        ),
         (
             {"name": "has"},
             "has would be stored as '', and a stored verb needs two characters or more.",

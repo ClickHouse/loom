@@ -93,6 +93,10 @@ class MemoryLineageOutput(AudienceEcho):
     source_trace: Annotated[str, CONTENT] = ""
     # The source resource id stored on the memory row; empty for a shared-row walk.
     source_resource_id: str = ""
+    # The memory row's class when it was copied from outside Loom (`imported` or
+    # `external`), so over MCP its trace, source and import note are fenced as data; ''
+    # otherwise, and for a shared-row walk, whose rationale its promoter wrote in Loom.
+    source_class: str = ""
     # auto = auto-promote worker; review = learnings.review; unknown = unmatched.
     mechanism: Literal["auto", "review", "import", "unknown"] = "unknown"
     # The identities the shared row was promoted from; empty for a memory-only row.
@@ -100,7 +104,9 @@ class MemoryLineageOutput(AudienceEcho):
     # None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a
     # missed timing window.
     candidate: _LineageCandidate | None = None
-    # Up to 100 audit rows carrying the promotion event as request id; empty without one.
+    # The audit rows of the memory's own organization and namespace that carry the
+    # promotion event as request id: of the first 100, those the caller's label scope
+    # admits; empty without one.
     audit_chain: list[_LineageAuditEvent] = Field(default_factory=list)
 
 
@@ -233,7 +239,9 @@ class MemoryDedupCollapseOutput(BaseModel):
     pairs: int = 0
     # ... whose canonical is a live active row.
     canonical_live: int = 0
-    # ... whose canonical is gone: memory.resolve_orphan_duplicates re-activates them.
+    # ... whose canonical is not a live active row: gone, conflicted or itself a duplicate.
+    # memory.resolve_orphan_duplicates re-activates those whose canonical is gone and
+    # those that name one another in a ring.
     orphans: int = 0
     # Mirror rows of live pairs still carrying a status other than `duplicate`.
     mirror_stale: int = 0
@@ -271,6 +279,10 @@ class _MemoryRelatedHit(DecisionTrustOptional):
     overlap_count: int
     # The stored names the row shares with the source entities' clusters.
     shared_entities: Annotated[list[str], CONTENT]
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt, type and shared names are fenced as data; '' otherwise. Under a
+    # copied source (the answer's `source_class`) a row that names none is fenced too.
+    source_class: str = ""
 
 
 class MemoryRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
@@ -281,6 +293,9 @@ class MemoryRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
     results: list[_MemoryRelatedHit]
     # The entities on the source row; empty when it is missing or has none.
     source_entities: Annotated[list[str], CONTENT]
+    # The source row's class when it was copied from outside Loom (`imported` or
+    # `external`), so over MCP its entities are fenced as data; '' otherwise.
+    source_class: str = ""
     # Reason code when results=[] for a precondition (not an empty result set):
     # "source_not_found" | "source_has_no_entities".
     reason: str = ""

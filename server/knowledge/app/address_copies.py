@@ -2,8 +2,9 @@
 source: the documents of one address range, the pipeline's own documents under a
 wider range outside the prefix it keeps, which of them no legal hold covers and no
 erasure waits on, and the live documents at a file's addresses. Its callers are the
-code plane's repository documents leg (`server.code.app.index.repo_documents`) and a
-live source's schema cards (`server.live.app.cards`).
+code plane's repository documents leg (`server.code.app.index.repo_documents`), a live
+source's schema cards (`server.live.app.cards`) and, for the publication an archive
+import's undo waits on (`owed`), `server.knowledge.app.archive_import`.
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
 answer that the address is free, and the pipeline would write the document again.

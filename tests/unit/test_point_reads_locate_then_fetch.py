@@ -22,11 +22,16 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import Identity
 from server.memory.store.history import HistoryVersion
+from tests.unit.memory_rows import bulk_located
 
 _IDENT = Identity(org="o", namespace="n", agent="a", user_id="u", session_id="s")
 
 
 def _located(key: str = "k", version: int = 7, mid: str = "", agent: str = "a") -> dict[str, Any]:
+    return bulk_located(_full(key, version, mid, agent))
+
+
+def _full(key: str = "k", version: int = 7, mid: str = "", agent: str = "a") -> dict[str, Any]:
     return {
         "memory_id": mid or "00000000-0000-0000-0000-000000000001",
         "version": version,
@@ -34,13 +39,6 @@ def _located(key: str = "k", version: int = 7, mid: str = "", agent: str = "a") 
         "user_id": "u",
         "session_id": "s",
         "memory_key": key,
-        "created_at": "2026-09-19 00:00:00",
-    }
-
-
-def _full(key: str = "k", version: int = 7, mid: str = "", agent: str = "a") -> dict[str, Any]:
-    return {
-        **_located(key, version, mid, agent),
         "org": "o",
         "namespace": "n",
         "memory_type": "semantic",
@@ -236,16 +234,6 @@ async def test_history_reads_the_rejection_reason_with_the_version_list() -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_client_answering_full_rows_short_circuits_the_fetch() -> None:
-    """Older fakes and a future combined read answer the locate with the rows;
-    the repository then hydrates them and issues nothing more."""
-    ch = _CH([_full()], [])
-    rows = await memory_repo.get_many_by_keys(_IDENT, ["k"], ch=ch, scope=WHOLE_NAMESPACE)
-    assert len(rows) == 1 and rows[0].value == {"text": "v"}
-    assert len(ch.sqls) == 1
-
-
-@pytest.mark.asyncio
 async def test_get_by_key_stays_one_statement() -> None:
     """One row is one granule whatever the shape; the hottest read keeps its
     single FINAL statement (the PREWHERE test covers its form)."""
@@ -405,7 +393,7 @@ async def test_bulk_get_answers_what_memory_get_answers_for_the_same_row() -> No
     assert plain == whole
 
 
-@pytest.mark.parametrize("authority", ["postgres", "clickhouse_full", "clickhouse_fetch"])
+@pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
 async def test_optional_bulk_body_budget_refuses_before_any_value_is_hydrated(
     monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
@@ -429,12 +417,7 @@ async def test_optional_bulk_body_budget_refuses_before_any_value_is_hydrated(
     monkeypatch.setattr(reads.pg_memory, "heads_for_identity", heads)
     monkeypatch.setattr(reads, "read_your_writes_enabled", lambda: False)
     monkeypatch.setattr(reads, "_hydrate", hydrate)
-    located = (
-        rows
-        if authority == "clickhouse_full"
-        else [_located(r["memory_key"], mid=r["memory_id"]) for r in rows]
-    )
-    ch = _CH(located, rows)
+    ch = _CH([_located(r["memory_key"], mid=r["memory_id"]) for r in rows], rows)
     with pytest.raises(TimeoutError):
         await reads.get_many_by_keys(
             _IDENT, ["a", "b"], scope=WHOLE_NAMESPACE, ch=ch, max_value_chars=limit - 1

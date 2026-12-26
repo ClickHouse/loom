@@ -28,6 +28,7 @@ from fastapi import HTTPException
 
 from server.auth import pg_service_accounts
 from server.auth.aliases import lowered
+from server.auth.authz import DELEGATED_RESTRICTED_CAP
 from server.core import pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.listed_names import quoted_name
@@ -40,7 +41,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-RESTRICTED_GRANT_CAP = "writer"
+# The most a token's own grant on a restricted namespace holds: the role the gate counts a
+# delegated token's own role there at most (`authz.restricted_own_role`).
+RESTRICTED_GRANT_CAP = DELEGATED_RESTRICTED_CAP.name.lower()
 
 
 def restricted_grant_role(is_code_namespace: bool, effective_role: str) -> str:
@@ -72,6 +75,8 @@ def revoked_grant_row(org: str, subject: str, row: dict[str, Any], now: datetime
         "granted_at": row.get("granted_at") or now,
         "granted_by": row.get("granted_by") or "",
         "revoked_at": now,
+        "expires_at": row.get("expires_at"),
+        "reason": row.get("reason") or "",
         "version": time.time_ns(),
     }
 
@@ -174,6 +179,9 @@ async def grant_restricted_to_token(
                 "granted_at": now,
                 "granted_by": creator,
                 "revoked_at": None,
+                # A token's grant ends with the token, which carries its own expiry.
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
         )
@@ -189,15 +197,15 @@ async def _live_grants(
 ) -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg.fetch_rows(
-            "SELECT namespace, role, status, granted_at, granted_by FROM loom.namespace_grants"
-            " WHERE org = $1 AND subject = $2 AND revoked_at IS NULL"
+            "SELECT namespace, role, status, granted_at, granted_by, expires_at, reason"
+            " FROM loom.namespace_grants WHERE org = $1 AND subject = $2 AND revoked_at IS NULL"
             " AND ($3::text IS NULL OR namespace = $3)",
             org,
             subject,
             namespace,
         )
     sql = """
-        SELECT namespace, role, status, granted_at, granted_by
+        SELECT namespace, role, status, granted_at, granted_by, expires_at, reason
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND subject = {sub:String} AND revoked_at IS NULL
     """

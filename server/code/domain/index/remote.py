@@ -124,17 +124,19 @@ def parse_remote(value: str) -> RemoteSpec:
     refused, and so is a square bracket anywhere else in a remote, written or
     percent-encoded, and a percent-encoded ``/`` or ``:`` in the login of an SSH URL:
     git reads the host and the port of a remote by those characters, so the host and
-    the port it is handed are the ones the entry names. A port is a number from 1 to
-    65535, written with leading zeros or without, and a ``:`` with no port is no port:
-    port 0 is refused. So are a ``login@host:path`` whose login starts with ``-`` or
-    whose path starts with ``//``, and a value that holds a character that does not
-    print once the white space at its ends and its trailing ``/`` are dropped. Where
-    the URL split takes the value, those refusals are an ``AmbiguousHost`` and stand
-    after every other one but the last, so each is raised for a remote whose scheme and
-    host are taken; brackets around a plain name the split refuses itself. The last
-    refusal is of a remote that reads as the name of an entry added by path
-    (``_network_spec``), asked of a remote every other rule takes. Each refusal is a
-    fixed text, which holds no part of the value.
+    the port it is handed are the ones the entry names. An SSH URL whose user info
+    holds a ``:`` and no password after it is refused the same way, so the login of an
+    SSH URL the parser takes is its whole user info, kept as written in the URL it
+    stores. A port is a number from 1 to 65535, written with leading zeros or without,
+    and a ``:`` with no port is no port: port 0 is refused. So are a ``login@host:path``
+    whose login starts with ``-`` or whose path starts with ``//``, and a value that
+    holds a character that does not print once the white space at its ends and its
+    trailing ``/`` are dropped. Where the URL split takes the value, those refusals are
+    an ``AmbiguousHost`` and stand after every other one but the last, so each is raised
+    for a remote whose scheme and host are taken; brackets around a plain name the split
+    refuses itself. The last refusal is of a remote that reads as the name of an entry
+    added by path (``_network_spec``), asked of a remote every other rule takes. Each
+    refusal is a fixed text, which holds no part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
@@ -197,14 +199,16 @@ def parse_remote(value: str) -> RemoteSpec:
     # URL once and then reads its host: brackets that follow an `@` are the host wherever
     # they stand, the first `/` ends the host and a `:` starts the port. A login that
     # holds one of those characters once it is decoded, or a path that holds a bracket,
-    # is refused, so the host and the port git is handed are the ones read here. An
+    # is refused, so the host and the port git is handed are the ones read here. The
+    # login of an SSH URL is its whole user info, all of the authority before its last
+    # `@`, so a user info that ends with a `:` is refused with those characters. An
     # HTTPS URL has no login, and its path keeps the same rule. Refused with them: a
     # value that holds a character that does not print, and port 0, however many zeros
     # it is written with.
-    hostinfo = parsed.netloc.rpartition("@")[2]
+    userinfo, _, hostinfo = parsed.netloc.rpartition("@")
     if (
         ("[" in hostinfo and not _address_in_brackets(hostinfo, parsed.hostname))
-        or _holds(parsed.username or "", "/:[]")
+        or _holds(userinfo if parsed.scheme == "ssh" else "", "/:[]")
         or _holds(path, "[]")
         or not raw.isprintable()
         or port == 0
@@ -302,7 +306,10 @@ def repo_key(repo: str, git_remote: str) -> str:
     renames the mirror. The remote decides when it is a URL or `user@host:path` with a
     host; a local path or `file://` mirror leaves the entry's `repo` to decide (a bare
     `owner/name` is GitHub unless its first segment holds a dot, which makes it the
-    host).
+    host). A name whose first part is an IPv6 address in brackets, with a port after
+    them or without, is the key as written, with a `.` in the address or without; one
+    with a `.` is keyed so where the key keeps that first part: no `..` segment follows
+    it, and it holds no `@`, `?` or `#`.
     The host is lower-cased and IDNA-folded, its trailing dot, default port (any port on
     github.com, gitlab.com and bitbucket.org) and aliases dropped, and one that holds a
     `:` is written in brackets, as `parse_remote` names it, so a port stands after
@@ -311,9 +318,20 @@ def repo_key(repo: str, git_remote: str) -> str:
     raw = (repo or "").strip()
     parts = _remote_parts((git_remote or "").strip()) or _remote_parts(raw)
     if parts is None:
-        # A GitHub login holds no dot, so a dotted first segment is the host.
+        # A GitHub login holds no dot, so a dotted first segment is the host. An IPv6
+        # address in brackets can hold one too, where it ends in a dotted quad: it is no
+        # host name with a port, and the name is the key as written, as with no `.`. The
+        # first part is tested percent-decoded, as the name is keyed. The name is keyed
+        # as written where the key keeps its first part: no `..` segment follows it, and
+        # it holds no `@`, `?` or `#`.
         first, _, rest = raw.partition("/")
-        if "." in first and rest:
+        written = unquote(first)
+        as_written = (
+            _address_in_brackets(written, written[1:].partition("]")[0])
+            and ".." not in unquote(rest).split("/")
+            and not _holds(first, "@?#")
+        )
+        if "." in first and rest and not as_written:
             name, _, digits = first.partition(":")
             # ASCII digits only, as a URL's port: `int` refuses a digit that is no decimal
             parts = (name, int(digits) if digits.isascii() and digits.isdigit() else None, rest)

@@ -50,7 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved = client.set(
         SetRequest::new("deploy_window", "Deploy Tue/Thu")
             .tags(["deployment"])
-            .ttl_seconds(300),
+            .ttl_seconds(300)
+            .wait_for_verdict(true), // answers once a search finds the memory
     ).await?;
     println!("saved={:?}", saved);
     let memory = client.get("deploy_window").await?;
@@ -238,6 +239,16 @@ available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.
 
+`ApiError::kind` picks the class by the detail's `reason` first, where the reason has a
+kind of its own under its code, then by the code, then by the HTTP status, and
+`ApiError::reason` returns the reason. `ErrorKind::DelegationRequired` (`AUTH_INVALID`
+with reason `delegation_required`) carries `ApiError::consent_link`, the page to show the
+person the call acts for and no one else; the client neither renews the token nor resends
+the call for it. `ErrorKind::LabelRefused` (`VALIDATION_FAILED` with a label refusal
+reason) carries `ApiError::namespaces`, what the refused write read. `ErrorKind::is_auth`
+and `ErrorKind::is_validation` count each with its code's kind
+([refusal reasons](./errors.md#refusal-reasons)).
+
 Calls do not follow redirects. An operation call, `request_json`, a file upload
 and a file download answer a response with status 301, 302, 303, 307 or 308
 with an `Error::Api` that keeps the status and holds one fixed message that
@@ -414,14 +425,16 @@ and `declare_session_protection` on its builder, and `with_automatic_capture`.
 
 ## Labelled writes
 
-`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin` and
-`knowledge.upsert` only once `ops.capabilities` reads `write_labels` `enforced`. Until then
+`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin`,
+`knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`,
+`memory.import` and `knowledge.bulk_add` only once `ops.capabilities` reads `write_labels`
+`enforced`. Until then
 such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` and whose
 `stored` is false, and sends nothing. `enforced` is kept for the client's life and its
 clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`
 holds the value a `permissions` call read. Every other write of content (`knowledge.add`,
-`memory.bulk_set`, `memory.update`, `memory.update_by_id`) computes no label and is sent
-and stored unlabelled whatever the option. The blocking builder takes the same option.
+`memory.update`, `memory.update_by_id`) computes no label and is sent and stored
+unlabelled whatever the option. The blocking builder takes the same option.
 
 ## Blocking client
 

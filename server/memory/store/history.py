@@ -26,7 +26,7 @@ from server.memory.store.rows import (
     _hydrate,
     identity_key,
 )
-from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_enabled
+from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +150,10 @@ class HistoryTarget:
     # None when the store does not hold it: a journal revision whose payload was cleared
     # names neither its type nor its tags.
     memory_type: str | None = ""
+    # The version's label columns, which decide who may read it (`label_scope.admits`).
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
@@ -168,6 +172,9 @@ class HistoryTarget:
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
             source_trace=str(r.get("source_trace") or ""),
             memory_type=r.get("memory_type", ""),
+            input_namespaces=tuple(r.get("input_namespaces") or ()),
+            label_set_id=int(r.get("label_set_id") or 0),
+            reach_removed=tuple(r.get("reach_removed") or ()),
         )
 
 
@@ -309,8 +316,8 @@ async def list_history(
         """,
         params=params,
     )
-    if not rows or all(_is_full_row(r) for r in rows):
-        return [HistoryVersion.from_row(r) for r in rows]
+    if not rows:
+        return []
     values = await ch.query_all(
         f"""
         SELECT memory_id, version, value, value_json
@@ -400,12 +407,12 @@ async def find_history_target(
     ch: _CHClient | None = None,
 ) -> HistoryTarget | None:
     """The row of `(memory_id, version)`, or None when there is none (a version that does
-    not exist scrubs nothing): the key a redaction of it acts on. A namespace restored
-    from another, or into itself under another agent, keeps the id under other keys and
-    fresh versions, so the version names one row. Under the Postgres authority it is read
-    from the journal, so a version not yet delivered to ClickHouse is redacted too, then
-    from ClickHouse, which holds every version past the journal's horizon, without a
-    sequential read."""
+    not exist scrubs nothing): the key a redaction of it acts on, and its label columns,
+    read with no label condition. A namespace restored from another, or into itself under
+    another agent, keeps the id under other keys and fresh versions, so the version names
+    one row. Under the Postgres authority it is read from the journal, so a version not yet
+    delivered to ClickHouse is redacted too, then from ClickHouse, which holds every
+    version past the journal's horizon, without a sequential read."""
     ch = ch or _default_client()
     if pg.enabled():
         row = await pg_memory.history_target(org, memory_id, version)
@@ -473,14 +480,14 @@ async def _delivered_target(
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
         "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace, memory_type"
+        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
     r = await ch.query_one(
         f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
-               source_trace, memory_type
+               source_trace, memory_type, input_namespaces, label_set_id, reach_removed
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL

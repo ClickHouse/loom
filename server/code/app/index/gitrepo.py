@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
+from server.code.domain.index.git_history import git_lines, unix_time
 from server.code.domain.index.remote import is_path_repo
 from server.core.errors import EgressRefused
 from server.settings import settings
@@ -853,7 +854,7 @@ async def branches_containing(git_dir: str, sha: str, *, timeout_s: float = 20.0
         "--format=%(refname:short)",
         timeout_s=timeout_s,
     )
-    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return [name for name in git_lines(out) if name]
 
 
 async def fetch(
@@ -936,12 +937,13 @@ def match_branches(names: list[str], globs: tuple[str, ...]) -> list[str]:
 
 
 def parse_ls_remote_heads(text: str) -> dict[str, str]:
-    """Short branch name -> tip sha from `git ls-remote --heads` output."""
+    """Short branch name -> tip sha from `git ls-remote --heads` output. A name is the
+    rest of its line as git wrote it, so one that holds a line separator stays one name."""
     tips: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in git_lines(text):
         parts = line.split("\t", 1)
         if len(parts) == 2 and parts[1].startswith("refs/heads/"):
-            tips[parts[1][len("refs/heads/") :].strip()] = parts[0].strip()
+            tips[parts[1][len("refs/heads/") :]] = parts[0].strip()
     return tips
 
 
@@ -970,10 +972,12 @@ async def local_branch_shas(git_dir: str) -> dict[str, str]:
         git_dir, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/"
     )
     tips: dict[str, str] = {}
-    for ln in out.splitlines():
-        parts = ln.split()
-        if len(parts) == 2:
-            tips[parts[0]] = parts[1]
+    for ln in git_lines(out):
+        # The sha follows the line's last space, so a name that holds a separator
+        # `str.split` breaks on stays one name.
+        name, _, sha = ln.rpartition(" ")
+        if name and sha:
+            tips[name] = sha
     return tips
 
 
@@ -1067,7 +1071,10 @@ async def fetch_shas(
 # until `gc`.
 
 PULL_HEAD_PREFIX = "refs/pull/"
-_PULL_HEAD_RE = re.compile(r"^refs/pull/(\d+)/head$")
+# A PR number is one to nine ASCII digits with no leading zero, as a subject's is
+# (`git_history`): `\d` takes any Unicode digit, `int` refuses a run past 4300, and a
+# padded number would name the pull request its digits spell.
+_PULL_HEAD_RE = re.compile(r"^refs/pull/([1-9][0-9]{0,8})/head$")
 
 
 def pull_head_ref(pr_number: int) -> str:
@@ -1077,11 +1084,11 @@ def pull_head_ref(pr_number: int) -> str:
 def parse_ls_remote_pull_heads(text: str) -> dict[int, str]:
     """`git ls-remote <remote> 'refs/pull/*/head'` → PR number → tip sha."""
     tips: dict[int, str] = {}
-    for ln in text.splitlines():
+    for ln in git_lines(text):
         parts = ln.split("\t")
         if len(parts) != 2:
             continue
-        m = _PULL_HEAD_RE.match(parts[1].strip())
+        m = _PULL_HEAD_RE.match(parts[1])  # the ref as git wrote it, unstripped
         if m:
             tips[int(m.group(1))] = parts[0].strip()
     return tips
@@ -1110,12 +1117,11 @@ async def local_pull_heads(git_dir: str) -> dict[int, str]:
     """PR number → tip sha of the clone's `refs/pull/*/head`."""
     out = await _git(git_dir, "for-each-ref", "--format=%(objectname) %(refname)", PULL_HEAD_PREFIX)
     tips: dict[int, str] = {}
-    for ln in out.splitlines():
-        parts = ln.split()
-        if len(parts) == 2:
-            m = _PULL_HEAD_RE.match(parts[1])
-            if m:
-                tips[int(m.group(1))] = parts[0]
+    for ln in git_lines(out):
+        sha, _, ref = ln.partition(" ")  # the ref is the rest of the line, as git wrote it
+        m = _PULL_HEAD_RE.match(ref)
+        if m:
+            tips[int(m.group(1))] = sha
     return tips
 
 
@@ -1172,7 +1178,11 @@ async def ref_tips(git_dir: str, *refs: str) -> dict[str, str]:
     `refs/pull/N/head`), read by one git process; a ref the mirror lacks is absent. A
     failed read raises GitError: for-each-ref exits 0 for a missing ref."""
     out = await _git(git_dir, "for-each-ref", "--format=%(refname) %(objectname)", *refs)
-    tips = dict(ln.split() for ln in out.splitlines() if len(ln.split()) == 2)
+    tips: dict[str, str] = {}
+    for ln in git_lines(out):
+        ref, _, sha = ln.rpartition(" ")  # the sha follows the line's last space
+        if ref and sha:
+            tips[ref] = sha
     return {ref: tips[ref] for ref in refs if ref in tips}
 
 
@@ -1674,8 +1684,12 @@ async def commit_subject(git_dir: str, sha: str) -> str:
 
 
 async def commit_time(git_dir: str, sha: str) -> int:
-    """Committer time as unix seconds."""
-    return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
+    """Committer time as unix seconds; a GitError for a commit whose time is no Unix
+    time a `DateTime` column holds."""
+    when = unix_time(await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha)))
+    if when is None:
+        raise GitError(f"commit {sha[:12]} has no committer time that is a Unix time")
+    return when
 
 
 @dataclass(frozen=True)
@@ -1689,7 +1703,9 @@ class CommitRef:
     parent: str = ""  # the first of %P; '' for a root commit
 
 
-# the time last: a field that may be empty at the end would go with the line's `strip`
+# The time last: a name may hold the separator. A reader takes only the newline off the
+# line, as `str.strip` takes the separator too, and the name of a line with no time would
+# then be read as its time.
 _COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
@@ -1698,11 +1714,11 @@ _LOG_PATHS = 500
 def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
-    author, _, when = rest.partition("\x1f")
-    when = when.strip()
-    if not sha or not when.isdigit():
+    author, _, when = rest.rpartition("\x1f")
+    seconds = unix_time(when)  # a commit may hold a time that is no Unix time
+    if not sha or seconds is None:
         return None
-    return CommitRef(sha, author, int(when), parent=parents.partition(" ")[0])
+    return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
 
 
 async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
@@ -1719,7 +1735,7 @@ async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
         "--",
         path,
     )
-    return _commit_ref(out.strip())
+    return _commit_ref(out.removesuffix("\n"))
 
 
 async def path_commits(
@@ -1761,7 +1777,7 @@ async def ranked_commit(git_dir: str, sha: str, head: str) -> CommitRef | None:
     )
     rng = f"{_object_id(sha)}..{_object_id(head)}"
     rank = int(await run(git_dir, "rev-list", "--first-parent", "--count", rng))
-    ref = _commit_ref(line.strip())
+    ref = _commit_ref(line.removesuffix("\n"))
     return replace(ref, rank=rank) if ref else None
 
 
@@ -1792,13 +1808,15 @@ async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[s
 
 # The first-parent log of the commits that changed some named paths, each with the names
 # it changed: a merge counts on its first parent, a rename as its old and its new path.
+# A NUL opens each commit line, so two NULs in a row stand only between two commits: a
+# name is never empty and holds no NUL, whatever else it holds.
 _NAMED_LOG = (
     "--literal-pathspecs",
     "log",
     "--first-parent",
     "--diff-merges=first-parent",
     "--no-renames",
-    f"--format=%x1e{_COMMIT_FORMAT}",
+    f"--format=%x00{_COMMIT_FORMAT}",
     "--name-only",
     "-z",
 )
@@ -1807,16 +1825,18 @@ _NAMED_LOG = (
 def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
     """Each commit of a `_NAMED_LOG` output, newest first, with the names it changed:
     each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
-    for block in text.split("\x1e"):
+    for block in text.removeprefix("\0").split("\0\0"):
         head_line, _, names = block.partition("\0")
-        ref = _commit_ref(head_line.strip())
+        ref = _commit_ref(head_line)
         if ref is not None:
             yield ref, [name for name in names.removeprefix("\n").split("\0") if name]
 
 
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
-    first, at most `limit`."""
+    first, at most `limit`. An ancestor whose time is no Unix time a `DateTime` column
+    holds is left out, as a commit git did not list; a GitError when `sha`'s own is none,
+    since a chain starts at its head."""
     out = await run(
         git_dir,
         "log",
@@ -1826,7 +1846,32 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
         _object_id(sha),
         "--",
     )
-    return [(h, int(t)) for h, t in (line.split() for line in out.splitlines() if line.strip())]
+    chain: list[tuple[str, int]] = []
+    for line in git_lines(out):
+        if not line.strip():
+            continue
+        commit, _, text = line.partition(" ")
+        when = unix_time(text)
+        if when is not None:
+            chain.append((commit, when))
+        elif not chain:
+            # No chain without its head: the history bound falls back to the head's
+            # time and a path snapshot's chain starts at it.
+            raise GitError(f"commit {commit[:12]} has no committer time that is a Unix time")
+    return chain
+
+
+def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
+    """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
+    The time is last, so a subject keeps a field separator it holds."""
+    meta: dict[str, tuple[str, int]] = {}
+    for line in git_lines(log):
+        sha, _, rest = line.partition("\x1f")
+        subject, _, seconds = rest.rpartition("\x1f")
+        when = unix_time(seconds)
+        if sha and when is not None:
+            meta[sha] = (subject, when)
+    return meta
 
 
 async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str, int]]:
@@ -1848,16 +1893,9 @@ async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str
                 one = await _git(git_dir, "log", "-1", "--format=%H%x1f%s%x1f%ct", s)
             except GitError:
                 continue
-            for line in one.splitlines():
-                parts = line.split("\x1f")
-                if len(parts) == 3 and parts[2].strip().isdigit():
-                    out_map[parts[0]] = (parts[1], int(parts[2]))
+            out_map.update(_commit_meta(one))
         return out_map
-    meta: dict[str, tuple[str, int]] = {}
-    for line in out.splitlines():
-        parts = line.split("\x1f")
-        if len(parts) == 3 and parts[2].strip().isdigit():
-            meta[parts[0]] = (parts[1], int(parts[2]))
+    meta = _commit_meta(out)
     # callers hold short or full shas; answer under the spelling they asked with
     for s in wanted:
         if s not in meta:
@@ -1887,14 +1925,85 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+def _local_blob_env() -> dict[str, str]:
+    return auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+
+async def _start_cat_file(git_dir: str, env: dict[str, str]) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        "git",
+        *UNQUOTED_PATHS,
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=env,
+    )
+
+
+class LocalBlobBatch:
+    """Read local commit paths in order. Reuse Git only after a complete reply."""
+
+    def __init__(self, git_dir: str) -> None:
+        self.git_dir = git_dir
+        self.proc: asyncio.subprocess.Process | None = None
+        self._directory: os.stat_result | None = None
+
+    async def start(self) -> None:
+        """Open a local reader without sending any revision or path."""
+        self._directory = await asyncio.to_thread(os.stat, self.git_dir)
+        self.proc = await _start_cat_file(self.git_dir, _local_blob_env())
+
+    async def ready_for(self, git_dir: str) -> bool:
+        """A replaced mirror can have the same path as the one Git opened."""
+        return (
+            git_dir == self.git_dir
+            and self._directory is not None
+            and os.path.samestat(self._directory, await asyncio.to_thread(os.stat, git_dir))
+            # Git can exit while the directory check runs.
+            and self.proc is not None
+            and self.proc.returncode is None
+        )
+
+    async def discard(self) -> None:
+        """An unused reader has no reply to wait for."""
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            await _kill(proc)
+
+    async def read(self, commit: str, path: str, *, max_bytes: int) -> bytes | None:
+        if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
+            return None
+        env = _local_blob_env()
+        return await _capped_blob(
+            self.git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env, batch=self
+        )
+
+    async def aclose(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        proc.stdin.close()
+        try:
+            async with asyncio.timeout(settings.code_git_timeout_s):
+                await proc.wait()
+        except TimeoutError:
+            raise GitTimedOut("git cat-file --batch timed out") from None
+        finally:
+            if proc.returncode is None:
+                await _kill(proc)
+
+
 async def show_local_commit_file(
     git_dir: str, commit: str, path: str, max_bytes: int
 ) -> bytes | None:
     """Read a bounded local blob and establish that its revision is a commit."""
-    if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
-        return None
-    env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
-    return await _capped_blob(git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env)
+    async with contextlib.aclosing(LocalBlobBatch(git_dir)) as batch:
+        return await batch.read(commit, path, max_bytes=max_bytes)
 
 
 async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
@@ -1947,7 +2056,13 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
 
 
 async def _capped_blob(
-    git_dir: str, sha: str, path: str, max_bytes: int, *, env: dict[str, str] | None = None
+    git_dir: str,
+    sha: str,
+    path: str,
+    max_bytes: int,
+    *,
+    env: dict[str, str] | None = None,
+    batch: LocalBlobBatch | None = None,
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
@@ -1960,27 +2075,21 @@ async def _capped_blob(
         if oid is None:
             return None
         spec = oid
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        *UNQUOTED_PATHS,
-        "--git-dir",
-        git_dir,
-        "cat-file",
-        "--batch",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=env,
-    )
+    if batch is not None and batch.proc is not None:
+        proc, batch.proc = batch.proc, None
+    else:
+        proc = await _start_cat_file(git_dir, env)
     assert proc.stdin is not None and proc.stdout is not None
-    whole = False  # every byte git writes was read: it exits on its own
+    whole = False  # each complete frame ends at a line feed
     try:
         async with asyncio.timeout(settings.code_git_timeout_s):
             proc.stdin.write(os.fsencode(spec) + b"\n")  # a raw byte as git's argv takes it
             await proc.stdin.drain()
-            proc.stdin.close()
+            if batch is None:
+                proc.stdin.close()
             try:
-                parts = (await proc.stdout.readline()).split()
+                line = await proc.stdout.readline()
+                parts = line.split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
             if not parts:  # git died before it answered: no answer of absence
@@ -1988,13 +2097,15 @@ async def _capped_blob(
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed
-                whole = len(parts) != 3
+                whole = line == os.fsencode(spec) + b" missing\n"
                 return None  # missing (`<spec> missing`, any path), a directory or a submodule
             size = int(parts[2])
             if size > max_bytes:
                 head = await proc.stdout.readexactly(min(size, OVERSIZE_HEAD_BYTES))
                 raise BlobTooLarge(path, size, parts[0].decode(), max_bytes, head)
             data = await proc.stdout.readexactly(size)
+            if await proc.stdout.readexactly(1) != b"\n":
+                raise GitError("git cat-file --batch: missing blob terminator")
             whole = True
             return data
     except TimeoutError:
@@ -2002,15 +2113,13 @@ async def _capped_blob(
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:
-        # It may still be writing the bytes past the cap. Once it is killed, what the pipe
-        # holds is read out: `wait` waits for the pipe to close, which a paused reader
-        # never sees.
-        if not whole and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
-            await proc.stdout.read()
-        await proc.wait()
+        if whole and batch is not None:
+            batch.proc = proc
+        elif not whole:
+            # Discard an unread tree or oversized blob before the next path.
+            await _kill(proc)
+        else:
+            await proc.wait()
 
 
 async def read_blobs(
@@ -2098,7 +2207,7 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     if data is not None:
         return data
     listed = await _git(git_dir, "ls-tree", _rev(sha), "--", path)
-    if any(line.split(" ", 2)[1:2] == ["blob"] for line in listed.splitlines()):
+    if any(line.split(" ", 2)[1:2] == ["blob"] for line in git_lines(listed)):
         raise GitError(f"git cat-file {path} failed at {sha}")
     return None
 

@@ -131,7 +131,8 @@ _MEMORY_FINAL_PROJECTION = f"""
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_origin, capture_sha256, client_op_id,
+            on_expire, expire_reason, capture_demote_days,
+            capture_origin, capture_sha256, client_op_id,
             input_namespaces, label_set_id, reach_removed, derived_from_run
         FROM loom.memory FINAL"""
 
@@ -181,6 +182,12 @@ def attested_sql(alias: str = "") -> str:
     )
 
 
+def probationary_sql(alias: str = "") -> str:
+    """ClickHouse form of `memory.domain.probation.row_is_probationary`: an `external`
+    row whose attestation binds no content of it (`attested_sql`)."""
+    return f"({alias}source_class = 'external' AND NOT {attested_sql(alias)})"
+
+
 # On ClickHouse Cloud (Shared*MergeTree, several replicas) a SELECT that lands
 # on a different replica than the INSERT can miss a row written moments ago,
 # even with synchronous inserts. `select_sequential_consistency = 1` forces a fresh
@@ -195,9 +202,10 @@ _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"
 # 200,000 keys); past this many it filters by the set unpruned.
 # not a setting: follows the cost of ClickHouse's index set, not a deployment's load
 _INDEX_SET_MAX_KEYS = 10_000
-# Ends a statement whose key-tuple pass finds the keys holding a pinned version: past the
-# cap the keys filter it unpruned.
-PINNED_KEYS_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
+# Ends a statement whose key-tuple pass hands the primary index its keys (those holding a
+# pinned version, those a change window touches, those of the rows that name a file): past
+# the cap the keys filter it unpruned.
+INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
 
 
 def read_your_writes_enabled() -> bool:
@@ -207,8 +215,8 @@ def read_your_writes_enabled() -> bool:
 
 
 def _is_full_row(row: dict[str, Any] | None) -> bool:
-    """A client that answers the whole row to a locating read (tests, a
-    future combined read) short-circuits the fetch."""
+    """Whether a located head holds the whole row: a head the Postgres authority serves
+    carries every column, so `whole_rows` does not read it again."""
     return row is not None and "value" in row
 
 

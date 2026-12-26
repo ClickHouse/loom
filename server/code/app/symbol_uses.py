@@ -300,7 +300,7 @@ async def uses_brief(
     their limit, and skips the stats gate, whose fan-in counts other paths: a read
     capped among the production sites is the hub."""
     from server.code.app import fan_in as code_fan_in
-    from server.code.app.symbol.coverage import _marked_stale
+    from server.code.app.symbol.coverage import _marked_stale, repair_gap
     from server.code.app.symbol.resolve import walk_ids
 
     # every id a walk from the row seeds: a joined row's both tiers (`tier_ids`)
@@ -328,7 +328,7 @@ async def uses_brief(
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:
-        edges, misses, marked = await asyncio.gather(
+        edges, misses, marked, gap = await asyncio.gather(
             repo.edges_for_symbols(
                 org, ns, ids, direction="callers", limit=READ_CAP, production_only=production_only
             ),
@@ -338,6 +338,7 @@ async def uses_brief(
             if names
             else _none(),
             _marked_stale(repo, org, ns),
+            repair_gap(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("code_index", "uses_leg_dropped", e)
@@ -346,7 +347,7 @@ async def uses_brief(
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)
-    return build_block(edges, misses, rows, floor=floor, stale=bool(marked)), stats
+    return build_block(edges, misses, rows, floor=floor, stale=bool(marked or gap)), stats
 
 
 async def _none() -> list[dict[str, Any]]:

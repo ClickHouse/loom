@@ -16,11 +16,18 @@ process polls. The watermark counts each kind of change apart (grants, groups,
 the collection tree), so a grant change does not reload an org's tree or
 groups. An entry read before its org's watermark moved is not served, and none
 is while the last poll is older than `acl_watermark_max_stale_seconds`; the TTL
-bounds a change whose watermark row was never written. A failed re-read serves
-the old entry while it is younger than `jwt_revocation_max_stale_seconds`, the
-bound a token check already lives with, and refuses (503) past it; an entry a
-watermark move has since superseded is never served so, whoever that write was
-for.
+bounds a change whose watermark row was never written. Under the ClickHouse
+authority a request served an entry in the second half of its TTL starts the
+entry's next read without waiting for it, so the subject's next request after
+the TTL finds that read's entry instead of waiting for one; no entry is served
+past the TTL. A failed re-read serves the old entry while it is younger than
+`jwt_revocation_max_stale_seconds`, the bound a token check already lives with,
+and refuses (503) past it; an entry a watermark move has since superseded is
+never served so, whoever that write was for. A grant's expiry writes nothing, so
+no watermark move announces it: an entry past the earliest expiry among the
+grants it counted is read again before it is served, and never stands in for a
+failed read. A check that must see what any process committed before it reads in
+a `stored_reads` block, which serves no entry and keeps none.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -39,13 +46,23 @@ import itertools
 import logging
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Hashable,
+    Iterable,
+    Iterator,
+)
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from server.core import readiness
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -93,18 +110,24 @@ class GrantMap:
     handle or email that is the address in any case: ASCII letters folded, and the Kelvin
     sign (U+212A), the one character beyond ASCII that `str.lower()` lowers into ASCII,
     read as the `k` it lowers to. At most `_alias_limit()` aliases a read, in person and
-    address order."""
+    address order. `expires_at` is the earliest expiry among the live grants it counted,
+    aware UTC (None when none expires): past it, a rank may be one that has ended."""
 
     ranks: dict[str, int]
     spellings: frozenset[str] = frozenset()
     held: tuple[str, ...] = ()
     classes: dict[str, frozenset[str]] = field(default_factory=dict)
+    expires_at: datetime | None = None
 
     def rank(self, namespace: str) -> int | None:
         return self.ranks.get(namespace)
 
     def classes_on(self, namespace: str) -> frozenset[str]:
         return self.classes.get(namespace, frozenset())
+
+    def ended(self) -> bool:
+        """Whether a grant it counted may have expired since it was read."""
+        return self.expires_at is not None and self.expires_at <= datetime.now(UTC)
 
 
 _Key = tuple[str, str]
@@ -153,14 +176,77 @@ _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
 # is not stored.
 _generation: defaultdict[_Key, int] = defaultdict(int)
+# The share of the TTL after which a served entry is read again in the background.
+_READ_AHEAD_AT = 0.5  # not a setting: the TTL setting bounds what is served
+# The entries a read-ahead began for, keyed (cache name, key): when each was stored. An
+# entry is read ahead once, so after a failed read-ahead the next read is at its TTL. Sized
+# for the two caches read ahead, `_entries` and `_org_values`.
+_read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.read_ahead", maxsize=20_000
+)
+# The read-aheads running: each takes a pool slot of its own.
+_ahead: set[asyncio.Task[Any]] = set()
+# The reads of the current `stored_reads` block, by what each reads; None outside one.
+_stored: ContextVar[dict[Hashable, asyncio.Task[Any]] | None] = ContextVar(
+    "grant_cache_stored", default=None
+)
+
+
+@contextmanager
+def stored_reads() -> Iterator[None]:
+    """In this block each grant map and org value is read from the store as it is now, once
+    per key, past this process's entries and its watermark, and is not kept: a check that
+    decides a change under its claim then sees what another process committed before it,
+    not only what this one has heard of. A block inside another serves what the outer one
+    read."""
+    if _stored.get() is not None:
+        yield
+        return
+    token = _stored.set({})
+    try:
+        yield
+    finally:
+        _stored.reset(token)
+
+
+async def _stored_value(
+    stored: dict[Hashable, asyncio.Task[Any]],
+    key: Hashable,
+    read: Callable[[], Awaitable[Any]],
+) -> Any:
+    """`key`'s value as the current `stored_reads` block reads it: the first reader starts
+    the read and every other, concurrent or later, awaits that one. The read is a task of
+    its own, so a cancelled reader does not fail the others; a failed one leaves the block,
+    so the next reader reads again and nothing stands in for it."""
+    task = stored.get(key)
+    if task is None:
+        task = stored[key] = asyncio.ensure_future(read())
+        _running.add(task)
+        task.add_done_callback(functools.partial(_stored_done, stored, key))
+    return await asyncio.shield(task)
+
+
+def _stored_done(
+    stored: dict[Hashable, asyncio.Task[Any]], key: Hashable, task: asyncio.Task[Any]
+) -> None:
+    _running.discard(task)
+    # A failure is read here too, so one nobody awaited is not logged as lost.
+    if (task.cancelled() or task.exception() is not None) and stored.get(key) is task:
+        del stored[key]
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
     """The grants `subject`, under any of its spellings, holds on `org`."""
     key: _Key = (org, subject.lower())
+    if (stored := _stored.get()) is not None:
+        read: GrantMap = await _stored_value(stored, (GRANTS, *key), lambda: _read_now(*key))
+        return read
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
+    if hit is not None and hit[2].ended():
+        hit = None  # a grant it counted may have expired: read again, with no stand-in
     if hit is not None and _served(hit, writes):
+        _read_ahead(_entries, _loading, key, writes, hit, lambda: _load(key, hit, writes))
         served: GrantMap = hit[2]
         return served
     # Only an entry the TTL aged may stand in for a failed read, not one a
@@ -176,14 +262,17 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     of `kind` in the org, the org's watermark of `kind` moves, or the TTL
     passes."""
     key = (org, kind)
+    if (stored := _stored.get()) is not None:
+        read: T = await _stored_value(stored, (kind, org, load), lambda: load(org))
+        return read
     writes = _writes(org, kind)
+    start = functools.partial(_load_org_value, key, load, writes)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
+        _read_ahead(_org_values, _org_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
-    loaded: T = await shared_load(
-        _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
-    )
+    loaded: T = await shared_load(_org_loading, key, writes, start)
     return loaded
 
 
@@ -192,6 +281,9 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
     until this process makes a group change in the org, the org's GROUPS watermark moves,
     or the TTL passes."""
     key = (org, principal)
+    if (stored := _stored.get()) is not None:
+        read: T = await _stored_value(stored, (GROUPS, *key, load), lambda: load(*key))
+        return read
     writes = _writes(org, GROUPS)
     hit = _member_values.get(key)
     if hit is not None and _served(hit, writes):
@@ -206,6 +298,46 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
 def _served(hit: _Entry, writes: int | None) -> bool:
     """Whether a cached entry answers: read at the current mark, within the TTL."""
     return hit[1] == writes and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds
+
+
+def _read_ahead(
+    entries: TtlCache[_Key, _Entry],
+    loading: _Loading,
+    key: _Key,
+    writes: int | None,
+    hit: _Entry,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> None:
+    """Under the ClickHouse authority, start the next read of `entries`' served entry `hit`
+    once it is `_READ_AHEAD_AT` of its TTL old: once per entry, while no read of `key` is in
+    flight and the pool has a slot for it beside the read-aheads running
+    (`ch.pool_has_room`), so a read-ahead never starts while the pool is full; a request's
+    next statement may still take the slot first, and the read-ahead then waits its turn.
+    The read replaces the entry before it ages out, as any read does, and the request that
+    starts it does not wait for it. Its statements carry the step `grant_cache.read_ahead`
+    after the request's tag, but a loader that sets a tag of its own (the label removals,
+    the field classes) sends that one, and no request's work bag counts them. Under the
+    Postgres authority nothing is read ahead: the grant and group reads are index lookups on
+    the requests' own pool, where an optional one would only compete with them, and a
+    request past an org value's TTL waits for its read."""
+    from server.core import pg, request_work
+    from server.core.ch import pool_has_room, query_step_tag
+
+    began = (entries.name, key)
+    if (
+        pg.enabled()
+        or time.monotonic() - hit[0] < _READ_AHEAD_AT * settings.grant_cache_ttl_seconds
+        or key in loading
+        or _read_ahead_of.get(began) == hit[0]
+        or not pool_has_room(len(_ahead) + 1)
+    ):
+        return
+    _read_ahead_of.put(began, hit[0])
+    with query_step_tag("grant_cache.read_ahead"), request_work.bind(None):
+        task = _start(loading, key, start)
+    loading[key] = (task, writes)
+    _ahead.add(task)
+    task.add_done_callback(_ahead.discard)
 
 
 async def shared_load[K: Hashable](
@@ -223,14 +355,25 @@ async def shared_load[K: Hashable](
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        from server.core.ch import shared_context
-
-        # shared: the read runs outside the starter's best-effort block
-        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+        task = _start(loading, key, start)
         loading[key] = (task, writes)
-        _running.add(task)
-        task.add_done_callback(functools.partial(_loaded, loading, key))
     return await asyncio.shield(task)
+
+
+def _start[K: Hashable](
+    loading: dict[K, tuple[asyncio.Task[Any], int | None]],
+    key: K,
+    start: Callable[[], Coroutine[Any, Any, Any]],
+) -> asyncio.Task[Any]:
+    """The read of `key`, started; it leaves `loading` when it ends, and the caller records
+    it there with its mark."""
+    from server.core.ch import shared_context
+
+    # shared: the read runs outside the starter's best-effort block
+    task = asyncio.get_running_loop().create_task(start(), context=shared_context())
+    _running.add(task)
+    task.add_done_callback(functools.partial(_loaded, loading, key))
+    return task
 
 
 def _loaded[K: Hashable](
@@ -470,6 +613,8 @@ def clear() -> None:
     _org_loading.clear()
     _member_values.clear()
     _member_loading.clear()
+    _read_ahead_of.clear()
+    _ahead.clear()
     _watching = False
     _polled_at = None
     _seen.clear()
@@ -645,29 +790,44 @@ def _warn_once(what: str, message: str, *args: object) -> None:
 
 
 async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
-    from server.core.ch import decision_reads
-
     org = key[0]
     generation = _generation[(org, GRANTS)]
     try:
-        # A decision statement: a wrong read admits or refuses a principal.
-        with decision_reads():
-            fresh = await _read(org, key[1])
+        fresh = await _decided(org, key[1])
     except Exception as e:
         if (
             hit is not None
             and time.monotonic() - hit[0] < settings.jwt_revocation_max_stale_seconds
+            and not hit[2].ended()
         ):
             stale: GrantMap = hit[2]
             return stale
-        raise BackendUnavailableError(
-            "grants could not be read; retry shortly", operation="grant_map"
-        ) from e
+        raise _grants_unread() from e
     # A read on a stale watermark is not kept: it would replace the entry read
     # at the last mark seen, the one a failed re-read may still fall back to.
     if _generation[(org, GRANTS)] == generation and not _unread(writes):
         _keep(_entries, key, writes, fresh)
     return fresh
+
+
+async def _read_now(org: str, subject: str) -> GrantMap:
+    """`_read` with nothing cached to fall back on: a failure refuses."""
+    try:
+        return await _decided(org, subject)
+    except Exception as e:
+        raise _grants_unread() from e
+
+
+async def _decided(org: str, subject: str) -> GrantMap:
+    """`_read` as a decision statement: a wrong read admits or refuses a principal."""
+    from server.core.ch import decision_reads
+
+    with decision_reads():
+        return await _read(org, subject)
+
+
+def _grants_unread() -> BackendUnavailableError:
+    return BackendUnavailableError("grants could not be read; retry shortly", operation="grant_map")
 
 
 async def _read(org: str, subject: str) -> GrantMap:
@@ -711,6 +871,7 @@ async def _read(org: str, subject: str) -> GrantMap:
         spellings=frozenset(str(s) for s in row.get("spellings") or [subject]),
         held=_held([str(s) for s in row.get("held") or [subject]]),
         classes={str(ns): frozenset(map(str, c)) for ns, _, c in grants if c},
+        expires_at=as_aware_utc(row.get("expires_at")),
     )
 
 
@@ -742,6 +903,7 @@ async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
             for ns, c in zip(namespaces, row["classes"] or [], strict=True)
             if c
         },
+        expires_at=as_aware_utc(row["expires_at"]),
     )
 
 
@@ -757,7 +919,8 @@ def _pg_read_sql() -> str:
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
     tied row ranks 0 for any other subject. The helpers are imported here: their modules
-    import this one."""
+    import this one. Each person index that holds `org` is probed with the org and one
+    spelling (`pg_grants.person_grants`, docs/architecture/storage-layout.md)."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
@@ -767,16 +930,33 @@ def _pg_read_sql() -> str:
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
     held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
-    return f"""WITH ties AS (
-    SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
-        n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
-        n.active AND {pg_grants.VERIFIED_EMAIL} AS holds
-    FROM loom.namespaces AS n
-    WHERE $3 AND n.org = $1
-        AND ((n.contact_email <> '' AND ({equals(owner, "$2")} OR {equals(contact, "$2")}))
-            OR (n.released_aliases <> '{{}}'
-                AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
-                AND n.released_aliases @> ARRAY[$2::text]))
+    grants = pg_grants.person_grants(
+        "namespace, subject, role, status, revoked_at, expires_at, field_classes",
+        spellings="t.held || t.capping",
+    )
+    # `ties`' columns, computed in each part: over the parts' union, the planner may check
+    # `holds` by reading every link once rather than each row's link by its key. The parts
+    # hold no row twice, so none is checked twice.
+    tie = (
+        f"{owner} AS owner, {contact} AS contact, n.released_aliases,"
+        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
+        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
+    )
+    return f"""WITH released AS MATERIALIZED (
+    SELECT n.org, {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.released_aliases <> '{{}}'
+        AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
+        AND n.released_aliases @> ARRAY[$2::text]
+), ties AS (
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(owner, "$2")}
+    UNION ALL
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(contact, "$2")}
+        AND {owner} <> $2
+    UNION ALL
+    SELECT owner, contact, released_aliases, own, holds FROM released
+    WHERE org = $1 AND NOT own
 ), proved AS (
     SELECT a.person, a.address FROM loom.person_aliases AS a
     WHERE a.org = $1 AND a.state = 'verified'
@@ -806,17 +986,17 @@ def _pg_read_sql() -> str:
                                  WHEN holds THEN '{{}}'
                                  ELSE ARRAY[owner, contact] END) FROM ties) AS capping
 )
-SELECT t.held, t.capping, g.namespaces, g.ranks, g.classes
+SELECT t.held, t.capping, g.namespaces, g.ranks, g.classes, g.expires_at
 FROM tied AS t, LATERAL (
     SELECT array_agg(namespace) AS namespaces, array_agg(rank) AS ranks,
-        array_agg(classes) AS classes
+        array_agg(classes) AS classes, min(ends) AS expires_at
     FROM (
         SELECT namespace,
             max(CASE WHEN {held} THEN {pg_grants.RANK} ELSE 0 END) AS rank,
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
-                FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes
-        FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
+                FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
+            min(expires_at) FILTER (WHERE {held}) AS ends
+        FROM {grants} AS x
         GROUP BY namespace
     ) AS r
 ) AS g"""
@@ -884,13 +1064,15 @@ _TIES_AND_RANKS = (
         _TIES
         + """            SELECT groupArray((namespace, rank, classes)) AS grants,
                    arrayConcat(held, capping) AS spellings,
-                   held
+                   held,
+                   min(ends) AS expires_at
             FROM (
                 SELECT namespace,
                        max(if(admits, {rank}, 0)) AS rank,
-                       arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes
+                       arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes,
+                       minIf(expires_at, admits) AS ends
                 FROM (
-                    SELECT namespace, role, field_classes,
+                    SELECT namespace, role, field_classes, expires_at,
                            {live} AND has(held, lower(subject))
                                AND (lower(subject) != {public:String}
                                     OR {sub:String} = {public:String}) AS admits

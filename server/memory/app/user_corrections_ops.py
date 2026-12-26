@@ -48,6 +48,7 @@ from server.memory.app.search import pg_validation, user_contradicted
 from server.memory.app.user_corrections import blank_forgotten, counts_now
 from server.memory.domain import fact_scope
 from server.memory.domain import user_corrections as uc
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
@@ -165,6 +166,7 @@ def _event(r: dict[str, Any]) -> UserCorrectionEvent:
         msg_id=str(r["msg_id"]),
         dismissed=bool(r["dismissed"]),
         offer_id=uc.offer_id(str(r["group_key"])),
+        source_class=copied_of(str(r["source_class"])),
     )
 
 
@@ -203,6 +205,7 @@ async def _open_offers(org: str, namespace: str, author: str, *, goals: bool) ->
                 stated_key=str(r["stated_key"]),
                 sessions=by_group[str(r["group_key"])],
                 reopened_at=version_time(r["reopened"]) if int(r["reopened"] or 0) else None,
+                source_class=copied_of(str(r["source_class"])),
             ),
             str(r["repo_tag"]),
         )
@@ -386,9 +389,14 @@ async def _accept(
         if (pinned := await _pin_covered(input, row)) is not None:
             return pinned
         if input.apply_to == "me":
-            return await _write_me(input, offer, repo, owner, row.value, row.memory_type)
+            copied = copied_of(row.source_class)
+            return await _write_me(
+                input, offer, repo, owner, row.value, row.memory_type, copied=copied
+            )
     if input.apply_to == "me":
-        return await _write_me(input, offer, repo, owner, offer.instruction, "semantic")
+        return await _write_me(
+            input, offer, repo, owner, offer.instruction, "semantic", copied=offer.source_class
+        )
     return await _write_team(input, offer, repo, owner)
 
 
@@ -482,8 +490,10 @@ async def _pin(row: MemoryRow) -> MemorySetOutput:
     )
 
 
-def _accepted_set(input: UserCorrectionsAcceptInput, **fields: Any) -> MemorySetInput:
-    """A pinned `memory.set` at the caller's identity, derived from the offer."""
+def _accepted_set(input: UserCorrectionsAcceptInput, copied: str, **fields: Any) -> MemorySetInput:
+    """A pinned `memory.set` at the caller's identity, derived from the offer: of the
+    class `copied` names when the words it writes were copied from outside Loom, else
+    `derived`."""
     return MemorySetInput(
         org=input.org,
         namespace=input.namespace,
@@ -492,7 +502,7 @@ def _accepted_set(input: UserCorrectionsAcceptInput, **fields: Any) -> MemorySet
         session_id=input.session_id,
         run_id=input.run_id,
         pinned=True,
-        source_class="derived",
+        source_class=copied or "derived",
         **fields,
     )
 
@@ -504,16 +514,24 @@ async def _write_me(
     owner: str,
     value: Any,
     memory_type: Any,
+    *,
+    copied: str,
 ) -> UserCorrectionsAcceptOutput:
-    """The caller's own pinned row at their `me` key; a repeat of the same value restates
-    it."""
+    """The caller's own pinned row at their `me` key, of the class `copied` names when
+    `value` was copied from outside Loom (`_accepted_set`); a repeat of the same value
+    restates it."""
     from server.memory.app.write import handle_memory_set
 
     key = uc.me_key(uc.offer_group(offer.offer_id), input.org, owner)
     tags = [uc.TAG, repo, "scope:person", fact_scope.person_tag(input.org, owner)]
     out = await handle_memory_set(
         _accepted_set(
-            input, memory_key=key, memory_type=memory_type, value=value, tags=[t for t in tags if t]
+            input,
+            copied,
+            memory_key=key,
+            memory_type=memory_type,
+            value=value,
+            tags=[t for t in tags if t],
         ),
         op=ACCEPT_OP,
     )
@@ -555,6 +573,7 @@ async def _write_team(
     out = await handle_memory_set(
         _accepted_set(
             input,
+            offer.source_class,
             memory_key=key,
             value=value,
             tags=[t for t in (uc.TAG, repo) if t],

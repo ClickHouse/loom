@@ -127,9 +127,10 @@ def test_a_short_fact_does_not_restate_a_huge_result_blob() -> None:
 
 def test_a_passive_design_statement_is_not_narration() -> None:
     assert not af.is_activity_narration(
-        "Access is checked per caller, and it's limited to 1.5 s so it can't slow the search down."
+        "Access is checked per caller, and it's limited to 1.5 s so it can't slow the search down.",
+        coding=True,
     )
-    assert af.is_activity_narration("Avery checked the file server/main.py.")
+    assert af.is_activity_narration("Avery checked the file server/main.py.", coding=True)
 
 
 def _state(facts: list[dict], tags: list[str]) -> WorkflowState:

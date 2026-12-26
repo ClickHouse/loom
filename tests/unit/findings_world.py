@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch
+from server.core import ch, naming
 from server.identity.domain import relations
 from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import document_rules, findings, item_links_write
@@ -29,6 +29,7 @@ from server.knowledge.domain.findings import finding_address
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import records
 from server.memory.app.records import RecordHead
+from server.memory.store import records as records_store
 from server.memory.store.records import ActiveRecord
 from tests.unit.ch_fake import RecordingCH, Statement
 from tests.unit.test_item_links_write import Store
@@ -138,6 +139,7 @@ class World:
             r["user_id"],
             r["session_id"],
             r["record_json"],
+            source_class=r.get("source_class", ""),
         )
 
     def put_head(self, key: tuple[str, str, str], item: str, *, record_id: str) -> None:
@@ -186,14 +188,25 @@ class World:
             "link_json": self.link_json,
         }
 
-    async def _active_record(
+    async def _active_records(
         self, org: str, namespace: str, schema: str, key: str, **_: Any
-    ) -> ActiveRecord | None:
-        rows = self.active((namespace, schema, key))
-        if not rows:
-            return None
-        r = rows[-1]
-        return ActiveRecord(r["record_id"], r.get("memory_id"), r["record_json"], r["created_at"])
+    ) -> list[ActiveRecord]:
+        """The key's newest active record under the target and under its derived shadow."""
+        found = []
+        for name in naming.key_names(namespace):
+            if rows := self.active((name, schema, key)):
+                r = rows[-1]
+                found.append(
+                    ActiveRecord(
+                        r["record_id"],
+                        r.get("memory_id"),
+                        r["record_json"],
+                        r["created_at"],
+                        namespace=name,
+                        source_class=r.get("source_class", ""),
+                    )
+                )
+        return found
 
     async def _supersede(self, org: str, namespace: str, schema: str, key: str, **_: Any) -> None:
         self.superseded |= {r["record_id"] for r in self.active((namespace, schema, key))}
@@ -235,7 +248,7 @@ class World:
 
         monkeypatch.setattr(findings.links_store, "live_owned", watched)
         monkeypatch.setattr(records, "_active_schema", self._active_schema)
-        monkeypatch.setattr(records, "active_record", self._active_record)
+        monkeypatch.setattr(records_store, "active_records_of_key", self._active_records)
         monkeypatch.setattr(records, "supersede_active_record", self._supersede)
         monkeypatch.setattr(records, "key_heads", self._key_heads)
         monkeypatch.setattr(records, "schema_row", self._schema_row)

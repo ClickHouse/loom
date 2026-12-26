@@ -52,8 +52,10 @@ class AccessList:
     domains: tuple[str, ...] = ()
     anyone: bool = False
     unread: bool = False
-    # When a worker read the list upstream, ISO 8601 with an offset; '' for a list the
-    # sync read itself, whose source's listing time is its evidence.
+    # When the list was read upstream, ISO 8601 with an offset: by a worker, whose copy is
+    # judged by it, or by a sync that reads a copy's list once, when it writes the copy (a
+    # meeting's attendees); '' for a list the sync reads again at each listing. A sync's
+    # copy is judged by its source's listing time either way.
     checked_at: str = ""
     # One of DISCOVERABILITY, as the writer classed the share; '' derives it from the
     # entries (`effective_discoverability`).
@@ -187,15 +189,16 @@ def entry_count(access: AccessList) -> int:
 
 
 def checked_time(access: AccessList) -> datetime | None:
-    """When a worker read `access` upstream; None for an unread list and one with no
-    `checked_at`."""
+    """When `access` was read upstream, by a worker or by a sync writing its copy (see
+    `checked_at`); None for an unread list and one with no `checked_at`."""
     return None if access.unread else _checked_time(access.checked_at)
 
 
 def fresh(access: AccessList, *, bound_s: int, now: datetime) -> bool:
-    """Whether a worker's list was read upstream within `bound_s` of `now`: False for an
-    unread list, one with no `checked_at`, and one past the bound or from a future
-    clock."""
+    """Whether `access` was read upstream within `bound_s` of `now`: False for an unread
+    list, one with no `checked_at`, and one past the bound or from a future clock. A
+    worker's copy is judged by it; a sync's by its source's listing time
+    (`source_access.ReadPlan.listing_current`), whatever its `checked_at`."""
     return document_access.fresh(checked_time(access), now, bound_s)
 
 

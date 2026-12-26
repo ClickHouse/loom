@@ -27,7 +27,7 @@ DIRECTORY = (
     "procedures, collections or inboxes"
 )
 OTHER_RECORD = (
-    "a record of a kind the receipt store does not model (a task, run, question, "
+    "a record of a kind the receipt store does not model (a task, run, answer label, question, "
     "conversation, structured record, tracker item, report, correction, dataset, digest, "
     "working-memory block or session brief)"
 )
@@ -109,9 +109,11 @@ _CONFIG_OPS: Final = (
     "knowledge.source.worker_assign", "knowledge.suites.get", "live.source.add",
     "live.source.approve", "live.source.check", "live.source.list", "live.source.rotate",
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
-    "namespace.guide_get", "namespace.guide_history", "namespace.list_ontology",
-    "namespace.register_ontology", "org.model_calls", "org.set_model_calls", "policy.list",
-    "policy.set", "stewardship.assign", "stewardship.get", "stewardship.list",
+    "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
+    "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
+    "org.model_calls",
+    "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
+    "stewardship.list",
 )  # fmt: skip
 
 _DIRECTORY_OPS: Final = (
@@ -121,6 +123,7 @@ _DIRECTORY_OPS: Final = (
 )  # fmt: skip
 
 _OTHER_RECORD_OPS: Final = (
+    "assistant.feedback.list",
     "conversation.get", "conversation.list", "conversation.list_saved_messages",
     "conversation.search", "conversation.search_saved_messages", "conversation.threads",
     "knowledge.corrections.apply", "knowledge.corrections.cancel",
@@ -148,8 +151,8 @@ _DERIVED_OPS: Final = (
     "code.draft_targets", "code.map", "code.path_guards", "code.pr_check", "code.rename_plan",
     "code.setting_facts", "code.test_gate", "code.test_home", "code.tests_for", "code.verify",
     "code.verify_citations", "insights.query", "knowledge.citations.check", "memory.aggregate",
-    "memory.outline", "namespace.try_ontology", "namespace.tune", "namespace.validate",
-    "skill.check",
+    "memory.outline", "namespace.ontology_verbs", "namespace.try_ontology", "namespace.tune",
+    "namespace.validate", "skill.check",
 )  # fmt: skip
 
 _GRAPH_OPS: Final = (
@@ -165,9 +168,10 @@ _INSPECT_OPS: Final = (
     "knowledge.dedup_list", "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held",
     "learnings.list",
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.change_requests",
-    "memory.definitions.disputes", "memory.lineage", "memory.proposals", "memory.provenance",
-    "memory.search_trace", "memory.search_trace_log", "memory.suggestions",
-    "memory.user_corrections.list", "namespace.worklist", "run.reliance", "session.receipt",
+    "memory.changes", "memory.clean_up", "memory.definitions.disputes", "memory.lineage",
+    "memory.proposals", "memory.provenance", "memory.search_trace", "memory.search_trace_log",
+    "memory.suggestions", "memory.user_corrections.list", "namespace.worklist", "run.reliance",
+    "session.receipt",
 )  # fmt: skip
 
 _EVIDENCE_OPS: Final = ("memory.evidence",)

@@ -812,6 +812,19 @@ def _check_of(doc: ServedDocumentMarks, m: ServedMark) -> CheckView | None:
     return next((v for v in views if v.state != "checked"), None)
 
 
+def open_note(
+    doc: ServedDocumentMarks,
+    m: ServedMark,
+    *,
+    owner: TextOwner,
+    mode: WriteMode,
+    draft_clears: bool = False,
+) -> str:
+    """An open mark's note (`MarkOut.note`)."""
+    check = _check_of(doc, m)
+    return mark_notes.mark_note(m, check, owner=owner, mode=mode, draft_clears=draft_clears)
+
+
 def mark_out(
     doc: ServedDocumentMarks,
     m: ServedMark,
@@ -842,9 +855,7 @@ def mark_out(
         changed_at=m.changed_at,
         section_sha256=m.section_sha256,
         parts=[part_out(p) for p in m.parts],
-        note=mark_notes.mark_note(
-            m, _check_of(doc, m), owner=owner, mode=mode, draft_clears=draft_clears
-        )
+        note=open_note(doc, m, owner=owner, mode=mode, draft_clears=draft_clears)
         if is_open
         else "",
         trust=mark_notes.trust_class(m),

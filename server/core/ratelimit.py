@@ -86,6 +86,7 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     "knowledge.source.worker.stored": "source.worker.poll",
     "knowledge.source.worker.renew": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
+    "knowledge.source.worker.put_batch": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
     "knowledge.source.worker.put_identities": "source.worker.write",
     # A client's reports of its run's live state: their own bucket, so reports never
@@ -154,6 +155,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.source.inspect",
         "knowledge.source.list",
         "knowledge.source.live",
+        "knowledge.source.locate",
         "knowledge.source.parse_links",
         "knowledge.source.push_status",
         "knowledge.source.worker_accounts",
@@ -229,8 +231,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
     "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
     # One worker subject's polls: an agent's draw on its own namespace, any other
-    # subject's on a slot of its own. A claim names no namespace, so its handler draws
-    # these buckets, not the transport; a fleet shares the org's (`DEFAULT_ORG_LIMITS`).
+    # subject's on a slot of its own. A claim skips the gate's namespace check, so its
+    # handler draws these buckets, not the transport; a fleet shares the org's
+    # (`DEFAULT_ORG_LIMITS`).
     "source.worker.poll": Limit(capacity=20, rate=2),
     # A turn commits a checkpoint every few seconds at most and ends within its bound.
     "source.worker.write": Limit(capacity=40, rate=0.5),

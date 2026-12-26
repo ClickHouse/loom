@@ -42,7 +42,7 @@ from server.insights.api.models_compliance import (
     StreamPlan,
 )
 from server.insights.app import audit_signing
-from server.insights.app.compliance_sections import READERS, role_of
+from server.insights.app.compliance_sections import READERS, cache_scope_for_pack, role_of
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
     MANIFEST_SENTENCES,
@@ -133,13 +133,16 @@ async def _estimate(section: str, org: str, window: Window) -> int:
 
 async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, window: Window) -> Plan:
     """The plan of the pack over `window`: the audit key, and each file's size estimate
-    against `compliance_export_max_bytes`."""
+    against `compliance_export_max_bytes`. It caches the namespaces in scope for the rest
+    of the request's context (`cache_scope_for_pack`): the route's probe and stream, run
+    in that context after it, read the list the plan read."""
     try:
         kid = await audit_signing.current_kid()
     except audit_signing.AuditKeyUnavailable as e:
         text = HISTORY_TEXT if isinstance(e, audit_signing.KeyNotInHistory) else KEY_TEXT
         raise BackendUnavailableError(text, reason="evidence_unavailable", retry_after_s=5) from e
     sections = files_of(input.sections, input.read_rows)
+    cache_scope_for_pack()
     # Each estimate is its own count over the window: run side by side, and the first
     # section that cannot be read cancels the others. Sent read-only, so a count that is
     # cancelled, by that or by a cut of the request, stops in ClickHouse too.

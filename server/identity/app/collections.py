@@ -7,12 +7,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import account_change, collections_change
-from server.core import governance_journal, grant_cache, pg
+from server.core import collection_tree, governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
@@ -37,9 +37,12 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
+from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
     facet_grouping,
+    label_settings,
     namespace_lifecycle,
     registration,
 )
@@ -81,8 +84,8 @@ def check_placement(tree: sharing.Tree, child: str, parent: str) -> None:
     lineage = tree.lineage(parent)
     if child in lineage:
         raise ValidationError(f"{parent!r} is inside {child!r}; a collection cannot hold itself")
-    if len(lineage) + tree.height(child) > sharing.MAX_DEPTH:
-        raise ValidationError(f"collections nest at most {sharing.MAX_DEPTH} deep")
+    if len(lineage) + tree.height(child) > collection_tree.MAX_DEPTH:
+        raise ValidationError(f"collections nest at most {collection_tree.MAX_DEPTH} deep")
 
 
 def _check_name(namespace: str) -> None:
@@ -411,17 +414,24 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
 async def _moved(
     org: str, current: dict[str, Any], row: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The stored and the moved row, each `parent` with the reach its lineage grants, for
-    the governance journal: a move under a parent fewer subjects reach restricts."""
+    """The stored and the moved row, each `parent` with the reach the collection's lineage
+    under it grants (`sharing.reach_map`), for the governance journal: a move under a
+    parent fewer subjects reach restricts. The public principal's grant counts on the
+    collection itself alone, the same on both sides, so a move never records one."""
     tree = await sharing.load_tree(org)
+    namespace = str(row["namespace"])
+    lineages = {
+        parent: {namespace, *(tree.lineage(parent) if parent else ())}
+        for parent in (current["parent"], row["parent"])
+    }
+    # One read of the grants on both sides' lineages, the collection's own once.
+    grants = await grants_repo.lineage_grants(org, sorted(set().union(*lineages.values())))
 
-    async def reach(parent: str) -> tuple[str, dict[str, int]]:
-        return parent, await grants_repo.lineage_reach(org, tree.lineage(parent) if parent else [])
+    def reach(parent: str) -> tuple[str, dict[str, int]]:
+        lineage = lineages[parent]
+        return parent, sharing.reach_map(namespace, (g for g in grants if g[0] in lineage))
 
-    return (
-        {**current, "parent": await reach(current["parent"])},
-        {**row, "parent": await reach(row["parent"])},
-    )
+    return {**current, "parent": reach(current["parent"])}, {**row, "parent": reach(row["parent"])}
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:
@@ -446,26 +456,36 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, page_settings, opt_outs = await asyncio.gather(
-        _labels(input.org, authorized),
+    titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
+        _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
         _page_settings(input.org, authorized),
-        _page_opt_outs(input.org, administered),
+        # Nested: a gather of seven awaitables loses their types.
+        asyncio.gather(
+            _page_opt_outs(input.org, administered),
+            _page_label_person_writes(input.org, authorized),
+            _page_label_settings(input.org, authorized),
+            _page_answer_defaults(input.org, authorized, administered),
+        ),
     )
+    opt_outs, person_writes, label_rules, defaults = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
             parent=tree.parent.get(ns, ""),
             personal=sharing.is_personal(ns),
             role=role.name.lower(),
-            description=labels.get(ns, {}).get("description", ""),
-            title=labels.get(ns, {}).get("title", ""),
+            description=titles.get(ns, {}).get("description", ""),
+            title=titles.get(ns, {}).get("title", ""),
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
+            label_person_writes=person_writes.get(ns),
+            label_settings=label_rules.get(ns),
+            assistant_default_namespaces=defaults.get(ns, []),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -475,7 +495,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     return CollectionListOutput(collections=entries, next_cursor=page[-1] if more else None)
 
 
-async def _labels(org: str, names: list[str]) -> dict[str, dict[str, str]]:
+async def _titles(org: str, names: list[str]) -> dict[str, dict[str, str]]:
     with own_write_reads():  # a collection created on another replica a moment ago
         return await namespaces_repo.labels(org, names)
 
@@ -539,6 +559,30 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
     }
 
 
+async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str, bool]:
+    """Whether people's writes into each of the page's collections are labelled from their
+    runs' reads, from the org's cached label settings; none when they cannot be read, noted:
+    a list answers without them."""
+    try:
+        return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
+    except namespace_labels.LabelStateUnavailable as e:
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
+
+
+async def _page_answer_defaults(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, list[str]]:
+    """The default answer set of each of the page's collections, as the caller is served
+    it; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a set saved on another replica a moment ago
+            return await answer_defaults.served_rows(org, namespaces, administered)
+    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
+        degradations.partial("collection.list", "answer_defaults_unread", e)
+        return {}
+
+
 async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptOutEntryOut]]:
     """The attribution opt-out list of each of the page's collections the caller
     administers; none when the read fails, noted: a list answers without them."""
@@ -553,6 +597,18 @@ async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptO
         if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
             out[ns] = entries
     return out
+
+
+async def _page_label_settings(org: str, namespaces: list[str]) -> dict[str, LabelSettingsOut]:
+    """The label settings of each of the page's collections that sets one; none when they
+    cannot be read, noted: a list answers without them."""
+    try:
+        return await label_settings.settings_out_of(
+            org, await namespace_labels.settings_of(org, namespaces)
+        )
+    except Exception as e:  # noqa: BLE001 — the list answers without the label settings
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
 
 
 async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDeleteOutput:

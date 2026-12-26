@@ -18,7 +18,9 @@ from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
+from server.memory.domain.provenance import DeclaredSourceClass
 from server.operations.arguments import PerItemInput
+from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
@@ -206,6 +208,17 @@ class MemoryRecordWriteInput(PerItemInput, AudienceInput):
     valid_at: RecordTime | None = None
     # When the fact stops being true, between 1970 and 2106; None = open-ended.
     valid_to: RecordTime | None = None
+    # The `version` memory.record.query served for the key's active record, or "absent"
+    # for a key it served none: the write is refused 409 PRECONDITION_FAILED when the
+    # active record the caller is served differs. None writes unconditionally.
+    if_record_version: str | None = Field(
+        default=None, max_length=24, pattern=r"^(absent|[0-9]{1,20})$"
+    )
+    # Declare that this record was derived from other content (`derived`) or came from
+    # outside Loom (`external`, `imported`), whose text is then fenced as data where a
+    # model reads it. The server stores `asserted` otherwise; a body may only downgrade.
+    # Default none.
+    source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     # Refused at the wire, as in both modes the record's Nullable(UUID) column cannot hold
     # it: no statement is sent for a write that would fail.
@@ -251,6 +264,9 @@ class MemoryRecordWriteOutput(AudienceEcho):
     # The lead link the record asserts when its schema declares `link`; left out otherwise,
     # and when a later write of the key stored its record first, which links the key.
     finding: FindingLink | None = Field(default=None, exclude_if=lambda value: value is None)
+    # `imported` or `external` when `fold` can hold text copied from outside Loom: the
+    # record written or the one it superseded was copied, or names no class; '' otherwise.
+    source_class: str = ""
     # The fields of the record written, and of the record this write superseded (None for
     # none): not on the wire.
     _fields: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -308,8 +324,9 @@ class MemoryRecordRow(BaseModel):
     status: Literal["active", "superseded", "rejected", "tombstoned"] = "active"
     valid_at: datetime | None = None
     valid_to: datetime | None = None
-    # The five fields below are set only by memory.record.query with a time field.
-    # The stamp of the version row served, as a decimal string.
+    # The stamp of the version row served, as a decimal string: the `if_record_version`
+    # a write over the key's active record sends. The four fields below it are set only
+    # by memory.record.query with a time field.
     version: str | None = None
     # When that version was recorded.
     recorded_at: datetime | None = None
@@ -321,6 +338,9 @@ class MemoryRecordRow(BaseModel):
     since: Literal["current", "changed", "deleted"] | None = None
     # When the record's next version was recorded; None while it has none.
     superseded_at: datetime | None = None
+    # `imported` or `external` for a record copied from outside Loom, or one that names no
+    # class; '' for any other.
+    source_class: str = ""
 
 
 class MemoryRecordQueryOutput(AudienceEcho):
@@ -329,7 +349,8 @@ class MemoryRecordQueryOutput(AudienceEcho):
     rows: list[MemoryRecordRow]
     # True when more records matched than `limit`.
     truncated: bool = False
-    # Set when `known_as_of` or `as_of` was sent: what the answer covers.
+    # What the answer covers: the past-time block when `known_as_of` or `as_of` was sent,
+    # else the records read and what the request's audience withheld.
     coverage: Coverage | None = None
 
 
@@ -345,6 +366,8 @@ class MemoryRecordHistoryInput(ReplyResume, PerItemInput, AudienceInput):
 class MemoryRecordHistoryOutput(AudienceEcho):
     # One row per stored version of the record, newest first.
     rows: list[MemoryRecordRow]
+    # What the answer covers: the versions read and what the request's audience withheld.
+    coverage: Coverage | None = None
 
 
 class MemoryRecordConflictsInput(ReplyResume, PerItemInput, AudienceInput):
@@ -377,6 +400,9 @@ class MemoryRecordConflictRow(BaseModel):
     incoming_memory_id: str = ""
     detected_at: datetime | None = None
     resolved_at: datetime | None = None
+    # `imported` or `external` when either record was copied from outside Loom, or names
+    # no class; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryRecordConflictsOutput(AudienceEcho):

@@ -5,8 +5,8 @@ rendered as Markdown. The address reads the namespace the request names and the 
 An address that names no card the reader is shown (one that does not exist, one the
 reader may not see, one of another namespace or in another spelling) is read as a
 document's, so a document an earlier build stored at a `catalog://` address stays readable
-(`card_of`, `get`). A read of a card from its start, by a request that reads as its
-token's subject alone, leaves a `catalog_card` read receipt under the card's type and
+(`card_of`, `get`). A read of a card from its start, by a request whose receipts tell it
+from another caller's, leaves a `catalog_card` read receipt under the card's type and
 name, which the catalogue section's usage prior counts (`note_card`): a later page of the
 read, or a span that starts further in, leaves none."""
 
@@ -16,6 +16,7 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
+from server.auth import reach
 from server.core.errors import ValidationError
 from server.knowledge.api.models_catalog import (
     CatalogCard,
@@ -39,6 +40,7 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.knowledge.domain.hidden_text import Served
+from server.live.domain.model import MODE_WORDS
 from server.memory.app.read_receipts import card_item, note_card
 
 CARD_FIELDS_REFUSED = (
@@ -208,13 +210,13 @@ def _probe(op: LiveOperationView) -> str:
 
 
 def _live_lines(live: LiveCardView) -> list[str]:
-    """A live source's operations as a table, an example call of each, its schema cards
-    and whether it runs ad hoc SQL."""
+    """A live source's operations as a table, with whose credential each reads, an example
+    call of each, its schema cards and whether it runs ad hoc SQL."""
     rows = [
-        "| operation | title | parameters | probe |",
-        "| --- | --- | --- | --- |",
+        "| operation | title | reads as | parameters | probe |",
+        "| --- | --- | --- | --- | --- |",
         *(
-            f"| `{op.address}` | {_cell(op.title)} | "
+            f"| `{op.address}` | {_cell(op.title)} | {MODE_WORDS[op.credential_mode]} | "
             f"{_cell('; '.join(map(_param, op.params))) or 'none'} | {_cell(_probe(op))} |"
             for op in live.operations
         ),
@@ -232,7 +234,8 @@ def _live_lines(live: LiveCardView) -> list[str]:
 
 def _composite_lines(composite: CompositeCardView) -> list[str]:
     """A composite read's parameters as a table, its parts, and the `live.query` call
-    that runs it: Loom's own text, around the parameters' admin-written descriptions."""
+    that runs it, for the audience the request named (`reach.sent_argument`): Loom's own
+    text, around the parameters' admin-written descriptions."""
     props: dict[str, Any] = composite.params.get("properties") or {}
     required = set(composite.params.get("required") or ())
     rows = [
@@ -245,7 +248,7 @@ def _composite_lines(composite: CompositeCardView) -> list[str]:
             for name, p in props.items()
         ),
     ]
-    call = {"calls": [{"id": "1", **composite.example}]}
+    call = {"calls": [{"id": "1", **composite.example}], **reach.sent_argument()}
     out = _section("Parameters", rows if props else ())
     out += _section(
         "Parts", (f"- `{p.get('id', '')}`: {p.get('kind', '')}" for p in composite.parts)

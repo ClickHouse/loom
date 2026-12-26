@@ -75,7 +75,8 @@ whose login starts with `-` or whose path starts with `//`, and a remote that ho
 character that does not print, a tab among them; white space around a remote is
 dropped. A square bracket stands in a remote only
 around the address in its host position: a remote that holds one anywhere else, written
-or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+or percent-encoded, or an SSH URL whose user info holds a `:`, written or
+percent-encoded, or a percent-encoded `/`, is
 refused with the same code, and in the same words where no other sentence of the parser
 refuses the value first, so the host and the port git reads from a remote `code.repo.add`
 takes are the ones the repository is named and keyed by. An address with a zone
@@ -219,7 +220,8 @@ Rules:
   `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
   remote the parser refuses with its scheme, host and path taken and its port read as
   a number, as for a square bracket in its path, for a percent-encoded square bracket,
-  `/` or `:` in the login of an SSH URL, for brackets that hold `v`, hex digits, a `.`
+  `/` or `:` in the login of an SSH URL, for a `:` that ends the user info of an SSH
+  URL, for brackets that hold `v`, hex digits, a `.`
   and more text, for port 0, for a `login@host:path` whose login starts with `-` or
   whose path starts with `//`, or for a character that does not print, answers the
   provider of that host, `git` for a host other than GitHub, GitLab and Bitbucket, and
@@ -1110,11 +1112,16 @@ the brackets, as `code.repo.add` stores one, so the entry has the id a checkout 
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
-the id of that owner and name on github.com. A `repo` that is neither has no id: one
-part, a host and one part such as `git.example/api`, or a `repo` that is itself written
-as a path on the machine. A first part that holds a `.` is read as a host, so
-`acme.team/api` is a host and one part and has no id. Name such an entry `owner/name`
-or `host/owner/name`. A remote is a path on
+the id of that owner and name on github.com. A `repo` that starts with an IPv6 address
+in brackets is a `host/owner/name` whose host is the address whole, as the name spells
+it, percent-decoded and lower-cased, written with a dotted quad or without
+(`[2001:db8::0.0.0.1]/owner/name`): the entry is keyed by that name and has the id a
+checkout names whose remote spells the address as the name spells it, percent-decoded. A
+`repo` that is neither has no id: one part, a host and one part such as
+`git.example/api`, or a `repo` that is itself written as a path on the machine. A first
+part that holds a `.` is read as a host, so `acme.team/api` is a host and one part and
+has no id. Name such an entry
+`owner/name` or `host/owner/name`. A remote is a path on
 the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
 `../`, `file://`, or one letter followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](#how-loom-reads-a-repository-reference)). A
@@ -1387,14 +1394,19 @@ trunk's. A branch that keeps its own readers has grants of its own, and is liste
 `left_unchanged` when the trunk's change does not reach it. A grant is not a read grant:
 it never lets a caller read a repository the caller cannot read on their own grants.
 
+From the command line, a list field takes one token per entry:
+
 ```bash
-loom call code.repo.set_access org=acme namespace=code-app 'audience_grants:=["group:eng"]'
-# adding public: a dry run, then the confirm with its hash
+loom call code.repo.set_access org=acme namespace=code-app audience_grants=group:eng
+# adding public to a trunk that holds group:eng: the dry run, then the confirm with its hash
 loom call code.repo.set_access org=acme namespace=code-app \
-  'audience_grants:=["group:eng","public"]' dry_run:=true
+  audience_grants=group:eng audience_grants=public dry_run=true
 loom call code.repo.set_access org=acme namespace=code-app \
-  'audience_grants:=["group:eng","public"]' preview_sha256=<hash>
+  audience_grants=group:eng audience_grants=public preview_sha256=<hash>
 ```
+
+`audience_grants='["group:eng"]'` sends one entry that holds that JSON text, which the
+server refuses.
 
 A call that sends `audience_grants` sends the whole list, at most 16 entries of at most
 140 characters each, and nothing of `classification`, `join_policy` or
@@ -1417,6 +1429,12 @@ of the trunk and of each branch that takes its readers, and the rows written the
 one user (shared memories, records and documents), with a `preview_sha256` over the
 change, the repository's live grants and its current audience grants, never the counts.
 A call that adds `public` without the hash answers that preview and stores nothing.
+A dry run of a change that adds or drops `public` also lists, in `withheld`, each place you
+read whose rows it would withhold from readers who cannot read a namespace they were
+written from, with the rows' estimated count (`withheld_truncated` past 200 places):
+dropping `public` hides the rows written from the repository under a removal that rested
+on it, and adding it hides the rows of the repository written from collections everyone in
+the org reads ([lapsed removals](../../architecture/labels.md#lapsed-removals)).
 A call that leaves a repository restricted, or opens it, drops `public` from its grants,
 so an opening serves `public` again only after a new dry run. A value an operator entry
 sets has no dry run: it serves `public` again once the configuration is applied at a
@@ -1454,6 +1472,41 @@ namespace added or retired on the Repositories page), which the readiness check 
 counts. The log names the entry and why (`audience_grants_spelling` for a value that is
 not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 `audience_grants_too_many` for more than 16 entries, or `public` on a restricted entry).
+
+An opened repository's card lists its trunk's **Audience grants** to every reader of its
+trunk: each group, and **Public: readable outside the org**, each marked **Set here** or
+**Configuration**. A list an operator entry sets is shown and never changed there. The
+controls show only to those the `code.repo.set_access` gate admits on the trunk. A branch
+that keeps its own readers has a list of its own, which the card does not show: set it with
+`loom call code.repo.set_access` on that branch.
+
+- A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
+  Each change sends the whole list as the card shows it, and the server stores that list.
+  When another change had moved the list since the card was read, the card names the
+  entries the save put back or took away, so the maintainer can undo it. A save that would
+  put back **Public: readable outside the org** after another change removed it stores
+  nothing: the server answers it as the dry run of that addition, or refuses it from a
+  maintainer who may not add it. After that answer, and after any other refusal, the card
+  reads the repositories again and shows the stored list.
+- **Grant readable outside the org…** is offered to a maintainer who is also an org admin,
+  and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry
+  run on the list stored at that moment and shows the code chunks, files and rows written
+  for no one user that become readable outside the org, and the namespaces that hold them,
+  then each place you read whose rows stay withheld from readers outside the org, by its
+  title, with its rows by the rule they were written under, as a collection's dry run
+  names them. When another change moved the list since the card was read, the card shows
+  the stored list and runs the dry run again on it; when that change made the repository
+  readable outside the org, the card says so and opens no confirm. **Confirm** sends the
+  dry run's hash. A confirm refused with `preview_changed` reads "Access changed since the
+  dry run. Run it again.", and **Dry run** takes it again. When another change has already
+  made the repository readable outside the org after the dry run, **Confirm** stores the
+  list the dry run showed, and the card names what it put back or took away, as after a
+  save.
+- On a restricted repository, only an org admin with a direct admin grant on it adds a
+  group, its maintainers remove entries, and nobody makes it readable outside the org.
+
+A server a release behind refuses the call and stores nothing, and the card says the change
+was not applied.
 
 ## Repository groups
 

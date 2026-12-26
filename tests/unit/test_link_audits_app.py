@@ -19,8 +19,9 @@ not stored, a serving index read per source or with no source to list, a due ind
 on a links read's path or answering past its life, an index read begun before a label
 answering the read after it, an index that cannot be read serving extractor rows strong
 or saying nothing of it, a downgrade bound past what one parameter holds as it is
-rendered, a floor count a deadline leaves short of some org at every pass, and a source
-list or worklist that names a version's audit wrongly."""
+rendered, a floor count a deadline leaves short of some org at every pass, a source list
+or worklist that names a version's audit wrongly, and a mirrored sample call run again
+that draws or stores a sample a second time."""
 
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ from typing import Any
 import pytest
 
 from server.auth import reach
-from server.core import ch_params, per_item_scope
+from server.core import ch_params, label_scope, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -85,6 +86,7 @@ from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
+from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, over_http, principal
 
 ORG, NS = "acme", "eng"
@@ -204,6 +206,8 @@ class World:
         self.noted: list[tuple[str, str, int]] = []
         self.starts = [A, B, C]
         self.starts_reads: list[tuple[str, str]] = []
+        # the label scope each starts read was asked under; None for the caller's
+        self.starts_labels: list[LabelScope | None] = []
         # what changes once a label is written, before the label's check reads it
         self.after_label: Callable[[], None] | None = None
 
@@ -225,8 +229,11 @@ class World:
         async def known_numbers(*_: Any) -> dict[str, int]:
             return {}
 
-        async def sample_source_uris(org: str, ns: str, tag: str, n: int) -> list[str]:
+        async def sample_source_uris(
+            org: str, ns: str, tag: str, n: int, *, labels: LabelScope | None = None
+        ) -> list[str]:
             w.starts_reads.append((ns, tag))
+            w.starts_labels.append(labels)
             return list(w.starts)
 
         async def candidates(
@@ -457,13 +464,13 @@ async def test_only_the_current_version_is_sampled_or_labelled(world: World) -> 
     # be given would promote it.
     # Its origin is not stored: the profile names the current version's alone.
     assert (earlier.version, earlier.serving, earlier.origin) == (1, "lead", None)
-    assert earlier.labels_to_pass is None
+    assert earlier.labels_to_promote is None
 
 
 async def test_status_answers_before_the_gate_and_sample_waits(world: World) -> None:
     world.gate = False
     status = await link_audits.handle_knowledge_links_audit(_input())
-    assert (status.version, status.labels, status.labels_to_pass, status.lower_bound) == (
+    assert (status.version, status.labels, status.labels_to_promote, status.lower_bound) == (
         2,
         0,
         73,
@@ -590,6 +597,28 @@ async def test_a_draw_spreads_its_samples_over_the_starts(world: World) -> None:
     assert [s.owner.address for s in second.samples] == [*owners[4:], *owners[:2]]
     # One arm a sample, in one statement a draw.
     assert [len(c["arms"]) for c in world.candidate_calls] == [4, 4]
+
+
+async def test_the_starts_of_a_draw_are_the_same_under_every_label_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draw's starts are its source's, read under the plain filter of the namespace and
+    kept for every caller, so the draws of callers whose label scopes differ walk one ring
+    of starts and spread their samples over it. Fails when the starts read takes the
+    caller's label scope: a caller whose scope leaves out a start's row would draw from
+    another ring."""
+    held = [LabelScope(targets=(NS,))]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(held[0], targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    tag = "source:tickets"
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    held[0] = LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)})
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    assert world.starts_reads == [(NS, tag)]
+    assert world.starts_labels == [label_scope.every_row(NS)]
 
 
 async def test_a_draw_reads_on_past_the_links_it_left_out(world: World) -> None:
@@ -911,6 +940,37 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     assert empty.samples == [] and world.starts_reads == []
 
 
+async def test_a_mirrored_sample_call_run_again_answers_the_samples_drawn_and_draws_none(
+    world: World,
+) -> None:
+    """A sample call that showed a mirrored copy keeps no stored answer, so the same call
+    sent again runs the handler. The second run answers the samples the first drew, reads
+    no link to draw from and stores no sample row, and each run retains the proof of the
+    copies its answer rests on."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    tags = (source_id_tag(MIRRORED.source_id),)
+    copies = [mirror_uri(owner, MIRRORED.source_id) for owner in (A, B)]
+    world.docs = {c: _doc(c, "Login fails", "Blocked by OPS-7.", tags=tags) for c in copies}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    world.starts = copies
+    world.candidates = [
+        {**_link(A, sample_id="00000000000000a1"), "owner_uri": copies[0]},
+        {**_link(B, sample_id="00000000000000a2"), "owner_uri": copies[1]},
+    ]
+    request = _input(action="sample", count=2)
+
+    first = await link_audits.handle_knowledge_links_audit(request)
+    drawn, reads = list(world.inserted), len(world.candidate_calls)
+    again = await link_audits.handle_knowledge_links_audit(request)
+
+    assert [s.sample_id for s in first.samples] == ["00000000000000a1", "00000000000000a2"]
+    assert again.samples == first.samples
+    assert len(drawn) == 2 and world.inserted == drawn
+    assert len(world.candidate_calls) == reads
+    proved = [sorted(a.candidate["source_uri"] for a in held) for _, held in world.retained]
+    assert proved == [sorted(copies), sorted(copies)]
+
+
 _NO_ITEMS = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)
 # A group audience, bound as the gate binds the one a request names.
 _GROUP = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
@@ -1088,11 +1148,15 @@ async def test_a_failed_insert_leaves_the_arms_where_they_were(world: World) -> 
 # --- labels -------------------------------------------------------------------------------
 
 
-async def test_a_label_writes_a_later_version_with_the_caller(world: World) -> None:
+async def test_a_label_writes_a_later_version_with_the_caller(
+    monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
     world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
     world.candidates = [_link(A, sample_id="00000000000000a1")]
     await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
-    link_audits._serving.put(ORG, link_audits.ServingIndex((), frozenset(), time.monotonic()))
+    held = link_audits.ServingIndex((), frozenset(), time.monotonic())
+    link_audits._serving.put(ORG, held)
+    reads = IndexReads(monkeypatch, [])
 
     answer = await link_audits.handle_knowledge_links_audit(
         _input(action="label", sample_id="00000000000000a1", label="correct")
@@ -1105,10 +1169,14 @@ async def test_a_label_writes_a_later_version_with_the_caller(world: World) -> N
         "-",
     )
     assert labelled["version"] > store.SAMPLE_VERSION
-    assert (answer.correct, answer.labels, answer.labels_to_pass) == (1, 1, 72)
+    assert (answer.correct, answer.labels, answer.labels_to_promote) == (1, 1, 72)
     assert answer.samples == []
-    # The labelling replica reads the serving state again at the next links read.
-    assert link_audits._serving.get(ORG) is None
+    # The labelling replica's links reads keep the held index while one read behind
+    # them takes the serving state again.
+    refresh = link_audits._serving_reads.running(ORG)
+    assert link_audits._serving.get(ORG) is held and refresh is not None
+    assert await refresh is link_audits._serving.get(ORG) is not held
+    assert reads.calls == ["sources", "profiles", "labels"]
 
 
 async def test_label_of_an_unreadable_sample_is_not_found(world: World) -> None:
@@ -1161,7 +1229,7 @@ async def test_an_owner_the_label_scope_leaves_out_is_neither_sampled_nor_labell
 
 
 async def test_a_label_written_as_its_version_stops_is_retired_and_refused(
-    world: World,
+    monkeypatch: pytest.MonkeyPatch, world: World
 ) -> None:
     """An apply that stops the inline version, or a removal of the source, between the
     label's reads and its write retired the version's labels before the label landed:
@@ -1172,6 +1240,7 @@ async def test_a_label_written_as_its_version_stops_is_retired_and_refused(
     world.candidates = [_link(A, sample_id="00000000000000a1")]
     await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
     drawn = dict(world.rows["00000000000000a1"])
+    IndexReads(monkeypatch, [])
     label = {"action": "label", "sample_id": "00000000000000a1", "label": "correct"}
     narrowed = SourceProfile.model_validate({"extractors": [{**TICKET, "version": 3}]})
     for change in (
@@ -1187,7 +1256,9 @@ async def test_a_label_written_as_its_version_stops_is_retired_and_refused(
         retired = world.rows["00000000000000a1"]
         assert (retired["label"], retired["removed"]) == ("correct", 1)
         assert retired["version"] == world.inserted[-2]["version"] + 1
-        assert link_audits._serving.get(ORG) is None
+        # Refused, it still reads the serving state again.
+        refresh = link_audits._serving_reads.running(ORG)
+        assert refresh is not None and await refresh is link_audits._serving.get(ORG)
 
     world.profile, world.source, world.rows["00000000000000a1"] = PROFILE, SRC, dict(drawn)
     world.after_label = lambda: setattr(world, "profile", StoredProfile(PROFILE.profile, version=4))
@@ -1419,9 +1490,9 @@ async def test_a_due_index_answers_while_one_read_replaces_it_behind(
 async def test_a_label_does_not_take_an_index_read_begun_before_it(
     monkeypatch: pytest.MonkeyPatch, fresh: None
 ) -> None:
-    """A read of the index runs, its labels read, when a label drops the index: the links
-    read that misses it next takes a read begun after the label, which holds it, and the
-    earlier read's answer is neither kept nor served to it."""
+    """A read of the index runs, its labels read, when a label reads it again: the read
+    the label starts, which holds it, is the one kept and served, and the earlier read's
+    answer, ending after it, is not stored over it."""
     labels: list[dict[str, Any]] = []
     IndexReads(monkeypatch, labels)
     reading, gate = asyncio.Event(), asyncio.Event()
@@ -1441,14 +1512,46 @@ async def test_a_label_does_not_take_an_index_read_begun_before_it(
     await reading.wait()
 
     labels.append(_counts(NS, "tickets", "ticket_refs", 2, 73, 0))
-    link_audits._drop_serving(ORG)
-    after = await asyncio.wait_for(link_audits.serving_index(ORG), 5)
+    link_audits._relabelled(ORG)
+    refresh = link_audits._serving_reads.running(ORG)
+    assert refresh is not None
+    after = await asyncio.wait_for(refresh, 5)
     gate.set()
     earlier = await before
 
-    assert after is not None and earlier is not None
     assert (NS, ASSERTER) in after.strong and (NS, ASSERTER) not in earlier.strong
     assert link_audits._serving.get(ORG) is after and calls == 2
+    assert await link_audits.serving_index(ORG) is after
+
+
+async def test_a_label_leaves_another_orgs_index_read_to_land(
+    monkeypatch: pytest.MonkeyPatch, fresh: None
+) -> None:
+    """A label in one org touches no other org's index: a read of another org's index
+    running across the label is stored, so that org's next links read takes it."""
+    IndexReads(monkeypatch, [])
+    reading, gate = asyncio.Event(), asyncio.Event()
+
+    async def org_label_counts(org: str) -> list[dict[str, Any]]:
+        if org == "beta":
+            reading.set()
+            await gate.wait()
+        return []
+
+    monkeypatch.setattr(store, "org_label_counts", org_label_counts)
+    held = link_audits.ServingIndex((), frozenset(), time.monotonic())
+    link_audits._serving.put(ORG, held)
+    other = asyncio.ensure_future(link_audits.serving_index("beta"))
+    await reading.wait()
+
+    link_audits._relabelled(ORG)
+    refresh = link_audits._serving_reads.running(ORG)
+    assert refresh is not None and link_audits._serving.get(ORG) is held
+    await refresh
+    gate.set()
+    stored = await other
+
+    assert stored is not None and link_audits._serving.get("beta") is stored
 
 
 async def test_serving_index_unreadable_fails_closed(
@@ -1533,6 +1636,8 @@ async def test_a_below_floor_default_is_due_and_counted(
         return [ORG]
 
     monkeypatch.setattr(store, "labelled_orgs", labelled_orgs)
+    # A count that reached no labelled org yet, as after a restart, answers none, not 0.
+    assert await link_audits.below_floor_count(stop_at=time.monotonic()) is None
     assert await link_audits.below_floor_count(stop_at=time.monotonic() + 60) == 1
     # A count the deadline cuts short counts the org as the last count that read it.
     assert await link_audits.below_floor_count(stop_at=time.monotonic()) == 1
@@ -1543,30 +1648,32 @@ async def test_a_floor_count_cut_short_goes_on_at_the_next(
 ) -> None:
     """Each count's deadline lets it read one org: the counts read the orgs in turn, each
     counting the orgs it did not reach as the last count that read them did, so every
-    org is counted; an org with no label left drops out."""
+    org is counted; none is answered until every org was read once, since a sum without
+    an unread org could read 0 where versions are below the floor. An org with no label
+    left drops out."""
     below = {"acme": 1, "beta": 2, "gamma": 0}
     orgs = sorted(below)
     read: list[str] = []
-    now = [time.monotonic()]
+    clock = ManualClock()  # the module's clock alone: the event loop's keeps running
 
     async def labelled_orgs() -> list[str]:
         return list(orgs)
 
     async def read_index(org: str) -> Any:
         read.append(org)
-        now[0] += 1
+        clock.advance(1)
         version = SimpleNamespace(serving=SimpleNamespace(verdict=Verdict.BELOW_FLOOR))
         return SimpleNamespace(versions=[version] * below[org])
 
     monkeypatch.setattr(store, "labelled_orgs", labelled_orgs)
     monkeypatch.setattr(link_audits, "read_index", read_index)
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(link_audits, "time", clock)
 
-    counts = [await link_audits.below_floor_count(stop_at=now[0] + 1) for _ in range(4)]
+    counts = [await link_audits.below_floor_count(stop_at=clock.t + 1) for _ in range(4)]
 
-    assert read == ["acme", "beta", "gamma", "acme"] and counts == [1, 3, 3, 3]
+    assert read == ["acme", "beta", "gamma", "acme"] and counts == [None, None, 3, 3]
     orgs.remove("beta")
-    assert await link_audits.below_floor_count(stop_at=now[0] + 1) == 1
+    assert await link_audits.below_floor_count(stop_at=clock.t + 1) == 1
     assert read[-1] == "gamma"
 
 
@@ -1619,6 +1726,6 @@ async def test_source_list_fills_each_extractor_audit(
     await link_audits.fill_serving(ORG, NS, [entry])
 
     current, earlier = entry.extractors
-    assert (current.serving, current.labels, current.labels_to_pass) == ("lead", 50, 23)
+    assert (current.serving, current.labels, current.labels_to_promote) == ("lead", 50, 23)
     assert current.lower_bound == pytest.approx(0.92865, abs=1e-5)
     assert (earlier.serving, earlier.labels) == (None, None)

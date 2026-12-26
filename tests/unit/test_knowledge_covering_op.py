@@ -232,6 +232,22 @@ async def test_a_copied_document_s_row_names_its_class_and_no_title_over_mcp(
     assert row.location == "[doc://a.md] Alpha doc › Alpha"
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_row_of_a_document_that_names_no_class_is_read_as_copied(
+    world: World, stored: str
+) -> None:
+    """A row of a document that stores no class, or one Loom does not know, names
+    `imported` (`provenance.fenced_class`), so over MCP its location leaves the title to
+    the fence and its guidance reads the same class. Fails when the row names the stored
+    class as it is."""
+    world.anchors = [anchor_row("doc://a.md", section_key="k1", section_path=["Alpha"])]
+    world.documents = [page_document("doc://a.md", title="Alpha doc", source_class=stored)]
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        (row,) = (await _rows(path="src/billing/invoice.py")).rows
+    assert (row.source_class, row.location) == ("imported", "[doc://a.md] › Alpha")
+    assert row.use_guidance is not None and row.use_guidance.source_class == "imported"
+
+
 async def test_a_row_reads_the_marks_of_its_own_section_key(world: World) -> None:
     """Fails when a row reads the guidance of a sibling section on the same heading path,
     or the document-level row reads the preamble's mark, both filed under one path."""

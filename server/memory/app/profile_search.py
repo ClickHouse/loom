@@ -36,7 +36,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, naming
+from server.core.ifc import PERSONAL
 from server.core.label_scope import LabelScope
 from server.embedding.bound import fit_search_query
 from server.embedding.documents import fit_inputs
@@ -165,7 +166,8 @@ def rank_profile_hits(
     """A section with a current vector (in `sims`) passes on the semantic gate
     alone; one without passes on the word rule. Semantic hits rank by
     similarity, then the word matches in row order. The runner-up is the best
-    OTHER scored section of the same namespace. Pure."""
+    OTHER scored section of the same namespace. A section kept for one user reads
+    `personal`; `label_sections` labels the others by their namespace. Pure."""
     by_ns: dict[str, list[float]] = {}
     for ident, score in sims.items():
         by_ns.setdefault(ident[0], []).append(score)
@@ -180,6 +182,9 @@ def rank_profile_hits(
             "namespace": row.get("namespace"),
             "agent": row.get("agent"),
         }
+        if str(row.get("user_id") or "") not in naming.ANONYMOUS_IDS:
+            # A section kept for one user is theirs, whatever its namespace's label.
+            hit["audience_label"] = PERSONAL
         sim = sims.get(_ident(row))
         if sim is None:
             if lexical(query, label, value):

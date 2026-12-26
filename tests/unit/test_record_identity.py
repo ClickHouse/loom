@@ -110,6 +110,13 @@ class _CH:
     async def query_one(self, sql, params=None):
         return None  # no active record for the key: nothing to fold onto
 
+    async def query_all(self, sql, params=None):
+        """The key's active records under each name: `query_one`'s, under the target."""
+        row = await self.query_one(sql, params)
+        if row is None:
+            return []
+        return [{**row, "namespace": params["names"][0], "version": 1}]
+
 
 def _write(fields: dict[str, dict[str, Any]], memory_key: str = "") -> tuple[Any, _CH]:
     from server.memory.api.models_records import MemoryRecordWriteInput

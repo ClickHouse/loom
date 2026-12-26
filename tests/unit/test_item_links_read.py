@@ -105,7 +105,7 @@ async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) ->
     seed, *others = graph["nodes"]
     assert seed == {
         "address": SEED, "title": "Seed", "kind": "document", "namespace": "pub",
-        "state": "live", "hop": 0, "degree": 2,
+        "source_class": "asserted", "state": "live", "hop": 0, "degree": 2,
     }  # fmt: skip
     assert {n["address"]: (n["title"], n["state"], n["hop"]) for n in others} == {
         "docs/issue.md": ("Issue", "live", 1),
@@ -170,6 +170,26 @@ async def test_each_node_names_its_items_source_class(world: LinkWorld) -> None:
         "docs/copied.md": "external",
         "entity:error_code/62": None,
     }
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_node_of_an_item_that_names_no_class_is_read_as_copied(
+    world: LinkWorld, stored: str
+) -> None:
+    """Fails when the node of an item that stores no class, or one Loom does not know, names
+    the stored class as it is: the seed of one item's read, a linked item's node, and each
+    seed of a read of several items. Over MCP its title would then reach the model
+    unfenced."""
+    world.heads[("pub", SEED)].source_class = stored
+    world.doc("docs/old.md", source_class=stored)
+    world.link(SEED, SEED, "docs/old.md")
+    read_as = {SEED: "imported", "docs/old.md": "imported"}
+
+    graph = await world.get(SEED)
+    assert {n["address"]: n.get("source_class") for n in graph["nodes"]} == read_as
+
+    several = await world.get_many([SEED, "docs/old.md"])
+    assert {n["address"]: n.get("source_class") for n in several["nodes"]} == read_as
 
 
 async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:
@@ -416,6 +436,37 @@ async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWor
     )
     assert nodes["docs/old.md"]["state"] == "gone"
     assert nodes["docs/new.md"]["state"] == "revised"
+
+
+async def test_a_board_end_is_an_unresolved_board_and_another_unstored_end_dropped(
+    world: LinkWorld,
+) -> None:
+    """Fails when a board listing's member link is dropped for want of an item at the
+    board's address, or when any other address no item holds is served."""
+    board = "github://acme/projects/7"
+    world.link(SEED, SEED, board, relation="member_of")
+    world.link(SEED, SEED, "github://acme/projects/7/views/1", relation="member_of")
+    world.link(SEED, SEED, "docs/never.md")
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert list(nodes) == [board]
+    assert (nodes[board]["state"], nodes[board]["kind"]) == ("unresolved", "board")
+    assert (nodes[board]["title"], nodes[board]["namespace"]) == ("", "")
+
+
+async def test_a_revision_attribute_that_is_not_ascii_digits_names_no_revision(
+    world: LinkWorld,
+) -> None:
+    """Fails when a link's `revision` attribute is read with `str.isdigit` alone, which
+    passes digits `int` refuses: the read would raise, where a link whose attribute is no
+    number names no revision and its item reads live."""
+    world.doc("docs/new.md", revision=3)
+    world.link(SEED, SEED, "docs/new.md", attributes={"revision": "\u00b2"})
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert nodes["docs/new.md"]["state"] == "live"
 
 
 async def test_a_retired_owners_links_vanish_and_a_link_toward_it_reads_gone(
@@ -1182,18 +1233,20 @@ async def test_a_links_read_is_priced_as_its_own_shape(
     shapes = OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
     walk, links = item_links_read.WALK_SHAPE, item_links_read.LINKS_SHAPE
     assert shapes[walk] > shapes[links]
-    note_budget_shape("")
-    await handled()
-    assert current_budget_shape() == ""
-    await handled(links={})
-    assert current_budget_shape() == links
-    await handled(links={"depth": 2})
-    assert current_budget_shape() == walk
-    await handled(links={"depth": 2}, fields=["source_uri"])  # the graph alone
-    assert current_budget_shape() == walk
+
+    async def priced(**fields: Any) -> str:
+        """The shape a request of `fields` is priced as, from none, as each request
+        starts (`begin_request`)."""
+        note_budget_shape("")
+        await handled(**fields)
+        return current_budget_shape()
+
+    assert await priced() == ""
+    assert await priced(links={}) == links
+    assert await priced(links={"depth": 2}) == walk
+    assert await priced(links={"depth": 2}, fields=["source_uri"]) == walk  # the graph alone
     monkeypatch.setattr(settings, "knowledge_links_traverse_max_hops", 1)
-    await handled(links={"depth": 2})
-    assert current_budget_shape() == links
+    assert await priced(links={"depth": 2}) == links
 
 
 async def test_get_names_the_link_options_it_does_not_serve(
@@ -1208,7 +1261,7 @@ async def test_get_names_the_link_options_it_does_not_serve(
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={}, records={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 
@@ -1251,10 +1304,11 @@ def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
     copied = Graph(nodes=[*trusted.nodes, node("b", "external", 1)], edges=[])
     plain = units.reply_chars(copied.model_dump(mode="json"))
 
-    assert item_links_read.graph_chars(copied, "asserted", fenced=False) == plain
-    fenced = item_links_read.graph_chars(copied, "asserted", fenced=True)
+    mcp = ReplyBudget(fences_copied_text=True)
+    assert item_links_read.graph_chars(copied, "asserted", ReplyBudget()) == plain
+    fenced = item_links_read.graph_chars(copied, "asserted", mcp)
     assert fenced > plain + len(prompt_fence.UNTRUSTED_NOTE)
-    assert item_links_read.graph_chars(trusted, "asserted", fenced=True) == units.reply_chars(
+    assert item_links_read.graph_chars(trusted, "asserted", mcp) == units.reply_chars(
         trusted.model_dump(mode="json")
     )
 

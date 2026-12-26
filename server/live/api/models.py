@@ -11,17 +11,26 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
     StringConstraints,
+    model_serializer,
     model_validator,
 )
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import AudienceEcho, AudienceInput, Cut, Envelope
+from server.core.read_envelope import (
+    Applied,
+    AudienceEcho,
+    AudienceInput,
+    Coverage,
+    Cut,
+    Envelope,
+)
 from server.live.domain.formats import Format
 from server.live.domain.model import LegResult
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
@@ -296,6 +305,58 @@ class LiveReceipt(BaseModel):
     rows: int
 
 
+class CompositeRef(BaseModel):
+    """The composite read a call ran: its name, the approved digest that served it, and
+    what identifies its answer."""
+
+    name: str
+    digest: str
+    # The sha256 of the composite, the digest, the bound parameters and each part's
+    # receipt in order; null for a refused call.
+    receipt: str | None = None
+
+
+class CompositePart(BaseModel):
+    """One part of a composite read's answer, in the declaration's order."""
+
+    # The part's id in the declaration.
+    id: str
+    # search (search.query), fetch (knowledge.get), query (knowledge.query) or live
+    # (live.query): the op it ran, in process under the caller's identity.
+    kind: Literal["search", "fetch", "query", "live"]
+    status: CallStatus
+    # Why it did not answer ok, as a fixed lower-case reason; a part never carries a
+    # message.
+    reason: str | None = None
+    # How to fix a refused part: the setting, its limit and what the part sent.
+    rewrite: dict[str, Any] | None = None
+    # What the part read: its op's own coverage, or one leg `part:<id>`.
+    coverage: Coverage
+    # The sha256 of its op, its id, its bound request and its whole result; null for a
+    # part that answered nothing.
+    receipt: str | None = None
+    elapsed_ms: int = 0
+    # A list a binding filled, cut to the most its op takes, by `<part>.<path>`.
+    applied: list[Applied] = Field(default_factory=list)
+    # Its op's answer in that op's own shape, less a coverage block that moved to
+    # `coverage`; a live part's call answer less its id, status, reason and receipt. Null
+    # for a part that answered nothing, or whose result the reply budget left out.
+    result: Annotated[dict[str, Any] | None, CONTENT] = None
+    # True: the reply budget left its result out; left out when false.
+    truncated: bool = False
+
+    @model_serializer(mode="wrap")
+    def _drop_untruncated(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not data.get("truncated"):
+            data.pop("truncated", None)
+        return data
+
+
+# A composite call's own fields, left out of every other call's answer.
+_COMPOSITE_FIELDS: Final = ("composite", "params", "coverage", "parts")
+
+
 class LiveCallResult(BaseModel):
     """One call's answer, in the request's order."""
 
@@ -353,6 +414,24 @@ class LiveCallResult(BaseModel):
     rewrite: Annotated[dict[str, Any] | None, CONTENT] = None
     # What identifies the full result, in any format and however much of it is carried.
     receipt: LiveReceipt | None = None
+    # A call of a composite read (<namespace>/composite/<name>): the composite and the
+    # approved digest that ran; left out of any other call.
+    composite: CompositeRef | None = None
+    # A composite call's parameters as bound, defaults included.
+    params: dict[str, Any] | None = None
+    # A composite call's coverage: one leg `part:<id>` per part.
+    coverage: Coverage | None = None
+    # A composite call's parts, each its own answer, in the declaration's order.
+    parts: list[CompositePart] | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_composite_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Any other call's answer is byte for byte the answer without them.
+        data: dict[str, Any] = handler(self)
+        for key in _COMPOSITE_FIELDS:
+            if data.get(key, 0) is None:
+                data.pop(key)
+        return data
 
 
 class LiveQueryOutput(Envelope, AudienceEcho):

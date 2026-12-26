@@ -326,7 +326,7 @@ function flaggedTotal(proposal: MemoryProposal): number {
  *  the session memories waiting for the caller's review, which it keeps or drops; it is on
  *  when the panel opens where the namespace is the caller's own, so the list opens on what
  *  the Review queue's count holds. */
-export function ProposalsPanel() {
+export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | null }) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [rows, setRows] = useState<MemoryProposal[] | null>(null);
@@ -403,9 +403,11 @@ export function ProposalsPanel() {
   // In a namespace that is the caller's own a writer keeps and drops the session memories
   // it wrote, and the server leaves any other row undecided (`not_writer`); elsewhere only
   // an administrator decides.
-  const decideReason = own
-    ? callReason("memory.proposal_decide", roleRead, whoami, identity.namespace)
-    : roleReason("admin", roleRead, whoami, identity.namespace);
+  const decideReason =
+    scopeReason ??
+    (own
+      ? callReason("memory.proposal_decide", roleRead, whoami, identity.namespace)
+      : roleReason("admin", roleRead, whoami, identity.namespace));
 
   // A person accepts: signed in and no service account, or with sign-in off the single
   // user of a server only this machine reaches, who has no second person to wait for. In a
@@ -468,7 +470,7 @@ export function ProposalsPanel() {
   // beside each page's, for a role that reaches the curator's report. Any other role makes
   // no call. The lines on screen stay until the read answers, so a row changes height once
   // when the list is read again, and a read that fails changes none of them.
-  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
+  const readsOpinions = !scopeReason && callReason("curator.status", roleRead, whoami, identity.namespace) === null;
   const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
   // The namespace's newest request for opinions, which the same read answers, and what a
   // read of the opinions first failed with since the line was clear: null when none
@@ -796,7 +798,9 @@ export function ProposalsPanel() {
   // The selected rows a request for the model's opinions was opened on, in the list's order.
   const [asking, setAsking] = useState<string[] | null>(null);
   const askReason =
-    callReason("curator.opinions_request", roleRead, whoami, identity.namespace) ?? opinionsGate(prerequisites);
+    scopeReason ??
+    callReason("curator.opinions_request", roleRead, whoami, identity.namespace) ??
+    opinionsGate(prerequisites);
   // A decision takes one pending row per key and call, so a batch holds one row per key.
   // Escape clears the selection only while no dialog is over the list.
   const selection = useRowSelection(batchable, {
@@ -888,9 +892,8 @@ export function ProposalsPanel() {
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
       <p className="m-0 mb-3 text-sm text-text-muted">
-        A proposal is a suggested memory awaiting review. Accept it to make it available in normal searches, or reject
-        it to keep it out. A disagreement goes to Conflicts on acceptance. Pass and fail counts show how graded runs
-        that used the proposal turned out.
+        A proposal is a suggested memory. Accept it to include it in searches or reject it to keep it out. If it
+        disagrees with a saved memory, review both in Conflicts after accepting.
       </p>
       <Modal
         open={review !== null}
@@ -1238,16 +1241,19 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
   );
 }
 
-/** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
- *  nothing. */
+/** Show the reason for a warning where the reviewer first sees it. */
 function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      {"served" in opinion
-        ? `Model opinion: ${opinion.served.verdict.title}`
-        : `Needs a new opinion: ${opinion.withheld.title}`}
+      {"served" in opinion ? (
+        <>
+          {`Model opinion: ${opinion.served.verdict.title}`}
+          {opinion.served.verdict.code !== "fits" && `. ${opinion.served.reason.title}.`}
+        </>
+      ) : (
+        `Needs a new opinion: ${opinion.withheld.title}`
+      )}
     </div>
   );
 }

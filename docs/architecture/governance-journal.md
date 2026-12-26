@@ -21,7 +21,9 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
 1. Its record goes to the outbox first. When the write fails, the removal is refused
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
-   retryable, and nothing is removed.
+   retryable, and nothing is removed. A `memory.delete` that finds only versions its
+   caller is not served removes nothing and answers as for a missing key instead, so
+   the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
 3. Under the Postgres memory authority, a removal whose head commits in Postgres
@@ -171,7 +173,7 @@ erasure's documents once their legal hold is released (`hold_waits.run_released`
 So do the steps of an erasure `loom reconcile` runs again (`replay._run_steps`), the
 checks `loom erasure-re-verify --completed-since` makes of a completed erasure
 (`hygiene._re_verify_completed`) and the deletes of the cached answers a speaker erasure
-drops (`speaker_saga._drop_answer_caches`). The
+drops (`speaker_saga.drop_answer_caches`). The
 check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it
@@ -194,21 +196,23 @@ inside: a scope's copy (`authority_mover.copy_scope`) runs on `authority.move` a
 namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
 the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLES`, and an
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
-content table. The whole-only deletes of a document purge (`document_purge._whole_only`)
-are held to `knowledge.document_purge`'s tables by the strict-guard cases in
-`tests/unit/test_document_purge_store.py`, and `tests/unit/test_document_purge_coverage.py`
-fails for a content table of the purge's own list, `document_purge.PURGED_TABLES`, that the
-path's tables leave out. A delete function two paths reach has one
-`DELETE_SITES` entry: the deletes of originals that the `document_blob_gc` sweep shares
-with the purge (`blobs.delete`, `pg_blobs.delete`, `pg_blobs.delete_uploads`) are mapped to
-the purge's path and held to `knowledge.blob_gc`'s tables by the strict-guard cases in
-`tests/unit/test_document_blob_gc.py`. The tombstone purge of the `knowledge_retired_purge`
-pass (`document_purge.purge_page`, whose table is a loop variable), the turn-map delete
-the pass shares with a move's take-back (`discussion_turns.delete_revisions`, mapped to
-`knowledge.reingest`) and the postings delete it reaches through
-`chunk_terms.delete_versions` (`chunk_terms.delete_version_ids`, mapped to
-`knowledge.chunk_terms`, the path of the postings pass that calls it directly) are held to
-`knowledge.retired_purge`'s tables by the strict-guard cases in
+content table. `loom authority migrate --abort` empties the whole copy
+(`authority_mover.abort`) on `authority.abort`; its tables are written out in
+`authority_mover.ABORT_TABLES`, a tuple the scan follows. The whole-only deletes of a
+document purge (`document_purge._whole_only`) are held to `knowledge.document_purge`'s
+tables by the strict-guard cases in `tests/unit/test_document_purge_store.py`, and
+`tests/unit/test_document_purge_coverage.py` fails for a content table of the purge's own
+list, `document_purge.PURGED_TABLES`, that the path's tables leave out. A delete function
+two paths reach has one `DELETE_SITES` entry: the deletes of originals that the
+`document_blob_gc` sweep shares with the purge (`blobs.delete`, `pg_blobs.delete`,
+`pg_blobs.delete_uploads`) are mapped to the purge's path and held to `knowledge.blob_gc`'s
+tables by the strict-guard cases in `tests/unit/test_document_blob_gc.py`. The tombstone
+purge of the `knowledge_retired_purge` pass (`document_purge.purge_page`, whose table is a
+loop variable), the turn-map delete the pass shares with a move's take-back
+(`discussion_turns.delete_revisions`, mapped to `knowledge.reingest`) and the postings
+delete it reaches through `chunk_terms.delete_versions` (`chunk_terms.delete_version_ids`,
+mapped to `knowledge.chunk_terms`, the path of the postings pass that calls it directly)
+are held to `knowledge.retired_purge`'s tables by the strict-guard cases in
 `tests/unit/test_retired_purge.py`. An erasure step function that a worker pass
 calls outside a saga, which the scan maps to `erasure.request`, is held to its pass's path
 the same way: a vector index build's partition drop (`steps_index_vectors._drop_partitions`)
@@ -221,21 +225,24 @@ an owner's deletion shares with a namespace erasure and an org's deletion
 (`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
 `source_worker.owner_delete`'s tables by the strict-guard cases in
 `tests/unit/test_connected_account_contracts.py`. The index reset of a provider rebuild
-(`provider_index.reset_derived_index`) empties each table of `INDEX_SPECS` in a loop the
-scan does not follow, so the scan reads only its catalogue index: a strict-guard case in
-`tests/unit/test_provider_rebuild_inventory.py` holds all three tables to
+(`provider_index.reset_derived_index`) empties each index table and its staging table
+(`vector_index_ddl.INDEX_TABLES`) in a loop the scan does not follow, so the scan reads
+only its catalogue index: a strict-guard case in
+`tests/unit/test_provider_rebuild_inventory.py` holds all five tables to
 `provider.index_reset`'s.
 
-The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
-in the caller's pair) are held to `decision.purge`'s tables by
+The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives in
+the caller's pair) are held to `decision.purge`'s tables by
 `tests/unit/test_decision_purge_coverage.py` and the strict-guard case in
-`tests/unit/test_decision_purge.py`. The decision cascade's tombstone of a head retires
-what the row derived inside `decision.cascade`: a writer can store a procedure under a
-mined decision's key, since `memory.set` keeps the key's memory id and takes the caller's
-type and the cascade reads heads by identity, and such a head's run ledger goes with it
+`tests/unit/test_decision_purge.py`. The decision cascade's tombstone of a head retires what
+the row derived inside `decision.cascade`: a writer can store a procedure under a mined
+decision's key, since `memory.set` keeps the key's memory id and takes the caller's type and
+the cascade reads heads by identity, and such a head's run ledger goes with it
 (`lifecycle.delete_procedure_runs_by_key`, mapped to `memory.delete`), held to
 `decision.cascade`'s table by the strict-guard case in
-`tests/unit/test_decision_cascade_legs.py`.
+`tests/unit/test_decision_cascade_legs.py`. The twin purge's delete
+(`prefix_twin.purge_twin`, whose table the vector-table map names) is held to
+`code.twin_purge` by the strict-guard case in `tests/unit/test_code_twin_purge.py`.
 
 ## Governance field changes
 

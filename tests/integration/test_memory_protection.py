@@ -14,8 +14,10 @@ LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import functools
 import json
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -25,7 +27,10 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import pg
+from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_value
 from server.identity.api.models import NamespaceRollbackInput, NamespaceSnapshotOutput
 from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.memory.api.models_bulk import MemoryBulkSetInput
@@ -34,16 +39,20 @@ from server.memory.api.models_import import MemoryImportInput
 from server.memory.app import (
     blacklist_sweep,
     bulk_set,
+    conflicts,
     decision_review,
     handlers,
     key_supersession,
     memory_import,
     pipeline,
+    run_retention,
     snapshot_rows,
 )
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import protection
-from server.memory.store import MemoryRow, lifecycle, protection_gate, reads
+from server.memory.store import MemoryRow, lifecycle, pg_memory, protection_gate, reads
+from server.memory.store.inserts import insert_memory_versions
+from server.memory.store.rows import build_memory_version_row, next_version
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -52,8 +61,6 @@ from tests.integration._eventually import wait_until
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import protect_from_agents, unique_org
 from tests.integration._spawn import loom_server
-
-pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
 
 NS, AGENT = "team", "notes"
 ANN = "ann@loom.test"
@@ -93,6 +100,8 @@ class _Team:
         protect_from_agents(ch, self.org, NS)
 
     def post(self, who: str, op: str, **body: Any) -> httpx.Response:
+        if who == "bot" and op in ("memory.pin", "memory.set"):
+            body = {"labels": [], **body}  # a bot that read nothing says where its text is from
         return self.http.post(
             f"/v1/{op}",
             json={**self.base, **body},
@@ -526,7 +535,7 @@ def test_a_sweep_reaches_the_rows_past_a_page_of_protected_ones(
 
     async def matches() -> list[Any]:
         found = "SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String}"
-        return await _in_process.get_client().query_all(found, params={"org": team.org})
+        return await get_client().query_all(found, params={"org": team.org})
 
     wait_until(
         lambda: _in_process.run(matches)[0]["n"] == 3, max_wait=60, description="the three rows"
@@ -534,6 +543,26 @@ def test_a_sweep_reaches_the_rows_past_a_page_of_protected_ones(
     swept = _in_process.run(lambda: _swept(team, limit=1))
     assert (swept.tombstoned, swept.truncated) == (1, True)
     assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_a_sweep_leaves_a_row_rewritten_since_its_match(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep tombstones a row for the text its writer has replaced between the
+    match and the tombstone."""
+    rewritten = team.set("bot", SLOW, memory_key="rewritten")["memory_id"]
+    matched = team.set("bot", SLOW, memory_key="matched")["memory_id"]
+    skipper = protection_gate.skipper
+
+    async def late(*args: Any, **more: Any) -> Callable[[Any], bool]:
+        team.call("bot", "memory.update", memory_key="rewritten", value="Payouts take a day.")
+        return await skipper(*args, **more)
+
+    monkeypatch.setattr(protection_gate, "skipper", late)
+    swept = _in_process.run(lambda: _swept(team))
+    assert (swept.error, swept.matched, swept.tombstoned) == ("", 2, 1)
+    assert (_gone(team, rewritten), _gone(team, matched)) == (False, True)
 
 
 @pytest.mark.usefixtures("as_agent")
@@ -569,7 +598,8 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
     """The rows a merge may take, which a dry run counts without asking a model."""
     for n in range(3):
-        team.set("bot", f"Refunds take five days to settle, says bank {n}.", memory_key=f"k{n}")
+        text = f"Refunds take five days to settle, says bank {n}."
+        team.set("bot", text, memory_key=f"k{n}", wait_for_verdict=True)
     row = team.call("ann", "memory.get", agent=AGENT, memory_key="k0")
     team.call("ann", "memory.verify", memory_id=row["memory_id"])
 
@@ -795,7 +825,7 @@ async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> 
         actor="",
     )
     _pending, left = await snapshot_rows.insert_version_rows(
-        snapshot_rows.checked_rows(rows), ch=_in_process.get_client()
+        snapshot_rows.checked_rows(rows), ch=get_client()
     )
     return left
 
@@ -827,6 +857,291 @@ def test_rule_turned_on_before_a_bulk_commit(
     assert _gone(team, plain) or team.head(plain).version > before[1].version
 
 
+SHADOW = f"{NS}~derived"
+
+
+def _stored(team: _Team, namespace: str, memory_key: str = KEY) -> MemoryRow:
+    """The row stored at a key under `namespace`, whoever may read it."""
+    key = (team.org, namespace, AGENT, "-", "-", memory_key)
+    read = functools.partial(reads.memory_rows_by_identity_keys, [key], sequential=True)
+    return _in_process.run(read)[key]
+
+
+def _from_elsewhere(team: _Team, value: str) -> str:
+    """The id of the memory ann writes at KEY from what she read in another namespace, which
+    the derived shadow holds."""
+    team.call("ann", "memory.set", **_note(SLOW), namespace="elsewhere")
+    mine = team.set("ann", value, labels=["elsewhere"])
+    assert mine["input_namespaces"] == ["elsewhere"], mine
+    return str(mine["memory_id"])
+
+
+async def _batch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
+    """As an extraction writes, which labels no entry."""
+    entries = [_entry("No refund is paid.", memory_key=KEY), _entry(TEXT, memory_key=PLAIN)]
+    batch = MemoryBulkSetInput(org=team.org, namespace=NS, agent=AGENT, entries=entries)
+    return len((await bulk_set.handle_memory_bulk_set(batch)).skipped_protected)
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("change", [_batch, _rollback, _restore])
+def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
+    team: _Team,
+    change: Callable[[_Team, datetime, NamespaceSnapshotOutput], Awaitable[int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ann replaced a memory from what she read elsewhere, and verified it: a row in the
+    target would take its place. The rest of the batch is changed, with one round too."""
+    monkeypatch.setattr(settings, "pg_admission_rounds", 1)
+    team.set("bot")
+    plain = team.set("bot", memory_key=PLAIN)["memory_id"]
+    as_of = datetime.now(UTC)
+    taken = NamespaceSnapshotOutput(**team.call("bot", "namespace.snapshot"))
+    mine = _from_elsewhere(team, OTHER)
+    team.call("ann", "memory.verify", memory_id=mine)
+    team.call("bot", "memory.update", memory_key=PLAIN, value=SLOW)
+    before = _stored(team, SHADOW), team.head(plain).version
+    assert _in_process.run(lambda: change(team, as_of, taken)) == 1
+    assert _stored(team, SHADOW) == before[0]
+    assert team.call("ann", "memory.get", agent=AGENT, memory_key=KEY)["value"] == OTHER
+    assert team.head(plain).version > before[1]
+
+
+def _held_apart(team: _Team, **more: Any) -> tuple[MemoryRow, MemoryRow]:
+    """A live row at KEY in the target beside the newer memory of the shadow that ann
+    verified, as a restore of the target alone leaves them: the row, which holds `more`,
+    and the memory."""
+    team.set("bot", **more)
+    old = _stored(team, NS)
+    team.call("ann", "memory.verify", memory_id=_from_elsewhere(team, OTHER))
+    memory = _stored(team, SHADOW)
+    back = build_memory_version_row(old, version=memory.version - 1)
+
+    async def restore() -> None:
+        with protection.exempt("restore"):
+            await insert_memory_versions([back])
+
+    _in_process.run(restore)
+    return _stored(team, NS), memory
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_a_touch_of_many_keys_leaves_one_its_shadow_holds_protected(team: _Team) -> None:
+    """This process reads no shadow, as an agent that may not read the memory does."""
+    plain = team.set("bot", memory_key=PLAIN)["memory_id"]
+    apart = _held_apart(team)
+    now = datetime.now(UTC)
+    taken = NamespaceSnapshotOutput(**team.call("bot", "namespace.snapshot"))
+    assert _in_process.run(lambda: _touch(team, now, taken)) == 1
+    assert team.head(plain).expires_at is not None
+    assert (_stored(team, NS), _stored(team, SHADOW)) == apart
+
+
+@pytest.mark.usefixtures("as_agent")
+def test_a_conflict_mark_leaves_a_peer_its_shadow_holds_protected(team: _Team) -> None:
+    """The write whose verdict names the peer has landed: its call is not refused."""
+    new = team.set("bot", SLOW, memory_key=PLAIN)["memory_id"]
+    apart = _held_apart(team)
+    marked = conflicts.mark_peers_conflicted(
+        org=team.org, namespace=NS, new_memory_id=new, peer_ids=[str(apart[0].memory_id)]
+    )
+    assert _in_process.run(lambda: marked) == "conflict"
+    assert team.head(new).status == "conflicted"
+    assert (_stored(team, NS), _stored(team, SHADOW)) == apart
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
+def test_a_late_verdict_leaves_a_memory_a_person_stands_behind_by_now(
+    team: _Team, apart: bool
+) -> None:
+    """Ann verified the stored row before the check of its write ended, or the memory its key
+    holds in the shadow: no duplicate of another is made of it."""
+    plain = team.set("bot", SLOW, memory_key=PLAIN)["memory_id"]
+    if apart:
+        _held_apart(team)
+    else:
+        team.call("ann", "memory.verify", memory_id=team.set("bot")["memory_id"])
+    row = _stored(team, NS)
+    landed = conflicts.mark_judged_write(
+        org=team.org,
+        namespace=NS,
+        memory_id=str(row.memory_id),
+        expected_sha256=row.content_sha256,
+        update=lambda _row: {"status": "duplicate", "duplicate_of": plain},
+    )
+    assert not _in_process.run(lambda: landed)
+    assert _stored(team, NS) == row
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("status", ["conflicted", "duplicate"])
+def test_a_late_verdict_flags_a_row_verified_since_its_read_and_retires_none(
+    team: _Team, status: str
+) -> None:
+    """Ann verifies the stored row between the verdict's read of it and its commit."""
+    team.set("bot")
+    row = _stored(team, NS)
+    verify = functools.partial(team.call, "ann", "memory.verify", memory_id=str(row.memory_id))
+    once = functools.cache(verify)
+
+    def verdict(_row: Any) -> dict[str, Any]:
+        once()
+        return {"status": status}
+
+    landed = conflicts.mark_judged_write(
+        org=team.org,
+        namespace=NS,
+        memory_id=str(row.memory_id),
+        expected_sha256=row.content_sha256,
+        update=verdict,
+    )
+    flagged = status == "conflicted"
+    assert _in_process.run(lambda: landed) == flagged
+    now = _stored(team, NS)
+    assert (now.status, now.verified_by) == (status if flagged else "active", f"human:{ANN}")
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
+def test_a_runs_retention_leaves_a_memory_a_person_stands_behind_by_now(
+    team: _Team, apart: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ann verified a row of the run after the retention read it, or the memory its key holds
+    in the shadow. The run's other row is demoted."""
+    run = {"run_id": f"run-{uuid.uuid4().hex[:8]}"}
+    plain = team.set("bot", memory_key=PLAIN, **run)["memory_id"]
+    if apart:
+        _held_apart(team, **run)
+    else:
+        team.set("bot", **run)
+    row = _stored(team, NS)
+    ch, scope = get_client(), {"org": team.org, "namespace": NS, **run}
+    wait_until(
+        lambda: (
+            len(_in_process.run(lambda: run_retention.load_run_rows(ch, limit=9, **scope))) == 2
+        ),
+        max_wait=15 + publisher_wait_s(),
+        description="the run's rows to reach ClickHouse",
+    )
+
+    async def none_promoted(_ch: Any, **_: Any) -> set[str]:
+        if not apart:
+            team.call("ann", "memory.verify", memory_id=str(row.memory_id))
+        return set()
+
+    monkeypatch.setattr(run_retention, "promoted_keys_of", none_promoted)
+    retained = run_retention.apply(
+        ch=ch,
+        mode="demote",
+        demote_factor=0.5,
+        demote_floor=0.05,
+        expire_days=7,
+        source_operation="run.complete",
+        **scope,
+    )
+    counts = _in_process.run(lambda: retained)
+    assert (counts.retained, counts.demoted) == (1, 1)
+    assert _stored(team, NS).confidence == row.confidence
+    assert team.head(plain).confidence == pytest.approx(row.confidence / 2)
+
+
+def test_an_experiment_lands_beside_a_hypothesis_its_shadow_holds_protected(
+    team: _Team,
+) -> None:
+    """The held hypothesis keeps its tags, and the other one takes its status."""
+    claim = {"agent": AGENT, "name": "office dog", "claim": SLOW}
+    team.call("bot", "hypothesis.record", memory_key=PLAIN, **claim)
+    apart = _held_apart(team, memory_type="hypothesis")
+    out = team.call(
+        "bot",
+        "experiment.record",
+        agent=AGENT,
+        name="a week of refunds",
+        tried="Timed each refund of one week.",
+        result="Each took two days.",
+        status="done",
+        tests=[{"key": key, "outcome": "refutes"} for key in (KEY, PLAIN)],
+    )
+    assert [(s["memory_key"], s["status"]) for s in out["status_set"]] == [(PLAIN, "refuted")]
+    assert (_stored(team, NS), _stored(team, SHADOW)) == apart
+
+
+def test_a_refusal_over_a_memory_stored_apart_offers_no_request(team: _Team) -> None:
+    """`memory.suggest_change` finds no memory in the derived shadow."""
+    plain = team.set("ann", memory_key=PLAIN)["memory_id"]
+    team.call("ann", "memory.verify", memory_id=plain)
+
+    def refused(memory_id: str, key: str) -> dict[str, Any]:
+        r = team.post("bot", "memory.set", **_note(SLOW, memory_key=key))
+        team.refused(memory_id, "text", r)
+        said = r.json()
+        return dict(said.get("detail", said))
+
+    wait_until(
+        lambda: "next" in refused(plain, PLAIN), max_wait=60, description="requests to be held"
+    )
+    mine = _from_elsewhere(team, TEXT)
+    team.call("ann", "memory.verify", memory_id=mine)
+    assert "next" not in refused(mine, KEY)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="on ClickHouse both names' fences are held")
+@pytest.mark.usefixtures("as_agent")
+def test_a_memory_pinned_under_the_other_name_between_the_judgement_and_the_write_is_held(
+    team: _Team, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key has no head under either name when the agent's commit judges it, so there is
+    none to lock."""
+    team.call("ann", "memory.set", **_note(SLOW), namespace="elsewhere")
+    team.set("ann", memory_key=PLAIN, labels=["elsewhere"])
+    model = _stored(team, SHADOW, PLAIN)
+
+    def first_row(**over: Any) -> dict[str, Any]:
+        fresh = {"memory_key": KEY, "memory_id": str(uuid.uuid4()), "version": next_version()}
+        return build_memory_version_row(model, **fresh, **over)
+
+    persons, sent = first_row(pinned=1), []
+    write = pg_memory._write
+
+    async def late(conn: Any, **args: Any) -> bool:
+        if not sent:
+            sent.append(persons)
+            with protection.exempt("restore"):
+                await insert_memory_versions([persons])
+        return await write(conn, **args)
+
+    monkeypatch.setattr(pg_memory, "_write", late)
+    agents = first_row(namespace=NS, input_namespaces=[], label_set_id=0)
+    with pytest.raises(protection.MemoryProtectedError):
+        _in_process.run(lambda: insert_memory_versions([agents]))
+    assert sent and str(_stored(team, SHADOW).memory_id) == persons["memory_id"]
+    with pytest.raises(KeyError):
+        _stored(team, NS)
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("holds", [NS, SHADOW])
+def test_a_memory_verified_after_a_write_read_it_is_held_at_the_commit(
+    team: _Team, holds: str
+) -> None:
+    """The write goes under the other of the key's two names than the memory's, where its
+    commit finds no head to judge it against."""
+    if holds == SHADOW:
+        mine, other = _from_elsewhere(team, TEXT), {"namespace": NS, "input_namespaces": []}
+    else:
+        mine = team.set("bot")["memory_id"]
+        other = {"namespace": SHADOW, "input_namespaces": ["elsewhere"]}
+    read = _stored(team, holds)
+    team.call("ann", "memory.verify", memory_id=mine)
+    version = build_memory_version_row(
+        read, version=next_version(), value=OTHER, content_sha256=sha256_value(OTHER), **other
+    )
+    with pytest.raises(protection.MemoryProtectedError):
+        _in_process.run(lambda: insert_memory_versions([version]))
+    assert _stored(team, holds).value == TEXT
+
+
 def test_a_row_verified_before_a_supersession_commits_is_left_and_the_rest_retire(
     team: _Team, turned_on_late: list[str]
 ) -> None:
@@ -845,7 +1160,7 @@ def test_a_row_verified_before_a_supersession_commits_is_left_and_the_rest_retir
             org=team.org,
             namespace=NS,
             new_rows=[row],
-            ch=_in_process.get_client(),
+            ch=get_client(),
             follows=[],
             policy="newest_wins",
         )

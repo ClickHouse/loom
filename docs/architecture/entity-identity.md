@@ -41,7 +41,10 @@ members and `same` decisions add names; rounds repeat until no name is new, or u
 names or 8 rounds cut the gather, which then reads the `not_entity` decisions of the names no round
 read and marks the answer `identity_capped`. The whole gather runs in a 50 ms slice
 (`LOOM_LATENCY_BUDGET_MULTIPLIER` scales it); a read error or the end of the slice answers each name
-as written with `identity_unavailable` in `degraded`.
+as written with `identity_unavailable` in `degraded`. A namespace whose graph the request reads
+none of, because a removal of the namespace lapsed for it or its removals could not be read
+(`graph_support.withheld`), gathers nothing and answers each name as written: the map holds the
+names of rows the request may not read ([labels](labels.md#derived-rows)).
 
 The algebra (`server/memory/domain/entity_identity.py`, pure) then:
 
@@ -71,10 +74,11 @@ namespace's decision version, so a decision makes the next call compute it again
 ## `entity.decide`
 
 `server/memory/app/entity_decide.py` validates the names, then gathers both with every statement
-sequential (a strict gather: an unreadable identity answers 503 `identity_unavailable` and writes
-nothing). The checks read the clusters it gathered: `identifiers_differ` for two commits or
-versions, `identifier_mismatch` unless acknowledged, the decisions in force a `same` or a
-`different` would contradict (409 with `blocking_decisions`), and a capped gather (409
+sequential (a strict gather: an unreadable identity, or that of a namespace whose graph the
+caller reads none of, answers 503 `identity_unavailable` and writes nothing). The checks read
+the clusters it gathered: `identifiers_differ` for two commits or versions,
+`identifier_mismatch` unless acknowledged, the decisions in force a `same` or a `different`
+would contradict (409 with `blocking_decisions`), and a capped gather (409
 `cluster_too_large` for `same` and `different`). The preview compares the clusters with and without
 the decision (`with_decisions`) and counts, concurrently within 150 ms, the facts and memories per
 name, the single-valued values that stop being current, the entity types and the rows a separation
@@ -159,6 +163,7 @@ value:
 | `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. |
 | `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                           |
 | `person`              | The kind's records are people.                                                                                     |
+| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.    |
 
 A register checks the whole spec and answers 422 with the first refusal's `reason` and `field`
 and every refusal in `refusals`: `key_pattern_invalid`, `field_name_invalid`, `duplicate_name` (a
@@ -173,6 +178,30 @@ so a changed spec reaches another replica's writes and reads once that time has 
 `(org, namespace, kind, key)`. A record's address is `entity:<kind>/<key>`
 (`server/knowledge/domain/addresses.py`). One origin owns each key: a catalogue's operation
 (`catalog:<source>/<operation>`) or an identity stream (`stream:<source>`).
+
+A catalogue's origin is an [entity catalogue](../features/knowledge.md#entity-catalogues): a
+live source's approved spec declares which columns of one of its operations hold a record's
+key, names, aliases, match keys and identity attributes, and the `entity_catalog` worker
+(`server/knowledge/workers/entity_catalog.py`) runs it under the registration's service
+identity. A run keeps only the declared columns of its live call's rows, builds the records
+with `record_input` and writes them through `put_records` as the pipeline actor
+`process:entity-catalog`, holding a lease per catalogue across the live call and its commit.
+Its state (counts per partition, the last failure's code, the times of the last attempt and
+the last accepted run) is a `loom.code_index_state` row keyed
+`entity_catalog:<source>:<operation>`. A second lease spans the commit: the state row read
+again with sequential reads, the removal guard, the records write and the state row write. A
+failed live call changes no record; a write that fails part way may leave some of its chunks of
+records written and the state as it was, which the next accepted run completes. Either failure
+waits for the next refresh. The removal guard judges each partition's count against its last
+accepted one: a partition that shrank past `LOOM_KNOWLEDGE_ENTITY_CATALOG_PARTITION_KEEP_RATIO`
+is held, and the run applies only the partitions it accepted, retiring their records it no
+longer returned ([a held partition](../features/knowledge.md#a-held-partition)). A kind's `live`
+binding is checked against the registration's approved spec when a register sets or changes it
+(an operation with an `audience`, or whose key parameter is not a string, is refused, since every
+reader of a record is handed it with the key); a register that sends the stored binding again,
+or a spec without `live`, keeps it unchecked. A later spec that gives the bound operation an
+`audience` is refused, and a read of a record (`entity_read.served_records`) carries the binding
+with the record's key as the parameter, never running it.
 
 The caller builds each record with `record_input`, after loading the entity hash key: the key,
 trimmed, matches `key_pattern` and holds no contact (`contact_in_clear`); attributes are the
@@ -219,6 +248,32 @@ its lease answers 503 with a 60-second retry hint and writes nothing. A key give
 is counted as `duplicate_key`. The answer counts what was written, what was unchanged, what was
 refused by reason (`foreign_origin` included) and what was dropped.
 
+### Retired records
+
+A catalogue's write names the partitions it applies. Under the kind's lease, once its rows are
+written, it reads the origin's live records in key order, 50,000 at a time (key and partition,
+with decision settings), and retires each one stored in an applied partition whose key
+the snapshot no longer holds in any of its partitions: a new version of its row with
+`state = 'retired'` and `retired_at`. Its version comes from the application's clock, as
+every live version does, and passes the live row's, so it replaces the row under `FINAL`
+whatever ClickHouse's clock says. A key that moved to another partition stays live, and a
+held partition's records are left as they are, however many the other partitions gain. A
+retired record stays readable for
+`LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days (default 180), so an old mention still
+resolves, and a record the snapshot returns again is written live with its first sighting.
+
+A catalogue no approved spec declares any more is marked removed and its live records retire at
+once, in pages under the kind's lease, with the removal time as their `retired_at`, so no record
+outlasts the catalogue's window. After the run that applied, and on the worker's pass for
+a removed catalogue, the records of the origin retired before the history window go, in batches
+of 2,000 keys under the kind's lease: the alias rows each record owns are tombstoned up to its
+retired version by the link writer, as the catalogue actor, and a lightweight delete takes every
+version of each key up to that version. Every write of the kind holds the same lease, so no key
+is written again between the read and the delete, and a version past a key's own cut would stay
+all the same. A pass that removes nothing marks the removed catalogue `purged`, never read
+again, only once the origin holds no retired record at all, in the window or past it: the window
+ends on ClickHouse's clock, which may lag the worker's.
+
 ## The entity hash key
 
 No entity table holds a contact identifier or a match value in clear. Each is stored as an
@@ -251,6 +306,54 @@ drawn from an email's person hash, as a record's contact key is
 record that hold one verified email share its key, and the email hashes a stored speaker
 scope holds give the keys of the clear emails (`saga_steps.scope_entity_keys`).
 
+A sync write identifies each participant by its own identifiers alone
+(`server/memory/app/person_identity.py`, `identify`):
+
+- Its email, when the composer marks it verified (`Participant.email_verified`): a chat
+  member's email that the workspace's member directory says the member confirmed, or the
+  email of a meeting store's participant row that carries the store's user id. An
+  unconfirmed directory email is only what a profile shows, an uploaded transcript's email
+  is its uploader's claim, a meeting export names no account, and a mail header's address
+  is unattested, so none of them is verified.
+- Its upstream account id, for a participant the speaker erasure matches by that id (an
+  upstream author id, such as a chat member id): the contact keys of the person record the
+  writing source's own identity stream keyed by it, under origin `stream:<source>` in the
+  source's registration namespace (a mirrored source's too), live or retired within
+  `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
+  store, so no other origin's record is read, and a record with names and no contact key
+  links nothing: a display name never identifies anyone. A sync turn does not read again
+  a store id's record it has read, however many of its items the member is in. Only a
+  source whose identity stream is on reads a record, so a link needs a source that both
+  syncs through `write_item` and runs an identity stream, and no source kind does both
+  yet: only a source assigned to a worker runs an identity stream, and its maps arrive
+  through `record_turn_map`, which stamps nothing. Until one does, no write reads a
+  record and `upstream_id` counts no participant.
+
+A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
+turn label, an unverified email and a directory alias are never read, so a participant
+with no verified email and no linked record keeps its quoted name and no key.
+
+Only the writes that hold their source stamp identities, after the speaker suppression
+and the attribution opt-out: `discussion_writes.write_item`, before the document write,
+and the turn backfill, before its insert. The backfill never changes a stored text, so a
+map whose text the opt-out list would change keeps its listed participants for the
+stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
+of the same text, an upload and a source worker's transcript or recording store the keys
+their map holds, so a moved copy never links through its new namespace's identity streams. Nothing is stamped until
+every live replica runs migration 395 (`person_identity.identities_open`), so every
+replica that may answer a speaker preview finds the keys. A map written before then holds
+no keys until its item is written again: nothing stamps stored maps afresh. A map is never
+refused or deferred for its identities: when the entity hash key cannot load, it is stored
+without keys, and when the record read fails, its participants keep their emails' keys
+(`loom.person.identified` counts each case).
+
+An account's keys come from the directory (`identify_principal`): the keys of every
+email-shaped spelling and verified alias `aliases.verified_tie` ties to it, or none when
+no account holds the subject verified, so a sent email alone is only a claim. A
+deactivated account is read only when the caller asks for it. A verified alias keys an
+account and never a participant: a participant holds only its own identifiers' keys,
+which the speaker erasure, its keep-out entries and a hold's release match it by.
+
 A person's erasure removes a participant with its keys. The speaker preview finds every
 participant whose stored identity holds one of the person's keys by its own upstream id:
 a Slack thread's or channel-day's member id, or the store id of a code-host, tracker or
@@ -266,6 +369,82 @@ matches it and removes its keys with it. So a writer stamps such a participant's
 only from its own email; keys linked through an upstream id go only on a participant the
 preview finds by that id, else no erasure path would find it and its turns would outlive
 the person's erasure.
+
+### One person address per reader
+
+An identity is turned into a person address when it is read, never when it is written, so
+an address never names a record its reader cannot read
+(`server/memory/app/person_identity.py`, `addresses`). The read serves a record while it is
+live and for `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days after it retires (default
+180):
+
+1. The candidates are the served records of the org's person kinds (`EntitySpec.person`),
+   in the namespaces the reader may read (viewer, under the request's audience), that hold
+   one of the identity's keys, and one hop on: the records holding a key those records
+   hold, at most 32 keys an identity, its own first. Only that one hop is taken, so a
+   chain of shared addresses never joins two people. A namespace whose grant cannot be
+   verified is not read and is noted (`identity: entity_reach_unverified`).
+2. Within one namespace and kind, several holders of one key count only when they are one
+   identity (`verified_join`: distinct origins, at most 8, no `different` decision
+   between two of them), so a reused address resolves nobody through that key. No holder
+   of a key more than 64 readable records hold counts, so such a key one hop on adds no
+   candidate.
+3. The kept end of a `same` decision between two candidates stands for its other end. An
+   end that several `same` decisions keep another record over stands for none when any of
+   those records is a candidate, whatever order the decisions are read in.
+4. The address is the candidate first seen earliest, then by address. `first_seen`
+   survives refreshes and takeovers, so the address holds while that record is served:
+   live, or retired within the history window. Once a retired record leaves the window it
+   is no candidate, and the address is the candidate first seen earliest among the rest,
+   or none.
+5. With no candidate, no address is served and the quoted name stands. More than 64
+   candidates, or a key of the identity's own that more than 64 readable records hold, is
+   a shared identity and is served none (`loom.person.address` counts each outcome).
+
+Keys are compared as stored, so the read needs neither the entity hash key nor the
+directory. A lookup reads the holders of its keys, then the holders of the keys one hop on
+that it has not read, then the decisions between the holders that can count (none of a key
+more than 64 records hold): one decisions statement per person kind, its addresses bound
+in as many parameters as they need. A holders statement takes as many keys as one form
+field carries, up to four run at once, and serves 65 rows of each, so no statement is read
+again. The decisions statement serves 1,000 rows a page and is read on from the last
+decision a full page served, so the lookup never chooses an address with a decision left
+unread. A `different` read after the hop can narrow it, but the narrowed hop keeps within
+the identity's own hop as first read, so it never takes a key that hop's bound left out. An
+identity's address therefore depends on its own holders alone, never on the other
+identities read in the same call.
+
+A `knowledge.get` of several documents looks up each document's participants alone, and
+its lookups share the holders they read (`HoldersMemo`): each key's holders are read once
+in the call, for the reader's reach, and dropped when the call ends. Each document is still
+served the addresses its own lookup chooses.
+
+The person records of the readable person-kind namespaces are ordered by record, and the
+keys they hold are hashes, so the rows that hold a key are spread over the whole table and
+a holders statement that binds hundreds of keys reads nearly every one of those records.
+Its cost therefore grows with the number of person records the reader can read, not with
+the number of participants alone: about 170 ms a million records a statement, so past about
+a million readable person records a read of a meeting with hundreds of keyed participants
+overruns the `persons` budget of `knowledge.get`. Only a read of the records by person key,
+such as a table of each key's holders ordered by key, bounds a lookup by its participants.
+
+Two readers may get two addresses for one participant: each gets the oldest record it can
+read. `keys_of_address` goes the other way, from an address to the keys a filter by it
+matches: each key whose one-key identity is not shared and counts a readable record at the
+address among its candidates. Such an identity reaches the record through a key the record
+counts as a holder of: from that key itself, or from a key of any record holding it, whose
+hop takes the record's key. The lookup reads the holders of the record's keys, then those
+of the keys of every record holding one the record counts for, and judges each of those
+keys as `addresses` judges a one-key identity, so a filter by the address a one-key
+identity is served matches its key. A key more than 64 records hold, one a reused address
+shares, and every key of an identity with more than 64 candidates are left out. More than
+500 such keys fail the lookup.
+
+An identity holds its own email's keys or its linked record's, which are hashed and cannot
+be expanded through the directory. Two emails of one person meet only where a person
+record holds both, such as an identity stream's record of a user with two verified emails.
+Once a person's records are erased, no record holds their keys and no address is served
+for them, whatever an item still stores.
 
 ## Resolving a mention
 
@@ -293,8 +472,9 @@ The reads it binds:
    An alias row's target counts only in the alias row's namespace. A record retired more than
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
 4. A read per kind of the decisions in force between the records one address reached in one
-   namespace, from `loom.entity_pairs`, binding the records of as many addresses as one form
-   field holds; none before every live replica runs migration 379.
+   namespace, from `loom.entity_pairs`, binding the records of every address in as many
+   parameters as they need, one form field each, and read in pages of 1,000 decisions;
+   none before every live replica runs migration 379.
 5. A read of the mentioning items' facets for the links that tie (below), and a read of the
    open suggestions for the name-only addresses, each in chunks that fit one form field.
 
@@ -331,17 +511,122 @@ Each link then resolves in this order:
 A resolution names at most 10 records, by strength, namespace and address; a tie past that is cut
 there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
-resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
-for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
-edge (`entity`).
+resolves strongly and `unresolved` otherwise: every links read sets it once the answer's links are
+served (`item_links_read._with_entities`, `entity_read.node_state`), so two reads never show two
+states for one link. A links read carries the resolution on each entity edge (`entity`), and the
+live call of a node one record answers strongly ([fetching an entity](#fetching-an-entity)).
 
-`describe` serves one record and the records joined to it: the others of its namespace and kind
-that hold one of its match keys or that a `same` decision in force joins it to, less those a
-`different` keeps apart (at most 8, one hop). `joined` answers the same for a list of addresses,
-with one read of the holders and one of the decisions per kind.
+`describe_served` describes the record a read serves with the records joined to it: the others
+of its namespace and kind that hold one of its match keys or that a `same` decision in force
+joins it to, less those a `different` keeps apart (at most 8, one hop). `joined` answers the
+same for a list of addresses, with one read of the holders and one of the decisions per kind.
 
-`entity.decide` and `entity.history` take entity addresses as well as stored names; the next
-section covers what they do with them.
+`entity.decide` and `entity.history` take entity addresses as well as stored names; the
+[decisions](#decisions-on-entity-addresses) section covers what they do with them.
+
+## Fetching an entity
+
+`knowledge.get` of an entity address answers the record `served_records` serves the caller
+(`server/knowledge/app/entity_fetch.py`): of the address's records in the namespaces of its kind
+the caller may read, the one last changed, by namespace on a tie. The answer's `entity_record`
+holds the record's identity alone, the fields `loom.entity_records` keeps: its address, kind, key
+and namespace, names, identity attributes, state, the times a write first and last recorded it,
+its origin and the records joined to it. Nothing else of an upstream reaches it, since a catalogue
+stores only declared identity columns, and the read stores nothing of the record: no row, no cache
+entry, and no read receipt, since the record is no document. The one row it can leave is the
+audit row of a restricted namespace that holds the record, below. A `fields` that leaves the
+record out, as a cut graph's `next` does, reads neither the records joined to it nor its masking.
+The answer's `source_class` is the one the record's writer stored, as a document's answer names
+its own: `imported` for a catalogue's record and `external` for an identity stream's, so its label
+in `_meta.ifc` says it holds copied text with no live call run. The rows of a
+[fresh read](#fresh-reads-of-an-entity) make it `external`.
+
+The record's names and identity attributes are masked by the field classes its namespace hides
+from the reader, by each attribute's own name and by the column of the catalogue's live
+operation it is read from ([field classes](sharing.md#field-classes)), and its joined records
+when the catalogue's key column is hidden, since each joined address holds a key. The names and
+attributes are fenced as data over MCP whatever their class, as a catalogue read them from an
+upstream ([provenance](../features/provenance.md)).
+
+The record's namespace may be another than the one the call names, so it passes the gate of a
+namespace a reference names before the record is served, as the namespace of an item of a read of
+several does (`fetch_items.NamespaceGate`): `restricted_access.named_namespaces`, which leaves the
+audit row of a restricted namespace, then that namespace's rules (`policy_gate.gate_namespace`). A
+record whose namespace the gate refuses answers as missing. The namespace is then noted as one the
+reply serves from (`request_work.note_served`), so a run's record of its reads names it and a
+later write of the run that restates the record is labelled with it.
+
+An address no readable record answers, one of a kind no namespace registers and a key no entity
+address can hold (a contact address, for which nothing is read) answer `found: false` through
+the same constructor a missing document's answer uses, so no answer tells a record the caller
+cannot read from none. The fields of a document's text, past, drafts or turns are refused with 422
+`entity_option` before anything is read. `loom.entity.fetch` counts each read as `found` or
+`missing`, with no kind, so its series stay few.
+
+An entity address is never a document's: a write of a caller's text that would store a new
+document at one is refused with 422 `entity_address` (`document_review.refuse_reserved_address`),
+as one at a catalogue card's `catalog://` address is with `card_address`. A document an earlier
+release stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
+
+The answer's `graph` walks from the record as a links read walks from an item, the record's node at
+hop 0. Its seed keys are its address's and those of the aliases its namespace asserts for it, and
+the scope is the call's namespaces with the record's. The default walk is the items that mention
+it, `mentions` read inward at both authorities: the seed relation `mentions` is lead-class, so every
+stored mention is a lead and a strong-only walk would find none. A `links` the caller sends
+replaces that default, with every rule of a links read but derived links, which a read of a record
+does not compute: a `links.derived` sent is named in `ignored_args`. An item the caller cannot read
+is absent and counted nowhere.
+
+A read of several items finds the records of all its entity items before it reads any item, 500 at
+a time (`entity_fetch.gated_records`), and passes each record's namespace through the same gate,
+once for the call. A denial of any of them refuses the call whether the reply budget serves the
+entity item or defers it. Each entity item's read answers from those records, reading only the
+records joined to its own, and with `links` the call's one graph walks from each record as from a
+document. An entity item names the namespace that holds its record, as a read of its address alone
+does; only its own `lines` and `chars` are refused, since the call's other fields are meant for its
+documents.
+
+`live` is the call the record's kind binds ([a live binding](../features/knowledge.md#a-live-binding)):
+the registration, the operation and, as its only parameter, the record's key under the binding's
+`key_param`, so no other value of the record reaches a query log upstream. A links read sets the
+same `live` on an entity node one record answers strongly, from one `live_calls` call per 500
+records; the node names no namespace, so the namespace `live.query` addresses the operation in
+is the `entity_record.namespace` a `knowledge.get` of the node's address answers. Search,
+`expand`, a walk and a fetch without `fresh` only carry it as a value, and the caller's own
+`live.query` runs it under the caller's reach.
+
+### Fresh reads of an entity
+
+A fetch of an entity address with `fresh` runs the record's `live` call once, in the same call
+(`server/knowledge/app/entity_fresh.py`), after `entity_read.served_records` served the record
+and its namespace passed the call's gate, and beside the walk of the items that mention it: an
+address no readable record answers runs nothing, writes no audit row and answers as an unknown one
+does. The call is one leg of the [live broker](live-broker.md), built from the binding's
+registration and operation in the record's namespace with the record's key as its one parameter,
+read from the upstream rather than the broker's cache, and cut at the fetch's fresh deadline:
+`knowledge_live_search_timeout_s`, or what is left of the request's latency budget when that ends
+first. It runs under the request's live reach: the caller's role on the record's namespace, read
+before the registry, and the operation's audience, both under the effective reach of a delegated
+or audience-bound request, and the registration's own credential mode. A caller who may read the
+record but not run the call reads `not_permitted`, beside the record, whose `live` already names
+the call.
+
+The answer's `fresh` holds the rows the operation read, one object per row keyed by column, as the
+broker served them to the caller (field classes masked, within the registration's byte bound), cut
+to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take the
+rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed` is
+false: there is no stored copy to compare. Rows make the answer's `source_class` `external`,
+whatever class the record stores, so its label says the answer holds upstream text and MCP fences
+every text value. A call that does not read
+answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
+whose registration or operation is gone, or an operation that refuses the key before the call
+starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream
+error, a call the engine refuses once started, such as one over the operation's cost ceiling, or a
+reach or registry that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row,
+which names the source, its credential mode and the entity's address in `locators`, holds counts and
+digests only, and the ledger's `out_fresh` counts the outcome as `entity:<outcome>`. Each entity
+item of a read of several counts against `knowledge_fetch_fresh_max_items` as a document does.
 
 ## Decisions on entity addresses
 
@@ -393,9 +678,9 @@ refuses every decision until they are replaced.
 
 A resolution applies a decision alias alone in its namespace, and a `same` between two records an
 address reaches keeps the kept one; a `different` stops a verified join and leaves both out of
-each other's joined records. `joined` and `describe` list a `same` partner only while the record
-read serves it, one key read of the partners outside the records asked about. A decision names
-its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
+each other's joined records. `joined` and `describe_served` list a `same` partner only while the
+record read serves it, one key read of the partners outside the records asked about. A decision
+names its two ends only: no read joins A and C from decisions on (A, B) and (B, C).
 
 The dry run reads the `mentions` links of the affected addresses (the mention's, or both records'
 and the live aliases they own) from `item_link_ends` in its sort-key order, in blocks of one
@@ -435,10 +720,11 @@ entity addresses for a namespace admin to decide on. It writes nothing until eve
 runs migration 379. Each pass walks the namespaces that hold an entity kind, from where the last
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
-ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
-or leaves a namespace a full window, is followed by the next after
-`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval,
-so a large catalogue write is planned a window at a time without waiting an interval per window.
+ends behind, its outcome recorded, and the next pass goes on from there. A namespace left a full
+window is passed again, a window at a time, while the pass has time, so a large catalogue write is
+planned without walking every other namespace again for each window. A pass that ends behind, or
+still leaves a namespace a full window, is followed by the next after
+`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -519,8 +805,11 @@ id; a speaker erasure by the person keys of the emails its confirmed scope store
 its first step, while the directory still ties them: in its ledger row (`detail`), and under
 Postgres in its Postgres ledger row (`person_hashes`) too. `personal.retire` unties them later
 in the saga, and the census, a resume, `loom erasure-re-verify` and a replay after a ClickHouse
-restore key the pinned ones. The plan (`server/memory/app/entity_person_erasure.py`) is read
-again on every run:
+restore key the pinned ones. The recovery pass copies into `person_hashes` a pin only
+ClickHouse's ledger holds, such as that of a row a Postgres restore, or a lost commit, left
+without the pin its saga wrote after recording it, and keeps a pin the row already has. The
+offline switch to Postgres copies each ended request with its pin itself. The plan
+(`server/memory/app/entity_person_erasure.py`) is read again on every run:
 
 - the person's records: every record a version of which held one of the person keys, or that was
   written under the user id, read without `FINAL` so an older version counts;
@@ -594,8 +883,9 @@ document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
-only the person's records included, and the namespaces of its stored scope under a namespace
-admin's; there, a mention link in a namespace outside the scope, and a record outside it, stay
+only the person's records included, and the namespaces of its stored scope and the mirrors it
+includes under a namespace admin's; there, a mention link in a namespace outside that reach, and a
+record outside it, stay
 until an org-wide confirmation, and the receipt neither counts nor names them. The user census
 counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
 principal). The census and the step read the two record columns apart, through `idx_user` and
@@ -622,14 +912,20 @@ entity addresses is written until every live replica runs migration 379
 ([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
 leaves a person's entity rows behind; no person kind's record is written until every live replica
 runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build that predates person
-identities ignores a participant's `person_keys`; no participant's keys are written until every
-live replica runs migration 395 ([rule 779](rolling-upgrades.md#the-rules)). A build without the
+identities ignores a participant's `person_keys` and `email_verified`; no participant's keys are
+written until every live replica runs migration 395, and a map such a build writes again loses them
+until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A build without the
 entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
 the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
-`entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and
-writes nothing; the call succeeds on a replica of this build. What an older build does with
-decisions, and what an erasure it runs leaves, while it serves beside this one is in
-[rolling upgrades](rolling-upgrades.md).
+`entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
+nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
+`knowledge.get` of an entity address as a missing document, which confirms nothing, serves
+entity nodes without `live`, and stores a new document at an entity address, which this build
+lists, searches and writes as one an earlier release stored
+([rule 876](rolling-upgrades.md#the-rules)). One that does not run an entity's live call answers
+a fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it claims no
+current state. What an older build does with decisions, and what an erasure it runs leaves,
+while it serves beside this one is in [rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

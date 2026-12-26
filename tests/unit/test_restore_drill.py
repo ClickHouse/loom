@@ -702,13 +702,13 @@ class _Store:
     def __init__(self, *, estimate: int = 10, load_error: Exception | None = None) -> None:
         self.estimate, self.load_error = estimate, load_error
 
-    async def sample(self, org: str, namespace: str, *, model: str, vectors: int) -> list[str]:
-        return ["key-1"]
+    async def stored_key(self, org: str, namespace: str, *, model: str) -> str:
+        return "key-1"
 
-    async def load_probe(self, org: str, namespace: str, **_: Any) -> str:
+    async def warm(self, org: str, namespace: str, **_: Any) -> dict[str, float]:
         if self.load_error is not None:
             raise self.load_error
-        return ""
+        return {}
 
     async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]:
         return {"estimate": self.estimate}
@@ -963,7 +963,7 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
     monkeypatch.setattr(index_state, "build_states", build_states)
     journal: Any = SimpleNamespace(points=[SimpleNamespace(point=NOW)], report=None)
     out = restore_drill.Measured()
-    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
+    with restore.bulk_deadline(dry_run=False):
         asyncio.run(
             restore_drill.measure(
                 None, journal, out, deadline=float("inf"), by_class=_warm_planes(_Store())
@@ -1018,7 +1018,9 @@ def test_the_drills_reconcile_ends_each_restored_connection_asking_no_provider(
     monkeypatch.setattr(restore, "_access_heads", nothing)
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(knowledge_reconcile, "hold", AsyncMock(return_value=0))
-    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", AsyncMock(return_value=0))
+    behind = AsyncMock(return_value=knowledge_reconcile.Behind(0, []))
+    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", behind)
+    monkeypatch.setattr(knowledge_reconcile, "past_horizon", AsyncMock(return_value=[]))
     monkeypatch.setattr(knowledge_reconcile, "held_sources", AsyncMock(return_value=[]))
     monkeypatch.setattr(restore, "_legal_holds", nothing)
     points = journal_replay.parse_points([NOW.isoformat()])

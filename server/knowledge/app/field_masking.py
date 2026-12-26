@@ -60,6 +60,7 @@ from server.knowledge.api.models_drafts import KnowledgeDraftDecideOutput
 from server.knowledge.api.models_grep import GrepLine
 from server.knowledge.api.models_knowledge import (
     DocumentPassage,
+    EntityOut,
     KnowledgeFacetExplain,
     KnowledgeGetOutput,
     KnowledgeListOutput,
@@ -70,7 +71,9 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
+from server.knowledge.domain.catalogue_declaration import CatalogueColumns
 from server.knowledge.domain.docset import FacetPredicate
+from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.store import field_classes as store
@@ -605,6 +608,53 @@ async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
     _record(walk.counts, "fetch")
 
 
+def mask_entity(
+    entity: EntityOut, hidden: Mapping[str, str], columns: CatalogueColumns | None
+) -> None:
+    """Mask `entity`, a record held in a namespace that hides the names `hidden` from the
+    caller, in place, as a live row is masked (`_masked_row`): an attribute read under a
+    hidden name, its own or the column of `columns` its catalogue fills it from, reads
+    MASKED, the names read [MASKED] when a names column is hidden, the joined records
+    [MASKED] when the key column is, since each address holds its record's key, and each
+    other name and attribute is masked by the values those hold. A catalogue's record with
+    no `columns`, whose live source declares the catalogue no more, cannot tell which
+    column filled each, so all of them read masked, counted under the first hidden class.
+    Its own address, key and live call name the address the caller sent, so they stay.
+    With no name hidden it is left whole."""
+    if not hidden:
+        return
+    unknown = columns is None and catalogue_of(entity.origin) is not None
+    first = min(hidden.values()) if unknown else ""
+
+    def class_of(*names: str) -> str | None:
+        """The class of the first of `names` hidden: `first` when the columns are unknown."""
+        return first if unknown else next((hidden[n] for n in names if n in hidden), None)
+
+    read_from = columns.attributes if columns is not None else {}
+    name_columns = columns.names if columns is not None else ()
+    key_column = (columns.key,) if columns is not None else ()
+    classes = {
+        a: cls for a in entity.attributes if (cls := class_of(a, read_from.get(a, a))) is not None
+    }
+    # The class the names and the joined records each read masked under; None leaves them.
+    named = class_of(*name_columns) if entity.names else None
+    keyed = class_of(*key_column) if entity.joined else None
+    values = [(cls, entity.attributes[a]) for a, cls in classes.items()]
+    if named is not None:
+        values += [(named, n) for n in entity.names]
+    counts: Counter[str] = Counter(classes.values())
+    counts.update(cls for cls in (named, keyed) if cls is not None)
+    terms = Terms.of((cls, t) for cls, v in values for t in text_terms("keyword", v))
+    item = ItemMasking(hidden, terms, frozenset(cls for cls, _ in values), counts)
+    entity.attributes = {
+        a: MASKED if a in classes else item.text(v) for a, v in entity.attributes.items()
+    }
+    entity.names = [MASKED] if named is not None else [item.text(n) for n in entity.names]
+    if keyed is not None:
+        entity.joined = [MASKED]
+    _record(counts, "fetch")
+
+
 async def mask_decision(org: str, out: KnowledgeDraftDecideOutput) -> None:
     """Mask a draft decision's answer in place under the draft's own address, as a fetch
     of that address serves the draft (a fetch that answers a mirrored copy serves none):
@@ -843,13 +893,19 @@ async def item_masking(org: str, stored: Item) -> ItemMasking | None:
 _MASKING_READS: Final = (
     "read its items with knowledge.search, knowledge.get or knowledge.list, which mask the values"
 )
+# The second way out each `field_class_not_granted` refusal names. A request reads a class
+# only where each of its parties does, and the refusal does not say which one lacks it.
+_GRANT_STEP: Final = (
+    "ask an admin of the namespace to add the class to the grant that lacks it: yours, that "
+    "of a bot or trusted caller the request runs through, or that of the audience it reads for"
+)
 
 
 async def refuse_hidden(
     org: str, namespaces: Iterable[str], op: str, *, instead: str = _MASKING_READS
 ) -> None:
     """403 `field_class_not_granted` for a read of `op` that serves the text of many items
-    of `namespaces` and masks none of it, when a field class is hidden from the caller in
+    of `namespaces` and masks none of it, when a field class is hidden from the request in
     any of them; `instead` says what the caller may do. Called once the gate admitted the
     caller to each, so it tells nothing of a namespace the caller does not read."""
     masking = await masking_for(org, namespaces)
@@ -858,8 +914,8 @@ async def refuse_hidden(
         ns, cls = hidden[0]
         raise AuthInsufficientError(
             f"{op} does not mask field values, and namespace {quoted_name(ns)} has a field "
-            f"of the class {quoted_name(cls)}, which your access there does not include; "
-            f"{instead}, or ask an admin of the namespace to add the class to your grant.",
+            f"of the class {quoted_name(cls)}, which this request does not read there; "
+            f"{instead}, or {_GRANT_STEP}.",
             reason="field_class_not_granted",
         )
 
@@ -878,9 +934,8 @@ def refuse_hidden_filters(masking: Masking, filters: Iterable[FacetPredicate]) -
             ns, cls = found[0]
             raise AuthInsufficientError(
                 f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
-                f"your access to namespace {quoted_name(ns)} does not include, so it cannot be "
-                "filtered on; drop the filter, or ask an admin of the namespace to add the "
-                "class to your grant.",
+                f"this request does not read in namespace {quoted_name(ns)}, so it cannot be "
+                f"filtered on; drop the filter, or {_GRANT_STEP}.",
                 reason="field_class_not_granted",
                 field=field,
             )
@@ -904,9 +959,8 @@ async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None
     if classes:
         raise AuthInsufficientError(
             f"{op} reads items that hold values of the field class {quoted_name(classes[0])}, "
-            "which your access to the namespace does not include, and cannot mask them; read "
-            "the items with knowledge.get, which masks them, or ask an admin of the namespace "
-            "to add the class to your grant.",
+            "which this request does not read in the namespace, and cannot mask them; read "
+            f"the items with knowledge.get, which masks them, or {_GRANT_STEP}.",
             reason="field_class_not_granted",
         )
 
@@ -916,8 +970,8 @@ def original_refused(item: ItemMasking) -> AuthInsufficientError:
     read: its bytes cannot be masked."""
     return AuthInsufficientError(
         f'the original file holds values of the field class "{min(item.value_classes)}", which '
-        "your access to the namespace does not include; read its text with knowledge.get, "
-        "which masks them, or ask an admin of the namespace to add the class to your grant.",
+        "this request does not read in the namespace; read its text with knowledge.get, "
+        f"which masks them, or {_GRANT_STEP}.",
         reason="field_class_not_granted",
     )
 

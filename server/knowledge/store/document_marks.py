@@ -720,6 +720,7 @@ async def stale_page(
     after: tuple[bool, datetime, str, str],
     limit: int,
     uri_prefixes: Sequence[str] = (),
+    uri_contains: str = "",
     documents_term: Callable[[dict[str, Any]], str] | None = None,
     cause: str = "",
     ch: _CHClient | None = None,
@@ -738,7 +739,8 @@ async def stale_page(
         "lim": int(limit),
     }
     where = _repo_term(params, repo_id) + _cause_term(params, cause)
-    where += prefixes_sql(params, uri_prefixes) + excluded_sql(params, documents_term)
+    where += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    where += excluded_sql(params, documents_term)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,

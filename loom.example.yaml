@@ -61,9 +61,13 @@ settings:
   # names its own: two schemas never share one. [restart]
   # ch_telemetry_database: "loom_telemetry"
 
-  # The cluster `clusterAllReplicas` reads to find a stopped Loom process's queries on
-  # every node (`default` on ClickHouse Cloud). A server without it answers for itself;
-  # '' reads only the connected server. [restart]
+  # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
+  # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
+  # document vector index's graphs before a search reads them. A server without it
+  # answers for itself; '' reads only the connected server. A ClickHouse of more than
+  # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the
+  # server does not know the gate checks only the server each read reaches, and a
+  # cluster with a replica that does not answer leaves every graph cold. [restart]
   # ch_cluster: "default"
 
   # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
@@ -302,6 +306,11 @@ settings:
   # unrecorded and the view stays stopped until a retry. [restart]
   # migrate_view_drain_timeout_s: 900
 
+  # Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit
+  # reads, the labelled tables' full reads, the working-memory blocks stored in a
+  # shadow) waits; past it the line fails. [restart]
+  # doctor_rollback_scan_timeout_s: 600.0
+
   # --- vector search ---
 
   # Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has
@@ -315,9 +324,31 @@ settings:
   # [restart]
   # vector_codec_required: false
 
-  # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance,
-  # stage 2 rescores. Only read when the codes setting is sent. [restart]
-  # vector_search_quantized_fetch_multiplier: 3.0
+  # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep LIMIT ×
+  # this rows, at least vector_search_quantized_min_shortlist, which are rescored at
+  # full precision. A leg that sends its own shortlist keeps it. [live]
+  # vector_codes_first_multiplier_documents: 5.0
+
+  # Shortlist of a codes-first scan of memories, 1 to 100, as for documents. [live]
+  # vector_codes_first_multiplier_memory: 5.0
+
+  # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers, 1
+  # to 100, as for documents. [live]
+  # vector_codes_first_multiplier_code: 5.0
+
+  # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100, as
+  # for documents. [live]
+  # vector_codes_first_multiplier_conversations: 5.0
+
+  # Shortlist of a codes-first scan of entities, 1 to 100, as for documents. [live]
+  # vector_codes_first_multiplier_entities: 5.0
+
+  # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents. [live]
+  # vector_codes_first_multiplier_tracker: 5.0
+
+  # Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for
+  # documents. [live]
+  # vector_codes_first_multiplier_other: 5.0
 
   # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
   # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
@@ -370,8 +401,9 @@ settings:
 
   # Model to answer with when a client's provider is still unavailable after its retries
   # (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted
-  # in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. "" =
-  # fail the op. [restart]
+  # in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. A
+  # model that has its key gets no fallback whose provider has no key, or a fake one. ""
+  # = fail the op. [restart]
   # llm_fallback_model: ""
 
   # Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network
@@ -1096,8 +1128,11 @@ settings:
   # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
-  # failing) every bearer is refused with a retryable 503. A subject's cached grants are
-  # trusted as long when a re-read fails. [restart]
+  # failing) every bearer is refused with a retryable 503 and, with auth required,
+  # /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly
+  # reminder pass holds. A subject's cached grants, and an org's namespace
+  # classifications, are trusted as long when a re-read fails, the classifications also
+  # while one runs past 5 s. [restart]
   # jwt_revocation_max_stale_seconds: 600.0
 
   # Seconds a subject's grant rows are cached for the namespace gate, which caps a
@@ -1245,9 +1280,10 @@ settings:
   # (Loom behind an aggregator). Deployment-specific; never hardcode. [restart]
   # dashboard_redirect_url: ""
 
-  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator
-  # passing each end-user's identity under one service token). Empty disables the
-  # header. [restart]
+  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of`: any subject a Loom
+  # token carries, a bot's or not. An op call or a download a caller carries for another
+  # subject shows a field class only where the caller's own grants list it too. Empty
+  # disables the header. [restart]
   # trusted_callers: ""
 
   # Comma-separated custom field classes, beside the built-in contact, customer_id and
@@ -1308,7 +1344,8 @@ settings:
 
   # Global request-body cap, bytes, enforced by ASGI middleware before parsing (413
   # PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps
-  # remain. [restart]
+  # remain. Keep it at 16 MiB or more when the MCP source worker runs the org identity
+  # source. [restart]
   # max_request_bytes: 33554432
 
   # Requests in flight in one process that are not held calls or uploads; past it a
@@ -1395,10 +1432,19 @@ settings:
   # [live]
   # label_removals_max: 10000
 
+  # Most rows one governance.declassify call may select; a larger selection is refused
+  # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. [live]
+  # declassify_rows_max: 100
+
   # Days a run's record of the namespaces it read is kept: a run begun within it may be
   # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
   # their expiry from the write, so a change applies to rows written after it. [live]
   # run_reads_retention_days: 30
+
+  # Seconds a per-item read counts toward the writes of its reader's sign-in session,
+  # bot or token outside the runs that read it. A run counts its reads while it lasts.
+  # [live]
+  # labels_token_run_window_s: 28800
 
   # Namespaces one write's label may name after its removals (the target, its default
   # label, what the public or everyone in the org reaches). A wider label is refused
@@ -1423,7 +1469,9 @@ settings:
   # [restart]
   # assistant_max_steps: 8
 
-  # Total host-context and model-selected tool calls allowed in one answer. [restart]
+  # Total host-context and model-selected tool calls allowed in one answer: each call of
+  # a live.query request counts as one, and so does a request refused before it is sent.
+  # [restart]
   # assistant_max_tool_calls: 16
 
   # UTF-8 bytes of the complete context, tools and messages included. [restart]
@@ -1455,10 +1503,26 @@ settings:
   # overshoot it. [restart]
   # assistant_concurrent_answers: 2
 
+  # Namespaces one answer reads, the home namespace included; more is refused
+  # (VALIDATION_FAILED, reason namespaces_over_limit), never cut. [live]
+  # assistant_max_namespaces: 16
+
   # USD reservation ceiling per answer. Unknown usage retains the reserved cost as an
   # estimate; real unpriced models are refused before a send. Zero refuses calls.
   # [restart]
   # assistant_answer_ceiling_usd: 0.1
+
+  # Charts one answer may declare over its query results; 0 offers no chart tool, and a
+  # declaration past the limit is left out as too_many_charts. [live]
+  # assistant_charts_per_answer: 2
+
+  # Rows one chart may plot: a result with more is refused as too_many_points, which
+  # bounds the answer's payload and the client's drawing. [live]
+  # assistant_chart_max_points: 1000
+
+  # Series one chart may draw (distinct color values, or an arc's slices); more is
+  # refused as too_many_series. [live]
+  # assistant_chart_max_series: 5
 
   # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock
   # routes; false sends no marker, and no answer waits on another. [live]
@@ -1505,6 +1569,11 @@ settings:
   # openai. [restart]
   # assistant_reasoning_effort: ""
 
+  # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: ""
+  # sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes
+  # ignore it. [live]
+  # assistant_thinking: ""
+
   # Let the anthropic provider clear old tool results once a request's input tokens pass
   # an eighth of assistant_max_context_bytes; citations still verify against Loom's
   # receipts. [live]
@@ -1513,6 +1582,28 @@ settings:
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000
+
+  # Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off)
+  # starts no new judgment once the settings refresh adopts it. [live]
+  # answer_judge_sample_rate: 0.0
+
+  # The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot
+  # writes it; empty, unparsable, another fingerprint's or failing judges nothing.
+  # [live]
+  # answer_judge_calibration: ""
+
+  # Share of a namespace's daily model cost cap the online answer judge may spend there,
+  # 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone
+  # bounds the judge. [live]
+  # answer_judge_cap_share: 0.05
+
+  # Characters one answer-feedback note may hold; a longer note is refused (422), never
+  # cut, and 0 refuses every note. [live]
+  # answer_feedback_note_chars: 2000
+
+  # Days an answer's record and its labels are kept: stamped on each row when written,
+  # and reads also drop rows older than the current value. [live]
+  # answer_feedback_retention_days: 365
 
   # ===== The code plane: ingest, indexes, search, ask, review =====
 
@@ -1998,7 +2089,7 @@ settings:
   # without symbols. [live]
   # code_parse_memory_mb: 256
 
-  # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+  # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
   # `code_ingest_pass_budget_fraction` keeps a pass under it. [restart]
   # code_ingest_max_pass_seconds: 900
 
@@ -2011,8 +2102,7 @@ settings:
   # code_ingest_pass_budget_fraction: 0.75
 
   # Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline)
-  # the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 =
-  # commits may take it all. [restart]
+  # the commit phase leaves to the legs after it. 0 = commits may take it all. [restart]
   # code_ingest_walk_budget_share: 0.3
 
   # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking)
@@ -2048,6 +2138,15 @@ settings:
   # Copies per key (active rows / distinct keys) at which a code vector table is
   # OPTIMIZE ... FINAL'd. [restart]
   # code_compact_min_ratio: 1.5
+
+  # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+  # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
+  # [restart]
+  # code_twin_purge_interval_seconds: 21600
+
+  # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+  # [restart]
+  # code_twin_purge_min_ratio: 1.5
 
   # --- an index another Loom instance ships ---
 
@@ -2528,14 +2627,10 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
-  # the refused paths one ingest pass retires, with reconciliation on or off. [restart]
+  # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
+  # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
+  # paths a pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
-
-  # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
-  # stale, missing or gone, up to the count owed; the queued dependents drain takes the
-  # rest. 0 = the drain may take the whole budget. [restart]
-  # code_reconcile_heal_reserve_share: 0.5
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
   # (`truncated`). [restart]
@@ -2617,13 +2712,11 @@ settings:
 
   # --- dependents, closure repair and call guards ---
 
-  # After a commit, re-extract edges only on untouched files whose call sites or edges
-  # reference symbols it added, removed or tombstoned (or, opt-in, that include a
-  # touched header). Capped per commit; overflow drains through reconcile. A replay
-  # closed every gap at 20% of the ingest wall. [restart]
+  # Recompute edges for files that depend on changed symbols or import changed Python,
+  # JavaScript or TypeScript modules. Each ingest pass drains the overflow. [restart]
   # code_ingest_dependents_enabled: true
 
-  # Dependent files re-extracted per commit; the overflow queues for reconcile.
+  # Dependent files re-extracted per commit; the overflow queues for the drain.
   # [restart]
   # code_ingest_dependents_max_files: 200
 
@@ -2631,8 +2724,9 @@ settings:
   # so more is not faster. [restart]
   # code_ingest_dependents_concurrency: 4
 
-  # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-  # and counted. [restart]
+  # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A
+  # drain stages at least one path from a cursor even when the queue size is zero.
+  # [restart]
   # code_ingest_dependents_pending_max: 5000
 
   # Closure repair: a bare function name the commit added with exactly ONE live
@@ -3143,7 +3237,11 @@ settings:
   # code_compaction_timeout_s: 900.0
 
   # Seconds one (org, namespace)'s index status serves every caller before it is
-  # computed again. [live]
+  # computed again. The process computes a bounded number of statuses at a time, one at
+  # a time for each (org, namespace): a status that cannot start before it is one TTL
+  # old, counted from its date (taken before the state read it is built on), answers 503
+  # OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for a
+  # listing refused on every call. [live]
   # code_status_ttl_s: 30.0
 
   # Seconds an entry's symbol statistics are cached for its status. [live]
@@ -3261,12 +3359,13 @@ settings:
   # [live]
   # code_scip_full_retry_s: 21600
 
-  # Seconds an entry's chunk counts are cached while it is still building: they move
-  # then without a watermark moving. [live]
+  # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+  # cached while it is still building: the counts move then without a watermark moving.
+  # [live]
   # code_status_building_counts_ttl_s: 60.0
 
-  # Seconds an indexed entry's chunk counts are cached once it is no longer building.
-  # [live]
+  # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+  # for, are cached once it is no longer building. [live]
   # code_status_steady_counts_ttl_s: 600.0
 
   # Milliseconds the history stage of the backport-gap check may run: one grep per path
@@ -3374,9 +3473,10 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
-  # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
-  # the mentor everywhere (no pack section, no call hints, empty mentor.brief). [live]
+  # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
+  # scope is cached; the profile as each token is told it for one audience is kept at
+  # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+  # section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the
@@ -3426,9 +3526,9 @@ settings:
   # timeout leaves the saga retryable. Must be positive and finite. [restart]
   # erasure_event_drain_timeout_s: 5.0
 
-  # Bytes of conversation text after which `erasure.export` stops its `conversations`
-  # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
-  # [live]
+  # Bytes of text after which an `erasure.export` page ends its `conversations`,
+  # `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the
+  # row that crosses it. [live]
   # erasure_export_conversation_max_bytes: 67108864
 
   # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres
@@ -3441,6 +3541,11 @@ settings:
   # it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at
   # 50,000. [live]
   # erasure_keep_out_max_entries: 10000
+
+  # Seconds the words-kept-out list gives its count of documents kept out whole, all its
+  # statements together (at most the read timeout); past it the page answers without it.
+  # [live]
+  # erasure_held_out_read_s: 5.0
 
   # Namespaces with meetings or chats an org-wide person preview accepts, counted over
   # the requester's view; more are refused 422 preview_org_too_large. [live]
@@ -3717,6 +3822,18 @@ settings:
   # `lexical_truncated`. [live]
   # conversation_search_max_candidates: 50000
 
+  # Embed the recent user and assistant turns that hold no vector row: an append whose
+  # vector, built after its answer, never landed. false leaves them without one.
+  # [restart]
+  # conversation_embed_repair_enabled: true
+
+  # Seconds between the conversation embedding repair walk's passes. [restart]
+  # conversation_embed_repair_interval_seconds: 60
+
+  # How far back the repair walk reaches, in seconds: a turn stored longer ago when the
+  # walk reaches it is left without a vector. [restart]
+  # conversation_embed_repair_window_seconds: 86400
+
   # LLM-title untitled threads in namespaces with conversation_logging_enabled (the
   # Record conversations switch on the dashboard's Conversations page is the
   # off-switch). Skipped with the fake LLM. [restart]
@@ -3825,8 +3942,8 @@ settings:
   # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
   # vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no
   # write copies a vector into one and the index workers drop every partition. Set 0 and
-  # wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a
-  # build without the indexes. [live]
+  # wait for loom.chunk_vectors, loom.memory_vectors and their staging tables to empty
+  # before a rollback to a build without the indexes or the staging tables. [live]
   # vector_index_memory_budget_bytes: null
 
   # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
@@ -3836,7 +3953,6 @@ settings:
   # Builds of a vector index that has never been ready running at once in the
   # deployment, 1 to 32, as each index's pass counts them when it begins; the others
   # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
-  # Each namespace's copy back-fill into the coded copy takes one until it is ready.
   # [live]
   # vector_index_builds_in_flight: 2
 
@@ -3854,13 +3970,16 @@ settings:
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
-  # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
-  # namespace's `method` row, brute force with none, and no build begins from it. [live]
+  # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
+  # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
-  # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). Only the write-time conflict check's candidate read takes
-  # it, for a namespace with no `method` row; no search reads it. [live]
+  # The default vector search method of memories: `exact`, `codes_first` (exact on a
+  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
+  # memory search and the write-time conflict check's candidate read rank a scope with
+  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
+  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
+  # `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -3880,7 +3999,7 @@ settings:
   # on a table without a codec). No search reads it. [live]
   # vector_method_default_tracker: "codes_first"
 
-  # The default vector search method of categories, query nodes and events: `exact` or
+  # The default vector search method of categories and query nodes: `exact` or
   # `codes_first` (exact on a table without a codec). No search reads it. [live]
   # vector_method_default_other: "codes_first"
 
@@ -3897,9 +4016,8 @@ settings:
   # vector_ivf_codes_multiplier: 50
 
   # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
-  # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
-  # most rows of the coded copies one search reads whole. [live]
+  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
+  # also the most rows of the coded copies one search reads whole. [live]
   # vector_method_threshold_documents: 2200000
 
   # The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it
@@ -3922,9 +4040,37 @@ settings:
   # it yet. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
+  # nothing reads it yet. [live]
   # vector_method_threshold_other: 1070000
+
+  # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
+  # asks for more candidates keeps that many. [live]
+  # vector_hnsw_ef_search: 256
+
+  # Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters,
+  # asks for per row it serves, 1 to 100, and at least 60, each rescored at full
+  # precision. [live]
+  # vector_hnsw_rescore_multiplier: 8.0
+
+  # Share of a namespace's graph rows, above 0 and at most 1, that a search's filters
+  # and the label removals it does not hold must leave for the graph to serve it; a
+  # smaller share is ranked by the namespace's scan. [live]
+  # vector_filter_postfilter_min_share: 0.3
+
+  # How many times its candidates, 1 to 100, a graph read under a filter, or under label
+  # removals counted to hide rows, asks for. [live]
+  # vector_filter_fetch_multiplier: 10.0
+
+  # Most candidates a search asks of an HNSW graph, 100 to 10,000; a filtered read asks
+  # for at most this many. A search whose page needs more is ranked by the scan, and
+  # reads no `ivf` namespace's clusters and no namespace's coded copy either. [live]
+  # vector_index_candidate_ceiling: 1000
+
+  # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read
+  # is answered by the scan, and that namespace scans for 30 seconds in this process.
+  # [live]
+  # vector_index_read_timeout_ms: 1000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
@@ -4104,6 +4250,11 @@ settings:
   # at once. [live]
   # knowledge_upload_max_bytes: 67108864
 
+  # Largest original a source worker uploads under its turn's claim, in bytes (larger:
+  # 413, or `too_large` to its put); a replica holds five times this while it takes one.
+  # [live]
+  # knowledge_source_worker_max_original_bytes: 268435456
+
   # Seconds an upload stays ingestible; the originals sweep keeps its bytes until then,
   # and knowledge.ingest refuses it after. [restart]
   # knowledge_upload_ttl_seconds: 86400
@@ -4186,6 +4337,10 @@ settings:
   # Messages one mail thread document holds; a longer thread continues in a further
   # document that names the one before it. [live]
   # knowledge_mail_messages_per_thread_max: 1000
+
+  # Mailboxes one mail source names at most; the personal-mailbox guard reads every form
+  # of each address in one statement per person store. [live]
+  # knowledge_mail_mailboxes_per_source_max: 50
 
   # --- timeouts, budgets and caches ---
 
@@ -4460,6 +4615,12 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Most levels of groups held by groups that the org identity source's flattening walks
+  # from each group: a member reached only through a deeper path is not a member of that
+  # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
+  # the groups a group holds directly. [live]
+  # knowledge_identity_nesting_max_depth: 10
+
   # Groups of one person counted for an audience that names them; past it no group grant
   # counts, only what the person's own grants and everyone's admit. Also the groups of
   # one mirrored source that admit one reader: past it no listed group of that source
@@ -4523,13 +4684,13 @@ settings:
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
-  # error or no answer; at this size a failing page is asked again at the same size.
-  # [live]
+  # error or no answer, or, in a source worker's mapped listing, an answer too large to
+  # read; at this size a failing page is asked again at the same size. [live]
   # knowledge_page_size_floor: 1
 
   # Times one failing listing page is asked again, each at half the size before and
-  # never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck
-  # at once. [live]
+  # never below knowledge_page_size_floor, before the listing is stuck there, a source
+  # worker's mapped listing included; 0: stuck at once. [live]
   # knowledge_page_retries: 6
 
   # Seconds the source governance worker waits after a pass that left work it could do
@@ -4577,7 +4738,10 @@ settings:
   # The share of the copies of a source assigned to a worker subject that one full turn
   # may retire because its listing no longer names them. A turn that finds more absent
   # retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts
-  # the loss. A source of fewer than 20 copies is not held; 1 never holds. [live]
+  # the loss. Also the share of a recording source's copies its open store deletions may
+  # be while it follows the store: past it, each governance pass removes none until one
+  # finds them within it, and turning following off cancels them. A source of fewer than
+  # 20 copies is not held; 1 never holds. [live]
   # knowledge_source_absent_share_max: 0.1
 
   # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
@@ -4617,6 +4781,11 @@ settings:
   # as 50,000. A repository's checked-in documents and a source assigned to a worker
   # stay at most 200,000 whatever the value. [live]
   # knowledge_source_max_documents: 500000
+
+  # Most active users the account of a recording source with an account scope may have,
+  # excluded users included. An account with more is refused at add and check, and ends
+  # each turn `too_many_users`, writing and retiring nothing. [live]
+  # knowledge_recording_account_max_users: 10000
 
   # Bytes the upload parts of one chat archive import may hold together; a dry run past
   # it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes. [live]
@@ -4689,7 +4858,9 @@ settings:
   # knowledge_relations_max: 256
 
   # The most typed attributes one relation declares, 1 to 64; more is refused with 422
-  # `relation_attributes_max`. [live]
+  # `relation_attributes_max`. Also the most a link of a relation with an attribute
+  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
+  # [live]
   # knowledge_relation_attributes_max: 16
 
   # The link rows one item may own over all its asserters, 100 to 20,000. Past it a
@@ -4715,6 +4886,22 @@ settings:
   # Days a retired entity record still resolves its address, 1 to 3,650; a record
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
+
+  # Seconds between refreshes of each entity catalogue a live source's approved spec
+  # declares, 300 to 86,400. The worker checks every minute which catalogues are due, so
+  # a change applies at the next check; a failed run also waits this long. [live]
+  # knowledge_entity_catalog_refresh_s: 3600
+
+  # A catalogue partition whose refreshed row count falls below this share of its last
+  # accepted count is held: its previous records stay current until a namespace admin
+  # confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never
+  # holds. [live]
+  # knowledge_entity_catalog_partition_keep_ratio: 0.5
+
+  # Later refreshes that agree with a held partition's proposed count (within 1% or one
+  # row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms.
+  # [live]
+  # knowledge_entity_catalog_auto_confirm_runs: 0
 
   # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
   # open suggestion is dropped and counted. [live]
@@ -4761,9 +4948,15 @@ settings:
   # knowledge_facets_per_item_max: 64
 
   # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
-  # 100 past the first costs one more GraphQL query, and the rest count as
-  # `commits_omitted`. [live]
+  # 100 past the first 100 costs one more GraphQL query, and the rest count as
+  # `commits_omitted`. A change derives no stored pull request again: each takes the new
+  # bound at its next write. [live]
   # knowledge_change_alias_commits_max: 50
+
+  # The boards a github source reads at most, 1 to 500, selected on its repository
+  # items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past
+  # the room selection leaves are counted, not listed. [live]
+  # knowledge_boards_per_source_max: 50
 
   # The facet rules one source profile declares, 1 to 2,048; a profile past it is
   # refused with 422 `facet_rules_max`. [live]
@@ -4801,6 +4994,25 @@ settings:
   # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
   # knowledge_unresolved_samples_max: 20
 
+  # --- unfurled links ---
+
+  # Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every
+  # source. A source may set less, never more. [live]
+  # knowledge_unfurl_links_per_item_max: 3
+
+  # Seconds the fetches of one item's links may take together, 1 to 30. A source may set
+  # less, never more. [live]
+  # knowledge_unfurl_timeout_s: 10
+
+  # Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never
+  # more. [live]
+  # knowledge_unfurl_max_chars: 10000
+
+  # Comma-separated hosts or IP literals, no port, that unfurl may reach on a private
+  # address and over http on any port; list only a host that serves nothing else. "" =
+  # none. [restart]
+  # knowledge_unfurl_private_hosts: ""
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its
@@ -4820,7 +5032,8 @@ settings:
   # deadline). [live]
   # live_leg_min_ms: 200
 
-  # Most live sources one namespace may hold; another add is refused. [live]
+  # Most live sources one namespace may hold; another add is refused. At most 1,000, the
+  # most one `live.source.list` page answers, so one page lists them all. [live]
   # live_sources_max_per_namespace: 50
 
   # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
@@ -5165,6 +5378,17 @@ settings:
   # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
   # [live]
   # memory_conflict_candidates_max: 50
+
+  # Earlier notes near a new one that a memory.set waiting for its verdict (every call
+  # over MCP) lists in `older`, for an agent to update those the new note makes untrue.
+  # 0: none, and their read is not sent. [live]
+  # memory_set_older_max: 5
+
+  # How many writes of new keys a process may have answered, or be storing, before their
+  # verdict under ClickHouse alone: each counts from before its insert until its check
+  # ends. A write past it waits for its verdict, so a writer faster than the checks is
+  # slowed. 0: every write waits. [live]
+  # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
   # live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
@@ -5997,7 +6221,8 @@ settings:
   # memory_entity_extract_parse_fail_max: 3
 
   # Seconds facts.traverse waits, when it starts, for the graph projections of its
-  # namespace still in flight in this process and the others. [live]
+  # namespace still in flight in this process and the others, and for the conflict
+  # verdicts this process reaches after its memory.set answers. [live]
   # memory_facts_projection_wait_s: 3.0
 
   # Seconds after which a failed namespace-health lookup is retried (never later than
@@ -6310,14 +6535,17 @@ settings:
   # Passages the knowledge.search leg appends to the synthesis window. [live]
   # memory_ask_knowledge_top_k: 5
 
-  # memory.ask keeps declared-external, unattested rows out of the synthesis pool (they
-  # still surface as hits). Off = they are synthesized like any other row. [live]
+  # memory.ask keeps declared-external, unattested rows out of the synthesis pool and
+  # the derived aggregate its searches compute (they still surface as hits), and the
+  # chunks, session digests, observations and shared-scope lifted facts that repeat one
+  # out of the pool. Off = they are synthesized and counted like any other row. [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
-  # per key); otherwise synthesize and store. A per-request precedents field overrides.
-  # [live]
+  # per key); otherwise synthesize and store. An ask whose prompt holds its run's
+  # working-memory blocks neither reuses nor stores one. A per-request precedents field
+  # overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -6802,17 +7030,6 @@ settings:
   # best cosine among returned rows. [live]
   # memory_search_abstain_top_sim_scope: "first"
 
-  # Codes-first main fact leg (`vector_search_use_quantized_codes = 1`), safe only while
-  # loom.memory_embeddings has no patch part (ClickHouse skips the lazy rescore under
-  # patch parts). "auto" follows a 60 s system.parts probe (gauge
-  # loom.memory_embeddings.patch_parts); "on" / "off" pin it. The setting ships only
-  # where the replica probe finds it. [live]
-  # memory_search_fact_codes_first: "auto"
-
-  # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10
-  # on a quarter of queries). [live]
-  # memory_search_fact_codes_fetch_multiplier: 3.0
-
   # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
   # takes its fact rows codes first, where that table's fact reads are codes first; 0 =
   # off. [live]
@@ -6928,7 +7145,7 @@ settings:
   # Seconds between instance-transfer passes. A pass runs one queued transfer. [restart]
   # instance_transfer_interval_seconds: 30
 
-  # Seconds one export, upload or import may run before its pass is cancelled; a
+  # Seconds one export, upload, import or absorb may run before its pass is cancelled; a
   # transfer stopped three times is failed (a cancelled run counts, one a rollback held
   # does not). [restart]
   # instance_transfer_max_pass_seconds: 21600
@@ -7111,6 +7328,10 @@ settings:
   # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB. [live]
   # compliance_export_max_bytes: 2147483648
 
+  # The operator's statement of where the deployment keeps its data, written first in
+  # every evidence pack's residency file; '' writes an empty statement. [live]
+  # deployment_residency_statement: ""
+
   # The security canary: a round per interval of requests the deployment must refuse,
   # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs
   # one. [live]
@@ -7219,7 +7440,8 @@ settings:
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and
   # /worker-connect/), which are always left out: their URLs carry codes. Call spans (an
-  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other
+  # span that would start a trace there, such as an outbound call, is dropped. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
@@ -7249,6 +7471,11 @@ settings:
   # One agent_events row per worker pass that spent something or failed (operation
   # worker.<name>.pass, kind='worker'); loom.worker_status records every pass. [restart]
   # worker_ledger_rows: true
+
+  # loom.write_trace rows: a memory, record, working memory or conversation write's
+  # stages and acceptance, and each step it ran after its answer. false writes none.
+  # [live]
+  # write_trace_enabled: true
 
   # Self-hosted adoption reports, including public aggregate activity for contact
   # domains. Set false to stop adoption reporting. [restart]
@@ -7425,6 +7652,13 @@ settings:
   # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in
   # /v1/health. Empty in a source run. [restart]
   # build_commit: ""
+
+  # This deployment's environment tier. A document source or a live source of another
+  # tier needs a namespace admin's override reason to be added; a document source does
+  # not sync, and a live source serves no call, while its tier and this one differ
+  # without an override for the pair. '' runs no check, which each source's tier_check
+  # reports (docs/architecture/security.md#environment-tiers). [live]
+  # environment_tier: ""
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility
   # delay of those rows and the loss window on a process crash. [restart]
@@ -7676,7 +7910,10 @@ settings:
   # for a week. [live]
   # worker_partial_retry_s: 3600.0
 
-  # Seconds one readiness check may take; a slower check fails. [live]
+  # Seconds one readiness check may take; a slower check fails. Also how long the
+  # `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be
+  # longer than this value, or a check that takes its whole bound counts as a failed
+  # probe on every replica at once. [live]
   # readiness_check_timeout_s: 2.0
 
   # ===== Storage: document originals, per-table retention and warm-tier moves =====
@@ -7803,9 +8040,9 @@ settings:
   # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 =
-  # forever. Leave it unset while legal holds are in use: a table TTL deletes rows a
-  # hold keeps. [restart]
+  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
+  # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
+  # use: a table TTL deletes rows a hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
@@ -7855,9 +8092,10 @@ settings:
   # retention_restamp_pairs_per_org: 10000
 
   # Seconds between the restamp runs of a table restamped by rewriting its parts
-  # (memory_embeddings and chunks, a table without the block-number columns, or every
-  # table where lightweight updates are off); one such run does the daily and the hold
-  # work together. [live]
+  # (memory_embeddings, chunks and chunk_ivf, a table without the block-number columns,
+  # every table where lightweight updates are off, and every table on ClickHouse 26.12
+  # and later, which refuses a lightweight update of a column a TTL reads); one such run
+  # does the daily and the hold work together. [live]
   # retention_restamp_rewrite_interval_s: 604800
 
   # Seconds between the hold restamps of a table, which restamp the namespaces whose
@@ -8108,9 +8346,9 @@ settings:
   # never under it plus 60. [live]
   # ch_backup_interval_minutes: 1440
 
-  # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
-  # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
-  # [live]
+  # Minutes the memory journal keeps a revision and a published document's text is kept:
+  # 0 is twice the backup interval plus 60; under the interval plus 60 or the insert
+  # bound plus 60, it is raised to the larger. [live]
   # pg_payload_restore_horizon_minutes: 0
 
   # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
@@ -8299,6 +8537,11 @@ settings:
   # empty result is kept at most 60 s. [restart]
   # tracker_live_cache_ttl_s: 300.0
 
+  # Seconds a tracker read over Loom's store serves its rows from the process cache; a
+  # deleted or erased document leaves tracker answers within this bound. 0 = no cache.
+  # [live]
+  # tracker_loom_store_cache_ttl_s: 30.0
+
   # Kill switch: off = every tracker read answers `tracker_unavailable`. [restart]
   # tracker_live_serve: true
 
@@ -8339,7 +8582,8 @@ settings:
   # never a guess). [restart]
   # tracker_sources_json: ""
 
-  # Seconds tracker.source_check waits for a source's contract check. [live]
+  # Seconds tracker.source_check waits for a source's contract check, and on a binding
+  # over Loom's store for each of its health statements. [live]
   # tracker_source_check_timeout_s: 8.0
 
   # Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's

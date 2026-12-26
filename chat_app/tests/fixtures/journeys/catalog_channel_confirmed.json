@@ -1,0 +1,27 @@
+{
+  "op": "knowledge.catalog",
+  "answer": {
+    "sources": [
+      {
+        "name": "team-chat",
+        "namespace": "handbook",
+        "kind": "slack",
+        "engine": "native",
+        "owner": "namespace",
+        "state": "current",
+        "description": "Conversations of the design team's public channels. Read once a day.",
+        "pending_notice": []
+      },
+      {
+        "name": "wiki",
+        "namespace": "handbook",
+        "kind": "web",
+        "engine": "native",
+        "owner": "namespace",
+        "state": "current",
+        "description": "Runbooks and decisions of the platform team.",
+        "pending_notice": []
+      }
+    ]
+  }
+}

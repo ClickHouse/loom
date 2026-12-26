@@ -26,6 +26,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.document_rules",
         frozenset(),
     ),
+    ("server.knowledge.store.composites", "COLUMNS", "loom.knowledge_composites", frozenset()),
     ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
     ("server.knowledge.store.item_links", "LINK_COLUMNS", "loom.item_links", frozenset()),
     ("server.knowledge.store.item_links", "ALIAS_COLUMNS", "loom.address_aliases", frozenset()),
@@ -264,6 +265,19 @@ def test_an_owned_row_with_its_owner_is_the_tables(row: str, read: str, table: s
     listed = getattr(store, read).split("SELECT ", 1)[1].split(" FROM ", 1)[0]
     selected = {c.rsplit(" AS ", 1)[-1].strip() for c in listed.split(",")}
     assert selected == {"owner_uri", *fields}, selected ^ {"owner_uri", *fields}
+
+
+def test_a_decision_stratum_row_is_read_and_written_over_every_column() -> None:
+    """A close writes the task row again as `COLUMNS` read it, with its org and namespace:
+    a column of loom.decision_strata left out would read its DEFAULT after every close.
+    The DDL stamps `ts` and `version`."""
+    from server.knowledge.store import decision_strata
+
+    cols = ["org", "namespace", *decision_strata.COLUMNS]
+    assert len(cols) == len(set(cols)), "COLUMNS repeats a column"
+    schema = set(column_names("decision_strata", materialized=False)) - {"ts", "version"}
+    assert set(cols) == schema, set(cols) ^ schema
+    assert set(decision_strata.BLANK) | decision_strata.REQUIRED <= schema
 
 
 async def test_source_push_put_carries_every_persisted_registration_column() -> None:

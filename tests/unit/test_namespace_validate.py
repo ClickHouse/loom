@@ -14,7 +14,9 @@ import pytest
 
 from server.core import errors, label_scope
 from server.identity.api.models_namespace_catalog import NamespaceValidateInput
+from server.identity.app import namespace_ontology
 from server.identity.app import namespace_validate as nv
+from server.identity.domain import ontology_layers
 from server.memory.app import code_link_reads, event_ref_reads
 from server.operations import toolsets
 from server.transport import mcp_descriptions
@@ -24,6 +26,8 @@ _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_li
 _SKIP_CAUSE = event_ref_reads.event_stale_skip_cause  # the real one, before `_no_event_refs`
 # the checks read from the code links or the event refs rather than with SQL of their own
 _CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits", "event_stale")
+# the check read from the namespace's vocabulary, which a report scoped to keys leaves out
+_VOCABULARY_CHECKS = ("ontology_warnings",)
 
 
 class _CH:
@@ -45,6 +49,10 @@ class _CH:
                 return rows
         return []
 
+    def scoped_keys(self) -> list[Any]:
+        """The `keys` bound to each statement that filters on them."""
+        return [p.get("keys") for s, p in zip(self.sqls, self.params, strict=True) if "{keys:" in s]
+
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         self.sqls.append(sql)
         return {"n": self.code_rows}
@@ -56,6 +64,16 @@ def _no_code_links(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr("server.memory.app.code_link_reads.stale_links", stale_links)
+
+
+@pytest.fixture(autouse=True)
+def _no_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace holds no term of its own: `ontology_warnings` runs and finds nothing."""
+
+    async def load_snapshot(org: str, namespace: str) -> Any:
+        return ontology_layers.derive(namespace_ontology._BASE, [])
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +106,7 @@ async def test_clean_namespace_is_healthy_and_lists_every_check(
     assert out.healthy is True
     assert (out.errors, out.warnings, out.infos) == (0, 0, 0)
     names = [f.check for f in out.findings]
-    assert set(names) == {*nv._CHECKS, *_CODE_LINK_CHECKS, *nv._CODE_UNLINKED}
+    assert set(names) == {*nv._CHECKS, *_CODE_LINK_CHECKS, *nv._CODE_UNLINKED, *_VOCABULARY_CHECKS}
     assert "unresolved_evidence" in names
     assert all(f.count == 0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
@@ -159,7 +177,7 @@ async def test_one_failing_check_is_skipped_not_raised(monkeypatch: pytest.Monke
     assert out.skipped == ["orphan_vectors: RuntimeError"]
     assert "orphan_vectors" not in [f.check for f in out.findings]
     # every other check, the two read from the code links and the unlinked memories by cause
-    others = len(nv._CHECKS) - 1
+    others = len(nv._CHECKS) - 1 + len(_VOCABULARY_CHECKS)
     assert len(out.findings) == others + len(_CODE_LINK_CHECKS) + len(nv._CODE_UNLINKED)
     assert out.healthy is True
 
@@ -280,13 +298,13 @@ async def test_keys_reach_clickhouse_and_are_echoed(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=["deploy_window", "db_engine"]))
     assert out.keys_scoped == 2
-    assert all(p.get("keys") == ["deploy_window", "db_engine"] for p in ch.params)
+    assert ch.scoped_keys() == [["deploy_window", "db_engine"]] * len(nv._CHECKS)
     # the unscoped report binds an empty array (ClickHouse folds `empty([])`)
     ch2 = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch2)
     out2 = await nv.handle_namespace_validate(_inp())
     assert out2.keys_scoped == 0
-    assert all(p.get("keys") == [] for p in ch2.params)
+    assert ch2.scoped_keys() == [[]] * len(nv._CHECKS)
 
 
 def test_keys_are_bounded_to_two_hundred() -> None:
@@ -380,14 +398,26 @@ async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
     ch = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=keys))
-    assert out.keys_scoped == 200 and out.skipped == []
+    assert out.keys_scoped == 200 and out.skipped == ["ontology_warnings: keys_scoped"]
     assert {f.check for f in out.findings} == {
         *nv._CHECKS,
         *_CODE_LINK_CHECKS,
         *nv._CODE_UNLINKED,
     }
-    assert len(ch.params) >= len(nv._CHECKS)
-    assert all(p.get("keys") == keys for p in ch.params)
+    assert ch.scoped_keys() == [keys] * len(nv._CHECKS)
+
+
+@pytest.mark.asyncio
+async def test_the_orphan_check_is_sent_the_duplicates_that_name_one_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links = [{"mid": "a", "duplicate_of": "b"}, {"mid": "b", "duplicate_of": "a"}]
+    ch = _CH({"SELECT toString(memory_id) AS mid, duplicate_of": links})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp())
+    assert out.skipped == []
+    sent = [p["rings"] for sql, p in zip(ch.sqls, ch.params, strict=True) if "{rings:" in sql]
+    assert sent == [["a", "b"]]
 
 
 @pytest.mark.asyncio
@@ -425,7 +455,12 @@ async def test_stale_code_links_count_memories_and_sample_the_links_read(
 
 
 def test_every_check_declares_its_kind_version_and_uncertainty() -> None:
-    assert set(nv._CONTRACT) == {*nv._CHECKS, *_CODE_LINK_CHECKS, *nv._CODE_UNLINKED}
+    assert set(nv._CONTRACT) == {
+        *nv._CHECKS,
+        *_CODE_LINK_CHECKS,
+        *nv._CODE_UNLINKED,
+        *_VOCABULARY_CHECKS,
+    }
     assert {r.kind for r in nv._CONTRACT.values()} == {
         "contract_violation",
         "usage_heuristic",
@@ -619,7 +654,11 @@ async def test_a_failed_unlinked_read_skips_its_four_checks_and_no_other(
     monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
     out = await nv.handle_namespace_validate(_inp())
     assert out.skipped == [f"{check}: TimeoutError" for check in nv._CODE_UNLINKED]
-    assert reads == 1 and {f.check for f in out.findings} == {*nv._CHECKS, *_CODE_LINK_CHECKS}
+    assert reads == 1 and {f.check for f in out.findings} == {
+        *nv._CHECKS,
+        *_CODE_LINK_CHECKS,
+        *_VOCABULARY_CHECKS,
+    }
 
 
 @pytest.mark.asyncio
@@ -822,3 +861,41 @@ async def test_event_stale_skipped_link_worker_off_without_refs(
         assert event_stale_skips(out) == [] and "event_stale" in out.coverage.rules_run
     finally:
         set_registry_repos([], frozenset())
+
+
+@pytest.mark.asyncio
+async def test_vocabulary_warnings_are_reported_from_the_cached_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The warnings namespace.list_ontology serves on its terms, from the snapshot the
+    namespace's readers share: an info finding, so it never makes a namespace unhealthy,
+    and none in a report scoped to a session's keys."""
+    rows = [
+        {"kind": "entity_type", "name": "microservice", "status": "accepted", "parent_type": "svc"},
+        {"kind": "entity_type", "name": "svc", "status": "pending"},
+    ]
+    read: list[tuple[str, str]] = []
+
+    async def load_snapshot(org: str, namespace: str) -> Any:
+        read.append((org, namespace))
+        return ontology_layers.derive(namespace_ontology._BASE, rows)
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp(strict=True))
+    found = next(f for f in out.findings if f.check == "ontology_warnings")
+    assert (found.count, found.severity, found.kind) == (1, "info", "contract_violation")
+    [sample] = found.samples
+    assert (sample["kind"], sample["name"], sample["code"]) == (
+        "entity_type",
+        "microservice",
+        "parent_type_chain_broken",
+    )
+    assert "Accept or restore svc" in sample["text"]
+    assert out.healthy is True and read == [("o", "ns")]
+    out = await nv.handle_namespace_validate(_inp(keys=["k"]))
+    assert "ontology_warnings" not in {f.check for f in out.findings}
+    # The keyed report names the check it left out, and stays complete.
+    assert out.skipped == ["ontology_warnings: keys_scoped"] and out.coverage.complete
+    assert "ontology_warnings" not in out.coverage.rules_run
+    assert read == [("o", "ns")]

@@ -20,6 +20,7 @@ import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { toast, toastError } from "../../components/Toast";
 import { Alert, Loading, SectionHeading } from "../../components/ui";
+import { LET_BACK, LetDocumentBackDialog, letBackLabel } from "../../flows/LetDocumentBackDialog";
 import { actorText } from "./auditGroups";
 import { FindByEmail } from "./FindByEmail";
 
@@ -30,7 +31,8 @@ export const WORDS_KEPT_OUT_ID = "words-kept-out";
  * "Words kept out after erasures": the entries speaker erasures left in the namespace,
  * which keep each erased person's turns out of later syncs, with what each kept out. An
  * entry names the person by counts only; its id, erasure, date, reference and requester
- * tell two apart. Namespace admins only; Remove lets later syncs write the turns again.
+ * tell two apart. Namespace admins only; Remove lets later syncs write the turns again, and
+ * Let a document back in lets one document the entry keeps out whole be stored again.
  */
 export function SpeakerSuppressions({ onErasure }: { onErasure: (erasureId: string) => void }) {
   const identity = useIdentity();
@@ -56,6 +58,7 @@ function SuppressionsPanel({
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
   const [removing, setRemoving] = useState<SuppressionEntry | null>(null);
+  const [lettingBack, setLettingBack] = useState<SuppressionEntry | null>(null);
   // The signal of the list shown: Load more reads under it, so a page asked before a new
   // filter or reload is dropped (its cursor pages the old list), and so is one after unmount.
   const shown = useRef<AbortSignal | null>(null);
@@ -112,7 +115,13 @@ function SuppressionsPanel({
       <>
         <ul className="divide-y divide-border" aria-label="Words kept out after erasures">
           {entries.map((e) => (
-            <EntryRow key={e.entry_id} entry={e} onErasure={onErasure} onRemove={() => setRemoving(e)} />
+            <EntryRow
+              key={e.entry_id}
+              entry={e}
+              onErasure={onErasure}
+              onRemove={() => setRemoving(e)}
+              onLetBack={() => setLettingBack(e)}
+            />
           ))}
         </ul>
         {cursor && (
@@ -141,6 +150,17 @@ function SuppressionsPanel({
           }}
         />
       )}
+      {lettingBack && (
+        <LetDocumentBackDialog
+          place={{ org, namespace }}
+          entryId={lettingBack.entry_id}
+          onClose={() => setLettingBack(null)}
+          onDone={() => {
+            setLettingBack(null);
+            setReload((n) => n + 1);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -149,10 +169,12 @@ function EntryRow({
   entry: e,
   onErasure,
   onRemove,
+  onLetBack,
 }: {
   entry: SuppressionEntry;
   onErasure: (erasureId: string) => void;
   onRemove: () => void;
+  onLetBack: () => void;
 }) {
   const shortId = e.erasure_id.slice(0, 8);
   return (
@@ -176,10 +198,16 @@ function EntryRow({
           {e.requester && ` · requested by ${actorText(e.requester)}`}
           {` · ${keptOutText(e)}`}
         </p>
+        {e.limited_line && <p className="text-text-muted">{e.limited_line}</p>}
       </div>
-      <Button type="secondary" htmlType="button" aria-label={`Remove entry ${e.entry_id}…`} onClick={onRemove}>
-        Remove…
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="secondary" htmlType="button" aria-label={letBackLabel(e.entry_id)} onClick={onLetBack}>
+          {`${LET_BACK}…`}
+        </Button>
+        <Button type="secondary" htmlType="button" aria-label={`Remove entry ${e.entry_id}…`} onClick={onRemove}>
+          Remove…
+        </Button>
+      </div>
     </li>
   );
 }

@@ -36,7 +36,7 @@ class _CH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.sqls.append(sql)
         self.params.append(params)
-        return {"entities": ["lane-1", "exporter"]}
+        return {"entities": ["lane-1", "exporter"], "source_class": "imported"}
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -72,10 +72,10 @@ class _CH:
 @pytest.mark.asyncio
 async def test_related_ranks_without_the_value_then_fetches_the_winners_previews() -> None:
     ch = _CH()
-    ents, rows = await memory_repo.find_related_by_entities(
+    ents, rows, source_class = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
-    assert ents == ["lane-1", "exporter"]
+    assert ents == ["lane-1", "exporter"] and source_class == "imported"
     # each excerpt is cut from its preview as a search excerpt is, escapes read back
     assert [(r["memory_key"], r["content_excerpt"], r["overlap_count"]) for r in rows] == [
         ("k1", '"first, café"', 2),
@@ -89,6 +89,8 @@ async def test_related_ranks_without_the_value_then_fetches_the_winners_previews
     assert SERVED_ROWS in rank and CURRENT_ROWS in rank
     assert not re.search(r"\bvalue\b", _select_list(rank)), "the ranking scan reads no value column"
     assert "version" in _select_list(rank) and "memory_id" in _select_list(rank)
+    # each hit and the source carry the class their text is fenced by
+    assert "source_class" in _select_list(source) and "source_class" in _select_list(rank)
     # each source entity is a group a row shares once
     assert "arrayCount(g -> hasAny(entities, g)" in rank
     assert ch.params[1] is not None and ch.params[1]["groups"] == [["lane-1"], ["exporter"]]
@@ -107,7 +109,7 @@ async def test_related_with_no_candidates_issues_no_fetch() -> None:
             return []
 
     ch = _Empty()
-    ents, rows = await memory_repo.find_related_by_entities(
+    ents, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ents == ["lane-1", "exporter"] and rows == []
@@ -143,7 +145,7 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_excer
             ]
 
     ch = _Twin()
-    _, rows = await memory_repo.find_related_by_entities(
+    _, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ch.params[2] is not None and ch.params[2]["pairs"] == [("ma", 7), ("mb", 7)]
@@ -184,7 +186,7 @@ async def test_a_hit_whose_excerpt_the_fetch_did_not_return_is_left_out() -> Non
             ]
 
     ch = _Moved()
-    ents, rows = await memory_repo.find_related_by_entities(
+    ents, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ents == ["lane-1", "exporter"]
@@ -221,7 +223,7 @@ async def test_a_long_preview_is_cut_to_1200_characters_once_its_escapes_read_ba
                 }
             ]
 
-    _, rows = await memory_repo.find_related_by_entities(
+    _, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=_Long(), scope=WHOLE_NAMESPACE
     )
     (excerpt,) = [r["content_excerpt"] for r in rows]

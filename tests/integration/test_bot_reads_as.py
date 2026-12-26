@@ -25,6 +25,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth import aliases
+from server.core import instances
 from server.core.ch import set_query_tag
 from server.knowledge.domain.access_list import AccessList
 from tests.integration import _in_process, _mirrored_copy
@@ -40,25 +41,24 @@ GROUP = "support-team@example.com"
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The store client and the real operations, request tail and admin routes on a server
     that requires a token."""
-    from fastapi import FastAPI
-
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     set_query_tag("test.bot_reads_as")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)  # the router behind the request tail, as served
         app.include_router(admin_router)
         app.include_router(org_router)

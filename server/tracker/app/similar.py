@@ -9,7 +9,12 @@ import logging
 import time
 from typing import Any
 
-from server.core.errors import ModelEndpointInsecure, ValidationError, caller_text
+from server.core.errors import (
+    BackendUnavailableError,
+    ModelEndpointInsecure,
+    ValidationError,
+    caller_text,
+)
 from server.llm import customer, endpoint_posture
 from server.observability import degradations
 from server.settings import settings
@@ -118,10 +123,12 @@ async def similar_in_namespace(
         raise ValidationError("text, issue_number or frames is required")
     from server.tracker.domain import similar as sim
 
-    src = tsource.tracker_source(input.org, input.namespace)
     legs_on = set(input.legs) or set(_SIMILAR_LEGS)
+    src = tsource.tracker_source(input.org, input.namespace)
     kinds = list(dict.fromkeys(input.kinds)) or ["issue", "pr"]
     try:
+        if await src.reads_loom():
+            return await _similar_on_loom(src, input)
         q, stats, item = await _similar_query(src, input, sim)
     except TrackerUnavailable as e:
         common._unavailable("tracker.similar", input.namespace, e)
@@ -148,7 +155,7 @@ async def similar_in_namespace(
             errors=errors,
             item_vector=item_vector,
         ),
-        _similar_record(src, input, q, item),
+        _similar_record(src, input, q.number, item),
     )
     # The vector leg adds its own candidates after the ranked ones and never re-ranks.
     fused = sim.fuse(
@@ -187,6 +194,38 @@ async def similar_in_namespace(
         },
         legs=status,
         tracker_unavailable=bool(ran) and all(v == "tracker_unavailable" for v in ran),
+    )
+
+
+async def _similar_on_loom(src: Any, input: TrackerSimilarInput) -> TrackerSimilarOutput:
+    """tracker.similar on a binding over Loom's store: Loom's search of its item documents
+    (`loom_reads.similar`), one leg, `search`, each item with the relation the record
+    holds and the hit's own `search_score`. A held model call (`customer.HOLDS`) is the
+    answer; an item, a search or its hits that cannot be read answer `tracker_unavailable`."""
+    from server.tracker.app import loom_reads
+
+    try:
+        found = await loom_reads.similar(src, input)
+    except customer.HOLDS:
+        raise
+    except (TrackerUnavailable, BackendUnavailableError) as e:
+        common._unavailable("tracker.similar", input.namespace, e)
+        return TrackerSimilarOutput(
+            query={"store": "loom", "number": input.issue_number, "known": False},
+            legs={"search": "tracker_unavailable"},
+            tracker_unavailable=True,
+        )
+    return TrackerSimilarOutput(
+        items=[
+            {
+                **_similar_item(r, found.relations),
+                "search_score": round(float(r.get("search_score") or 0.0), 5),
+            }
+            for r in found.rows
+        ],
+        query=found.query,
+        legs={"search": found.status},
+        tracker_unavailable=found.status == "tracker_unavailable",
     )
 
 
@@ -687,20 +726,30 @@ async def _vector_catch_up(src: Any, repo: Any, org: str, ns: str, *, kinds: lis
 
 
 # The legs whose rows can reach the answer without a title (a `why` also carries
-# field-equality reasons, which are not legs).
-_HYDRATED_LEGS = frozenset({"lexical", "frames", "mentions", "vector", "fix_path"})
+# field-equality reasons, which are not legs); `search` is Loom's search on a binding over
+# Loom's store.
+_HYDRATED_LEGS = frozenset({"lexical", "frames", "mentions", "vector", "fix_path", "search"})
 
 
 async def _hydrate(
-    src: Any, input: Any, rows: list[dict[str, Any]], status: dict[str, str] | None = None
+    src: Any,
+    input: Any,
+    rows: list[dict[str, Any]],
+    status: dict[str, str] | None = None,
+    *,
+    by_ref: bool = False,
 ) -> list[dict[str, Any]]:
     """A vector hit carries keys and a distance only (the table is a derived index, no
     text); the hits that reach the answer are read by key from the addressed namespace's
     source, live — titles and state are the upstream's, exactly as the lexical leg's are,
-    and a hit the upstream no longer serves drops out. A row another leg already hydrated
-    is left as it is; a failed read drops the un-hydrated rows, and every leg that
-    found one of them is marked `tracker_unavailable` in `status`: its candidates never
-    reached the answer, so a `none` without them is not clearance."""
+    and a hit the upstream no longer serves drops out. A row is read and matched by its
+    kind and number, or with `by_ref` (Loom's store, whose repositories can share a number)
+    by its kind and `source_id`: the read then names the rows' own items, not each number
+    in every repository, and stays within a keyed read's bound however many repositories
+    the namespace holds. A row another leg already hydrated is left as it is; a failed
+    read drops the un-hydrated rows, and every leg that found one of them is marked
+    `tracker_unavailable` in `status`: its candidates never reached the answer, so a
+    `none` without them is not clearance."""
     need = [r for r in rows if not r.get("title") and int(r.get("number") or 0) > 0]
     if not need:
         return rows
@@ -712,6 +761,7 @@ async def _hydrate(
             kinds=sorted({str(r.get("kind") or "issue") for r in need}),
             before=None,
             max_numbers=len(need),
+            refs=[str(r.get("source_id") or "") for r in need] if by_ref else (),
         )
     except TrackerUnavailable as e:
         common._unavailable("tracker.similar/hydrate", input.namespace, e)
@@ -719,13 +769,18 @@ async def _hydrate(
         if status is not None:
             for leg in {str(w) for r in need for w in r.get("why") or []} & _HYDRATED_LEGS:
                 status[leg] = "tracker_unavailable"
-    by_key = {(str(g.get("kind") or ""), int(g.get("number") or 0)): g for g in got}
+
+    def key(r: dict[str, Any]) -> tuple[str, str | int]:
+        at = str(r.get("source_id") or "") if by_ref else int(r.get("number") or 0)
+        return str(r.get("kind") or ""), at
+
+    by_key = {key(g): g for g in got}
     out: list[dict[str, Any]] = []
     for r in rows:
         if r.get("title") or int(r.get("number") or 0) <= 0:
             out.append(r)
             continue
-        g = by_key.get((str(r.get("kind") or ""), int(r["number"])))
+        g = by_key.get(key(r))
         if g is not None:
             # the upstream's fields win, except what the leg computed for this
             # row (its score, why, distance and the fix PRs that led to it) and any
@@ -749,22 +804,22 @@ _BACKGROUND: set[asyncio.Task[Any]] = set()
 async def _similar_record(
     src: Any,
     input: Any,
-    q: Any,
+    number: int,
     item: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """The relation the tracker graph already records between the query item and
-    a candidate — `duplicate_of` | `references` | `fixed_by` — so a caller
+    """The relation the tracker graph already records between the query item `number`
+    and a candidate — `duplicate_of` | `references` | `fixed_by` — so a caller
     can tell "this IS the same issue" from "this is the same pattern"; the leg's job stays
     recall, the verdict is the caller's. Reuses the `duplicates_of` and `fixes` readers;
     only an `issue_number` query has an anchor to read from."""
     out: dict[str, Any] = {"status": "skipped", "relations": {}}
-    if item is None or q.number <= 0 or str(item.get("kind") or "issue") != "issue":
+    if item is None or number <= 0 or str(item.get("kind") or "issue") != "issue":
         return out
     org, ns = input.org, input.namespace
     try:
         edges, fixes = await asyncio.gather(
-            src.duplicates_of(org, ns, number=q.number, limit=50),
-            links_record(src, org, ns, issue=q.number, pr=0),
+            src.duplicates_of(org, ns, number=number, limit=50),
+            links_record(src, org, ns, issue=number, pr=0),
         )
     except TrackerUnavailable as e:
         common._unavailable("tracker.similar/record", ns, e)
@@ -776,7 +831,7 @@ async def _similar_record(
             rel[sid] = kind
     from server.tracker.domain.namespaces import ref_of
 
-    for repo_name in src.repos():
+    for repo_name in await src.repos():
         for n in fixes.get("numbers") or []:
             rel.setdefault(ref_of(repo_name, int(n)), "fixed_by")
     if fixes.get("status") == "tracker_unavailable":

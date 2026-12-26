@@ -8,9 +8,10 @@ the handler. The outcome (telemetry, the result, a failure) is
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -113,6 +114,7 @@ from server.transport.lean_results import (
     keep_coverage,
     lean_result,
     search_reply_is_places,
+    sent_form,
     tool_text,
 )
 from server.transport.mcp_config import (
@@ -125,6 +127,7 @@ from server.transport.mcp_config import (
 from server.transport.mcp_defaults import (
     coerce_read_arguments,
     coerce_search_arguments,
+    mcp_argument_defaults,
     mcp_default_arguments,
 )
 from server.transport.mcp_identity import (
@@ -149,6 +152,7 @@ from server.transport.mcp_outcome import (
     _record_success_telemetry,
     _span_identity,
     _success_response,
+    reply_adds,
 )
 from server.transport.mcp_primer import (
     ACTIVATE_WITHOUT_PROFILE_OP,
@@ -157,7 +161,12 @@ from server.transport.mcp_primer import (
     audience_refusal,
     profile_withheld,
 )
-from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
+from server.transport.mcp_refusals import (
+    refusal_result,
+    refusal_text,
+    server_failure,
+    step_of,
+)
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
     _emit_mcp_event,
@@ -401,6 +410,12 @@ _MCP_CROSS_AGENT_READS: frozenset[str] = frozenset(
     {"memory.search", "memory.list", "memory.search_trace", "memory.history", "memory.related"}
 )
 
+# A blank writer can hold a different memory from the connection's writer or "-".
+# Other calls still use a blank to ask for the connection default.
+_MEMORY_WRITER_OPS = frozenset(
+    {"memory.get", "memory.verify", "stewardship.assign", "stewardship.get", "stewardship.review"}
+)
+
 
 async def forbidden_result(
     op: Operation | None, err: Exception, auth: Any, org: str | None, ns: str | None
@@ -488,9 +503,7 @@ async def _call_tool(
 
     begin_call()
 
-    op = await _resolve_connection_tool(
-        req_id, name, arguments, auth, client_name, toolset, schema_profile
-    )
+    op = await _keyed_tool(req_id, name, arguments, auth, client_name, toolset, schema_profile)
     if isinstance(op, dict):
         return op  # loom_activate's answer, or the not-available refusal
 
@@ -672,7 +685,13 @@ async def _handled_within_budget(
 
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
-    budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
+    budget = reply_budget(
+        getattr(input_obj, "reply_chars", None),
+        connection_chars(),
+        mcp=True,
+        sent_form=sent_form(op.output_model, arguments),
+        sent_adds=reply_adds(call),
+    )
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:
             with (
@@ -745,14 +764,11 @@ def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[
     gets. No handler ran, so it stays retryable on an op that is not idempotent."""
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
-    wait = failure.get("retry_after_s")
-    return _err(
-        req_id,
-        TOOL_EXEC_FAILED,
-        f"{op_name} did not run. {refusal_text(failure)}"
-        + (f" (retry after {wait} s)" if wait else ""),
-        data={**failure, "op": op_name},
-    )
+    text = f"{op_name} did not run. {refusal_text(failure)}"
+    # A failure that names its step, the wait among them, says it there already.
+    if (wait := failure.get("retry_after_s")) and step_of(failure) is None:
+        text += f" (retry after {wait} s)"
+    return _err(req_id, TOOL_EXEC_FAILED, text, data={**failure, "op": op_name})
 
 
 async def _address_private(
@@ -995,6 +1011,31 @@ def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | No
     )
 
 
+async def _keyed_tool(
+    req_id: Any,
+    name: str,
+    arguments: dict[str, Any],
+    auth: Any,
+    client_name: str | None,
+    toolset: str | None,
+    schema_profile: str | None,
+) -> Operation | dict[str, Any]:
+    """`_resolve_connection_tool`, and for an op the idempotency key its arguments carry
+    (`_sent_idempotency_key`, which `_pop_idempotency_key` takes later), noted before
+    every gate whose refusal row keeps the call's arguments, with the token's org read
+    (`gates.key_sent`): a keyed resend's row keeps none until its key is read. The early
+    charge, the org's slot, the name check and the screen run before this call, as HTTP's
+    parse, charge and slot run before its note, and their refusal rows keep no
+    argument."""
+    op = await _resolve_connection_tool(
+        req_id, name, arguments, auth, client_name, toolset, schema_profile
+    )
+    if not isinstance(op, dict):
+        sent = _sent_idempotency_key(arguments) or ""
+        await gates.key_sent(op, sent, ratelimit.caller_org(auth))
+    return op
+
+
 async def _resolve_connection_tool(
     req_id: Any,
     name: str,
@@ -1197,7 +1238,9 @@ async def _bind_caller_identity(
         # is not filled in yet), then answered as raised.
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
-    explicit_agent = bool(arguments.get("agent"))
+    explicit_agent = bool(arguments.get("agent")) or (
+        op.name in _MEMORY_WRITER_OPS and arguments.get("agent") == ""
+    )
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and the default may fill it.
     default_fits = _takes_default_namespace(op, arguments, defaults, auth)
@@ -1216,7 +1259,7 @@ async def _bind_caller_identity(
         and not op.name.startswith("code.")
     )
     if defaults:
-        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth, explicit_agent)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -1233,10 +1276,16 @@ async def _bind_caller_identity(
         # when the read acts in the caller's org (its code scope or plane may be another's).
         arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    if op.name == SEARCH_OP and unaddressed_away:
-        await _address_away(arguments, auth, request_id)  # no default there
-    elif op.name == SEARCH_OP and filled_ns:
-        await _address_home(arguments, auth)
+    if op.name == SEARCH_OP and (unaddressed_away or filled_ns):
+        # Under the token's own reach, as the defaults are read: the call binds its reach
+        # only later, and the gate admits a bot's working namespaces only within a bound
+        # run. The search plan reads this fan-out again from the memo unless an audience
+        # narrows the call.
+        with reach.token_bound(auth, present(arguments.get("org")) or ""):
+            if unaddressed_away:
+                await _address_away(arguments, auth, request_id)  # no default there
+            else:
+                await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
     # shared across tools). Writes keep the caller's own agent for provenance.
@@ -1264,6 +1313,7 @@ def _fill_identity_defaults(
     defaults: dict[str, Any],
     takes_default_ns: bool,
     auth: Any,
+    explicit_agent: bool,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
     place): the org `filled_org` names; on every op but code.* the default namespace where
@@ -1275,27 +1325,40 @@ def _fill_identity_defaults(
         return
     field_names = set(op.input_model.model_fields.keys())
     for k, v in defaults.items():
+        if k == "agent" and explicit_agent:
+            continue
         missing = takes_default_ns if k == "namespace" else not arguments.get(k)
         if v and k != "org" and k in field_names and missing:
             arguments[k] = v
 
 
-def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
-    """The client's idempotency key, "" when absent; the replay gate ignores it on an op
-    that keeps no replay. MCP has no Idempotency-Key header, so it rides as a hidden
-    `_idempotency_key` / `idempotency_key` argument, popped before Pydantic
-    validation so input models stay unchanged. An input model that declares
-    `idempotency_key` itself (task.create's durable dedupe) keeps it."""
+def _sent_idempotency_key(arguments: Mapping[str, Any]) -> str | None:
+    """The client's idempotency key as the call's arguments carry it, read without taking
+    it: "" when absent, None when either argument nests past `MAX_NESTING`, which leaves
+    both in the arguments for the check before validation to refuse by name. MCP has no
+    Idempotency-Key header, so it rides as a hidden `_idempotency_key` /
+    `idempotency_key` argument, the first one that is not null."""
     for name in ("_idempotency_key", "idempotency_key"):
         if nests_past(arguments.get(name), MAX_NESTING):
-            return ""  # left in the arguments: the check before validation refuses it by name
-    raw_idem = arguments.pop("_idempotency_key", None)
+            return None
+    raw_idem = arguments.get("_idempotency_key")
     if raw_idem is None:
-        if "idempotency_key" in op.input_model.model_fields:
-            raw_idem = arguments.get("idempotency_key")
-        else:
-            raw_idem = arguments.pop("idempotency_key", None)
+        raw_idem = arguments.get("idempotency_key")
     return str(raw_idem) if raw_idem else ""
+
+
+def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
+    """The client's idempotency key (`_sent_idempotency_key`), "" when absent or refused;
+    the replay gate ignores it on an op that keeps no replay. Popped before Pydantic
+    validation so input models stay unchanged. An input model that declares
+    `idempotency_key` itself (task.create's durable dedupe) keeps it."""
+    key = _sent_idempotency_key(arguments)
+    if key is None:
+        return ""
+    if arguments.pop("_idempotency_key", None) is None:
+        if "idempotency_key" not in op.input_model.model_fields:
+            arguments.pop("idempotency_key", None)
+    return key
 
 
 async def _idempotency_gate(
@@ -1306,8 +1369,12 @@ async def _idempotency_gate(
     IDEMPOTENT_IN_PROGRESS, a store that cannot answer as a handler's failure, or the
     cached result replayed); otherwise the scope and hash ride to the post-handler
     rows. The validated input is hashed as HTTP hashes it; a run the session
-    stamped is not part of what the caller asked."""
+    stamped and an MCP default (`mcp_argument_defaults`) are not part of what the
+    caller asked."""
     req_id, op, arguments, request_id = call.req_id, call.op, call.arguments, call.request_id
+    filled = [f for f in mcp_argument_defaults(op.name, call.toolset) if f not in arguments]
+    if call.stamped_run:
+        filled.append("run_id")
     try:
         replay = await gates.idempotency_check(
             op,
@@ -1316,7 +1383,7 @@ async def _idempotency_gate(
             client_key,
             call.input_obj,
             transport="mcp",
-            unset=("run_id",) if call.stamped_run else (),
+            unset=tuple(filled),
         )
     except LoomServerError as e:
         failed = _handler_failed(
@@ -1491,6 +1558,11 @@ def _validated_input(
         # The call's budget bounds the places. The op's own would elide the bodies
         # their matching lines come from.
         input_obj.token_budget = 0
+        if "annotate" not in arguments:
+            # Places omit per-hit risk and callees. Keep this default out of the
+            # arguments a reply cut passes to the next page (code_search_parker).
+            input_obj.annotate = False
+            input_obj.model_fields_set.discard("annotate")
     return input_obj
 
 
@@ -1662,16 +1734,21 @@ async def _authorize_call(
         # HTTP's 422, as a tool result in the batch.
         _emit_refused(op.name, arguments, error_code=wildcard.code, request_id=request_id)
         return _ok(req_id, refusal_result(wildcard))
-    return _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
+    return await _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
 
 
-def _person_field_refusal(
+async def _person_field_refusal(
     req_id: Any, op: Operation, input_obj: BaseModel, arguments: dict[str, Any], request_id: str
 ) -> dict[str, Any] | None:
     """OP_NOT_ON_MCP for a call that gives a field only a person may give
     (`Operation.person_fields`), naming the fields; None for any other call. Checked once
-    the caller is authorized, so an unauthorized one is told that first."""
-    if op.person_fields is None or not (fields := op.person_fields(input_obj)):
+    the caller is authorized, so an unauthorized one is told that first, and a check
+    that reads stored state reads it in the namespace the caller was authorized on."""
+    if op.person_fields is None:
+        return None
+    named = op.person_fields(input_obj)
+    fields = await named if inspect.isawaitable(named) else named
+    if not fields:
         return None
     body = person_field_refusal(op.name, fields)
     _emit_refused(op.name, arguments, error_code="OP_NOT_ON_MCP", request_id=request_id)

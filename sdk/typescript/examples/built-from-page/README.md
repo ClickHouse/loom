@@ -15,7 +15,7 @@ With `@clickhouse/loom` installed, against a Loom with a model provider:
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme node index.mjs
 ```
 
-It registers a throwaway namespace (`ts-example-*`) unless `LOOM_NAMESPACE` names one.
+It registers a throwaway namespace (`ts-example-*`), with no owner, unless `LOOM_NAMESPACE` names one.
 Without a model provider, `knowledge.synthesize` abstains and the example stops with an
 error. No live result is attached to this example. See
 [living documents](https://loom.clickhouse.com/docs/features/living-documents/) for the

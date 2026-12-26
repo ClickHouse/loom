@@ -25,6 +25,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
 )
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
+from tests.unit.memory_store import pair_read_from
 
 _V_ROW = SimpleNamespace(
     memory_id="00000000-0000-0000-0000-00000000000v",
@@ -40,6 +41,7 @@ _V_ROW = SimpleNamespace(
     lock_until=None,
     status="active",
     sensitivity="",
+    tombstoned_at=None,
 )
 
 
@@ -102,6 +104,7 @@ def store(monkeypatch):
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     # The store holds no label column: a write's read of the key is the same read.
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
+    pair_read_from(monkeypatch, get_by_key)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many_by_keys)
     monkeypatch.setattr(memory_repo, "record_usage_event", record_usage_event)
@@ -191,9 +194,7 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
 
     async def checked(input):
         read = await write._set_fetch_existing(input, None)
-        await write._set_check_if_match(
-            SimpleNamespace(input=input, existing=read.head, target_head=read.target_head)
-        )
+        await write._set_check_if_match(SimpleNamespace(input=input, existing=read.pair.served))
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
     present = MemorySetInput(
@@ -388,6 +389,7 @@ def test_point_write_same_key_batch_under_a_namespace_wide_token_reads_the_named
             org="o", namespace="n", agent="a", user_id="bob", memory_key="seat", value="window"
         ),
         "m-bob",
+        expires_at=None,
     )
     ch = _SqlCH()
     _run_as(
@@ -418,7 +420,9 @@ def test_update_by_id_supersession_under_a_namespace_wide_token_reads_the_existi
     ch = _SqlCH()
     _run_as(
         _namespace_wide(),
-        lambda: _revision_supersession("o", existing, "aisle", [], ch, "newest_wins", []),
+        lambda: _revision_supersession(
+            "o", existing, "aisle", [], ch, "newest_wins", [], expires_at=None, valid_to=None
+        ),
     )
     assert _scoped_to(ch, "bob")
 
@@ -749,7 +753,13 @@ def test_set_from_messages_skips_its_record_projection_when_narrowed(monkeypatch
     monkeypatch.setattr(records, "handle_memory_schema_register", schema_register)
     monkeypatch.setattr(records, "schema_row", no_schema)
     inp = SimpleNamespace(
-        org="o", namespace="n", agent="a", user_id="U", session_id="-", memory_key="k"
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="U",
+        session_id="-",
+        memory_key="k",
+        source_class=None,
     )
 
     def project() -> Any:

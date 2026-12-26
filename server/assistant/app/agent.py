@@ -16,17 +16,23 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions
-from server.assistant.app import catalogue, prompt_cache, service
+from server.assistant.app import catalogue, charts, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
-from server.assistant.domain.steps import Step, step_of
+from server.assistant.domain.live_cites import LIVE_OP
+from server.assistant.domain.receipts import QUERY_OPS, query_receipts
+from server.assistant.domain.recoverable import LIVE_LEG
+from server.assistant.domain.steps import Step, declaration_step, step_of
+from server.assistant.domain.timings import untimed
+from server.auth import reach
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
+from server.core.read_envelope import LegCoverage
 from server.llm import agent as models
 from server.llm import endpoint_posture
 from server.memory.domain import prompt_fence
@@ -96,13 +102,19 @@ class State:
     catalogue: CatalogueRead | None = None
     corpus: bool = False
     planned: list[str] = field(default_factory=list)
-    # Every tool call in call order, and the calls the tool budget counts: those sent
-    # (`Tools.calls_used`), never a repeat or a call after the wrap-up.
+    # Every tool call in the order it ran, each turn's chart declarations after its op
+    # calls, and the calls the tool budget counts: those sent (`Tools.calls_used`), never
+    # a repeat or a call after the wrap-up.
     calls: list[CallRecord] = field(default_factory=list)
     calls_used: int = 0
+    # The coverage legs the answer reports that no receipt holds, joined to its reads'
+    # (`searched.coverage_union`): the live sources a `live: false` request left out, then
+    # each live request refused for load, in call order (`CallRecord.leg`).
+    extra_legs: list[LegCoverage] = field(default_factory=list)
     # Whether the answer was asked to finish from what it holds, and the budget that asked
-    # (`budgets.WrapTrigger`, '' before); the model turns since whose calls were all or
-    # partly refused; the longest model turn with its tool round so far, in loop seconds.
+    # (`budgets.WrapTrigger`, '' before); the model turns since with a call refused or a
+    # chart declaration that drew no chart; the longest model turn with its tool round so
+    # far, in loop seconds.
     wrapped: bool = False
     wrap_up_trigger: str = ""
     refused_turns: int = 0
@@ -110,6 +122,9 @@ class State:
     # What the answer did with the caller's earlier messages to fit its history budget;
     # None before it fitted them.
     history_used: fitting.HistoryUsed | None = None
+    # The charts it declared over its query results and the receipts they may name; None
+    # when it is offered no chart tool.
+    charting: charts.Charting | None = None
 
     @property
     def reasoning(self) -> int | None:
@@ -192,7 +207,7 @@ def _projection(
             _reservation(size, definition) if priced else 0.0,
             settings.assistant_answer_ceiling_usd,
         ),
-        time=budgets.Budget(ttl - (state.ends - now), state.longest_step_s, ttl),
+        time=budgets.time_spent(state.ends, now, ttl, state.longest_step_s),
     )
 
 
@@ -358,10 +373,11 @@ def _append(
     provider_blocks: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
-    """The model's tool calls and their results, the text of each item copied from outside
-    Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
-    A turn's provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning
-    and the place of each call in it) ride on its message, for its route to send back.
+    """The model's tool calls and their results, each without the time its read took
+    (`timings.untimed`) and with the text of each item copied from outside Loom or read
+    live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`). A turn's
+    provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning and the
+    place of each call in it) ride on its message, for its route to send back.
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
     rest of its result as `details`, both built from the fenced result; its `content`
@@ -377,7 +393,7 @@ def _append(
         message["provider_blocks"] = provider_blocks
     messages.append(message)
     for call, record in zip(calls, records, strict=True):
-        fenced, _ = prompt_fence.fence_untrusted(record.result, nonce)
+        fenced, _ = prompt_fence.fence_untrusted(untimed(record.result), nonce)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": call.id,
@@ -418,6 +434,8 @@ async def _send_checked(
 
 
 def _keep(tools: Tools, state: State, record: CallRecord) -> None:
+    if record.leg is not None:
+        state.extra_legs.append(record.leg)
     if record.outcome in ("ok", "recoverable"):
         ok = record.outcome == "ok"
         state.steps.append(
@@ -566,6 +584,7 @@ async def _host_context(
     ]
     records = await _send_checked(tools, state, checked)
     for call, record in zip(calls, records, strict=True):
+        _show(tools, state, record)
         _append(
             messages, [call], [record], nonce=state.nonce, sends_search_results=sends_search_results
         )
@@ -589,29 +608,44 @@ async def _tool_turn(
     share: float,
     sends_search_results: bool,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The calls of one model turn: checked in call order, those that pass sent together
-    (`_send_checked`), then each announced as `loom.tool` and their results appended to
-    `messages`, in call order. The first call that would take the tool calls past `share`
-    of their budget is refused with the rest of the turn, and the wrap-up follows the
-    results. A turn whose calls are refused once the answer was wrapping up counts toward
-    switching its tools off."""
+    """The calls of one model turn: its op calls checked in call order and those that pass
+    sent together (`_send_checked`), then its chart declarations run in call order
+    (`_declare`), so one may name the result of a query sent beside it. Each call is then
+    announced as `loom.tool` in the order it ran, the declarations after the op calls as
+    `State.calls` keeps them, and their results appended to `messages` in call order. The
+    first op call that would take the tool calls past `share` of their budget, a live
+    request by each of its calls (`Tools.counts`), is refused with the rest of the turn's
+    op calls, and the wrap-up follows the results; a declaration spends nothing and is
+    never refused for it. Once the answer was wrapping up, a turn with an op call refused
+    for it, or with a declaration that drew no chart, counts toward switching its tools
+    off."""
     wrapped_before = state.wrapped
     if state.spent >= settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError(
             "the answer exhausted its tool cost budget", reason="cost_ceiling"
         )
     checked: list[Prepared | CallRecord] = []
+    declared: list[tuple[str, dict[str, Any]]] = []
     pending: budgets.WrapTrigger | None = None
     for call in turn.calls:
         args = _arguments(call, offered, call_ids)
-        one_more = budgets.Budget(tools.calls_used, 1, settings.assistant_max_tool_calls)
-        if not (state.wrapped or pending) and one_more.crosses(share):
+        if call.name == charts.CHART_TOOL:
+            declared.append((call.id, args))
+            continue
+        # A live request counts each of its calls, so one request cannot take the tool
+        # calls past the share unasked.
+        counted = tools.counts(call.name, args)
+        more = budgets.Budget(tools.calls_used, counted, settings.assistant_max_tool_calls)
+        if not (state.wrapped or pending) and more.crosses(share):
             pending = "tool_calls"
         wrapped = state.wrapped or pending is not None
         checked.append(
             tools.prepare(call.id, call.name, args, origin="model_tool", wrapped=wrapped)
         )
     records = await _send_checked(tools, state, checked)
+    for record in records:
+        _show(tools, state, record)
+    records += [_declare(tools, state, call_id, args) for call_id, args in declared]
     for record in records:
         yield _event(
             "loom.tool",
@@ -621,12 +655,13 @@ async def _tool_turn(
             duration_ms=record.duration_ms,
             outcome=record.outcome,
         )
-    if wrapped_before and any(r.outcome == "wrapped_up" for r in records):
+    if wrapped_before and any(r.outcome == "wrapped_up" or _undrawn(r) for r in records):
         state.refused_turns += 1
+    by_call = {r.call_id: r for r in records}
     _append(
         messages,
         turn.calls,
-        records,
+        [by_call[call.id] for call in turn.calls],
         nonce=state.nonce,
         vertex_parts=turn.vertex_parts,
         provider_blocks=turn.provider_blocks,
@@ -634,6 +669,71 @@ async def _tool_turn(
     )
     if pending:
         yield _wrap_up(state, messages, pending)
+
+
+def _undrawn(record: CallRecord) -> bool:
+    """Whether `record` is a chart declaration that drew no chart: refused, or a repeat."""
+    return record.op == charts.CHART_TOOL and "chart" not in record.result
+
+
+def _show(tools: Tools, state: State, record: CallRecord) -> None:
+    """With charts offered, take a query result's receipts onto the answer's charting
+    (`receipts.query_receipts`), which frees the declarations refused so far to be
+    checked again (`Tools.recheck`), and show a `knowledge.query` result with the digest a
+    chart names it by (`charts.annotate`): `record.result` is what the model reads, and
+    what a repeat of the call carries. The receipt keeps the result as it came, which the
+    citation checks and the ledger read."""
+    receipt = record.receipt
+    if state.charting is None or receipt is None or receipt.op not in QUERY_OPS:
+        return
+    found = query_receipts(receipt.op, receipt.arguments, receipt.result)
+    if found:
+        state.charting.add(found)
+        tools.recheck()
+    record.result = charts.annotate(receipt.op, record.result, found)
+
+
+def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> CallRecord:
+    """A chart declaration: checked as a tool call is (`Tools.prepare`), run by the host
+    over the answer's charting (`charts.declare`) unless it repeats an earlier one, then
+    kept with its step, whose words are fixed, never the declared title. A refused one
+    holds its repeat key only until the answer holds a new query result
+    (`Tools.hold_refusal`): sent again before, it repeats its refusal, uncounted; after,
+    it is checked against what the answer then holds. It reads nothing, so it leaves no
+    receipt: no support, citation or coverage counts it."""
+    assert state.charting is not None, "a declaration is offered only with charts on"
+    checked = tools.prepare(call_id, charts.CHART_TOOL, args, origin="model_tool", wrapped=False)
+    state.calls_used = tools.calls_used
+    if isinstance(checked, Prepared):
+        record, started = checked.record, time.monotonic()
+        record.result = charts.declare(args, state.charting)
+        record.duration_ms = int((time.monotonic() - started) * 1000)
+        ok = "error" not in record.result
+        if not ok:
+            tools.hold_refusal(checked)
+        state.steps.append(
+            declaration_step(charts.CHART_TOOL, ok=ok, duration_ms=record.duration_ms)
+        )
+    else:
+        record = checked
+    tools.commit([record])
+    return record
+
+
+def _descriptors(
+    tools: Tools, roster: frozenset[str], options: AskOptions
+) -> tuple[list[dict[str, Any]], charts.Charting | None]:
+    """The tools an answer offers and its charting. The tools are its roster's,
+    `live.query` among them when its set lists live operations (`_mode`); then, with a
+    query op among them and its `charts` option on, `loom_chart` last, so the op tools
+    keep their order. The charting holds the chart limits read once for the answer; None
+    when it offers no `loom_chart`."""
+    descriptors = tools.descriptors(roster)
+    limits = charts.ChartLimits.current()
+    ops = {tools.operations[d["function"]["name"]].name for d in descriptors}
+    if not charts.offered(options.charts, limits, ops):
+        return descriptors, None
+    return [*descriptors, charts.chart_descriptor()], charts.Charting(limits)
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
@@ -710,17 +810,21 @@ async def _mode(
     *,
     reader_digest: str,
     mirrored: bool,
+    live: bool,
 ) -> tuple[context.Plan, frozenset[str], str]:
-    """The answer's host plan, the ops it is offered and its system block, as its
-    namespace's catalogue decides: in corpus mode the plan of the newest question alone
+    """The answer's host plan, the ops it is offered and its system block, as the
+    catalogue of its set decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
     instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read as `reader_digest` names the reader, under a token
-    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
-    catalogue, the mode and the plan's ops on `state`."""
+    could not. With `live`, the live operations its registration cards list
+    (`context.live_offer`) add `live.query` to the roster and their block to the system
+    block (`context.live_block`), and each call of one carries its title. The catalogue is
+    read over every namespace of the set, home first, as `reader_digest` names the reader,
+    under a token that reads mirrored documents when `mirrored` (`catalogue.read`).
+    Records the catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
-        tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
+        tools, tools.members, reader_digest=reader_digest, mirrored=mirrored
     )
     state.corpus = catalogue.corpus_of(state.catalogue)
     # The asker's questions, the question last: a person's or a bot's message (an alert,
@@ -734,6 +838,20 @@ async def _mode(
         plan, roster = context.initial(questions), context.ROSTER
         unread = state.catalogue.failed
         system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
+    # The operations are the set's, never the question's, as the roster is: the cards the
+    # answer's token reads, kept as the catalogue is, so the prefix stays the same.
+    if live and (offer := context.live_offer(state.catalogue.cards, tools.members)):
+        tools.live_titles = {a: t for a, op in offer.items() if (t := context.live_title(op))}
+        roster |= {LIVE_OP}
+        block = context.live_block(
+            offer,
+            context_bytes=settings.assistant_max_context_bytes,
+            nonce_of=prompt_fence.new_nonce,
+        )
+        system = f"{system}\n\n{block}"
+    # An op the answer's token is not offered, one its audience's gate refuses, is not
+    # planned either.
+    plan = [(op, args) for op, args in plan if tools.name_of(op) in tools.operations]
     state.planned = [op for op, _ in plan]
     return plan, roster, system
 
@@ -799,20 +917,33 @@ async def run(
     reads_mirrors: bool = False,
     reader_digest: str,
     options: AskOptions = NO_OPTIONS,
+    members: tuple[str, ...] = (),
+    destination: reach.Audience = reach.SELF,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The answer's host context, then its model turns and the tools they ask for.
+    """The answer's host context, then its model turns and the tools they ask for, over
+    `members`, the answer's set with `namespace` first (that namespace alone when empty).
     `history` is the caller's messages, the question last: the ones before it, each with
     the `name` and `speaker` `AssistantMessage` gives it, are fitted into the history
     budget (`fitting.fit`), the smaller of `history_budget_chars` and
     `assistant_history_share` of the context bound, and sent fenced at the start of the
     question's message, after the cached prefix; what was kept is recorded on `state`.
-    The tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    The tools of an answer whose token `reads_mirrors` serve the set's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names who
+    carry text no namespace names (`endpoint_posture.UNNAMED`). An answer whose token is
+    bound to an audience that narrows what the asker reads, its `destination`, neither
+    plans nor offers a read that audience's gate refuses, and its model reads no tool
+    result the audience may not read (`Tools`). `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
+    An answer whose catalogue lists live operations it may run is offered `live.query`
+    too (`_mode`), whose requests never wait past the answer's wrap-up threshold
+    (`Tools.prepare`). Under `live: false` it is not, its searches read no live source
+    and its coverage reports the live sources skipped, as the request filtered them out.
+    With its `charts` option on, an answer offered a query op is offered `loom_chart`
+    last, under the chart limits read when it starts (`charts`).
     `options` are the request's: a length hint ends the question, after the cached
     prefix, and the current time ends it after that; its effort, else the deployment's,
-    is asked of every model turn on a route that takes one.
+    is asked of every model turn on a route that takes one, as is the deployment's
+    thinking (`assistant_thinking`).
 
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
@@ -840,11 +971,31 @@ async def run(
     # results from its context, a repeat carries the result it repeats, which the model
     # may no longer see.
     effort = options.effort or settings.assistant_reasoning_effort
+    # Read once too, so a live change applies from the next answer and the turns of one
+    # answer all ask the same.
+    thinking = (
+        settings.assistant_thinking if definition.provider in models.THINKING_PROVIDERS else ""
+    )
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
-    tools = Tools(org, namespace, token, state.run_id, repeat_results=clearing)
+    tools = Tools(
+        org,
+        namespace,
+        token,
+        state.run_id,
+        members,
+        destination=destination,
+        repeat_results=clearing,
+        ends=state.ends,
+        live=options.live,
+    )
     state.receipts, state.calls = tools.receipts, tools.calls
+    if options.live is False:
+        state.extra_legs.append(LegCoverage(leg=LIVE_LEG, state="skipped", reason="filtered_out"))
+    # Its tool results may hold any namespace of its set's text: each turn is judged by
+    # them too.
+    state.carried.update((org, ns) for ns in tools.members[1:])
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
@@ -855,11 +1006,12 @@ async def run(
         state,
         reader_digest=reader_digest,
         mirrored=reads_mirrors,
+        live=options.live is not False,
     )
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
-    descriptors = tools.descriptors(roster)
+    descriptors, state.charting = _descriptors(tools, roster, options)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, system
@@ -892,6 +1044,7 @@ async def run(
         turn = models.Turn(
             tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER,
             effort=effort,
+            thinking=thinking,
             clear_tool_results=clearing,
         )
         # The first model call writes the prefix or waits for the answer writing it; the

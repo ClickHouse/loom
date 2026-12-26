@@ -4,8 +4,9 @@ upstream systems that keep their originals, the copies no erasure reaches, and f
 whose bytes depend on the requester's kind of view alone.
 
 A defect these fail on: a mirror's count shown to an admin who may not see the mirror, a
-receipt whose words differ by what the person holds or by who reads it, and a namespace
-admin's erasure worded as an org-wide one.
+receipt whose words differ by what the person holds or by who reads it, a namespace
+admin's erasure worded as an org-wide one, and a view's words that do not say how rows
+found by the identifier search join an erasure.
 """
 
 from __future__ import annotations
@@ -101,6 +102,27 @@ def test_the_scope_sentence_follows_the_requesters_view_whoever_reads_it(
     for reader in (None, _auth(Role.ADMIN), _auth(Role.ORG_ADMIN), _auth(Role.PLATFORM_ADMIN)):
         out = _receipt(_row(reach, detail=detail), reader)
         assert out.scope_sentence == SCOPE_SENTENCES[view]  # type: ignore[index]
+
+
+# How rows found by the identifier search join an erasure, and what one added from a
+# namespace the preview did not search takes there: the same bytes in every view's words.
+ADDED_ROW_SENTENCES = (
+    " Rows the identifier search finds join only when the requester reviews the search's"
+    " file, made with the identifiers and names this preview lists, and adds the person's"
+    " rows to a preview, which later previews from it keep; a synced document so added is"
+    " kept out of later syncs by this erasure's keep-out entry while it holds the person's"
+    " identifiers or names, and a repository's document keeps only its current text while"
+    " that text holds them. A row added from a namespace the preview did not search is"
+    " erased there with the derived records quoting the person, while the person's other"
+    " items there, and the read receipts and ledger rows naming them by an identifier that"
+    " is not a Loom user id, are erased, and their later turns kept out, only by a"
+    " confirmation whose preview searched it; an added row outside the namespaces where"
+    " this request erases added rows is left to that namespace's admins."
+)
+
+
+def test_every_views_words_end_with_how_added_rows_join_an_erasure() -> None:
+    assert all(words.endswith(ADDED_ROW_SENTENCES) for words in SCOPE_SENTENCES.values())
 
 
 def test_an_org_wide_erasure_whose_detail_records_no_view_reads_as_an_org_admins() -> None:

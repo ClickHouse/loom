@@ -1,0 +1,107 @@
+# The hosted fault gate's Job and Service in the test cell's namespace, which
+# .github/workflows/fault-gate-hosted.yml applies through envsubst with the variables named
+# there. The Job runs as the account the chart's faultProxy block creates; its pod carries
+# no label of the release's selector, so the release's NetworkPolicy does not select it.
+# The Service fronts the control endpoint the sidecars poll (faultProxy.controlUrl) and
+# the stub embedder the cell's embedding base URL names (hosted.py).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${JOB}
+  labels:
+    app.kubernetes.io/name: loom-fault-gate
+    app.kubernetes.io/instance: ${RELEASE}
+spec:
+  selector:
+    app.kubernetes.io/name: loom-fault-gate
+    app.kubernetes.io/instance: ${RELEASE}
+  ports:
+    - name: control
+      port: 8790
+    - name: embedder
+      port: 8791
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB}
+  labels:
+    app.kubernetes.io/name: loom-fault-gate
+    app.kubernetes.io/instance: ${RELEASE}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: ${DEADLINE_S}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loom-fault-gate
+        app.kubernetes.io/instance: ${RELEASE}
+    spec:
+      serviceAccountName: ${JOB}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gate
+          image: ${IMAGE}
+          command: [sh, -c]
+          # The pod outlives the gate until the workflow has copied /out and deletes the Job.
+          args:
+            - |
+              python -m scripts.gates.fault_gate --target hosted --rung "$LOOM_FG_RUNG" \
+                --out /out --run-id "$LOOM_FG_RUN_ID" ${LOOM_FG_SEED:+--seed "$LOOM_FG_SEED"}
+              echo "$?" > /out/exit-code
+              sleep infinity
+          env:
+            - name: LOOM_FG_RUNG
+              value: "${RUNG}"
+            - name: LOOM_FG_RUN_ID
+              value: "${RUN_ID}"
+            - name: LOOM_FG_SEED
+              value: "${SEED}"
+            - name: LOOM_FG_RELEASE
+              value: "${RELEASE}"
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          # The cell's endpoints and credentials (hosted.REQUIRED), from the environment.
+          envFrom:
+            - secretRef:
+                name: ${JOB}-env
+          ports:
+            - name: control
+              containerPort: 8790
+            - name: embedder
+              containerPort: 8791
+          resources:
+            requests: { cpu: "4", memory: 8Gi }
+            limits: { cpu: "4", memory: 8Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: out
+              mountPath: /out
+            - name: tmp
+              mountPath: /tmp
+            # The CA bundle of the cell's Postgres, where LOOM_PG_DSN's sslrootcert names it
+            # as in the chart's DSN.
+            - name: pg-ca
+              mountPath: /etc/loom/pg-ca
+              readOnly: true
+      volumes:
+        - name: out
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: pg-ca
+          secret:
+            secretName: ${PG_CA_SECRET}

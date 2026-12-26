@@ -1,0 +1,7 @@
+{
+  "open": ["cancelling", "previewing", "queued", "running", "undo_queued", "undoing"],
+  "stoppable": ["previewed", "previewing", "queued", "running"],
+  "ended": ["cancelled", "done", "failed", "undone"],
+  "undoing": ["undo_queued", "undoing"],
+  "kinds": ["slack"]
+}

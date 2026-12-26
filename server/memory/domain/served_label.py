@@ -348,7 +348,8 @@ def scope_label(
     goal: str = "",
 ) -> str:
     """The parenthetical of a scoped row, "" for one that applies everywhere. `here`: the
-    request's line is the row's (`fact_scope.in_line`); `branch` the row's branch;
+    request's line is the row's (`fact_scope.in_line`); `branch` the row's branch, "" when
+    no `branch:` tag is a branch name in a line's form (`fact_scope.wire_of`);
     `owner_is_caller`: a person row is the caller's own, else `owner` names its writer;
     `ended`: the row's session idled or its branch merged (`scope_ended`); `written` the
     day a session row of another session was written (`12 Dec`), `goal` that session's."""
@@ -363,9 +364,9 @@ def scope_label(
         return f"(applies to: {', '.join(parts)})"
     if scope == "branch":
         shown = label_text(branch, 200)
-        if not shown:
-            return "(applies to one branch)"
-        return f"(branch {shown} merged)" if ended else f"(branch {shown} only)"
+        if ended:
+            return f"(branch {shown} merged)" if shown else "(branch merged)"
+        return f"(branch {shown} only)" if shown else "(applies to one branch)"
     if scope == "person":
         if owner_is_caller:
             return "(applies to you)"

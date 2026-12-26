@@ -291,7 +291,8 @@ def test_a_failed_symbol_read_before_the_scan_is_recorded_and_stops_the_scan(
 def test_a_failed_symbol_read_after_a_batch_is_recorded_and_stops_the_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def owe(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str]) -> None:
+    async def owe(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[str], *, sha: str) -> None:
+        assert sha == "h"
         owed.update({p: [] for p in paths})
 
     settled = _failing_symbol_read(monkeypatch)

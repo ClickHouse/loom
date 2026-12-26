@@ -4,9 +4,12 @@ renewal and a release name the take's token, a lapsed lease goes to the next tak
 next token, the queue reads one org a statement, the orgs in turn, offering no leased job,
 each lane (ingest, transcribe) its own jobs and namespaces in the order of its own service,
 the transcribe lane's open jobs counted and its oldest found on its own index, mirrors,
-quota and spend waits and refused orgs left out of the oldest, and the open jobs with a
-cancel are read a page at a time (`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`,
-`running_in_lane`, `open_in_lane`, `oldest_open` and `cancelled_open`)."""
+quota, spend and `source_busy` waits and refused orgs left out of the oldest, the open
+jobs with a cancel are read a page at a time, and a source's latest media jobs a page at a
+time on their own index, its open media items counted on the open jobs' index
+(`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`, `running_in_lane`,
+`open_in_lane`, `oldest_open`, `cancelled_open`, `latest_media_jobs` and
+`open_media_items`)."""
 
 from __future__ import annotations
 
@@ -116,6 +119,46 @@ async def test_a_lapsed_lease_goes_to_the_next_taker(dsn: str) -> None:
     second = await pg_jobs.take(*_key(row), ttl_s=30)
     assert second is not None and second.token == first.token + 1
     assert not await first.renew()
+    await second.release()
+
+
+# A job's lease as its row holds it: `ahead_s` is how far `lease_until` is ahead of the
+# Postgres clock, NULL once a release cleared it.
+_LEASE = (
+    "SELECT lease_token, lease_until, lease_until = '-infinity' AS cleared,"
+    " CASE WHEN isfinite(lease_until)"
+    " THEN extract(epoch FROM lease_until - now())::float8 END AS ahead_s"
+    " FROM loom.knowledge_jobs WHERE (org, namespace, ingestion_id) = ($1, $2, $3)"
+)
+
+
+async def test_a_run_keeps_its_job_past_the_lease_s_ttl_by_renewing_it_on_the_row(
+    dsn: str,
+) -> None:
+    """A run that outlasts its lease's TTL keeps its job: a renewal moves the row's
+    `lease_until` ahead on the Postgres clock under the take's token, no other take
+    claims the job meanwhile, and the lease is cleared when the run ends."""
+    from server.knowledge.store import pg_jobs
+
+    row = await _job("org-a", namespace="a")
+    ttl_s = 3.0
+    lease = await pg_jobs.take(*_key(row), ttl_s=ttl_s)
+    assert lease is not None and lease.token == 1
+    taken = await pg.fetchrow(_LEASE, *_key(row))
+    assert taken["lease_token"] == 1 and 0 < taken["ahead_s"] <= ttl_s
+    async with lease.renewed():  # LeaseLost here is a lease no renewal reached
+        await asyncio.sleep(ttl_s * 7 / 6)  # one renewal period past the TTL
+        # The `lease_until` the take wrote has passed: only a renewal keeps the job now.
+        assert await pg.fetchval("SELECT now() > $1", taken["lease_until"])
+        assert await pg_jobs.take(*_key(row), ttl_s=ttl_s) is None
+        renewed = await pg.fetchrow(_LEASE, *_key(row))
+        assert renewed["lease_token"] == 1
+        assert renewed["lease_until"] > taken["lease_until"]
+        assert 0 < renewed["ahead_s"] <= ttl_s
+    ended = await pg.fetchrow(_LEASE, *_key(row))
+    assert ended["lease_token"] == 1 and ended["cleared"]
+    second = await pg_jobs.take(*_key(row), ttl_s=ttl_s)
+    assert second is not None and second.token == 2
     await second.release()
 
 
@@ -493,8 +536,9 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
     """An erasure's count of a scope's transcriptions takes its open audio and video jobs,
     the mirror's too, and no job whose transcript is stored, ended or expired; the queue's
     age, by org, leaves out an older mirror job, older jobs their namespace's quota or spend
-    share holds back while the wait lasts, and a refused org's job. Both read
-    `knowledge_jobs_transcribe_open` among many open documents' jobs."""
+    share or their source (`source_busy`) holds back while the wait lasts, and a refused
+    org's job. Both read `knowledge_jobs_transcribe_open` among many open documents'
+    jobs."""
     from server.core.naming import new_mirror_name
     from server.knowledge.store import pg_jobs
     from server.knowledge.store.ingestions import Lane
@@ -519,7 +563,7 @@ async def test_the_transcribe_lanes_count_and_oldest_job_are_read_on_its_own_ind
         updated_at=now - timedelta(days=31),
     )
     await _job("acme", source_uri="up://other", format="audio", namespace="wiki")
-    for code in ("over_quota", "over_budget"):
+    for code in ("over_quota", "over_budget", "source_busy"):
         await _job(
             "acme",
             source_uri=f"up://{code}",
@@ -588,3 +632,113 @@ async def test_an_open_jobs_transcript_is_owed_until_it_ends(dsn: str) -> None:
     assert await pg_jobs.save(ingestions.ingestion_row(job, state="ready"), taken.token) == "saved"
     await taken.release()
     assert not {"a" * 64, "b" * 64} & await pg_documents.owed_originals("acme", "docs")
+
+
+async def test_an_open_jobs_file_transcript_and_artifact_are_owed_until_it_ends(dsn: str) -> None:
+    """An open job's file, transcript and artifact are owed in its namespace alone, and an
+    open job of another org in a namespace of that name adds nothing. A job that names the
+    file alone adds that file and nothing else, whether its row holds the other two empty
+    or lacks their keys, and an ended job owes none."""
+    from server.knowledge.store import ingestions, pg_documents, pg_jobs
+
+    file, transcript, artifact = "c" * 64, "d" * 64, "e" * 64
+    empty, absent = "f" * 64, "9" * 64
+    job = await _job(
+        "acme", format="audio", sha256=file, transcript_sha256=transcript, artifact_sha256=artifact
+    )
+    await _job("acme", source_uri="repo://b.sql", sha256=empty)
+    await pg.execute(
+        "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
+        " next_attempt_at, created_at, updated_at, user_id, version, row)"
+        " VALUES ('acme', 'docs', 'file-alone', 'repo://c.sql', 'pending', now(), now(),"
+        f" now(), '-', 1, '{{\"sha256\": \"{absent}\"}}')"
+    )
+    await _job("acme", namespace="wiki", sha256="1" * 64, artifact_sha256="2" * 64)
+    await _job("org-b", sha256="3" * 64, artifact_sha256="4" * 64)
+    owed = {file, transcript, artifact, empty, absent}
+    assert await pg_documents.owed_originals("acme", "docs") == owed
+    taken = await pg_jobs.take(*_key(job), ttl_s=30)
+    assert taken is not None
+    assert await pg_jobs.save(ingestions.ingestion_row(job, state="ready"), taken.token) == "saved"
+    await taken.release()
+    assert await pg_documents.owed_originals("acme", "docs") == {empty, absent}
+
+
+# ---- a source's media jobs ------------------------------------------------------------
+
+
+def _media_uri(item: str, source_id: str = "src-1") -> str:
+    from server.knowledge.domain import media
+
+    return media.job_uri(source_id, f"https://files.example.com/{item}")
+
+
+async def test_a_sources_latest_media_jobs_are_read_a_page_at_a_time(dsn: str) -> None:
+    """`latest_media_jobs`: the last queued live job of each of the source's media items,
+    those of the lowest job URIs past `after` up to the page, never a job of a source whose
+    id sorts just below or above this one's, or of another namespace; `open_media_items`
+    counts the items with a live job still to run or running."""
+    from server.knowledge.domain import media
+    from server.knowledge.store import pg_jobs
+
+    now = _now()
+    prefix = media.job_uri_prefix("src-1")
+    a, b, c = sorted(_media_uri(item) for item in "abc")
+    # The item's last queued job is its latest, though an earlier one was saved since.
+    await _job("acme", now, source_uri=a, state="failed", created_at=now - timedelta(hours=2))
+    await _job(
+        "acme", now - timedelta(minutes=30), source_uri=a, created_at=now - timedelta(hours=1)
+    )
+    await _job("acme", source_uri=b, state="processing")
+    await _job("acme", source_uri=c, state="ready")
+    await _job("acme", now - timedelta(days=31), source_uri=prefix + "f" * 32)  # expired
+    for neighbour in ("src-10", "src-1a"):
+        await _job("acme", source_uri=_media_uri("a", neighbour))
+    await _job("acme", namespace="wiki", source_uri=a)
+
+    page = await pg_jobs.latest_media_jobs("acme", "docs", prefix, limit=2)
+    assert list(page) == [a, b]
+    assert (page[a]["state"], page[b]["state"]) == ("pending", "processing")
+    assert set(page[a]) == {"state", "error_code", "media", "created_at", "updated_at", "sha256"}
+    rest = await pg_jobs.latest_media_jobs("acme", "docs", prefix, after=b, limit=9)
+    assert list(rest) == [c] and rest[c]["state"] == "ready"
+    assert list(await pg_jobs.latest_media_jobs("acme", "docs", prefix, limit=9)) == [a, b, c]
+    assert await pg_jobs.open_media_items("acme", "docs", prefix) == 2
+    assert await pg_jobs.latest_media_jobs("acme", "do\x00cs", prefix, limit=9) == {}
+    assert await pg_jobs.open_media_items("acme", "do\x00cs", prefix) == 0
+
+
+async def test_a_sources_media_jobs_are_read_on_the_indexes_by_source(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Among many ended jobs of the namespace's other addresses, the latest jobs are read
+    on the index by source and the open items counted on the open jobs' index, so the
+    source's own jobs bound each read."""
+    from server.knowledge.domain import media
+    from server.knowledge.store import pg_jobs
+
+    prefix = media.job_uri_prefix("src-1")
+    uri = _media_uri("a")
+    await _job("acme", source_uri=uri)
+    await pg.execute(
+        "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
+        " next_attempt_at, created_at, updated_at, user_id, version, row)"
+        " SELECT 'acme', 'docs', 'ended-' || n, 'repo://' || n, 'ready', now(), now(),"
+        " now(), '-', 1, '{}' FROM generate_series(1, 5000) AS n"
+    )
+    await pg.execute("ANALYZE loom.knowledge_jobs")
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    fetch = pg.fetch
+
+    async def recorded(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return await fetch(sql, *args)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pg, "fetch", recorded)  # `fetchval` reads through it
+        assert list(await pg_jobs.latest_media_jobs("acme", "docs", prefix, limit=10)) == [uri]
+        assert await pg_jobs.open_media_items("acme", "docs", prefix) == 1
+    indexes = ["knowledge_jobs_by_source", "knowledge_jobs_open"]
+    for (sql, args), index in zip(sent, indexes, strict=True):
+        plan = json.dumps(await pg.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args))
+        assert f'"Index Name": "{index}"' in plan, plan

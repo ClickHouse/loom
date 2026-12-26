@@ -1,8 +1,9 @@
 """Every store outside the two purge maps that could hold text derived from a rolling
 copy is named in `rolling.DERIVED_STORES`, with why it needs no removal step: the answer
-caches and the curator's queue are never written from a rolling copy, and the summaries,
-the embedding cache and the miss logs hold no text of one. A new writer of a summary
-row, or a column that could carry a copy's text, fails here first."""
+caches and the curator's queue are never written from a rolling copy, the search trace log
+and the query nodes store no query Loom composed from one, and the summaries, the
+embedding cache and the miss logs hold no text of one. A new writer of a summary row, or a
+column that could carry a copy's text, fails here first."""
 
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ TEXT_COLUMNS = {"content", "text", "snippet", "excerpt", "passage", "answer"}
 NEVER_WRITTEN_TESTS = {
     "loom.llm_response_cache": "tests/unit/test_rolling_ask_cache.py",
     "loom.learnings_queue": "tests/unit/test_curator_drafts.py",
+    "loom.search_trace_log": "tests/unit/test_search_trace_row.py",
+    "loom.query_nodes": "tests/unit/test_search_trace_row.py",
 }
 
 

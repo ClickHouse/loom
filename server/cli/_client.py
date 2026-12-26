@@ -612,10 +612,10 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
     reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
     list's other entries and the errors the server counted without listing
     (`errors_more`); the count follows the cut. The field names each segment whole or
-    not at all: a segment that would take it past `LINE_PLACE_CHARS` escaped ends it at
-    its parent, and a note after the field says so, as does the note a listed message
-    ends with (`line_place`), so the cut falls in `why`. A first entry that says nothing
-    leaves the detail's own message."""
+    not at all: a key, field name or label that would take it past `LINE_PLACE_CHARS`
+    escaped ends it at its parent, and an index never ends it. A note after the field
+    says so, as does the note a listed message ends with (`line_place`), so the cut falls
+    in `why`. A first entry that says nothing leaves the detail's own message."""
     code, message, more = "", "", ""
     listed: Any = None
     left_out: Any = None
@@ -656,19 +656,20 @@ def _shown(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
-def notes(answer: object) -> list[str]:
+def notes(answer: object, reported: Sequence[str] = ()) -> list[str]:
     """What a command that words an answer prints on standard error after its output:
     `not applied by the server: <name>, <name>` when the answer's `ignored_args` names a
-    field, each name with the field the server guessed for it, then `degraded: <entry>`
-    for each entry of its `degraded`, in the answer's order. No line for an answer that
-    is not an object or holds neither list."""
+    field other than those of `reported`, which the command reports itself
+    (`refuse_unapplied`), each name with the field the server guessed for it, then
+    `degraded: <entry>` for each entry of its `degraded`, in the answer's order. No line
+    for an answer that is not an object or holds neither list."""
     held = answer if isinstance(answer, Mapping) else {}
     ignored, degraded, guesses = (held.get(k) for k in ("ignored_args", "degraded", "did_you_mean"))
     guesses = guesses if isinstance(guesses, Mapping) else {}
     lines = []
-    if isinstance(ignored, list) and ignored:
+    if isinstance(ignored, list) and (others := [name for name in ignored if name not in reported]):
         shown = []
-        for name in ignored:
+        for name in others:
             guess = guesses.get(name) if isinstance(name, str) else None
             shown.append(_shown(name) + (f" (did you mean {_shown(guess)}?)" if guess else ""))
         lines.append(f"not applied by the server: {', '.join(shown)}")
@@ -677,14 +678,14 @@ def notes(answer: object) -> list[str]:
     return lines
 
 
-def print_notes(*answers: object) -> None:
-    """After a command's output, on standard error: the lines of `notes` for each of
-    `answers`, in order, each line once. A command calls it for the answers whose content
-    it printed in words, and not when standard output is the answer itself as JSON, which
-    holds both keys."""
+def print_notes(*answers: object, reported: Sequence[str] = ()) -> None:
+    """After a command's output, on standard error: the lines `notes` makes of each of
+    `answers` with `reported`, in order, each line once. A command calls it for the
+    answers whose content it printed in words, and not when standard output is the
+    answer itself as JSON, which holds both keys."""
     # A script reads standard output alone, and reads it whole before these lines.
     sys.stdout.flush()
-    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
+    for note in dict.fromkeys(line for answer in answers for line in notes(answer, reported)):
         print(note, file=sys.stderr)
 
 

@@ -32,6 +32,7 @@ from server.code.domain.index.remote import (
     written_ref,
 )
 from server.code.domain.index.repos import RegistryUnread, configured_repos
+from server.core import instances
 from server.core.errors import OverloadedError, ValidationError
 from server.core.listed_names import quoted_name, quoted_names
 from server.identity.domain.code_refs import (
@@ -119,10 +120,10 @@ class ResolvedRef:
 async def code_refs_writable() -> bool:
     """Whether a code ref may be stored: every live replica runs the vocabulary columns'
     migration and the refs table's (`CODE_REFS_MIGRATION`), so no build writes an entry's
-    refs without the rows that follow them; read at most once per `machines.FLEET_CACHE_S`
+    refs without the rows that follow them; read at most once per `instances.FLEET_CACHE_S`
     per process. Every writer of refs asks this gate, so the migrations refs need are
     listed in one place."""
-    return await machines.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
+    return await instances.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
 
 
 async def require_code_refs_writable() -> None:
@@ -143,6 +144,17 @@ async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]
     return frozenset(
         rid for rid, f in zip(ids, found, strict=True) if f and f.repository.repo_id == rid
     )
+
+
+async def readable_kept_repository(org: str, repo: str) -> Repository | None:
+    """The repository of the id `repo` names whose index the stored refs of that id are
+    checked in (`stored_repository`), when the caller may read it and the one named: of two
+    names over one remote, which share its id, the first configured."""
+    named = await readable_repository(org, repo=repo, namespace="")
+    if named is None or stored_repository(org, named.repository.repo_id) == named.repository:
+        return named.repository if named else None
+    kept = await readable_repository(org, repo=f"repo:{named.repository.repo_id}", namespace="")
+    return kept.repository if kept else None
 
 
 async def namespace_repositories(org: str, namespace: str) -> list[Repository]:
@@ -395,10 +407,10 @@ async def repository_of(
                     "ref_repository_ambiguous", repo=written, n=len(mine), candidates=candidates
                 )
             raise refused("ref_repository_unknown", repo=written)
-    found = await readable_repository(org, repo=repo, namespace="")
+    found = await readable_kept_repository(org, repo)
     if found is None:
         raise refused("ref_repository_unknown", repo=written)
-    return found.repository
+    return found
 
 
 def _remotes(org: str) -> dict[str, str]:

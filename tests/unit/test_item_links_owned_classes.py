@@ -23,7 +23,13 @@ _LINKS_ONLY = slice(0, 2)
 def test_the_extractor_class_is_owned_only_with_its_contributor_registered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert item_links_write.owned_classes() == ("field:", "stated:", "extractor:", "block:")
+    assert item_links_write.owned_classes() == (
+        "field:",
+        "stated:",
+        "extractor:",
+        "block:",
+        "field:links",
+    )
     assert item_links_write.derive_classes() == ("links", "extractors", "facets", "blocks")
     monkeypatch.setattr(
         item_links_write, "_CONTRIBUTORS", item_links_write._CONTRIBUTORS[_LINKS_ONLY]

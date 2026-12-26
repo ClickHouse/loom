@@ -21,7 +21,7 @@ from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
 from server.memory.app import context_pack, decision_trust, path_lessons, stack
 from server.memory.app import for_file as mff
 from server.memory.app.decision_trust import TrustFields, row_trust
-from server.memory.domain import served_label
+from server.memory.domain import prompt_fence, served_label
 from server.memory.domain.evidence_pack import pack_evidence
 from server.memory.domain.review_state import Confirmation
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
@@ -97,18 +97,24 @@ _FLAGS = [
         "offset_text": "12:34 into the recording",
     },
 ]
-_CHECKS = [
-    "Check the number 18% at 12:34 into the recording",
-    "Check the name Russia at 12:34 into the recording, it may be Rusk",
+# A block or line pasted into a prompt fences the flag's words and suggested term on a row
+# of any class: the flag keeps no class of them (`check_flags.check_line`).
+_FENCED_CHECKS = [
+    f"Check the number {prompt_fence.fenced_line('text', '18%')} at 12:34 into the recording",
+    f"Check the name {prompt_fence.fenced_line('text', 'Russia')} at 12:34 into the recording,"
+    f" it may be {prompt_fence.fenced_line('suggestion', 'Rusk')}",
 ]
 
 
 def test_a_loom_search_hit_line_prints_its_open_check_flags_under_it() -> None:
+    """A later page prints the plain hit lines, which fence a check line's words and
+    suggested term as the first page's reader block does. Fails when they print as
+    written."""
     from server.transport.mcp_tools import _memory_section_lines
 
     lines = _memory_section_lines({}, [_hit(**UNCONFIRMED, check_flags=_FLAGS)], 10)
     at = next(i for i, line in enumerate(lines) if line.startswith("  - [store]"))
-    assert lines[at + 1 : at + 3] == [f"    {c}" for c in _CHECKS]
+    assert lines[at + 1 : at + 3] == [f"    {c}" for c in _FENCED_CHECKS]
     reviewed = [{**f, "reviewed": True} for f in _FLAGS]
     checked = _memory_section_lines({}, [_hit(**CONFIRMED, check_flags=reviewed)], 10)
     assert not any("Check the " in line for line in checked)
@@ -124,12 +130,66 @@ def test_the_reader_block_prints_a_decisions_open_check_flags_under_its_paragrap
     assert (
         head == "[2026-11-03] [store] (decision) (unconfirmed meeting) pick a store => ClickHouse"
     )
-    assert checks == [f"  {c}" for c in _CHECKS]
+    assert checks == [f"  {c}" for c in _FENCED_CHECKS]
     # loom_search's first page prints the block, check lines and all.
     lines = _memory_section_lines({"reader_block": block}, [hit], 10)
     assert lines[-1] == block
     reviewed = [{**f, "reviewed": True} for f in _FLAGS]
     assert "Check the " not in reader_block([_hit(**CONFIRMED, check_flags=reviewed)])[0]
+
+
+def test_a_loom_search_whose_only_fence_is_a_check_line_says_what_the_markers_mean() -> None:
+    """A `derived` meeting decision prints no copied text, but its open check line fences
+    the flag's words and suggested term in the reader block: the loom_search text prints
+    the sentence that says what the markers mean once, before the hits
+    (`mcp_tools._fence_note`), since the reading rule leaves that sentence to it."""
+    from server.memory.app.ask.reader_render import reader_block, reader_instructions
+    from server.transport.mcp_tools import search_answer
+
+    hit = _hit(**UNCONFIRMED, source_class="derived", check_flags=_FLAGS)
+    block, fenced = reader_block([hit])
+    assert fenced
+    memory = {
+        "results": [hit],
+        "reader_block": block,
+        "reader_instructions": reader_instructions(fenced=fenced),
+    }
+    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    text = search_answer(payload, {"query": "q"}, "eng")["content"][0]["text"]
+    note, marker = prompt_fence.UNTRUSTED_NOTE, prompt_fence.DATA_FENCE_MARK.search(text)
+    assert text.count(note) == 1 and marker is not None
+    assert text.index(note) < text.index("Memory hits:") < marker.start()
+
+
+def test_a_later_loom_search_page_says_what_its_fenced_check_lines_mean() -> None:
+    """A later page, or a private note on any page, prints plain hit lines: an asserted
+    decision's open check line fences its words there too, and the text prints the sentence
+    on the markers once, before the hits. Fails when the check line prints as written, or
+    when the sentence is left out because no hit is copied."""
+    from server.transport.mcp_tools import search_answer
+
+    hit = _hit(**UNCONFIRMED, source_class="asserted", check_flags=_FLAGS)
+    note = prompt_fence.UNTRUSTED_NOTE
+    for memory, head in (
+        ({"results": [hit]}, "Memory hits:"),
+        ({"results": [], "private_results": [hit]}, "Your private notes"),
+    ):
+        payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+        text = search_answer(payload, {"query": "q"}, "eng")["content"][0]["text"]
+        marker = prompt_fence.DATA_FENCE_MARK.search(text)
+        assert text.count(note) == 1 and marker is not None, head
+        assert text.index(note) < text.index(head) < marker.start(), head
+        assert all(c in text for c in _FENCED_CHECKS), head
+    # Every flag reviewed: no check line, no fence and no sentence.
+    reviewed = _hit(**CONFIRMED, check_flags=[{**f, "reviewed": True} for f in _FLAGS])
+    payload = {
+        "memory": {"results": [reviewed]},
+        "knowledge": {},
+        "profile": {},
+        "conversations": {},
+    }
+    text = search_answer(payload, {"query": "q"}, "eng")["content"][0]["text"]
+    assert note not in text and prompt_fence.DATA_FENCE_MARK.search(text) is None
 
 
 def test_the_reader_block_and_the_cli_label_an_unconfirmed_chat_decision() -> None:
@@ -245,7 +305,7 @@ async def test_a_file_block_prints_a_decisions_open_check_flags_under_its_line(
     )
     lines = out.rendered.splitlines()
     at = lines.index("- store [decision]: (unconfirmed meeting) store => ClickHouse")
-    assert lines[at + 1 : at + 3] == [f"  {c}" for c in _CHECKS], out.rendered
+    assert lines[at + 1 : at + 3] == [f"  {c}" for c in _FENCED_CHECKS], out.rendered
 
 
 async def test_a_listed_lesson_is_guided_with_its_decisions_trust(

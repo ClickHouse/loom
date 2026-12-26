@@ -73,7 +73,7 @@ async def _next_hold_restamps(ch: Any, tables: list[str]) -> dict[str, int]:
     """Seconds until each table's next hold restamp may start: on the lightweight path
     an hour after the last one (a full list starts it early), else its rewrite run."""
     states = await retention_state.table_states(ch)
-    lightweight = await retention_state.lightweight_tables(ch)
+    lightweight = await retention_state.restamp_patches(ch)
     now = naive_utc_now()
     out = {}
     for table in tables:
@@ -145,8 +145,8 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     reaches the rows written before it on its slowest table, as an estimate; None for no
     change. A lengthening holds the rows at the next reconcile pass. A lowering reaches
     them after the eligibility delay, the table's next restamp run plus one run per
-    share of the org's backlog, and the TTL merge its recalculation schedules, within
-    that table's own `merge_with_ttl_timeout`."""
+    share of the org's backlog, and the TTL merge that follows, which a patched table's
+    recalculation schedules, within that table's own `merge_with_ttl_timeout`."""
     if not (lowers or lengthens):
         return None
     now = naive_utc_now()
@@ -164,17 +164,13 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     if not tables:
         return latest.replace(tzinfo=UTC)
     states = await retention_state.table_states(ch)
-    lightweight = await retention_state.lightweight_tables(ch)
+    lightweight = await retention_state.restamp_patches(ch)
     backlog = await _org_backlog(ch, org, tables)
     delay = timedelta(seconds=retention_state.eligibility_delay_s())
     for table in tables:
         state = states.get(table, retention_state.TableState(table))
         rewrite = retention_state.rewrite_path(table, lightweight)
-        every = timedelta(
-            seconds=settings.retention_restamp_rewrite_interval_s
-            if rewrite
-            else settings.retention_restamp_interval_s
-        )
+        every = retention_state.restamp_interval(rewrite)
         first = max(now + delay, state.daily_at + every)
         share = settings.retention_restamp_pairs_per_org
         extra_runs = max(0, math.ceil(backlog.get(table, 1) / share) - 1)

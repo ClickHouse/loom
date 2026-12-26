@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from server.identity.domain import relations
+from server.identity.domain import relations, type_tree
 from server.identity.domain.relations import (
     AttributeDef,
     Normalised,
@@ -426,6 +426,51 @@ def test_an_end_outside_the_relations_types_is_refused() -> None:
     ) == Refusal("endpoint_type", "to", "entity:error_code")
     n = normalise(SEED, "mentions", "item:page", "entity:person", "p/1", "entity:person/ada")
     assert isinstance(n, Normalised) and n.relation == "mentions"
+
+
+def test_an_entity_end_fits_a_list_naming_a_type_above_it() -> None:
+    below = {"service": frozenset({"microservice"})}
+    assert relations.allowed("entity:microservice", ("entity:service",), below)
+    assert not relations.allowed("entity:service", ("entity:microservice",), below)
+    assert not relations.allowed("entity:microservice", ("entity:service",))
+    # an item list naming a kind spelled as an entity type admits no entity end
+    assert not relations.allowed("entity:microservice", ("item:service",), below)
+    ix = replace(
+        index(
+            [
+                RelationDef(
+                    "runs_on",
+                    direction=("entity:service", "entity:host"),
+                    from_types=("entity:service",),
+                    to_types=("entity:host",),
+                )
+            ]
+        ),
+        subtypes=below,
+    )
+    stated = normalise(ix, "runs_on", "entity:host", "entity:microservice", "h", "m")
+    assert isinstance(stated, Normalised)
+    assert (stated.from_address, stated.to_address, stated.swapped) == ("m", "h", True)
+    assert normalise(ix, "runs_on", "entity:person", "entity:host", "p", "h") == Refusal(
+        "endpoint_type", "from", "entity:person"
+    )
+
+
+def test_an_end_of_the_listed_type_passes_only_as_listed_whether_or_not_it_has_a_subtype() -> None:
+    # `entity:sales_orders` and the alias `entity:deal` fold to Sales Order's keys, yet only
+    # the listed token passes for Sales Order itself, before and after it gets a subtype; a
+    # subtype passes under any spelling that finds it.
+    sales = type_tree.TypeEntry("Sales Order", "accepted", ("deal",))
+    rush = type_tree.TypeEntry("Rush Order", "accepted", parent="Sales Order")
+    listed = ("entity:sales_order",)
+    flat = type_tree.endpoint_subtypes(type_tree.build([sales]))
+    tree = type_tree.endpoint_subtypes(type_tree.build([sales, rush]))
+    for below in (flat, tree):
+        assert relations.allowed("entity:sales_order", listed, below)
+        assert not relations.allowed("entity:sales_orders", listed, below)
+        assert not relations.allowed("entity:deal", listed, below)
+    assert relations.allowed("entity:rush_orders", listed, tree)
+    assert not relations.allowed("entity:rush_orders", listed, flat)
 
 
 def test_an_item_of_unknown_kind_passes_an_item_kind_list_but_not_an_entity_one() -> None:

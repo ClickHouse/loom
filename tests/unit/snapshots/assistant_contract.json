@@ -16,6 +16,9 @@
         "loom.text_done"
       ],
       [
+        "loom.chart"
+      ],
+      [
         "loom.citations"
       ],
       [
@@ -43,6 +46,8 @@
       "X-Request-Id"
     ],
     "whole_keys": [
+      "charts",
+      "charts_dropped",
       "choices",
       "citations",
       "completion",
@@ -50,6 +55,8 @@
       "history_used",
       "id",
       "model",
+      "namespaces_read",
+      "namespaces_unread_count",
       "not_checked",
       "object",
       "searched",
@@ -144,6 +151,12 @@
           "description": "Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read",
           "title": "Audience"
         },
+        "charts": {
+          "default": true,
+          "description": "Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries.",
+          "title": "Charts",
+          "type": "boolean"
+        },
         "effort": {
           "default": "",
           "description": "How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort.",
@@ -197,9 +210,41 @@
           "title": "Include Per Item",
           "x-mcp-hidden": true
         },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
+          "title": "Live"
+        },
         "namespace": {
           "title": "Namespace",
           "type": "string"
+        },
+        "namespaces": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
+          "title": "Namespaces"
         },
         "org": {
           "title": "Org",
@@ -237,10 +282,93 @@
       "title": "AssistantAskInput",
       "type": "object"
     },
-    "maturity": "experimental",
+    "maturity": "stable",
     "name": "assistant.ask",
     "output": {
       "$defs": {
+        "AssistantChart": {
+          "description": "A chart an answer declared over the rows of one of its own query results.",
+          "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The result column that splits the rows into series; null for one series.",
+              "title": "Color"
+            },
+            "lower_bound": {
+              "description": "True when a document set or dataset the result read was cut, or its live call answered partial: its counts are at least those shown.",
+              "title": "Lower Bound",
+              "type": "boolean"
+            },
+            "mark": {
+              "description": "How the rows are drawn: bar, line, point or arc.",
+              "enum": [
+                "bar",
+                "line",
+                "point",
+                "arc"
+              ],
+              "title": "Mark",
+              "type": "string"
+            },
+            "points": {
+              "description": "The rows plotted, nulls included.",
+              "minimum": 0,
+              "title": "Points",
+              "type": "integer"
+            },
+            "receipt": {
+              "description": "The digest of the query result the chart plots, as the answer read it: an insights.query sql_digest, a live call's receipt.digest, or a knowledge.query loom_receipt.",
+              "maxLength": 100,
+              "title": "Receipt",
+              "type": "string"
+            },
+            "spec": {
+              "additionalProperties": true,
+              "description": "A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform.",
+              "title": "Spec",
+              "type": "object"
+            },
+            "title": {
+              "description": "The chart's title, ending ' (lower bound)' when `lower_bound` is true.",
+              "maxLength": 134,
+              "title": "Title",
+              "type": "string"
+            },
+            "x": {
+              "description": "The result column on the x axis; an arc's slices.",
+              "maxLength": 64,
+              "title": "X",
+              "type": "string"
+            },
+            "y": {
+              "description": "The result column of numbers on the y axis; an arc's angles.",
+              "maxLength": 64,
+              "title": "Y",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "mark",
+            "x",
+            "y",
+            "receipt",
+            "points",
+            "lower_bound",
+            "spec"
+          ],
+          "title": "AssistantChart",
+          "type": "object"
+        },
         "AssistantCitation": {
           "description": "One citation an answer wrote, as Loom checked it when the answer ended.",
           "properties": {
@@ -257,7 +385,7 @@
             },
             "complete": {
               "default": false,
-              "description": "True when the read covered the cited item completely.",
+              "description": "True when the read covered the cited item completely; for live, when the call answered ok with every row, not truncated.",
               "title": "Complete",
               "type": "boolean"
             },
@@ -284,6 +412,17 @@
               "title": "Date Kind",
               "type": "string"
             },
+            "discussion": {
+              "default": "",
+              "description": "chat or meeting when the cited document is a discussion; '' otherwise.",
+              "enum": [
+                "",
+                "chat",
+                "meeting"
+              ],
+              "title": "Discussion",
+              "type": "string"
+            },
             "doc_sets": {
               "description": "For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read.",
               "items": {
@@ -292,13 +431,28 @@
               "title": "Doc Sets",
               "type": "array"
             },
+            "fetched_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: when the live source read the rows.",
+              "title": "Fetched At"
+            },
             "kind": {
               "enum": [
                 "memory",
                 "doc",
                 "help",
                 "code",
-                "sql"
+                "sql",
+                "live"
               ],
               "title": "Kind",
               "type": "string"
@@ -321,6 +475,18 @@
               "title": "Namespace",
               "type": "string"
             },
+            "operation": {
+              "default": "",
+              "description": "For live: the operation, as <namespace>/<live source>/<operation>.",
+              "title": "Operation",
+              "type": "string"
+            },
+            "operation_title": {
+              "default": "",
+              "description": "For live: the operation's title, when the answer offered the operation; '' otherwise.",
+              "title": "Operation Title",
+              "type": "string"
+            },
             "origin": {
               "anyOf": [
                 {
@@ -335,6 +501,12 @@
               "description": "Where the cited passage sits in its item (its locator).",
               "title": "Origin"
             },
+            "parameter_digest": {
+              "default": "",
+              "description": "For live: the digest of the operation and its bound parameters.",
+              "title": "Parameter Digest",
+              "type": "string"
+            },
             "reason": {
               "default": "",
               "title": "Reason",
@@ -345,6 +517,20 @@
               "title": "Ref",
               "type": "string"
             },
+            "row_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: how many rows the call's reply carried.",
+              "title": "Row Count"
+            },
             "snippet": {
               "default": "",
               "description": "The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters.",
@@ -354,7 +540,7 @@
             },
             "source": {
               "default": "",
-              "description": "The name of the source that wrote the item.",
+              "description": "The name of the source that wrote the item, or the live source a call ran on.",
               "title": "Source",
               "type": "string"
             },
@@ -401,6 +587,12 @@
               "title": "Title",
               "type": "string"
             },
+            "topic": {
+              "default": "",
+              "description": "A discussion's topic as its store names it, such as a channel; '' when none.",
+              "title": "Topic",
+              "type": "string"
+            },
             "verified": {
               "default": false,
               "title": "Verified",
@@ -415,7 +607,7 @@
           "type": "object"
         },
         "AssistantCompletion": {
-          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.\n\nSent once the answer ended and its checks passed.",
+          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
           "properties": {
             "cost_status": {
               "description": "reported, estimated (part of the cost is a reservation) or unknown.",
@@ -450,6 +642,19 @@
               "default": false,
               "description": "Whether a model turn was sent with a reasoning effort; false where none was.",
               "title": "Effort Applied",
+              "type": "boolean"
+            },
+            "feedback_note_chars": {
+              "default": 0,
+              "description": "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the run takes no label or the server takes no note.",
+              "minimum": 0,
+              "title": "Feedback Note Chars",
+              "type": "integer"
+            },
+            "feedback_recorded": {
+              "default": false,
+              "description": "Whether the answer's record was stored, so its run takes a label.",
+              "title": "Feedback Recorded",
               "type": "boolean"
             },
             "model": {
@@ -492,7 +697,7 @@
               "type": "integer"
             },
             "tool_calls": {
-              "description": "The tool calls its tool budget counted: host context and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
+              "description": "The tool calls its tool budget counted: host context, each call of a live request and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
               "minimum": 0,
               "title": "Tool Calls",
               "type": "integer"
@@ -630,6 +835,37 @@
             "cache_write"
           ],
           "title": "AssistantUsage",
+          "type": "object"
+        },
+        "ChartDropped": {
+          "description": "A chart an answer declared and left out, with why.",
+          "properties": {
+            "reason": {
+              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts or rows_cut.",
+              "enum": [
+                "unknown_receipt",
+                "missing_column",
+                "non_numeric",
+                "too_many_points",
+                "too_many_series",
+                "too_many_charts",
+                "rows_cut"
+              ],
+              "title": "Reason",
+              "type": "string"
+            },
+            "title": {
+              "description": "The title it was declared with.",
+              "maxLength": 120,
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "reason"
+          ],
+          "title": "ChartDropped",
           "type": "object"
         },
         "CitationDocSet": {
@@ -1026,6 +1262,7 @@
                   "acl_stale",
                   "audience",
                   "label",
+                  "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
                   "recheck_unavailable"
@@ -1654,6 +1891,22 @@
           "default": null,
           "title": "Audience"
         },
+        "charts": {
+          "description": "The charts the answer declared over its query results, in order.",
+          "items": {
+            "$ref": "#/$defs/AssistantChart"
+          },
+          "title": "Charts",
+          "type": "array"
+        },
+        "charts_dropped": {
+          "description": "The charts it declared and left out, each once, with why.",
+          "items": {
+            "$ref": "#/$defs/ChartDropped"
+          },
+          "title": "Charts Dropped",
+          "type": "array"
+        },
         "citations": {
           "items": {
             "$ref": "#/$defs/AssistantCitation"
@@ -1689,6 +1942,18 @@
           "$ref": "#/$defs/AssistantHistoryUsed",
           "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
         },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Live"
+        },
         "mirrored": {
           "default": false,
           "description": "True when this answer is private to the caller's protected session; false by default.",
@@ -1699,6 +1964,34 @@
           "default": "",
           "title": "Model",
           "type": "string"
+        },
+        "namespaces_read": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Read"
+        },
+        "namespaces_unread_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Unread Count"
         },
         "not_checked": {
           "description": "The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default.",
@@ -1808,6 +2101,10 @@
         [
           "OVERLOADED",
           "answer_slots"
+        ],
+        [
+          "OVERLOADED",
+          "rollout_incomplete"
         ]
       ]
     },
@@ -1899,6 +2196,10 @@
         ],
         [
           "ASSISTANT_UPSTREAM_FAILED",
+          "namespace_not_in_set"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
           "tool_failed"
         ],
         [
@@ -1959,19 +2260,6 @@
         [
           null,
           "audience_unresolved"
-        ]
-      ]
-    },
-    {
-      "category": "configuration",
-      "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
-      "outcome": "misconfigured",
-      "retryable": false,
-      "row": "assistant_audience_unsupported",
-      "when": [
-        [
-          "AUTH_INSUFFICIENT",
-          "assistant_audience_unsupported"
         ]
       ]
     },
@@ -2072,6 +2360,19 @@
       ]
     },
     {
+      "category": "configuration",
+      "next_step": "This namespace's default answer set is longer than the limit of {limit}; an admin must shorten it.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "default_namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "default_namespaces_over_limit"
+        ]
+      ]
+    },
+    {
       "category": "input",
       "next_step": "The request's turn key is invalid.",
       "outcome": "misconfigured",
@@ -2120,6 +2421,433 @@
     }
   ],
   "streams": {
+    "chart": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "insights.query",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "loom_chart",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Most freezes fall on a Friday.\n\n```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```"
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 3,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 30,
+          "prompt_tokens": 300,
+          "total_tokens": 330
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "chart": {
+          "color": null,
+          "lower_bound": false,
+          "mark": "bar",
+          "points": 2,
+          "receipt": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+          "spec": {
+            "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+            "data": {
+              "values": [
+                {
+                  "x": "Friday",
+                  "y": 3
+                },
+                {
+                  "x": "Monday",
+                  "y": 1
+                }
+              ]
+            },
+            "encoding": {
+              "x": {
+                "field": "x",
+                "sort": null,
+                "title": "weekday",
+                "type": "ordinal"
+              },
+              "y": {
+                "field": "y",
+                "title": "n",
+                "type": "quantitative"
+              }
+            },
+            "mark": {
+              "type": "bar"
+            },
+            "title": "Freezes per weekday"
+          },
+          "title": "Freezes per weekday",
+          "x": "weekday",
+          "y": "n"
+        },
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.chart"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "",
+            "date_kind": "",
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "sql",
+            "link": "",
+            "modified_at": "",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "reason": "",
+            "ref": "",
+            "row_count": null,
+            "snippet": "",
+            "source": "",
+            "source_kind": "",
+            "sql_digest": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+            "status": "",
+            "synced_at": "",
+            "tags": [],
+            "text": "```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```",
+            "title": "",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "coverage": null,
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Running a SQL query",
+            "ok": true,
+            "op": "insights.query",
+            "origin": "model_tool",
+            "phase": "counting",
+            "statement": "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Drawing a chart",
+            "ok": true,
+            "op": "loom_chart",
+            "origin": "model_tool",
+            "phase": "charting"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 3,
+          "tool_calls": 4,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 300,
+            "output": 30,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
     "duplicate": {
       "detail": {
         "category": "input",
@@ -2290,6 +3018,7 @@
         "object": "loom.text_done"
       },
       {
+        "charts_dropped": [],
         "choices": [],
         "citations": [],
         "coverage": {
@@ -2322,6 +3051,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [],
         "object": "loom.citations",
         "searched": [
@@ -2363,6 +3096,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "no_answer",
           "queue_ms": 0,
@@ -2566,6 +3301,7 @@
         "object": "loom.text_done"
       },
       {
+        "charts_dropped": [],
         "choices": [],
         "citations": [
           {
@@ -2575,14 +3311,20 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "discussion": "",
             "doc_sets": [],
+            "fetched_at": null,
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
             "origin": null,
+            "parameter_digest": "",
             "reason": "",
             "ref": "handbook/deploys.md",
+            "row_count": null,
             "snippet": "Deploys freeze from Friday noon until Monday morning.",
             "source": "team-wiki",
             "source_kind": "wiki",
@@ -2594,6 +3336,7 @@
             ],
             "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze]",
             "title": "Deploy handbook",
+            "topic": "",
             "verified": true
           }
         ],
@@ -2623,6 +3366,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [],
         "object": "loom.citations",
         "searched": [
@@ -2673,6 +3420,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "ok",
           "queue_ms": 0,
@@ -2938,6 +3687,7 @@
         "object": "loom.text_done"
       },
       {
+        "charts_dropped": [],
         "choices": [],
         "citations": [
           {
@@ -2947,14 +3697,20 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "discussion": "",
             "doc_sets": [],
+            "fetched_at": null,
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
             "origin": null,
+            "parameter_digest": "",
             "reason": "",
             "ref": "handbook/deploys.md",
+            "row_count": null,
             "snippet": "Deploys freeze from Friday noon until Monday morning.",
             "source": "team-wiki",
             "source_kind": "wiki",
@@ -2966,6 +3722,7 @@
             ],
             "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze]",
             "title": "Deploy handbook",
+            "topic": "",
             "verified": true
           }
         ],
@@ -2995,6 +3752,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [
           {
             "label": "Searching memories",
@@ -3058,6 +3819,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "ok_partial",
           "queue_ms": 0,

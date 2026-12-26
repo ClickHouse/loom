@@ -13,7 +13,9 @@
 // the client applies them, the line that an answered AskUserQuestion is
 // recorded where that capture runs (lib/asked-decisions.mjs), the session to
 // pass with `only_for` where the MCP connection does not name it
-// (`onlyForLine`, lib/run-progress.mjs), first-session notices,
+// (`onlyForLine`, lib/run-progress.mjs), a printed user-correction offer's
+// words copied from outside Loom in a recalled-data block
+// (lib/user-corrections.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
 // the person, which the task inbox read counts (lib/task-inbox.mjs), the
@@ -99,6 +101,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -163,7 +166,7 @@ import { captureReviewItems, captureReviewShown, entryKey, interactive } from ".
 import { checkoutRepoIds, teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
 import { answeredCall, likelyUsedLib, mayRecall, noteCall, noteStart, recallHeaders } from "../lib/recall-gate.mjs";
 import { holdoutLine, recallArm } from "../lib/recall-labels.mjs";
-import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
+import { copiedOfferWords, userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
   endpointModeNotice,
@@ -185,7 +188,14 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { exportRunId } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
-import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  tmpStatePath,
+  writeJsonFile,
+} from "../lib/tmp-state.mjs";
 import {
   instructionsOfferProvider,
   noteOfferPrinted,
@@ -208,12 +218,18 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  // A resume, fork or clear can change context while the session id survives.
+  if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
   // repository header), and for the next start in the same client process (a
   // `/clear`, a `/resume` typed in the session), which reads from it the
   // session that ran before, then rewrites it: every client's.
   const proc = clientProcess();
   const priorHost = hostContext(proc)?.session || "";
+  // Before the headers helper can read this session: a start in a client that
+  // ran another session keeps that session's MCP connection, and so the run it
+  // reads under (startConnectionRun).
+  startConnectionRun(payload.session_id, priorHost);
   const published = proc ? publishProject(payload, { client: proc }) : null;
   // An invalid endpoint has no plane.
   const project = projectContextOn() ? published : null;
@@ -515,6 +531,8 @@ async function main() {
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
   // After compose marked the capture's notice shown, which may let the capture run.
   const askedLine = askedDecisionsLine({ client, memory, ledger, serverUrl, scope });
+  // A printed offer's words copied from outside Loom, which its line names, as recalled data.
+  const offerWords = copiedOfferWords(corrections, attention.printed, { serverUrl, namespace: scope.namespace });
   // Codex's MCP connection names no session: the agent is told its run's id.
   const runLine =
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
@@ -540,6 +558,7 @@ async function main() {
       askedLine,
       runLine,
       sessionLine,
+      offerWords,
     ],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
@@ -614,7 +633,11 @@ function attentionFor(
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   const vocabulary = vocabularyAttention({ count: vocabularyStale, serverUrl, namespace: scope.namespace });
-  const offers = userCorrectionsAttention(corrections, { serverUrl, namespace: scope.namespace });
+  const offers = userCorrectionsAttention(corrections, {
+    serverUrl,
+    namespace: scope.namespace,
+    systemMessage: ownsMcpEntry(),
+  });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   const items = [
@@ -708,7 +731,10 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says and another
-  // repository's memories, and files the pack under the session's run.
+  // repository's memories. The primer's reads go under the run the session's writes cite
+  // (recallHeaders), so a write that restates the primer carries its labels: after a
+  // /clear, the cleared session's begun run. At a session's first start no run has begun,
+  // and the server records none.
   const headers = {
     ...repoHeader(scope),
     ...recallHeaders(payload, {

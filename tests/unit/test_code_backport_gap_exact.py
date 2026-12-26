@@ -426,7 +426,7 @@ class _Source:
         self.sections, self.backports, self.down = sections, backports or [], down
         self.calls: list[str] = []
 
-    def repos(self):
+    async def repos(self):
         return ["ClickHouse/ClickHouse"]
 
     async def pr_change(self, org, ns, number):

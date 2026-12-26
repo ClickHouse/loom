@@ -31,6 +31,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -65,11 +66,13 @@ class LoomMemoryStore:
     """Strands ``MemoryStore`` over a loom ``Agent``.
 
     ``add`` writes a ``memory.set`` with a content-addressed key and the
-    metadata's short string values as tags. ``search`` runs ``memory.search``
-    and returns entries newest-ranked first; when loom abstains (no hit
-    above the calibrated threshold) the store returns nothing rather than a
-    low-similarity row, so the Memory Manager injects no context at all, and
-    a hit below the threshold in a response that does not abstain is left out.
+    metadata's short string values as tags, sent once more with ``labels=[]``
+    when refused because the agent's run read nothing in Loom and it declares
+    nothing. ``search`` runs ``memory.search`` and returns entries newest-ranked
+    first; when loom abstains (no hit above the calibrated threshold) the store
+    returns nothing rather than a low-similarity row, so the Memory Manager
+    injects no context at all, and a hit below the threshold in a response that
+    does not abstain is left out.
 
     Bound and ambient protection contributors are retained across calls. An
     application-supplied automatic context guards these calls; direct calls
@@ -118,11 +121,13 @@ class LoomMemoryStore:
                 v = (metadata or {}).get(k)
                 if isinstance(v, str) and v and len(v) <= 64:
                     tags.append(f"{k}:{v}")
-            await self._agent.memory.set(
+            await awrite_from_outside(
+                self._agent.memory.set,
                 _content_key(self._key_prefix, content),
                 content,
                 memory_type=self._memory_type,
                 tags=tags or None,
+                wait_for_verdict=True,  # a search right after the add finds the memory
             )
 
     async def search(

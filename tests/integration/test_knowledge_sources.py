@@ -239,11 +239,13 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "next_due_at": "",
         "paused_until": "",
         "reader_stats": {},
+        "dropped_elements": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
         "unconverted": 0,
         "unconverted_reasons": {},
+        "failed_reasons": {},
         "too_large": 0,
         "comments_cut": 0,
         "comments_unread": 0,
@@ -430,6 +432,46 @@ def test_a_recording_add_that_reads_people_answers_the_notice_first(
     assert detail["code"] == "VALIDATION_FAILED"
     assert [error["loc"] for error in detail["errors"]] == [["kind_options", "users"]]
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+@pytest.fixture(scope="module")
+def mirrored_off_url() -> Iterator[str]:
+    """A server of its own with mirrored sources off, from its environment as
+    `self_service_off_url` has its setting. Auth is off by name: these requests carry no
+    token, and a deployment without sign-in cannot serve a mirrored source either."""
+    env = {"LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-mirrored-off", env) as url:
+        yield url
+
+
+def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
+    mirrored_off_url: str,
+) -> None:
+    """A recording add whose copies only each meeting's attendees read is refused before
+    the store is asked, as a dry run and as an add, and stores nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "audience": "participants",
+            "participants_notified": True,
+        },
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(mirrored_off_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+    listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []
 

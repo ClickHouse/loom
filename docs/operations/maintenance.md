@@ -126,10 +126,34 @@ before ClickHouse applies it; watch `system.mutations`.
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
   `~/.loom/token`). The source is only read, so you can compare the two namespaces before
-  switching readers. `--dry-run` lists the sessions; `--limit-sessions N` replays a
-  sample. After its report it prints, on standard error, one line for each distinct list
-  of fields the server did not apply and one for each part an answer could not read, with
-  the number of calls that carried it:
+  switching readers. A session is the turns one agent and user wrote under one session id.
+  Each turn replays with the class it was stored with
+  ([provenance](../features/provenance.md)): turns stored `derived`, `external` or
+  `imported` replay declaring it, and turns stored `extracted` declare nothing. Turns an
+  older build stored with no class are judged by the request that sent them: the stored
+  turns keep no id of it, but the evidence write stamps all of a request's turns with
+  the second it wrote them. Such a request declares the strictest class of the facts
+  linked to any of its turns in its own session, nothing when those facts are
+  `extracted`, and `imported` when no fact is linked to any of them or the links cannot
+  be read. A second whose turns repeat an index, or hold a turn with no index, may hold
+  two requests, so each of its turns is judged alone. A session replays as parts sent one
+  after another in the order of each part's earliest turn: one part per stored class,
+  and one per run of consecutive requests or turns stored with no class that declare one
+  class. Each part is cut into 400-turn requests that carry the part's earliest day, and
+  none when the session's turns carry only the ingest minute. The server takes a
+  declared class only with `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` on, and
+  `imported` only into a namespace that records conversations (`conversation.set_logging`
+  turns recording on); otherwise it refuses that request, the report names it, and the
+  session's other requests are still sent. The report counts the failed calls and the
+  sessions they belong to, the sessions that declare each class, those holding turns
+  stored with no class, and the turns that declare `imported` because no fact was found
+  linked to them; the command exits 1 when every session failed. Its lines name a
+  session by its id, agent and user. `--dry-run` lists each call with its session, its
+  number of messages, its date and the class it stores (`extracted` for a call that
+  declares none); `--limit-sessions N` replays the first N sessions whole. After its
+  report it prints, on standard error, one line for each distinct list of fields the
+  server did not apply and one for each part an answer could not read, with the number
+  of calls that carried it:
   `not applied by the server: <field>, ... (in <n> calls)` or
   `degraded: <entry> (in <n> calls)`.
 - **`loom recalibrate`** re-probes the embedder and recomputes the adaptive similarity
@@ -174,7 +198,8 @@ shows the items (`item` holds a key or field name, never used as a metric label)
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
 `chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered) and `conflict.deferred`.
+write answered), `set.verdict` (a new key's step after its answer that failed,
+`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -228,8 +253,9 @@ if the checkpoint lists it as done, and so do a user erasure's rewrite of the us
 on other writers' documents (`document_people.scrub`) and the record of the documents the
 steps skipped under a legal hold (`erasure_hold_waits.record`).
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
-step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
-user erasure's `namespaces.forget_optout_adder`, which mark nothing.
+step the erasure's Postgres ledger row does not record, and `idempotency.delete`, a user
+erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+`label_reached.erase`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
@@ -404,6 +430,33 @@ and needs free disk about the size of the table, and where there is less the ser
 it and the command reports the error. Compact it in an announced window. Bulk passes compact
 on their own after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
 
+A merge keeps the newest row of every key, so a prefix twin also keeps a tombstone for each
+chunk the index dropped. The ingest pass purges a namespace's twin every
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours; 0 turns it off) once its rows reach
+`LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each served chunk's row
+older than the interval and deletes every row older than that with a lightweight `DELETE`,
+logged as `purged twin`. Only the ingest worker purges, so with
+`LOOM_CODE_INGEST_ENABLED=false` nothing does. A twin on a self-hosted replicated engine
+(`Replicated*`) is never purged, since its copy could read a replica that has not fetched
+every part: compact it instead. A purge waits while a mutation on the twin queued more than
+an interval ago is not done, since each copy adds the live rows once more and only its own
+delete takes them away. A twin whose engine `system.tables` does not show, which means the
+purge looked in the wrong place, is never purged either. Each of the three is logged as
+`not purged`: the engine at info, a missing engine and the mutation count as warnings. A
+`loom code vector-twin` fill that runs around a purge can lose rows to its delete; run it
+again afterwards, or run it with the purge off. The copy and the delete each end within
+`LOOM_CH_TIMEOUT_DDL_S` (300 s) and halfway through the tail the pass budget leaves before
+the pass's deadline, so the pass has the rest to finish in. A purge can start just before
+the budget's stop, which leaves it about 110 s at the defaults, half the 225 s tail: at
+about 14,000 keys a second, the slowest copy measured, that covers a twin of about 1.5
+million live keys. A larger namespace needs a longer `LOOM_CODE_INGEST_MAX_PASS_SECONDS`,
+with the interval at least as long, and one past about four million keys, what the DDL
+deadline's 300 s covers, a longer `LOOM_CH_TIMEOUT_DDL_S` too. A copy its deadline cuts
+leaves the rows it wrote until a purge finishes, so a namespace whose copy is cut at every
+purge grows its twin by those rows each interval. A failed purge is a pass error naming
+`twin_purge`, retried an interval later ([embeddings and vector
+tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
+
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy
 into a twin table, check it, swap with `EXCHANGE TABLES` and keep the old table for
@@ -570,6 +623,37 @@ each consistency check (after the copy or the repair, before the swap, and after
 reads every row of both tables, vectors included, so set the timeout to cover one full
 read of the table.
 
+### Moving `chunks` off the codec
+
+A fresh install creates `chunks.embedding` plain: it holds the vectors of access
+mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
+`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
+keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
+placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
+nothing. Rebuild the column plain in a maintenance window, after the upgrade that
+applied migration 441:
+
+```bash
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --yes
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --drop-pre-rebuild --yes
+```
+
+The twin declares the column `Array(BFloat16) CODEC(NONE)`, as a fresh install does,
+and keeps the vector of an access mirror's and a derived shadow's chunks; every other
+row is copied with an empty array, its `embedding_dim` kept. The copy runs one partition
+a statement, so the abort file stops it between two. The consistency gate hashes the
+source's vectors as the twin stores them and compares each kept vector bit for bit;
+there is no recall gate, since the twin holds no codes. Besides the preconditions above,
+the run refuses (exit 3) until the migration ledger records `chunk_vectors_in_copy.sql`,
+and while a live server process of any deployment runs an older release or the
+processes cannot be read: an older release reads the chunks' vectors. Keep every server
+stopped for the window. The twin needs free disk for the table without the emptied
+vectors (its other columns, the kept vectors and the arrays' offsets), and the swap
+keeps the old table, every vector included, as `chunks_pre_rebuild` until
+`--drop-pre-rebuild`, so keep erasure stopped until then. Without `--plain`, a rebuild
+of `chunks` exits 2.
+
 ### What the checks after a swap find
 
 The run after the swap fails its postcondition (exit 7) and `--drop-pre-rebuild`
@@ -586,23 +670,27 @@ line's `next` carries the step.
 | After a rollback, a change only the new-layout copy holds, or a mutation on it since its creation                                                                                    | keep both tables and inspect the difference by hand                                                                                                         |
 | The checks could not run: a failed drain or sync, a read past the timeout, or a replica that has not caught up                                                                       | fix the grant, connect directly to one replica, or raise `--statement-timeout-s`, and rerun the action that refused (`--drop-pre-rebuild`, or `--rollback`) |
 
-`--rollback` copies back only the rows the old table lacks: on a table with a version
-column, the versions above the old table's highest, and on `chunks`, which has none, the
-keys the old table lacks. A lightweight `UPDATE` or `DELETE` or an erasure tombstone on
-the live table keeps its key and version, and a version written below the old table's
-highest is never copied back, so `--rollback` would lose such a change. It runs the
-checks above before its exchange and refuses (exit 3), exchanging nothing, on every
-finding whose next step is not `--rollback`. It starts the
-old table's merges again, so an unfinished mutation on the rollback copy applies after
-it, and the `--drop-pre-rebuild` that follows shows the keys it touched as differing at
-one version. An unfinished `ALTER UPDATE` on the new-layout copy after a rollback does
-not show under `FINAL`, which is why a mutation on it counts. A rollback that succeeds
-names the next step in its summary: keep writers and erasure stopped and run
-`--drop-pre-rebuild --yes`, which checks the two tables before it drops the new-layout
-copy. A second `--rollback` refuses (exit 3) and names that step: the live table is no
-longer the new layout.
-A delete in the live table leaves its keys only in the rollback copy, so the first row
-names `--rollback` only while the live table has no mutation since the copy started.
+`--rollback` copies back only the rows the old table may lack: on a table with a version
+column, the versions above the old table's highest, read before its exchange, in each of
+its two passes, and on `chunks`, which has none, the keys the old table lacks. The rows at
+the old table's highest version stay out: the checks before its exchange found no row the
+new table holds that the old one lacks, and a copy of one would land past a mutation
+pending on the old table, which would then leave the copy in place of the row it deletes
+or changes. A lightweight `DELETE` on the live table leaves no row to copy back, a
+lightweight `UPDATE` or an erasure tombstone there at or below that version keeps its key
+and version, and a version written at or below the old table's highest is never copied
+back, so `--rollback` would lose such a change. It runs the checks above before its
+exchange and refuses (exit 3), exchanging nothing, on every finding whose next step is not
+`--rollback`. It starts the old table's merges again, so an unfinished mutation on the
+rollback copy applies after it, and the `--drop-pre-rebuild` that follows shows the keys
+it touched as differing at one version. An unfinished `ALTER UPDATE` on the new-layout
+copy after a rollback does not show under `FINAL`, which is why a mutation on it counts. A
+rollback that succeeds names the next step in its summary: keep writers and erasure
+stopped and run `--drop-pre-rebuild --yes`, which checks the two tables before it drops
+the new-layout copy. A second `--rollback` refuses (exit 3) and names that step: the live
+table is no longer the new layout. A delete in the live table leaves its keys only in the
+rollback copy, so the first row names `--rollback` only while the live table has no
+mutation since the copy started.
 
 To inspect a difference by hand, keep writers and erasure stopped and list each key the
 two tables hold differently, with both sides' version column. `<version>` is the

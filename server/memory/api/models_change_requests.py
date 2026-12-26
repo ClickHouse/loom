@@ -112,6 +112,10 @@ class CurrentMemory(BaseModel):
     # Who wrote that version, and when (UTC).
     changed_by: str = ""
     changed_at: datetime | None = None
+    # `imported` or `external` when that version's text was copied from outside Loom,
+    # `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's
+    # own text.
+    source_class: str = ""
 
 
 class ChangeSuggestion(BaseModel):

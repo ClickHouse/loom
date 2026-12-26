@@ -3,10 +3,12 @@ an unconfirmed one as a lead and name where the person confirms it: the decision
 (its Unconfirmed label) or `loom review show <memory_id>`, since a review queue page of
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
 fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
-`namespace.confirm_ontology` says what a confirmation records, and
-`namespace.try_ontology` what it shows. `memory.delete`, `memory.clear` and `memory.apply`
-say the value they remove stays refused, and `memory.restore` that it reverses no delete,
-with its `if_superseded_by` kept on the compact profile."""
+the facts reads say first that they take relation names and that a type filter includes
+subtypes, `namespace.confirm_ontology` says what a confirmation records, and
+`namespace.try_ontology` what it shows; the `loom_op` catalog shows
+`namespace.export_ontology`'s first sentence uncut. `memory.delete`, `memory.clear` and
+`memory.apply` say the value they remove stays refused, and `memory.restore` that it
+reverses no delete, with its `if_superseded_by` kept on the compact profile."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import asyncio
 
 import pytest
 
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_op, mcp_tools
 from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
@@ -101,11 +104,44 @@ def test_traverse_says_a_closure_walks_memories_not_code() -> None:
     assert assistant.endswith(closure.format("code.symbol, which leads with the callers."))
 
 
+@pytest.mark.parametrize(
+    ("op", "first"),
+    [
+        (
+            "facts.list",
+            "Facts from the entity graph; relation takes a registered name, alias or inverse, "
+            "and a type filter includes subtypes.",
+        ),
+        (
+            "facts.traverse",
+            "Walk the fact graph N hops out from a seed entity; relations take a name, an alias "
+            "or an inverse, and node_types include subtypes.",
+        ),
+        (
+            "facts.related",
+            "The entities that share a relation with entity, ranked by co-occurrence; "
+            "neighbor_type takes a type name or alias and includes subtypes.",
+        ),
+    ],
+)
+def test_the_facts_reads_say_first_what_their_names_and_types_take(op: str, first: str) -> None:
+    # An agent reads a tool's first sentence first: it learns there that a relation takes
+    # an alias or the inverse and that a type takes its subtypes.
+    assert TOOL_DESCRIPTIONS[op].startswith(first)
+
+
 def test_confirm_ontology_says_it_records_the_commits_read() -> None:
     assert TOOL_DESCRIPTIONS["namespace.confirm_ontology"] == (
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
         "commits you read (admin)."
     )
+
+
+def test_the_catalog_shows_export_ontology_s_sentence_uncut() -> None:
+    # Fails when the sentence passes the 140 characters `_purpose` keeps: the `loom_op`
+    # catalog then cuts it with "…".
+    op = OPERATIONS_BY_NAME["namespace.export_ontology"]
+    assert mcp_op._purpose(op) == TOOL_DESCRIPTIONS["namespace.export_ontology"]
 
 
 def test_no_text_says_a_delete_can_be_undone() -> None:
@@ -134,6 +170,28 @@ def test_no_text_says_a_delete_can_be_undone() -> None:
     assert "automatic tombstone" not in restore
     # MCP does not serve memory.delete_version, whose field this is.
     assert "withdraw_version" not in restore
+
+
+@pytest.mark.parametrize(
+    ("question", "op"),
+    (
+        ("assign a review owner to a document", "stewardship.assign"),
+        ("schedule a memory review", "stewardship.assign"),
+        ("who should check whether this memory is still accurate", "stewardship.get"),
+        ("who reviewed the last version", "stewardship.get"),
+        ("show memories and documents due for review", "stewardship.list"),
+        ("what do I need to review", "namespace.worklist"),
+    ),
+)
+def test_find_a_review_owner_without_knowing_the_term_stewardship(question: str, op: str) -> None:
+    first = mcp_op.catalog(question, toolset="coding")["ops"][0]
+    assert first["op"] == op
+
+
+@pytest.mark.parametrize("op", ("stewardship.assign", "stewardship.get", "stewardship.review"))
+def test_review_help_identifies_the_memory_writer_even_when_agent_is_defaulted(op: str) -> None:
+    help_row = next(row for row in mcp_op.catalog(op, toolset="coding")["ops"] if row["op"] == op)
+    assert "pass the memory writer's agent and key" in help_row["purpose"]
 
 
 def test_the_compact_listing_keeps_the_refusal_and_the_restore_precondition() -> None:

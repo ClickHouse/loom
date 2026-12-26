@@ -11,6 +11,9 @@ durable outcome: a fix, a cause, a decision, a regression, a duplicate, a
 rule. The check is deterministic — the prompt says "never User" and the
 model can still write "User".
 
+The verbs are everyday ones, so outside a coding session the rule applies only to a
+sentence `about_work`: "User opened a bakery downtown." in a chat is a fact.
+
 `subject_to_agent` is the attribution half: in a trajectory replay every turn
 is the agent's action, so a kept fact whose subject is "User" names the agent.
 """
@@ -218,11 +221,35 @@ _CALL_FAILURE_RE = re.compile(
 )
 
 
-def is_activity_narration(value: Any) -> bool:
+# What a sentence about work with files, code or Loom's tools names. Everyday words
+# ("files", "tests", "commands") are left out: a fact dropped at the write is lost.
+_WORK_RE = re.compile(
+    r"`|::|\b[a-z]\w*_\w|(?<!\S)[/~]\S*/"
+    # .c and .h in lower case only: "Washington, D.C." names no file
+    r"|(?<![\w-])[\w-]+\.(?:py|cc|cpp|(?-i:[ch])|hpp|m?js|tsx?|sh|sql|md|json|ya?ml|toml|xml|"
+    r"rs|go|java|log|txt|ini)\b"
+    r"|\b(?:memory|code|tracker|knowledge|task|inbox)\.[a-z]"
+    r"|\blines\s\d|(?<![\d,])\d[\d,]*\slines\b"
+    r"|\b(?:repos?|repositor(?:y|ies)|codebase|source\scode|code\ssnippet|grep|bash|pytest|"
+    r"test\sfailures?|tool\scalls?|(?-i:Loom)|loom-(?:code|memory)|working[- ]memory)\b",
+    re.IGNORECASE,
+)
+_ASSISTANT_SUBJECT_RE = re.compile(
+    r"^\W*(?:the\s+)?(?:assistant|agent|claude(?:[ -]code)?|codex|cursor)\b", re.IGNORECASE
+)
+
+
+def about_work(text: str) -> bool:
+    """Whether the sentence is about the assistant or names files, code or a tool."""
+    return bool(_ASSISTANT_SUBJECT_RE.match(text) or _WORK_RE.search(text))
+
+
+def is_activity_narration(value: Any, *, coding: bool) -> bool:
     """True for "<actor> <tool activity> …" with no durable outcome, and for
-    a tool or its result reporting what it did."""
+    a tool or its result reporting what it did. Outside a coding session
+    (`coding` false) only a sentence `about_work` can be either."""
     text = _text(value)
-    if not text:
+    if not text or not (coding or about_work(text)):
         return False
     prose = _PATHLIKE_RE.sub(" ", text)
     if _TOOL_SUBJECT_RE.match(text):
@@ -268,10 +295,12 @@ def subject_to_agent(value: Any, agent: str) -> Any:
     return value
 
 
-def partition(facts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def partition(
+    facts: list[dict[str, Any]], *, coding: bool
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(kept, dropped) — dropped are activity narration."""
     kept: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for f in facts:
-        (dropped if is_activity_narration(f.get("value")) else kept).append(f)
+        (dropped if is_activity_narration(f.get("value"), coding=coding) else kept).append(f)
     return kept, dropped

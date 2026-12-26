@@ -6,7 +6,8 @@
 // first reads are read again while a replica has not caught up. Member access to a tracker's
 // private teams is offered where the pick's source list offers it, a statement given for one
 // pick is given again for the next, and one that names the readers is given again after Add
-// found other readers.
+// could not confirm the readers. After such an Add the focus moves to that statement, else to
+// Check, else to the destination's Retry, else to the select.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -24,6 +25,7 @@ import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import {
+  ATTENDEES_READ,
   KIND_OPTIONS,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
@@ -274,6 +276,12 @@ const described = () => document.getElementById(select().getAttribute("aria-desc
 const reasonOf = (radio: HTMLElement) =>
   document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
 const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
+/** Picks who reads a recording source's copies. */
+async function chooseReaders(option: string) {
+  await userEvent.click(screen.getByLabelText("Who reads the copies"));
+  await waitFor(() => expect(items().map((i) => i.textContent)).toContain(option));
+  await userEvent.click(items().find((i) => i.textContent === option) as HTMLElement);
+}
 const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
   await screen.findByText("Using reader@example.com.");
@@ -504,9 +512,11 @@ describe("the add-source dialog's destination", () => {
       ).toBe(true),
     );
     expect(addButton()).toBeDisabled();
-    // Check waits for the audience too: it is unread until Retry answers.
+    // Check waits for the audience too: it is unread until Retry answers, so Retry has the focus.
     expect(checkButton()).toBeDisabled();
-    await userEvent.click(within(described()).getByRole("button", { name: "Retry" }));
+    const retry = within(described()).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+    await userEvent.click(retry);
     await check();
     // A refused read is worded as one, and adds nothing either.
     api.listGrants.mockRejectedValueOnce(new ApiError({ status: 403, code: "FORBIDDEN", message: "not a member" }));
@@ -518,6 +528,10 @@ describe("the add-source dialog's destination", () => {
           .some((a) => /^Nothing was added\. Who can see Team library isn't shown to you:/.test(a.textContent ?? "")),
       ).toBe(true),
     );
+    // A refused read offers no Retry, and Check waits for the audience: the select has the focus.
+    expect(within(described()).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(checkButton()).toBeDisabled();
+    await waitFor(() => expect(select()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
   });
@@ -547,6 +561,7 @@ describe("the add-source dialog's destination", () => {
     await waitFor(() => expect(alerts()).toContain(said));
     expect(screen.queryByText(/changed since the check/)).toBeNull();
     expect(addButton()).toBeDisabled();
+    await waitFor(() => expect(checkButton()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
     // A parent the check found unread is the same audience at Add: that Add goes through.
@@ -570,8 +585,10 @@ describe("the add-source dialog's destination", () => {
       parentUnread(error);
       await userEvent.click(addButton());
       await waitFor(() => expect(alerts()).toContain(said));
-      expect(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION })).not.toBeChecked();
+      const statement = screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION });
+      expect(statement).not.toBeChecked();
       expect(checkButton()).toBeDisabled();
+      await waitFor(() => expect(statement).toHaveFocus());
       // Given again for the readers read now, it is sent with the next check and the add.
       await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
       await checkThere(2);
@@ -600,6 +617,7 @@ describe("the add-source dialog's destination", () => {
       parentUnread(error);
       await userEvent.click(addButton());
       await waitFor(() => expect(alerts()).toContain(said));
+      await waitFor(() => expect(checkButton()).toHaveFocus());
       // The next check asks for it again before Add.
       await checkThere(2);
       const box = await screen.findByRole("checkbox", { name: GITHUB_ASKED.statement });
@@ -982,6 +1000,32 @@ describe("the add-source dialog's destination", () => {
       ["docs", false],
     ]);
     expect(api.listGrants).not.toHaveBeenCalled();
+  });
+
+  // Fails when the line under the select says a namespace's readers read what a recording
+  // source keeps for each meeting's attendees, or keeps saying so once the namespace's
+  // readers are chosen again.
+  it("says each meeting's attendees read the copies a recording source keeps for them", async () => {
+    open({ opened: { namespace: "docs", label: "docs", noun: "namespace" } });
+    const namespaceReads = "Whoever reads the namespace docs reads what it imports.";
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    await chooseReaders("Only attendees");
+    expect(described()).toHaveTextContent(ATTENDEES_READ);
+    expect(described()).not.toHaveTextContent(namespaceReads);
+    await chooseReaders("Everyone in the namespace");
+    expect(described()).toHaveTextContent(namespaceReads);
+    expect(described()).not.toHaveTextContent(ATTENDEES_READ);
+  });
+
+  // Fails when a collection's line about who can see it goes, with its Retry, or when the
+  // attendees' line is left out under it.
+  it("keeps who can see a collection above the attendees' line", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    await chooseReaders("Only attendees");
+    await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    const text = described().textContent ?? "";
+    expect(text.indexOf(ATTENDEES_READ)).toBeGreaterThan(text.indexOf("Only you"));
   });
 });
 

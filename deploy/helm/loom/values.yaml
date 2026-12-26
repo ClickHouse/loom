@@ -231,7 +231,8 @@ resources:
 
 # `timeoutSeconds` is how long one probe request may take, web and workers pods alike: a
 # process whose event loop is busy answers late, and a probe that gives up first counts as
-# a failure.
+# a failure. Keep it above `LOOM_READINESS_CHECK_TIMEOUT_S` (2 s): a readiness check may
+# take that long.
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's
@@ -323,9 +324,9 @@ alerts:
     # graph held.
     documentIndexCacheMissesPerRead: 0.5
     # ClickHouse CPU seconds one search may spend in a leg at p95 over 10 minutes, with at
-    # least 20 searches, for 15 (LoomSearchLegCpuHigh): the document legs (knowledge_*)
-    # and the scoped memory legs (memory_*). Starting targets: set them from the legs'
-    # p95 at your corpus sizes.
+    # least 20 searches, for 15 minutes (LoomSearchLegCpuHigh): the document legs
+    # (knowledge_*) and the scoped memory legs (memory_*). Starting targets: set them from
+    # the legs' p95 at your corpus sizes.
     searchLegCpuDocumentsSeconds: 1.0
     searchLegCpuScopedSeconds: 0.5
     # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
@@ -334,6 +335,17 @@ alerts:
     # Personal orgs platform sign-ins may create in an hour (LoomJitOrgFlood), under
     # oidc_jit_org_mode=personal. Set it from your own launches.
     jitOrgsPerHour: 500
+    # LoomAnswerQualityShift: the 24-hour share of assistant answers that are unsupported
+    # or have a citation or name that failed its check, as a multiple of its share over the
+    # 7 days before, within a day of a build or live-settings change; and the fewest
+    # answers in those 24 hours for it to fire. The 24 hours hold the hours before the
+    # change too, so at 1.5 a doubling fires about 12.5 hours after the change and a rise
+    # to about 1.5 times or less never does (docs/operations/alerts.md).
+    answerTrailShiftRatio: 1.5
+    answerTrailMinAnswers: 50
+    # LoomTraceOrphans: orphan trace roots one process may export in an hour before the
+    # warning. 0 warns on the first one; raise it while a known orphan waits for its fix.
+    traceOrphansThreshold: 0
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.
@@ -726,3 +738,34 @@ devClickhouse:
   image: clickhouse/clickhouse-server:26.9.18.11
   password: loomdev
   storage: 10Gi
+
+# A test cell's only: fault proxy sidecars in the web pods and the workers pods, which the
+# hosted fault gate drives (docs/operations/kubernetes.md#fault-proxy). Loom dials each
+# store through a sidecar on the pod's loopback: ClickHouse as plain HTTP on
+# `clickhousePort`, which the sidecar carries over TLS to the service, and Postgres at
+# postgres.host, which hostAliases maps to the pod, on postgres.port, where the sidecar
+# relays the bytes, so the certificate check against the provider's name holds. Each
+# sidecar polls the gate's control endpoint for its mode. Needs Kubernetes 1.29 or later
+# (native sidecars).
+faultProxy:
+  enabled: false
+  # The sidecar image, built from deploy/fault-proxy/Dockerfile at the run's commit.
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+  # The loopback port the ClickHouse sidecar takes Loom's plain HTTP on.
+  clickhousePort: 18123
+  # The gate's control endpoint, which every sidecar polls each second, e.g.
+  # http://loom-fault-gate:8790. A sidecar the gate leaves unanswered goes back to pass.
+  controlUrl: ""
+  # The Secret key holding the bearer token the sidecars and the gate share.
+  tokenSecret:
+    name: ""
+    key: token
+  # The service account the gate's Job runs as, which the block creates and grants what
+  # the gate does to the release's workloads in this namespace.
+  gateServiceAccount: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 128Mi }

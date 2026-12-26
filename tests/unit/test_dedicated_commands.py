@@ -61,6 +61,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("live", "source", "list"), None),
     ("sdk", ("live", "source", "rotate"), None),
     ("sdk", ("live", "source", "remove"), None),
+    ("sdk", ("live", "catalogue", "confirm"), None),
     ("sdk", ("live", "query"), None),
     ("sdk", ("compliance", "export"), None),
     ("sdk", ("compliance", "declassify"), None),
@@ -69,6 +70,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("erasure", "export"), "--json"),
     ("sdk", ("parity", "run"), None),
     ("sdk", ("memory", "import"), None),
+    ("sdk", ("namespace", "set"), None),
     # `loom token create` calls `/v1/me/*` routes, not an op, and always prints JSON;
     # tests/unit/test_sdk_cli.py holds its exits.
     ("sdk", ("docs", "search"), "--whole"),
@@ -247,8 +249,8 @@ def test_refusal_exit_is_1_outside_docs(row: dict[str, Any]) -> None:
 
 
 def test_a_server_command_runs_against_its_fake(monkeypatch, tmp_path: Path) -> None:
-    """The server package's leg of `run`, on a command no row names yet: an answer exits
-    0, a refusal and a server out of reach exit 1."""
+    """The server package's leg of `run`: an answer exits 0 with the body the command
+    sent, a refusal and a server out of reach exit 1."""
     row = {
         "cli": "server",
         "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "team"],

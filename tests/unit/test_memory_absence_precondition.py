@@ -16,6 +16,7 @@ from server.memory.app import set_commit, write
 from server.memory.app.set_commit import _SetWrite
 from server.memory.store import pg_memory
 from server.memory.store.pg_memory import HeadMoved, identity_key, write_recheck
+from tests.unit.memory_store import pair_read_from
 from tests.unit.test_memory_key_write_lock import FakeKeeper, _locks
 
 _NOW = datetime(2030, 1, 1)
@@ -76,6 +77,7 @@ def observed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
+    pair_read_from(monkeypatch, get_by_key)
     monkeypatch.setattr(write, "naive_utc_now", lambda: _NOW)
     return reads
 
@@ -114,16 +116,12 @@ async def test_absent_set_over_a_high_head_is_refused_without_its_hash(
 
 
 async def test_a_stale_hash_over_a_high_head_is_refused_without_its_hash(
-    monkeypatch: pytest.MonkeyPatch,
+    observed: list[Any],
 ) -> None:
+    # The hash is checked against the version the write read under the key lock, with no
+    # read of its own.
     row = _row().model_copy(update={"sensitivity": "high"})
-
-    async def get_by_key(*args: Any, **kwargs: Any) -> Any:
-        return row
-
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
-    w = _state()
+    w = _state(row)
     w.input.if_match_sha256 = "0" * 64
     with pytest.raises(HTTPException) as exc:
         await write._set_check_if_match(w)
@@ -131,7 +129,8 @@ async def test_a_stale_hash_over_a_high_head_is_refused_without_its_hash(
     assert exc.value.detail["code"] == "PRECONDITION_FAILED"
     assert exc.value.detail["current_sha256"] == ""
     assert write.served_sha256(row) not in exc.value.detail["message"]
-    assert w.existing is None
+    assert w.existing is row
+    assert observed == []
 
 
 async def test_absent_set_keeps_expired_physical_head_for_admission(observed: list[Any]) -> None:
@@ -146,24 +145,24 @@ async def test_absent_set_keeps_expired_physical_head_for_admission(observed: li
         recheck(vars(_row(expired=True, version=2)))
 
 
-@pytest.mark.parametrize("own", [None, "expired"])
-async def test_absent_set_stored_apart_is_refused_over_the_targets_live_head(
-    observed: list[Any], own: str | None
+@pytest.mark.parametrize("shadow_head", [None, "expired"])
+async def test_absent_set_stored_apart_is_refused_over_the_version_it_is_served(
+    observed: list[Any], shadow_head: str | None
 ) -> None:
-    # A reader of both names is served the shadow's row in place of the target's live
-    # head: `absent` fails over that head, with its hash, whatever the shadow holds.
-    target = _row()
-    w = _state(_row(expired=True) if own else None)
-    before, w.target_head = w.existing, target
+    # The version the request is served under the target is the key's current one for a
+    # write stored in the derived shadow too: `absent` fails over it, with its hash,
+    # whatever the shadow holds under the name the row lands in.
+    served = _row()
+    w = _state(served)
+    w.head = _row(expired=True) if shadow_head else None
     with pytest.raises(HTTPException) as exc:
         await write._set_check_if_match(w)
     assert exc.value.status_code == 409
-    assert exc.value.detail["current_sha256"] == write.served_sha256(target)
-    assert w.existing is before
-    # A target head that expired holds no key either.
-    w.target_head = _row(expired=True)
+    assert exc.value.detail["current_sha256"] == write.served_sha256(served)
+    # A served version that expired holds no key either.
+    w.existing = _row(expired=True)
     await write._set_check_if_match(w)
-    assert w.existing is before and observed == []
+    assert observed == []
 
 
 async def test_absent_set_treats_expiry_boundary_as_absent(observed: list[Any]) -> None:
@@ -192,12 +191,13 @@ async def test_expired_absence_uses_exact_commit_admission(
         await set_commit.commit_set_rows(w, [w.memory_row], 0)
 
 
-async def test_a_conditional_set_stored_apart_commits_over_the_targets_head(
+async def test_a_conditional_set_stored_apart_commits_over_the_targets_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Under Postgres the commit holds a conditional write stored apart to the target's head
-    # it checked, by the target's key. With no head read there, nothing holds that key, so
-    # the commit judges the target's generation too; a head read is held by its row lock.
+    # Under Postgres a conditional write stored apart that is served no version is held to
+    # the target having no live head: nothing holds the target's key, so the commit judges
+    # the target's generation too. One served a version under the target is held to that
+    # version, as to its own head.
     w = _state()
     w.memory_row = {**vars(_row()), "namespace": "n~derived"}
     target_key = identity_key(vars(_row()))
@@ -206,18 +206,20 @@ async def test_a_conditional_set_stored_apart_commits_over_the_targets_head(
     async def commit(rows: Any, *, admission: Any, **kwargs: Any) -> None:
         assert tuple(admission.head_keys) == (target_key,)
         admission.recheck(identity_key(rows[0]), None)  # the shadow's key, empty as read
-        admission.recheck(target_key, None if w.target_head is None else vars(_row()))
+        admission.recheck(target_key, None if w.existing is None else vars(_row()))
         with pytest.raises(HeadMoved):
             admission.recheck(target_key, vars(_row(version=2)))
         absent.append(tuple(admission.absent_keys))
 
     monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
     await set_commit.commit_set_rows(w, [w.memory_row], 0)
-    w.target_head = _row()
+    w.existing = _row()
     await set_commit.commit_set_rows(w, [w.memory_row], 0)
     assert absent == [(target_key,), ()]
-    # A write stored in its target holds no second head.
-    assert set_commit._target_guard(_state()) == {}
+    # A write stored in its target, over the version it is served there, holds no other key.
+    plain = _state(_row())
+    plain.memory_row = vars(_row())
+    assert set_commit._other_name_guard(plain) == {}
 
 
 class _JudgedConn:
@@ -340,7 +342,9 @@ async def test_absent_write_keeps_expired_row_guards(
         return inp, inp.memory_type, ""
 
     async def fetch(inp: Any, ch: Any) -> Any:
-        return None, row, None, None
+        from server.memory.domain.labels import Pair
+
+        return None, row, None, Pair(served=row, hidden=(), live=(row,)), None
 
     monkeypatch.setattr(write, "get_client", lambda: object())
     monkeypatch.setattr(write, "_set_resolve_type", resolve)

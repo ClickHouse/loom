@@ -53,6 +53,7 @@ def _row(key: str, memory_id: str) -> MemoryRow:
         expires_at=None,
         pinned=False,
         content_sha256=SHA,
+        source_class="asserted",  # written in Loom: today's entry names no class
     )
 
 

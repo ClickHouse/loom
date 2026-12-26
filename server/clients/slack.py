@@ -45,6 +45,8 @@ from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 
 SLACK_URL = "https://slack.com/api"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = SLACK_URL
 REQUIRED_SCOPES = frozenset({"channels:history", "channels:read"})
 # Names for people, matching people by email, and the opt-out reaction; nothing that
 # reads a private channel or a direct message, or writes.
@@ -375,6 +377,14 @@ async def replies(token: str, channel: str, ts: str, *, cursor: str = "", limit:
     return await _page(token, "conversations.replies", params, cursor, limit)
 
 
+def member_name(*names: object) -> str:
+    """The first of `names` that is not blank, its whitespace collapsed and cut at
+    `_MAX_NAME`: a member's name as a lookup answers it, and as an archive import shows
+    one its export lists. '' when every name is blank."""
+    found = next((" ".join(str(n).split()) for n in names if str(n or "").strip()), "")
+    return found[:_MAX_NAME]
+
+
 async def user_info(token: str, user: str) -> SlackUser:
     """A member's name, and email when the token holds users:read.email."""
     _checked(_USER_RE, user, "user")
@@ -409,16 +419,15 @@ def _user(raw: dict[str, Any], user: str) -> SlackUser:
     answer names none."""
     found = raw.get("profile")
     profile: dict[str, Any] = found if isinstance(found, dict) else {}
-    names = (
+    name = member_name(
         profile.get("display_name_normalized"),
         profile.get("display_name"),
         raw.get("real_name"),
         raw.get("name"),
     )
-    name = next((" ".join(str(n).split()) for n in names if str(n or "").strip()), "")
     return SlackUser(
         id=str(raw.get("id") or user),
-        name=name[:_MAX_NAME],
+        name=name,
         email=str(profile.get("email") or "").strip().lower(),
         is_bot=bool(raw.get("is_bot")),
         deleted=bool(raw.get("deleted")),
@@ -555,6 +564,7 @@ __all__ = [
     "ALLOWED_SCOPES",
     "CHANNEL_ID_RE",
     "METHOD_CLASSES",
+    "ORIGIN",
     "PRIVATE_ALLOWED_SCOPES",
     "PRIVATE_REQUIRED_SCOPES",
     "REQUIRED_SCOPES",

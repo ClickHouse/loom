@@ -19,9 +19,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
-from server.auth.machines import fleet_at_cached
 from server.code.app.bisect_facts import STAGE_MIN_S, _budget, _expired, _short
 from server.core.ch import plain_reads, query_tag
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read
 from server.knowledge.domain.addresses import canonical
@@ -70,7 +70,7 @@ async def issue_causes(
     leads of links, since the link read leaves each other end unchecked: a cause counts
     only when the tracker answers its ref as a pull request. Of the numbers it answers so,
     CAUSES_MAX of each authority are kept."""
-    linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), source.repos())
+    linked = await _linked(org, tracker_ns, str(issue.get("url") or ""), await source.repos())
     asked_first = [pr for pr, authority in linked.items() if authority == "strong"]
     # A ref the tracker answers with no pull request is dropped before the cut, so none
     # crowds out a cause it answers. One read answers REFS_READ refs, the lowest past

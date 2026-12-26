@@ -390,7 +390,8 @@ async def test_add_hands_on_the_refusal_of_a_job_and_registers_nothing(
 
 # A remote `parse_remote` refuses in its first line though it takes the scheme and the
 # host: port 0, a `login@host:path` whose path starts with `//` or whose login starts
-# with `-`, and a character that does not print.
+# with `-`, a character that does not print, and an SSH URL whose user info ends with a
+# `:`.
 _REFUSED_FORMS = {
     "port 0": "https://git.example:0/acme/api.git",
     "port 0 after an address in brackets": "ssh://git@[2001:db8::1]:00/acme/api.git",
@@ -401,6 +402,8 @@ _REFUSED_FORMS = {
     "a tab after the scheme": "https:\t//git.example/acme/api.git",
     "a no-break space in a path": "https://git.example/acme/api\u00a0team.git",
     "a control character in a login": "ssh://g\x01it@git.example/acme/api.git",
+    "a colon after the login of an SSH URL": "ssh://git:@git.example:2222/acme/api.git",
+    "a colon alone as the user info of an SSH URL": "ssh://:@git.example/acme/api.git",
 }
 
 
@@ -411,10 +414,11 @@ async def test_the_listing_and_the_add_refuse_such_a_remote_before_any_job(
 ) -> None:
     """Fails when `code.repo.remote_branches` or `code.repo.add`, sent with a branch,
     with none or for an index another Loom instance holds, takes a remote with port 0,
-    a `login@host:path` whose path starts with `//` or whose login starts with `-`, or
-    a remote that holds a character that does not print: when it asks the remote for
-    its branches, registers an entry, answers another code than `BAD_REPO` or another
-    text than the parser's sentence, which holds no part of the value."""
+    a `login@host:path` whose path starts with `//` or whose login starts with `-`, a
+    remote that holds a character that does not print, or an SSH URL whose user info
+    ends with a `:`: when it asks the remote for its branches, registers an entry,
+    answers another code than `BAD_REPO` or another text than the parser's sentence,
+    which holds no part of the value."""
     asked: list[str] = []
     registered: list[dict[str, Any]] = []
 

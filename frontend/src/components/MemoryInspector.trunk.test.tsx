@@ -249,7 +249,8 @@ describe("MemoryInspector on a trunk", () => {
     expect(edit).toHaveAccessibleDescription(MAINTAINER);
     const items = await menu();
     await within(items).findByRole("menuitem", { name: "Copy as text" });
-    for (const name of ["Verify", "Stewardship…"]) expect(within(items).queryByRole("menuitem", { name })).toBeNull();
+    for (const name of ["Verify", "Owners & review dates…"])
+      expect(within(items).queryByRole("menuitem", { name })).toBeNull();
   });
 
   // Fails if a trunk's drawer hides that a row this one rests on changed, or offers the

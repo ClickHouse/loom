@@ -6,7 +6,11 @@ namespace without embeddings.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
-own writers (`write_memory_chunks`, `_insert_session_summary`)."""
+own writers (`write_memory_chunks`, `_insert_session_summary`).
+Each exported item names the class of its text (`okf_evidence.evidence_class`), and the
+bundle carries no fence marker. An import ignores the class an item names: it stores every
+chunk under a source that reads as imported (`okf_evidence.imported_trace`), and writes a
+digest only where it repeats its source rows exactly (`summary_sources`)."""
 
 from __future__ import annotations
 
@@ -36,7 +40,13 @@ from server.memory.api.models_evidence_transfer import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitive_passages import embed_plain
-from server.memory.domain.okf_evidence import evidence_is_high, evidence_keys
+from server.memory.domain.okf_evidence import (
+    COPIED_EVIDENCE,
+    evidence_class,
+    evidence_is_high,
+    evidence_keys,
+    imported_trace,
+)
 from server.memory.domain.sensitivity import joined_overlaps_high
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -119,6 +129,8 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
             confidence=float(r.get("confidence") or 1.0),
             explanation=str(r.get("explanation") or ""),
             created_at=_iso(r.get("created_at")),
+            # The table keeps no class of the text a link's writer gave it.
+            source_class=COPIED_EVIDENCE,
         )
         for r in rows
     ]
@@ -171,7 +183,7 @@ async def handle_memory_export_evidence(
             )
             for r in rows[: input.limit]
         ]
-        kept = await _without_held_evidence(input, digests)
+        kept = await _exported(input, digests)
         return MemoryExportEvidenceOutput(
             digests=kept, has_more=len(rows) > input.limit, held_high=len(digests) - len(kept)
         )
@@ -221,29 +233,36 @@ async def handle_memory_export_evidence(
     next_cursor = _encode_cursor(chunks[-1].session_id, chunks[-1].chunk_index) if has_more else ""
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
-    kept = await _without_held_evidence(
-        input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in rows]
-    )
+    kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in rows])
     return MemoryExportEvidenceOutput(
         chunks=kept, has_more=has_more, next_cursor=next_cursor, held_high=len(chunks) - len(kept)
     )
 
 
-async def _without_held_evidence(
+def _trace(item: Any) -> str:
+    """The source trace an item's class reads: a chunk's `source_url`; a digest has none."""
+    return item.source_url if isinstance(item, EvidenceChunk) else ""
+
+
+async def _exported(
     input: MemoryExportEvidenceInput, items: list[Any], stored_held: list[bool] | None = None
 ) -> list[Any]:
-    """The `items` that are exported: all but those `okf_evidence.evidence_is_high` keeps
-    back, given which of their linked keys were ever 'high', and those `stored_held` marks
-    (a chunk stored without a vector). With `include_high` every item is exported, and each
-    one that would have been kept back is audited as a key read of a 'high' row is."""
+    """The `items` that are exported, each naming its class (`okf_evidence.evidence_class`):
+    all but those `okf_evidence.evidence_is_high` keeps back, given which of their linked
+    keys were ever 'high', and those `stored_held` marks (a chunk stored without a vector),
+    from one read of their linked keys (`evidence_marks`). With `include_high` every item is
+    exported, and each one that would have been kept back is audited as a key read of a
+    'high' row is."""
     if not items:
         return items
     import server.memory.store as memory_repo
 
     linked = [k for item in items for k in evidence_keys(item) if k]
-    high = await memory_repo.high_keys(input.org, input.namespace, linked)
+    marks = await memory_repo.evidence_marks(input.org, input.namespace, linked)
+    for item in items:
+        item.source_class = evidence_class(item, marks.own, _trace(item))
     marked = stored_held or [False] * len(items)
-    held = [h or evidence_is_high(item, high) for item, h in zip(items, marked, strict=True)]
+    held = [h or evidence_is_high(item, marks.high) for item, h in zip(items, marked, strict=True)]
     if not input.include_high:
         return [item for item, h in zip(items, held, strict=True) if not h]
     await _audit.emit_many(
@@ -362,7 +381,7 @@ def _chunk_row(
         "parent_memory_key": c.parent_memory_key or (c.memory_keys[0] if c.memory_keys else ""),
         "line_start": int(c.line_start or 0),
         "line_end": int(c.line_end or 0),
-        "source_url": c.source_url or input.source_trace,
+        "source_url": imported_trace(c.source_url or input.source_trace),
         "created_at": now,
         "tombstoned_at": None,
     }

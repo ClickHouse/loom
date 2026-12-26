@@ -28,18 +28,22 @@ import contextlib
 import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
+from server.core.single_flight import SingleFlight
+from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
-from server.tracker.domain import sources
+from server.tracker.domain import sources, store_loom
+from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
 from server.tracker.store.source import qa_intel
@@ -89,8 +93,22 @@ def _namespaces_of(raw: Any, *, org: str, name: str) -> dict[str, dict[str, Any]
             "restricted": bool(spec.get("restricted", False)),
             "join_policy": str(spec.get("join_policy") or ""),
             **_stored_audience(spec.get("audience"), org=org, name=name, ns=str(ns)),
+            **_database_spelling(spec.get(sources.DATABASE_SPELLING)),
         }
     return out
+
+
+def _database_spelling(raw: Any) -> dict[str, Any]:
+    """`{DATABASE_SPELLING: ...}` for the spelling a binding switched to Loom's store keeps
+    for its external database, else `{}`."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        sources.DATABASE_SPELLING: {
+            part: [str(c) for c in (raw.get(part) or []) if str(c).strip()]
+            for part in ("repos", "containers")
+        }
+    }
 
 
 def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any]:
@@ -112,7 +130,7 @@ def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any
 
 _COLUMNS = (
     "org, name, host, port, secure, database, user, password_enc, namespaces_json, created_by, "
-    "mapping_json, created_at"
+    "mapping_json, created_at, store, store_spec"
 )
 
 
@@ -152,6 +170,8 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         created_at=r.get("created_at") if isinstance(r.get("created_at"), datetime) else None,
         password_enc=sealed,
         password_waits=waits,
+        store=str(r.get("store") or "external"),
+        store_spec_json=str(r.get("store_spec") or ""),
     )
 
 
@@ -248,7 +268,12 @@ async def _read(*, force: bool, ch: Any | None) -> bool:
                 # A plain read replaced the newer rows, and its statement can lag.
                 raise Overtaken("a later forced read landed first, then a plain read")
             return True
-        read = [row_to_source(r) for r in rows if r.get("name") and r.get("host")]
+        # A binding on Loom's store has no host
+        read = [
+            row_to_source(r)
+            for r in rows
+            if r.get("name") and (r.get("host") or r.get("store") == "loom")
+        ]
         _warn_of_unopened(read)
         sources.set_registered(read)
         _LOADED_AT, _HELD_FORCED = now, force
@@ -281,8 +306,162 @@ def find(org: str, name: str) -> DbSource | None:
     return next((s for s in sources.registered() if s.org == org and s.name == name), None)
 
 
+def by_name() -> dict[tuple[str, str], DbSource]:
+    """The snapshot's rows by (org, name), for a caller that looks up many: the row `find`
+    finds for each, the first of its key."""
+    return {(s.org, s.name): s for s in reversed(sources.registered())}
+
+
+# --- the store a binding reads now ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ActiveStore:
+    """A binding's store as its registry row holds it now."""
+
+    store: str
+    store_spec_json: str
+    active: bool
+
+
+# not a setting: how long after a store switch on another replica this process may still
+# serve the store the binding left
+_ACTIVE_TTL_S = 1.0
+# Keyed (org, name), the name the org knows the binding by, as the row is; never the key of
+# its endpoint. A missing row is kept too, as None.
+_ACTIVE: TtlCache[tuple[str, str], ActiveStore | None] = TtlCache(
+    _ACTIVE_TTL_S, name="tracker.active_store", maxsize=4096
+)
+# One read of a binding's row at a time: the requests that miss while it runs share it. The
+# cache's generation is in the key, so a request after `forget_active` never joins a read
+# that began before the write.
+_ACTIVE_READS: SingleFlight[tuple[str, str, int], ActiveStore | None] = SingleFlight()
+
+
+async def active_store(org: str, name: str) -> ActiveStore | None:
+    """The store of the binding `org` knows as `name`, read by its key: at most a second
+    old in this process, so a switch made on any replica is served here within that
+    second. None when no row holds the name. A failed read raises and is not kept: the
+    caller refuses rather than read the store the snapshot names."""
+    hit = _ACTIVE.get((org, name), MISS)
+    if hit is not MISS:
+        return cast(ActiveStore | None, hit)
+    return await _read_past_kept(org, name)
+
+
+async def _read_past_kept(org: str, name: str) -> ActiveStore | None:
+    """The binding's row read now, whatever store is kept for it, then kept in its place. A
+    read already running for it is shared: it began after the kept store was put."""
+    generation = _ACTIVE.generation
+    return await _ACTIVE_READS.run(
+        (org, name, generation), lambda: _read_active(org, name, generation)
+    )
+
+
+async def _read_active(org: str, name: str, generation: int) -> ActiveStore | None:
+    """The binding's row read by its key, kept for a second from when the read began, unless
+    `forget_active` ran since `generation` was taken."""
+    from server.core.ch import decision_reads, get_client, sequential_reads, shared_work
+
+    started = time.monotonic()
+    # A fill every request of the binding reads: outside any one request's best-effort
+    # lane, so a refusal there is never kept as everyone's answer. Its answer decides
+    # whether a retired binding still serves and which store answers.
+    with shared_work(), sequential_reads(), decision_reads():
+        row = await get_client().query_one(
+            f"SELECT store, store_spec, active FROM {TABLE} FINAL"
+            " WHERE org = {org:String} AND name = {name:String} LIMIT 1",
+            {"org": org, "name": name},
+        )
+    got = (
+        ActiveStore(
+            str(row["store"] or "external"), str(row["store_spec"] or ""), bool(row["active"])
+        )
+        if row
+        else None
+    )
+    # A `forget_active` while the read ran voids it: the read may predate the write.
+    _ACTIVE.put((org, name), got, started=started, generation=generation)
+    return got
+
+
+def forget_active(org: str, name: str) -> None:
+    """Drop the kept store of the binding `org` knows as `name`, after a write of its row:
+    the next request reads the row again."""
+    _ACTIVE.pop((org, name))
+
+
+_UNREAD = "the tracker binding could not be read"
+
+# One reconcile of a binding with this process's snapshot at a time: the requests that see
+# the same disagreement while it runs share its read of the row and its forced read of the
+# registry. The snapshot's store and stored spec, and the cache's generation, are in the
+# key, so a request after a write of a row (`forget_active`) never joins a reconcile that
+# began before it.
+_RECONCILES: SingleFlight[tuple[str, str, str, str, int], tuple[ActiveStore | None, bool]] = (
+    SingleFlight()
+)
+
+
+def _store_differs(row: ActiveStore | None, store: str, spec: store_loom.StoreSpec | None) -> bool:
+    """Whether the binding's live `row` names another store than `store`, or on Loom's
+    store another spec than `spec`: a snapshot of the other one holds the repositories and
+    audience containers as that one spells them."""
+    if row is None or not row.active:
+        return False
+    if row.store != store:
+        return True
+    return store == "loom" and store_loom.parse_spec(row.store_spec_json) != spec
+
+
+async def reconciled_store(
+    org: str, name: str, store: str, spec: store_loom.StoreSpec | None
+) -> tuple[ActiveStore | None, bool]:
+    """The live row of the binding `org` knows as `name` (`active_store`), reconciled with
+    this process's snapshot, which names `store` and, on Loom's store, `spec` for it, and
+    whether the snapshot was read again (`_reconcile`). Raises `TrackerUnavailable` when the
+    row cannot be read or the fresh snapshot still disagrees: a caller never falls back to
+    the store or spec the snapshot names, which the binding may have just left."""
+    try:
+        row = await active_store(org, name)
+        if not _store_differs(row, store, spec):
+            return row, False
+        key = (org, name, store, spec.stored if spec is not None else "", _ACTIVE.generation)
+        row, refreshed = await _RECONCILES.run(key, lambda: _reconcile(org, name, store, spec))
+    except Exception as e:  # re-raised as the refusal every reader of the binding answers
+        logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
+        raise TrackerUnavailable(_UNREAD) from e
+    if not refreshed:
+        return row, False
+    # a refresh that failed keeps the last snapshot, and a second change may have landed
+    # since: decided on the snapshot this request reads next
+    held = find(org, name)
+    if held is not None and _store_differs(
+        row, held.store, store_loom.parse_spec(held.store_spec_json)
+    ):
+        raise TrackerUnavailable(_UNREAD)
+    return row, True
+
+
+async def _reconcile(
+    org: str, name: str, store: str, spec: store_loom.StoreSpec | None
+) -> tuple[ActiveStore | None, bool]:
+    """The binding's row, and whether the registry was read again, when its kept row names
+    another store or spec than the snapshot's `store` and `spec`: one of the two is stale.
+    The row is read again past the kept one, and when it still disagrees the registry is
+    read again (the forced read a registry write makes), since the snapshot's endpoint of
+    the store the binding left has none of the other store's fields, and its namespaces
+    are spelled for the spec the binding left."""
+    row = await _read_past_kept(org, name)
+    if not _store_differs(row, store, spec):
+        return row, False
+    await refresh_db_sources(force=True)
+    return row, True
+
+
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
     global _LOADED_AT, _UNOPENED, _BEGUN, _HELD_FORCED, _FORCED_NEWEST
+    _ACTIVE.clear()
     _UNOPENED = frozenset()
     _BEGUN, _HELD_FORCED, _FORCED_NEWEST = 0, False, 0
     sources.set_registered(list(rows or []))
@@ -327,6 +506,8 @@ def _row(src: DbSource, *, password: str | None, active: bool, now: Any) -> dict
         "namespaces_json": json.dumps(src.namespaces, sort_keys=True),
         "created_by": src.created_by,
         "mapping_json": src.mapping_json,
+        "store": src.store,
+        "store_spec": src.store_spec_json,
         "active": active,
         "created_at": src.created_at or now,
         "updated_at": now,
@@ -375,13 +556,18 @@ async def active_count(org: str, *, ch: Any | None = None) -> int:
 
 __all__ = [
     "TABLE",
+    "ActiveStore",
     "active_count",
+    "active_store",
+    "by_name",
     "deactivate_source",
     "decrypt_password",
     "encrypt_password",
     "find",
+    "forget_active",
     "insert_source",
     "read_registry",
+    "reconciled_store",
     "refresh_db_sources",
     "reset_for_tests",
     "row_to_source",

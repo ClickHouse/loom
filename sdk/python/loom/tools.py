@@ -147,6 +147,11 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Supporting source path, document identifier or URL.",
                 },
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
             },
             "required": ["memory_key", "value"],
             "additionalProperties": False,
@@ -255,7 +260,14 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
         ),
         "parameters": {
             "type": "object",
-            "properties": {"addition": {"type": "string", "description": "The line to add"}},
+            "properties": {
+                "addition": {"type": "string", "description": "The line to add"},
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
+            },
             "required": ["addition"],
             "additionalProperties": False,
         },
@@ -454,10 +466,14 @@ class AgentTools:
     async def _run(self, name: str, a: dict[str, Any]) -> Any:
         call = self._call
         if name == "loom_remember":
-            body: dict[str, Any] = {"memory_key": _str(a, "memory_key"), "value": _str(a, "value")}
+            body: dict[str, Any] = {
+                "memory_key": _str(a, "memory_key"),
+                "value": _str(a, "value"),
+                "wait_for_verdict": True,  # a model acts on the receipt and reads no row again
+            }
             if a.get("memory_type"):
                 body["memory_type"] = str(a["memory_type"])
-            for field in ("files", "tags"):
+            for field in ("files", "tags", "labels"):
                 if field in a and a[field] is not None:
                     body[field] = _strings(a, field)
             if a.get("source_resource_id") not in (None, ""):
@@ -534,7 +550,10 @@ class AgentTools:
                 "matched_lines": r.get("matched_lines"),
             }
         if name == "loom_note":
-            r = await call("working_memory.append", {"addition": _str(a, "addition")})
+            body = {"addition": _str(a, "addition")}
+            if a.get("labels") is not None:
+                body["labels"] = _strings(a, "labels")
+            r = await call("working_memory.append", body)
             return {"noted": True, "version": r.get("version"), "fill_ratio": r.get("fill_ratio")}
         raise LoomError(f"unknown tool {name}")
 

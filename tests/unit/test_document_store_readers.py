@@ -39,6 +39,7 @@ SERVER = ROOT / "server"
 STORES = (
     "server/knowledge/store/documents.py",
     "server/knowledge/store/pg_documents.py",
+    "server/knowledge/store/document_text.py",
     "server/knowledge/store/chunks.py",
     "server/knowledge/store/inspect.py",
     "server/knowledge/store/tune.py",
@@ -53,6 +54,8 @@ REASONS = {
     "writer": "a write reads the stored head to keep storage consistent",
     "offline": "an operator's command with no caller",
     "count": "it answers a number or a flag over stored rows and names no document",
+    "audit note": "it notes the label rows of addresses its caller named for the request's "
+    "audit rows and answers nothing: a note narrows who lists an audit row",
     "mirror": "it reads a mirror namespace, which holds no assigned source",
     "inner": "it is reached only through listed functions that applied the bound",
     "hold": "a legal hold's coverage, its refusals and its admin's list of what it "
@@ -66,12 +69,14 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "admitted_at",
             "admitted_heads",
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
             "copies_under",
             "current_document_counts",
+            "current_document_counts_by_writer",
             "current_document_tally",
             "directory_entries",
             "document_heads",
@@ -88,12 +93,14 @@ READS: dict[str, frozenset[str]] = {
             "holds_protected",
             "known_uris",
             "label_hidden",
+            "label_split",
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
             "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
+            "own_document_counts",
             "owner_rows_at",
             "page_documents",
             "prefixes_owed",
@@ -110,6 +117,7 @@ READS: dict[str, frozenset[str]] = {
             "shared_document_count",
             "shared_document_exists",
             "tags_of",
+            "uris_at_address_sha256",
             "written_outside",
             "written_since",
         }
@@ -135,11 +143,17 @@ READS: dict[str, frozenset[str]] = {
             "publication_may_land",
             "purge_residue",
             "purged_heads",
+            "revision_copies_left",
+            "revision_deliveries_left",
             "serving",
             "settled_age",
+            "text_page",
+            "uncovered_of",
+            "uncovered_since",
             "unpublished",
         }
     ),
+    "knowledge.store.document_text": frozenset({"text_at"}),
     "knowledge.store.chunks": frozenset(
         {
             "count_active_by_uri",
@@ -157,7 +171,6 @@ READS: dict[str, frozenset[str]] = {
             "live_keys_by_uri",
             "live_versions_by_uri",
             "revision_chunks",
-            "vectors_by_input",
         }
     ),
     "knowledge.store.inspect": frozenset(
@@ -203,6 +216,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "documents_term",  # a term over the key columns, no statement
             "drop_committed",
             "excluded_sql",
+            "follow_newest",  # a head moved onto ClickHouse's row: a write
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
@@ -229,25 +243,34 @@ NOT_READS: dict[str, frozenset[str]] = {
             "commit",
             "complete",
             "complete_own",
+            "content_key",  # a claimed delivery's key read again: no document
             "decode_row",
             "delete_pg_knowledge_by_uris",
+            "delete_revisions",
             "drop_purged",
+            "drop_unbacked",
             "drop_version",
+            "copy_texts",
             "encode_row",
             "failed",
+            "follow_clickhouse",
             "hold_for_republish",
             "hold_heads",
+            "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",
             "release",
             "release_held",
+            "rotate_keys",  # a purge's seal again of a source's rows under its new key: a write
             "sweep_erasure_evidence",
             "sweep_settled",
         }
     ),
+    "knowledge.store.document_text": frozenset(),
     "knowledge.store.chunks": frozenset(
         {
             "build_chunk_rows",
+            "column_file",  # an external table's file, no statement
             "copy_revision",
             "copy_revisions",
             "delete_versions",
@@ -282,13 +305,18 @@ APPLIES = frozenset(
         "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets._approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
+        "knowledge.app.decision_strata._drawn_rows",
+        "knowledge.app.decision_strata._live_heads",
+        "knowledge.app.decision_strata.admitted",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.discussion_reads.item_facts",
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads.served_heads",
         "knowledge.app.document_reads.document_heads",
+        "knowledge.app.document_reads.document_heads_split",
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
@@ -344,15 +372,20 @@ APPLIES = frozenset(
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
+        "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
         "knowledge.app.source_profile.preview",
+        "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
-        "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.declassify.Reader.admits",
+        "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "memory.app.labelled_list._derived",
+        "tracker.app.loom_gate.read_scope",
     }
 )
 
@@ -420,14 +453,26 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.document_reads.run_checked_list",
     ),
     "knowledge.app.document_reads.document_counts": "count",
+    "knowledge.app.document_reads.document_counts_by_writer": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.document_reads.note_documents": "audit note",
+    "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
     "knowledge.app.source_profile.known_numbers": "count",
     # the texts of the items `_readable` served the preview
     "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
+    # whether the namespace stores a live document at each hash a keep-out entry holds, for
+    # its count of documents kept out whole: a flag per hash its caller names, naming no
+    # document, and a withheld copy is stored all the same
+    "knowledge.app.document_state.stored_at": "count",
+    # a github source's board step, in a sync worker's turn: each member link and tombstone
+    # copies its owner head's revision and label columns, and a withheld copy is still
+    # stored; a links read serves none of its links (`item_links_read.visible`). Its live
+    # heads also decide the board's member and pending counts, numbers that name no document
+    "knowledge.app.github_boards._heads": "writer",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
     # the title of the one item `_admitted_item` admitted, which applied the bound
     "knowledge.app.held_items._confirm_required": (
@@ -506,6 +551,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # whether a live document replaces each of a search's hits, the rule of their
     # `replaced_by` mark: a flag per hit that names no replacer
     "knowledge.app.links_read.superseded": "count",
+    # a source media job reads the stored copy's revision: a withheld store transcript or
+    # a newer revision still supersedes the job, or the job would write over the copy
+    "knowledge.app.media_sources._head_revision": "writer",
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
@@ -514,7 +562,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._rows_there": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
+    # a declassify's move of a document whose label emptied, read by its head
+    "knowledge.app.move.relabel": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
+    "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
     "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
@@ -524,12 +575,22 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    "knowledge.app.restore_reconcile.past_horizon": "offline",
+    "knowledge.app.restore_reconcile.documents_ahead": "offline",
+    "knowledge.app.texts_boot.mode_step": "offline",
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
+    "knowledge.app.source_claims.document_pair": "writer",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_claims.served_document": (
+        "inner",
+        "knowledge.app.document_reads._ordinary_get_row",
+    ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
+    # a write's label reads the documents it replaces, by their label columns alone
+    "knowledge.app.source_claims.served_documents": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
@@ -537,7 +598,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._free": "retirement and sync",
     "knowledge.app.source_sync._queue_heads": "retirement and sync",
-    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
+    "knowledge.app.source_sync.retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear_teams._read_copies": "retirement and sync",
@@ -546,12 +607,16 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
+    "knowledge.app.source_sync_recording._vouch": "retirement and sync",
+    # an archive import reads the address's head for its owner and import job before it writes
+    "knowledge.app.source_sync_slack._ArchiveSide.write": "retirement and sync",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
     # A speaker preview lists the person's words in every copy the erasure that follows it
     # rewrites, a withheld one too.
+    "knowledge.app.speaker_documents.derived_heads": "erasure",
     "knowledge.app.speaker_documents.head_titles": "erasure",
     "knowledge.app.speaker_documents.heads_of": "erasure",
     "knowledge.app.speaker_documents.load_current": "erasure",
@@ -559,22 +624,29 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.owed_heads": "erasure",
     "knowledge.app.speaker_documents.unpublished_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
-    # namespace's speaker suppression to the maps: a recording or Drive source's copies are
-    # never withheld.
+    # namespace's speaker suppression and attribution opt-out list to the maps: a
+    # recording or Drive source's copies are never withheld.
     "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
-    "knowledge.app.turn_backfill._suppressed_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._kept_out_maps": "retirement and sync",
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
-    "knowledge.app.source_worker_turns._keeps_chunks": "worker",
+    "knowledge.app.source_worker_turns.keeps_chunks": "worker",
+    # The head a worker's original is written over: the worker's own copy.
+    "knowledge.app.worker_originals._refresh": "worker",
+    "knowledge.app.media_sources._write_original": "worker",
+    # A batch's heads, which its one write stores over: the worker's own copies.
+    "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
-    # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
-    "knowledge.app.vector_reuse._lookup": "writer",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_judged": "writer",
+    "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
+    "knowledge.app.writes._remove_document": "writer",
     "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
@@ -582,12 +654,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._retire_overtaken": "writer",
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
+    "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes._unpublished_head": "writer",
     "knowledge.app.writes._update_metadata": "writer",
-    "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
-    "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.app.writes.prepare_text": "writer",
+    "knowledge.app.writes.unpublished_head": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
@@ -602,8 +673,6 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/authority_mover.py": "offline",
     # A restore's note of the settings that shape a table's definition names the table.
     "server/cli/backup.py": "text",
-    # The vector copy line of `loom doctor` names the table a search rescores from.
-    "server/cli/doctor.py": "text",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
@@ -624,6 +693,11 @@ TABLE_MODULES: dict[str, str] = {
     # back-fill's list of namespaces and `loom doctor`'s vector copy line.
     "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
+    # The label reach step's prose names the table whose rows of a taken version go last;
+    # it holds no statement, and reads and deletes documents through `steps_labels` and the
+    # document steps (`hold_waits.run_page` and `run_originals`,
+    # `speaker_documents.purge_revisions`).
+    "server/erasure/app/label_reach.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
     # through `speaker_documents`.
@@ -632,6 +706,7 @@ TABLE_MODULES: dict[str, str] = {
     # reaches the document tables; the text names them for that check.
     "server/identity/app/namespace.py": "text",
     "server/erasure/store/census.py": "erasure",
+    "server/erasure/store/derived_rows.py": "erasure",
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
     "server/erasure/store/mutations.py": "erasure",
@@ -640,6 +715,11 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/stamped.py": "erasure",
     "server/erasure/store/steps_held.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",
+    # An erasure of a label namespace reads the stored versions of the documents other
+    # namespaces hold labelled with it, their revisions and originals, and deletes the
+    # versions its plan admits with their chunks, a withheld copy's too; its count of the
+    # reached versions it leaves counts every one.
+    "server/erasure/store/steps_labels.py": "erasure",
     "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
@@ -663,9 +743,6 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/source_controls.py": "text",
     "server/knowledge/app/search.py": "listed",
     "server/knowledge/app/speaker_documents.py": "text",
-    # The copy back-fill's statements are `vector_copy`'s; its text names the table a
-    # search rescores from until a namespace's copy is complete.
-    "server/knowledge/app/vector_copy_backfill.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
@@ -673,8 +750,11 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
     "server/knowledge/domain/docset.py": "text",
+    "server/knowledge/domain/document_heads.py": "text",
     # `item_key_sql`'s text names the chunk rows it keys; it holds no statement.
     "server/knowledge/domain/facet_counts.py": "text",
+    # Which namespaces store no vector in the chunk rows; it holds no statement.
+    "server/knowledge/domain/vector_copy.py": "text",
     "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
@@ -693,11 +773,19 @@ TABLE_MODULES: dict[str, str] = {
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",
+    # The clear pass counts the vectors left in each partition and empties them in place:
+    # it returns no row and names no document.
+    "server/knowledge/store/chunk_vector_clear.py": "count",
     "server/knowledge/store/chunks.py": "store",
     # A recording source's link legs and the turn backfill read its documents' addresses,
     # a confirm and inspect count its transcripts, and inspect reads the precision of the
     # documents it lists; a recording or Drive source's copies are never withheld.
     "server/knowledge/store/discussion_turns.py": "retirement and sync, count",
+    # A decision sample's candidate and linked documents are read under its draw's
+    # withhold term.
+    "server/knowledge/store/decision_strata.py": (
+        "through: knowledge.app.decision_strata._drawn_rows"
+    ),
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
@@ -721,6 +809,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
+    "server/knowledge/store/document_text.py": "store",
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
@@ -731,6 +820,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/legal_holds.py": "hold",
     # After a Postgres restore, whether any document under a mirror's name is left.
     "server/knowledge/store/mirrors.py": "count",
+    # A source's group evidence preview counts the access-list groups its copies in the
+    # namespace's mirror name, and names no document.
+    "server/knowledge/store/org_identity.py": "mirror, count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
@@ -752,35 +844,66 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/source_access.py": "mirror, "
     "through: knowledge.app.access_explain._withheld",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
-    "server/knowledge/store/source_documents.py": "mirror",
+    # A link check's read of the namespace's documents that store a link: the check keeps
+    # only the matches the bound serves.
+    "server/knowledge/store/source_documents.py": "mirror, through: knowledge.app.source_locate._served",
     # A source's retention plan reads its own copies, a withheld one too, to delete those
     # past it.
     "server/knowledge/store/source_governance.py": "retirement and sync",
-    "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    # A source's sync, retirement and worker turns read its copies, a withheld one too;
+    # inspect drops the documents a read leaves out before it names them.
+    "server/knowledge/store/sources.py": "worker, retirement and sync, count, "
+    "through: knowledge.app.sources._served_documents",
     # A speaker preview's statements find one person's words wherever the erasure that
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
     "server/knowledge/store/tune.py": "store",
     # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
-    # and the back-fill's statements: the rows it fills, a namespace's counts of chunk
-    # rows and of rows its copy lacks, and the repair check of a complete copy.
-    "server/knowledge/store/vector_copy.py": "writer, count",
+    # and a namespace's count of chunk rows. A write's stored vectors of the inputs it
+    # embeds (a vector, never a document's text), and the copy rows of the chunks a
+    # search's scope selects or a page read at their keys.
+    "server/knowledge/store/vector_copy.py": "writer, count, through: knowledge.app.search._where",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",
+    "server/knowledge/workers/chunk_vector_clear.py": "text",
     "server/knowledge/workers/retired_purge.py": "text",
+    # A declassify and the labelled lists name the document table to tell a row's kind;
+    # their statements are the store's below.
+    "server/memory/app/declassify.py": "text",
+    "server/memory/app/declassify_places.py": "text",
+    "server/memory/app/labelled_list.py": "text",
     "server/memory/store/curator.py": "count",
+    # A declassify's selection, the lists' pages and a Declared complete write's head serve
+    # a document's title only when `Reader.admits` finds its address served; a cited
+    # document's head is read only for the addresses `_derived` kept. A confirm reads the
+    # heads it rewrites, and the counts, runs and label sets name no document.
+    "server/memory/store/declassify.py": "writer, count, "
+    "through: memory.app.declassify.Reader.admits, through: memory.app.labelled_list._derived",
     # The decision cascade reads whether each edge's document is stored live, a withheld
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.
     "server/memory/store/decision_sources.py": "retirement and sync, count",
+    # A decision sample's precision candidates keep the decisions whose first document a
+    # read serves, under its draw's withhold term.
+    "server/memory/store/decision_sample.py": (
+        "through: knowledge.app.decision_strata._drawn_rows"
+    ),
+    # The removal summary's upkeep counts the rows of a target and its shadow that carry
+    # each removal entry, and reads which entries they carry; it answers no row.
+    "server/memory/store/label_removals.py": "count",
     "server/memory/store/learnings.py": "count",
+    # A derived shadow's served rows and current documents, counted by label set.
+    "server/memory/store/reads.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",
     "server/observability/state_inputs.py": "text",
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
     "server/storage/retention_state.py": "text",
+    # A tracker binding on Loom's store reads its items' documents and the owners of its
+    # links under the read scope's condition, which carries the withhold's term.
+    "server/tracker/domain/store_loom.py": "through: tracker.app.loom_gate.read_scope",
 }
 
 _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")

@@ -420,6 +420,40 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> Reads:
     return Reads(monkeypatch)
 
 
+class Grouping:
+    """The person field `assignee` declared beside `DECLARED`, person grouping denied in
+    `eng` (`denied`, which a test may change), and what the check read and wrote: the
+    namespaces of each read of the setting (`asked`) and each audit row."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.denied: tuple[str, ...] = ("eng",)
+        self.asked: list[Any] = []
+        self.rows: list[tuple[str, str]] = []
+
+        async def declared(
+            org: str, sources: Any, **_: Any
+        ) -> tuple[dict[str, DeclaredField], bool]:
+            return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
+
+        async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
+            self.asked.append(namespaces)
+            return self.denied
+
+        async def emit(event_type: str, **kw: Any) -> str:
+            self.rows.append((event_type, kw["namespace"]))
+            return ""
+
+        monkeypatch.setattr(source_rules, "declared_facets", declared)
+        monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
+        monkeypatch.setattr(audit, "emit", emit)
+
+
+@pytest.fixture
+def grouping(reads: Reads, monkeypatch: pytest.MonkeyPatch) -> Grouping:
+    """Person grouping denied in `eng`, over the faked reads."""
+    return Grouping(monkeypatch)
+
+
 def _query(fields: tuple[str, ...] = ("component", "ttr"), **kw: Any) -> Any:
     body = {
         "datasets": [{"kind": "facets", "fields": list(fields)}],
@@ -434,7 +468,7 @@ def _query(fields: tuple[str, ...] = ("component", "ttr"), **kw: Any) -> Any:
 def test_a_facets_query_answers_its_groups_with_a_receipt(reads: Reads) -> None:
     out = _query(limit=1)
     (sql, params, shaped) = reads.ran[0]
-    assert shaped  # under the caller-shaped ceilings, as the reader user
+    assert shaped  # under the caller-shaped ceilings
     assert [(c.name, c.type) for c in out.columns] == [("component", "string"), ("n", "number")]
     assert (out.rows, out.truncated, out.complete, out.incomplete) == ([["A", 3]], True, True, [])
     receipt = out.receipt
@@ -608,6 +642,10 @@ def test_a_facets_query_reads_a_hidden_field_masked_and_refuses_a_filter_on_it(
     # Whether an item holds a value is served, as the column's count is.
     _query(where=[{**_col("component"), "op": "not_null"}])
     assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 2
+    assert [f.negate for f in reads.queries[-1].docset.facets] == [False]
+    _query(where=[{**_col("component"), "op": "is_null"}])
+    assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 3
+    assert [f.negate for f in reads.queries[-1].docset.facets] == [True]
     world.held["eng"] = Held(False, frozenset({"customer_id"}))
     _query(where=[{**_col("component"), "op": "eq", "value": "ACME-7"}])
     assert "groupUniqArrayIf(value," in reads.ran[-1][0]
@@ -632,25 +670,10 @@ def test_a_plan_mixing_a_facets_dataset_is_refused_before_any_read(
 
 
 def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
-    reads: Reads, monkeypatch: pytest.MonkeyPatch
+    reads: Reads, grouping: Grouping
 ) -> None:
     """A group-by over a person field is refused before the count set is read, while an
     aggregate over the field and a filter by one person are no grouping and are served."""
-
-    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
-        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
-
-    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
-        return ("eng",)
-
-    async def emit(event_type: str, **kw: Any) -> str:
-        rows.append((event_type, kw["namespace"]))
-        return ""
-
-    rows: list[tuple[str, str]] = []
-    monkeypatch.setattr(source_rules, "declared_facets", declared)
-    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
-    monkeypatch.setattr(audit, "emit", emit)
     with pytest.raises(ValidationError) as refused:
         _query(fields=("assignee", "points"), group_by=[_col("assignee")])
     assert refused.value.extra == {
@@ -659,18 +682,20 @@ def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
         "denied_in": ["eng"],
     }
     assert (reads.queries, reads.ran) == ([], [])
-    assert rows == [("knowledge.person_grouping_refused", "eng")]
+    assert grouping.rows == [("knowledge.person_grouping_refused", "eng")]
 
     _query(
         fields=("assignee", "component"),
         aggregates=[{"fn": "count_distinct", **_col("assignee"), "name": "people"}],
         where=[{**_col("assignee"), "op": "eq", "value": "u-7f3a"}],
     )
-    assert len(reads.ran) == 1 and len(rows) == 1
+    assert len(reads.ran) == 1 and len(grouping.rows) == 1
 
 
 def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_where_allowed(
-    reads: Reads, monkeypatch: pytest.MonkeyPatch
+    reads: Reads,
+    monkeypatch: pytest.MonkeyPatch,
+    grouping: Grouping,
 ) -> None:
     """A namespace's denial of person grouping applies before field-class masking: a
     group-by over a person field whose class is hidden from the caller is refused as any
@@ -679,22 +704,6 @@ def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_wh
     world = classed_world(
         monkeypatch, [Declaration("eng", "assignee", "contact", "facet:tickets/assignee")]
     )
-    denied: tuple[str, ...] = ("eng",)
-
-    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
-        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
-
-    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
-        return denied
-
-    async def emit(event_type: str, **kw: Any) -> str:
-        rows.append((event_type, kw["namespace"]))
-        return ""
-
-    rows: list[tuple[str, str]] = []
-    monkeypatch.setattr(source_rules, "declared_facets", declared)
-    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
-    monkeypatch.setattr(audit, "emit", emit)
     with pytest.raises(ValidationError) as refused:
         _query(fields=("assignee", "points"), group_by=[_col("assignee")])
     assert refused.value.extra == {
@@ -703,9 +712,9 @@ def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_wh
         "denied_in": ["eng"],
     }
     assert (reads.queries, reads.ran, world.counted) == ([], [], [])
-    assert rows == [("knowledge.person_grouping_refused", "eng")]
+    assert grouping.rows == [("knowledge.person_grouping_refused", "eng")]
 
-    denied = ()
+    grouping.denied = ()
     reads.rows = [{"c0": "masked", "c1": 4}]
     out = _query(fields=("assignee", "points"), group_by=[_col("assignee")])
     assert "['masked']" in reads.ran[-1][0] and out.rows == [["masked", 4]]
@@ -713,7 +722,9 @@ def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_wh
 
 
 def test_a_where_on_a_hidden_field_is_refused_before_a_denied_person_group_by(
-    reads: Reads, monkeypatch: pytest.MonkeyPatch
+    reads: Reads,
+    monkeypatch: pytest.MonkeyPatch,
+    grouping: Grouping,
 ) -> None:
     """Fails when a plan that compares a hidden field's values and groups by a person field
     the namespace denies grouping on is judged for person grouping first: it would answer
@@ -723,23 +734,6 @@ def test_a_where_on_a_hidden_field_is_refused_before_a_denied_person_group_by(
     classed_world(
         monkeypatch, [Declaration("eng", "component", "customer_id", "facet:tickets/component")]
     )
-    asked: list[Any] = []
-
-    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
-        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
-
-    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
-        asked.append(namespaces)
-        return ("eng",)
-
-    async def emit(event_type: str, **kw: Any) -> str:
-        rows.append((event_type, kw["namespace"]))
-        return ""
-
-    rows: list[tuple[str, str]] = []
-    monkeypatch.setattr(source_rules, "declared_facets", declared)
-    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
-    monkeypatch.setattr(audit, "emit", emit)
     with pytest.raises(AuthInsufficientError) as refused:
         _query(
             fields=("assignee", "component"),
@@ -747,4 +741,4 @@ def test_a_where_on_a_hidden_field_is_refused_before_a_denied_person_group_by(
             where=[{**_col("component"), "op": "eq", "value": "ACME-7"}],
         )
     assert refused.value.extra == {"reason": "field_class_not_granted", "field": "component"}
-    assert (asked, rows, reads.queries, reads.ran) == ([], [], [], [])
+    assert (grouping.asked, grouping.rows, reads.queries, reads.ran) == ([], [], [], [])

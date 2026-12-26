@@ -1,8 +1,10 @@
 """Probe each approved operation of a ready live source with its golden parameters every
 `source_probe_interval_seconds`, then run each live source's checklist again every
 `live_registration_recheck_s`, the longest unchecked first. Gauges count the live sources
-that do not serve (refused, or past their check's age) and the operations whose last
-probe failed.
+that do not serve (refused, or past their check's age), those held for their environment
+tier, and the operations whose last probe failed. A live source held for its tier
+(`registration_tiers.held`) is not probed, checked or counted among the others: the
+pass's reads leave it out (`sources.TIER_SERVES`), so held sources never fill a page.
 
 The probes run first, so slow re-checks never keep a pass from them. A pass starts at most
 `PROBES_PER_PASS`, the longest unprobed first, at most `PROBES_AT_ONCE` registrations at
@@ -32,7 +34,15 @@ from typing import Any, Final
 from server.core import leases, org_registry
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
-from server.live.app import broker, cards, egress_hosts, engines, notices, registrations
+from server.live.app import (
+    broker,
+    cards,
+    egress_hosts,
+    engines,
+    notices,
+    registration_tiers,
+    registrations,
+)
 from server.live.app import sources as sources_app
 from server.live.domain import probes
 from server.live.domain.model import LegResult, SourceRow
@@ -70,11 +80,18 @@ async def run_pass() -> dict[str, int]:
     refused_orgs = await org_registry.work_refused()
     if refused_orgs is None:  # a shut cell gate: nothing may be taken
         return result
+    tier = settings.environment_tier
     due = await sources.due_for_check(
-        settings.live_registration_recheck_s, refused=refused_orgs, limit=_DUE_MAX
+        settings.live_registration_recheck_s,
+        deployment_tier=tier,
+        refused=refused_orgs,
+        limit=_DUE_MAX,
     )
-    refused, stale = await sources.unsafe_counts(settings.live_registration_check_max_age_s)
+    refused, stale, tier_held = await sources.unsafe_counts(
+        settings.live_registration_check_max_age_s, deployment_tier=tier
+    )
     metrics.set_live_registrations_unsafe(refused + stale)
+    metrics.set_live_registrations_tier_held(tier_held)
     with record_pass("live_registration_check") as rec:
         rec.outcome = result
         any_due = await _probe_phase(refused_orgs, result)
@@ -117,6 +134,7 @@ async def _probe_phase(refused_orgs: Sequence[str], result: dict[str, int]) -> b
         due = await specs.probes_due(
             cards.probe_spacing_s(),
             max_age_s=settings.live_registration_check_max_age_s,
+            deployment_tier=settings.environment_tier,
             refused=refused_orgs,
             limit=PROBES_PER_PASS + 1,
         )
@@ -145,7 +163,10 @@ async def _probe_phase(refused_orgs: Sequence[str], result: dict[str, int]) -> b
     if result["probes_left"]:
         log.info("live probes: %d due operations left for the next pass", result["probes_left"])
     try:
-        failing = await specs.failing_count(max_age_s=settings.live_registration_check_max_age_s)
+        failing = await specs.failing_count(
+            max_age_s=settings.live_registration_check_max_age_s,
+            deployment_tier=settings.environment_tier,
+        )
     except Exception as e:  # noqa: BLE001 — telemetry: the gauge goes stale, the re-checks run
         pass_context.note_failure(e, _PROBE)
     else:
@@ -174,10 +195,12 @@ async def _probe_registration(
     except Exception as e:  # noqa: BLE001 — one unreadable registration must not stop the other probes
         pass_context.note_failure(e, _PROBE)
         return
-    # The broker refuses a registration that does not serve: it is not called.
+    # The broker refuses a registration that does not serve, or one held for its tier
+    # since the read: it is not called.
     if (
         row is None
         or row.deleted
+        or registration_tiers.held(row)
         or registrations.serving_state(row, naive_utc_now_ms())[0] != "ready"
     ):
         return

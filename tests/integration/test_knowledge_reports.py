@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from server.core import pg  # noqa: E402
+from server.core import label_scope, pg  # noqa: E402
 from server.core.ch import CHClient, get_client  # noqa: E402
 from server.core.errors import LoomServerError, ValidationError  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
@@ -102,6 +102,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "source_class": "asserted",
         "created_at": T0,
         "updated_at": T0,
+        **label_scope.head_defaults(),
         **kw,
     }
 
@@ -480,7 +481,8 @@ async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
     org = unique_org("reportsp")
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
     key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
-    await handle_memory_set(MemorySetInput(**key, value="The plan is $20 a month."))
+    first = MemorySetInput(**key, value="The plan is $20 a month.", wait_for_verdict=True)
+    await handle_memory_set(first)
     await handle_memory_promote(MemoryPromoteInput(**key))
     report_id = await _report_on(key, await _served(key))
     await handle_memory_set(MemorySetInput(**key, value="The plan is $25 a month."))

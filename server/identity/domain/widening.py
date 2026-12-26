@@ -9,10 +9,17 @@ or `preview_changed` (`server/core/errors.py`)."""
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value
+
+_CHANGED = (
+    "what the change does has changed since its preview; preview it again and confirm the "
+    "new preview_sha256"
+)
 
 
 def decision_hash(
@@ -39,4 +46,15 @@ def decision_hash(
     )
 
 
-__all__ = ["decision_hash"]
+def require_preview(sent: str, expected: str, *, needs: str) -> None:
+    """Refuse a widening confirmed without a `preview_sha256` (`preview_required`, told
+    `needs`: what the change needs and which dry run answers it), or with one that is no
+    longer `expected`, the hash of what the change does now (`preview_changed`)."""
+    if not sent:
+        raise PreconditionFailedError(needs, reason="preview_required")
+    # The field's pattern holds `sent` to lower-case hex, as the hash is written.
+    if not hmac.compare_digest(sent, expected):
+        raise PreconditionFailedError(_CHANGED, reason="preview_changed")
+
+
+__all__ = ["decision_hash", "require_preview"]

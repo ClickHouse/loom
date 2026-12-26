@@ -10,14 +10,14 @@ import inspect
 import random
 import string
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.core.ch import query_tag as query_tag_of
 from server.core.errors import EmbedTimeoutError
 from server.core.evidence import card_ref
@@ -35,7 +35,7 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.live.domain.spec import OPERATIONS_MAX
-from server.memory.api.models_loom_search import SearchInput
+from server.memory.api.models_loom_search import CatalogSearchHit, SearchInput
 from server.memory.app.loom_search.plan import seen_refs, served_order
 from server.memory.app.loom_search.sections import SearchPlan
 from tests.unit._search_plan import plan_of
@@ -773,6 +773,18 @@ async def test_the_similarity_floor_is_the_live_setting(
     assert statement.params["floor"] == 0.62 and "{floor:Float64}" in statement.sql
 
 
+def _labelled(monkeypatch: pytest.MonkeyPatch, label: str) -> list[set[str]]:
+    """Every namespace reads `label`; the namespace sets each lookup was asked for."""
+    asked: list[set[str]] = []
+
+    async def labels(org: str, namespaces: Iterable[str]) -> dict[str, str]:
+        asked.append(set(namespaces))
+        return dict.fromkeys(asked[-1], label)
+
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
+    return asked
+
+
 async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -780,6 +792,7 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    asked = _labelled(monkeypatch, "group:eng")
     world.cards[("chat", SHARED.source_id)] = {
         "description": "Support chat. Every channel the team reads.",
         "item_descriptions": {"channel:b": "Billing questions."},
@@ -825,7 +838,9 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
         "probe_state": None,
         "evidence": "discovery",
         "next": fetch,
+        "audience_label": "group:eng",
     }
+    assert asked == [{NS}], "one lookup for every hit"
     assert item["mode"] is not None
     assert (source["type"], source["description"]) == ("source", "Support chat.")
     assert source["next"] == fetch and source["source_uri"] == card_uri(NS, "chat")
@@ -957,6 +972,7 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    _labelled(monkeypatch, "internal")
     catalog.register_provider(_Ops())
     index.on(
         "similarity",
@@ -971,6 +987,9 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
         ("registration", "events"),
         ("operation", f"{NS}/events/recent"),
     ]
+    # The card lists the operation only to the roles and subjects it admits, not to every
+    # reader of the namespace.
+    assert [h.audience_label for h in hits] == ["internal", "item_access"]
     recent = hits[1]
     assert recent.next is not None and recent.next.op == "live.query"
     assert recent.source_uri == card_uri(NS, "events", "registration")
@@ -1010,11 +1029,15 @@ def test_a_hits_read_of_its_card_carries_the_audience_the_search_named(sent: str
     )
 
 
-def test_no_operation_is_a_hit_of_a_search_cut_to_an_audience() -> None:
-    """Fails when a search cut to an audience serves an operation's hit: its `next` calls
-    the live source, which refuses an audience that narrows, and the card lists the
-    operations the caller's own role and subject are admitted to."""
-    call = NextCall(op="live.query", arguments={"calls": [{"op": f"{NS}/events/recent"}]})
+@pytest.mark.parametrize("sent", ["group:g", ""])
+def test_an_operation_its_card_lists_is_a_hit_of_a_search_cut_to_an_audience(sent: str) -> None:
+    """Fails when a search cut to an audience serves no hit of an operation the card read
+    for that audience lists, whose `next` is the card's call naming the audience, or when
+    it serves one of an operation the card does not list."""
+    call = NextCall(
+        op="live.query",
+        arguments={"calls": [{"op": f"{NS}/events/recent"}]} | ({"audience": sent} if sent else {}),
+    )
     recent = LiveOperationView(
         id="recent", address=f"{NS}/events/recent", kind="query", title="Recent.", example=call
     )
@@ -1030,12 +1053,58 @@ def test_no_operation_is_a_hit_of_a_search_cut_to_an_audience() -> None:
             source_name="events", engine="clickhouse", active_spec="d", operations=[recent]
         ),
     )
-    line = RankedCard(**RECENT, namespace=NS, similarity=0.8)
-    with reach.bound(_cut_to("group:g")):
-        assert catalog_section._hit(line, card) is None
-    with reach.bound(_cut_to("")):
-        hit = catalog_section._hit(line, card)
+    recent_line = RankedCard(**RECENT, namespace=NS, similarity=0.8)
+    purge_line = RankedCard(**PURGE, namespace=NS, similarity=0.8)
+    with reach.bound(_cut_to(sent)):
+        hit = catalog_section._hit(recent_line, card)
+        unlisted = catalog_section._hit(purge_line, card)
     assert hit is not None and (hit.type, hit.next) == ("operation", call)
+    assert unlisted is None
+
+
+@pytest.mark.parametrize(
+    ("sent", "labels"),
+    [
+        ("group:g", ["group:g", "members", "group:g"]),
+        ("", ["item_access", "item_access", "members"]),
+    ],
+)
+async def test_an_operations_hit_reads_its_namespaces_label_under_an_audience_that_narrows(
+    monkeypatch: pytest.MonkeyPatch, sent: str, labels: list[str]
+) -> None:
+    """Fails when an operation's hit of a search cut to an audience reads `item_access`,
+    which a client posts to no audience, though the card read for that audience lists only
+    an operation every reader of the namespace may call, and so reads other than its
+    namespace's source card; when it reads the audience in a namespace the audience does
+    not read; or when one read for the caller alone reads its namespace's label, though its
+    card lists it to the caller's role and subject."""
+    other = "finance"
+
+    async def looked_up(org: str, namespaces: Iterable[str]) -> Any:
+        return audience_label._Lookup(dict.fromkeys(namespaces, "members"))
+
+    async def group_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    monkeypatch.setattr(audience_label, "_labels", looked_up)
+    monkeypatch.setattr(reach, "_namespaces", group_reads)
+
+    def operation(namespace: str) -> CatalogSearchHit:
+        return CatalogSearchHit(
+            type="operation",
+            name=f"{namespace}/events/recent",
+            namespace=namespace,
+            kind="query",
+            state="current",
+        )
+
+    source = CatalogSearchHit(
+        type="source", name="chat", namespace=NS, kind="slack", state="current"
+    )
+    hits = [operation(NS), operation(other), source]
+    with reach.bound(_cut_to(sent)):
+        await catalog_section._label(ORG, hits)
+    assert [h.audience_label for h in hits] == labels
 
 
 async def test_an_item_shown_by_name_alone_carries_no_text_and_a_hidden_one_nothing(

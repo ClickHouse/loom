@@ -14,7 +14,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -85,7 +85,8 @@ INSERT INTO loom.memory_records
     (record_id, org, namespace, schema_id, schema_name, memory_key,
      memory_id, identity_agent, user_id, session_id, record_json,
      status, valid_at, valid_to, version, created_at, updated_at,
-     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run)
+     tombstoned_at, input_namespaces, label_set_id, reach_removed, derived_from_run,
+     source_class)
 SELECT
     record_id, org, namespace, schema_id, schema_name, memory_key,
     memory_id, identity_agent, user_id, session_id, record_json,
@@ -94,7 +95,7 @@ SELECT
     greatest(version + 1, {{ver:UInt64}}) AS new_version, created_at,
     greatest(updated_at, {{now:DateTime}}) AS new_updated_at,
     {{tombstoned_at:Nullable(DateTime)}} AS new_tombstoned_at, input_namespaces, label_set_id,
-    reach_removed, derived_from_run
+    reach_removed, derived_from_run, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}"""
 
@@ -442,12 +443,21 @@ LIMIT {lim:UInt32}"""
 
 
 class ActiveRecord(NamedTuple):
-    """The key's newest active record, as the record write's fold reads it."""
+    """The key's newest active record, as the record write's fold reads it; read under a
+    target and its derived shadow (`active_records_of_key`), with the name it is stored
+    under, its version, the label columns a request's label scope tests it by and the
+    class it stores ('' for none, which the fold reads as copied)."""
 
     record_id: str
     memory_id: str | None
     record_json: str
     created_at: datetime
+    namespace: str = ""
+    version: int = 0
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+    source_class: str = ""
 
 
 class DecisionRecord(NamedTuple):
@@ -658,7 +668,7 @@ async def active_record(
 # sort key after `org`. `AS rid`: the alias would shadow the column.
 _KEY_HEADS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
-       identity_agent, user_id, session_id, record_json
+       identity_agent, user_id, session_id, record_json, source_class
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND (namespace, schema_name, memory_key) IN {keys:Array(Tuple(String, String, String))}
@@ -672,8 +682,9 @@ async def key_heads(
     org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest active record of each (namespace, schema_name, memory_key) of `keys`:
-    its key, record id (`rid`), writer and JSON; a key with none is absent. Under
-    Postgres its head. The keys go in parts of `ch_params.chunks`, each one keyed read."""
+    its key, record id (`rid`), writer, JSON and the class it stores (`source_class`, ''
+    for a record an older build wrote); a key with none is absent. Under Postgres its
+    head. The keys go in parts of `ch_params.chunks`, each one keyed read."""
     if pg.enabled():
         return await pg_records.key_heads(org, keys)
     ch = ch or _default_client()
@@ -681,6 +692,60 @@ async def key_heads(
     for part in chunks(sorted(set(keys))):
         rows += await ch.query_all(_KEY_HEADS, params={"org": org, "keys": part})
     return rows
+
+
+# The key's newest active record under each of a target and its derived shadow, whatever
+# a request's label scope admits: the pair a record write compares against and
+# supersedes across both names.
+_ACTIVE_RECORDS_OF_KEY = f"""
+SELECT namespace, toString(record_id) AS rid, toString(memory_id) AS mid, record_json,
+       created_at, version, input_namespaces, label_set_id, reach_removed, source_class
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}}
+  AND namespace IN {{names:Array(String)}}
+  AND schema_name = {{schema:String}}
+  AND memory_key = {{key:String}}
+  AND status = 'active'
+  AND tombstoned_at IS NULL/*writer*/
+ORDER BY namespace, version DESC
+LIMIT 1 BY namespace
+{_SEQUENTIAL}"""
+
+
+async def active_records_of_key(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    *,
+    identity: tuple[str, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[ActiveRecord]:
+    """The key's newest active record under `namespace`'s target and under the target's
+    derived shadow (only the writer `identity`'s when it is given), read current; the
+    caller judges each by the request's label scope. On ClickHouse alone: under Postgres
+    a record write reads the key's head in its own transaction (`pg_records.write`)."""
+    names = naming.key_names(namespace)
+    ch = ch or _default_client()
+    sql = _ACTIVE_RECORDS_OF_KEY.replace("/*writer*/", _OF_WRITER if identity else "")
+    params = {"org": org, "names": names, "schema": schema_name, "key": memory_key}
+    rows = await ch.query_all(sql, params=params | _writer(identity))
+    return [_active(r) for r in rows]
+
+
+def _active(row: Mapping[str, Any]) -> ActiveRecord:
+    return ActiveRecord(
+        str(row["rid"]),
+        row.get("mid"),
+        str(row["record_json"]),
+        row["created_at"],
+        namespace=str(row["namespace"]),
+        version=int(row.get("version") or 0),
+        input_namespaces=tuple(str(e) for e in row.get("input_namespaces") or ()),
+        label_set_id=int(row.get("label_set_id") or 0),
+        reach_removed=tuple(str(e) for e in row.get("reach_removed") or ()),
+        source_class=str(row.get("source_class") or ""),
+    )
 
 
 async def assessed_fields(
@@ -829,7 +894,8 @@ async def first_versions(
 # (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
 # Each version is a row of its own, read under the request's label condition.
 _WRITER_VERSIONS = """
-SELECT memory_key, version, toStringCutToZero(content_sha256) AS sha
+SELECT agent, user_id, session_id, memory_key, version,
+  toStringCutToZero(content_sha256) AS sha
 FROM loom.memory_versions
 WHERE org = {org:String}
   AND /*label*/
@@ -844,19 +910,20 @@ async def writer_versions(
     writers: Iterable[tuple[str, str, str, str]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, list[Version]]:
-    """Key -> every version of it its writer holds, with its content hash, in no order, for
-    each `(agent, user_id, session_id, memory_key)` of `writers`, bound a slice at a time;
-    a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
+) -> dict[tuple[str, str, str, str], list[Version]]:
+    """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
+    key that writer holds, with its content hash, in no order, bound a slice at a time; a
+    slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
     listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
     sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )
-    out: dict[str, list[Version]] = {}
+    out: dict[tuple[str, str, str, str], list[Version]] = {}
     for r in rows:
-        out.setdefault(str(r["memory_key"]), []).append(Version(int(r["version"]), str(r["sha"])))
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        out.setdefault(writer, []).append(Version(int(r["version"]), str(r["sha"])))
     return out
 
 
@@ -1234,6 +1301,19 @@ async def _in_scope(
     }
     sql = sql.replace("/*scope*/", scope_and(scope, params))
     return await label_scope.filled(sql, params, org=org, targets=[namespace]), params
+
+
+async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The namespaces of `org` holding a decision record of any status or writer, but the
+    mirrors and code stores, in name order: where an org-wide person erasure looks for the
+    decisions naming the person by key, whoever confirmed it."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT namespace FROM loom.memory_records WHERE org = {org:String}"
+        f" AND schema_name = {{schema:String}} AND {naming.not_reserved_sql()}"
+        " ORDER BY namespace",
+        params={"org": org, "schema": SCHEMA_NAME},
+    )
+    return [str(r["namespace"]) for r in rows]
 
 
 async def namespaces_holding(

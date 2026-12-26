@@ -8,6 +8,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.identity.domain.ontology_layers import refs_live
+
 # The number of schemas/migrations/315_ontology_vocabulary.sql: a vocabulary field is
 # stored only once every live replica runs it. tests/unit/test_schema_baseline.py ties
 # the constant to the file, so a renumber that misses it fails.
@@ -30,9 +32,10 @@ VOCABULARY_FIELDS: Final = ("usage_notes", "code_refs", "transitive")
 
 
 def deliverable(status: str, usage_notes: str, code_refs: Sequence[str]) -> bool:
-    """Whether agents may be told the entry: accepted, with usage notes or code refs. An
-    entry registered for extraction alone holds neither, so it never adds agent context."""
-    return status == "accepted" and bool(usage_notes or code_refs)
+    """Whether agents may be told the entry: accepted, or a seed relation's row that
+    applies (`ontology_layers.refs_live`), with usage notes or code refs. An entry
+    registered for extraction alone holds neither, so it never adds agent context."""
+    return refs_live(status) and bool(usage_notes or code_refs)
 
 
 def kept[T](sent: T | None, stored: T | None, default: T) -> T:

@@ -18,6 +18,8 @@ import functools
 import logging
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from concurrent.futures import Executor
+from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
@@ -26,6 +28,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
+from server.core.naming import key_names
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
@@ -34,6 +37,7 @@ from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish, protection_gate
@@ -200,6 +204,19 @@ async def hear_new_rows(rows: Sequence[Mapping[str, Any]]) -> None:
     await hear_kind_changes(kind_changes(rows, [None] * len(rows), revives=lambda _r, _h: True))
 
 
+async def _judged_on(
+    executor: Executor, skip: Callable[[MemoryRow], bool], heads: Sequence[MemoryRow | None]
+) -> set[str]:
+    """The ids of those of `heads` that `skip` leaves, judged on `executor` in the caller's
+    context."""
+
+    def judge() -> set[str]:
+        return {str(h.memory_id) for h in heads if h is not None and skip(h)}
+
+    context = copy_context()
+    return await asyncio.get_running_loop().run_in_executor(executor, context.run, judge)
+
+
 async def write_versions_by_ids(
     org: str,
     memory_ids: list[str],
@@ -208,6 +225,7 @@ async def write_versions_by_ids(
     namespace: str,
     ch: _CHClient | None = None,
     skip: Callable[[MemoryRow], bool] | None = None,
+    skip_on: Executor | None = None,
     strong: bool = False,
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
@@ -223,7 +241,10 @@ async def write_versions_by_ids(
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
     rows of that namespace (`reads.heads_by_ids_for_write`). `skip` leaves a row as it
-    is; `strong` reads read-your-writes, the status mirror's vector rows included.
+    is; `skip_on`: the threads it judges every row on before `update` runs for any, for a
+    `skip` that runs a caller's regex over each text; `update` then sets a version drawn
+    before the call, or it buries a write that lands while the rows are judged. `strong`
+    reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
     fence, without changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
@@ -256,6 +277,9 @@ async def write_versions_by_ids(
         if head is None or str(head.content_sha256 or "") != expected:
             return 0
         guard_heads[identity_key(head)] = head
+    if skip is not None and skip_on is not None:
+        left = await _judged_on(skip_on, skip, found)
+        skip = lambda head: str(head.memory_id) in left  # noqa: E731 — judged already
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
     for existing in found:
@@ -494,15 +518,13 @@ async def _insert_clickhouse_copies(
 
     try:
         if rows:
-            expected = (
-                {identity_key(r): h for r, h in zip(rows, read, strict=True)}
-                if exact or guard_heads
-                else None
-            )
+            heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+            check_all = exact or bool(guard_heads)
             await insert_memory_versions(
                 rows,
                 ch=ch,
-                expected_heads=expected,
+                expected_heads=heads if check_all else None,
+                timer_sources=None if check_all else heads,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -547,7 +569,8 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer. Other copies
+    fence the insert but the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -998,47 +1021,55 @@ async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) ->
     raise pg_memory.AdmissionContendedError("the decision's head kept changing")
 
 
+# What `label_scope.admits` tests a stored row by, beside its namespace.
+_LABEL_COLUMNS = "input_namespaces, label_set_id, reach_removed"
+
+
 async def consolidated_dependents_of(
     org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
-) -> dict[IdentityKey, frozenset[str]]:
+) -> dict[IdentityKey, Mapping[str, Any]]:
     """The live summaries built FROM `source_key`, rows tagged `consolidated` and
-    `src:<key>` by their writer, as the authority holds them: each key with the sources
-    its tags name."""
+    `src:<key>` by their writer, under `namespace`'s target and the target's derived
+    shadow, as the authority holds them: each key with its row's tags and label columns
+    (what `label_scope.admits` tests)."""
+    names = key_names(namespace)
     if pg.enabled():
-        heads = await pg_memory.consolidated_heads(org, namespace, source_key)
-        return {identity_key(h): _sources(h["tags"]) for h in heads}
+        heads = await pg_memory.consolidated_heads(org, names, source_key)
+        return {identity_key(h): h for h in heads}
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key, tags
+        SELECT org, namespace, agent, user_id, session_id, memory_key, tags, {_LABEL_COLUMNS}
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
           AND tombstoned_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
+        params={"org": org, "names": names, "srctag": f"src:{source_key}"},
     )
-    return {identity_key(r): _sources(r["tags"]) for r in rows}
+    return {identity_key(r): r for r in rows}
 
 
 async def live_source_keys(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> set[str]:
-    """Which of `keys` have a live head in `namespace`, read from the authority."""
+    """Which of `keys` have a live head under `namespace`'s target or the target's derived
+    shadow, read from the authority: a key is one across both names."""
     if not keys:
         return set()
+    names = key_names(namespace)
     if pg.enabled():
-        return await pg_memory.live_keys(org, namespace, keys)
+        return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "keys": keys},
+        params={"org": org, "names": names, "keys": keys},
     )
     return {str(r["memory_key"]) for r in rows}
 
@@ -1048,7 +1079,13 @@ def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
 
 
 async def downgrade_consolidated_dependents(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_key: str,
+    *,
+    ch: _CHClient | None = None,
+    served: Callable[[Any], bool] | None = None,
+    leave_served: bool = False,
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either goes with it
     (none of its sources survive, and no person stands behind it where only people change
@@ -1058,15 +1095,24 @@ async def downgrade_consolidated_dependents(
     the sources judged: a copy since (a lock, a touch) is written over, above it; a
     summary rebuilt from other sources is left. A batch whose head turned protected since
     its read, or under Postgres moved (a delete of another of its sources, judging it at
-    once), is read and judged again. Returns (tombstoned, downgraded), the rows written.
-    Best effort; the caller never fails on it."""
+    once), is read and judged again.
+    A source survives while any version of it is live under either name, whoever
+    deletes: what a delete removes never depends on what its caller reads. `served`, a
+    request's label condition of one stored row (`label_scope.admits`), picks the
+    summaries counted: those it keeps. With `leave_served` those are left as they are,
+    for a delete that answered as for a missing key and so may change no row its caller
+    reads. Returns (tombstoned, downgraded), the rows written (with `served`, those it
+    keeps). Best effort; the caller never fails on it."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
-        gone, flagged, moved = await _judge_dependents(org, namespace, source_key, written, ch=ch)
+        gone, flagged, counted, moved = await _judge_dependents(
+            org, namespace, source_key, written, ch=ch, served=served, leave_served=leave_served
+        )
         written |= gone | flagged
-        tombstoned, downgraded = tombstoned + len(gone), downgraded + len(flagged)
+        tombstoned += len(gone & counted)
+        downgraded += len(flagged & counted)
         if not moved:
             break
     else:
@@ -1075,17 +1121,28 @@ async def downgrade_consolidated_dependents(
 
 
 async def _judge_dependents(
-    org: str, namespace: str, source_key: str, done: set[IdentityKey], *, ch: _CHClient
-) -> tuple[set[IdentityKey], set[IdentityKey], bool]:
+    org: str,
+    namespace: str,
+    source_key: str,
+    done: set[IdentityKey],
+    *,
+    ch: _CHClient,
+    served: Callable[[Any], bool] | None,
+    leave_served: bool,
+) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
-    the keys tombstoned, the keys downgraded, and whether a moved or newly protected head
-    refused a batch.
-    A summary is judged by its key: a namespace restored into itself holds one memory id
-    under two keys."""
+    the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
+    it), and whether a moved or newly protected head refused a batch. A summary is judged
+    by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
-    judged = {k: srcs for k, srcs in found.items() if k not in done}
+    counted = {k for k, row in found.items() if served is None or served(row)}
+    judged = {
+        k: _sources(row["tags"])
+        for k, row in found.items()
+        if k not in done and not (leave_served and k in counted)
+    }
     if not judged:
-        return set(), set(), False
+        return set(), set(), counted, False
     live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
     orphaned = [k for k, srcs in judged.items() if not srcs & live]
     stale = [k for k, srcs in judged.items() if srcs & live]
@@ -1119,7 +1176,7 @@ async def _judge_dependents(
         skip=rebuilt,
         ch=ch,
     )
-    return gone, flagged, moved or moved_too
+    return gone, flagged, counted, moved or moved_too
 
 
 async def _write_dependents(
@@ -1191,8 +1248,17 @@ async def _write_dependents(
                 documented=documented,
                 on_commit=on_commit,
             )
-    except (pg_memory.AdmissionContendedError, MemoryProtectedError):
+    except pg_memory.AdmissionContendedError:
         return set(), True
+    except MemoryProtectedError:
+        # A flagged summary is still served, and refused each time while its key holds a
+        # protected memory under the other name: it is left, and the rest are written.
+        served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
+        apart = await protection_gate.keys_held_apart(served, ch=ch)
+        if not apart:
+            return set(), True
+        rest = [k for k in keys if k not in apart]
+        return await _write_dependents(rest, change, skip=skip, ch=ch)
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))
@@ -1593,6 +1659,7 @@ async def tombstone_cascade_by_ids(
     ch: _CHClient | None = None,
     namespace: str,
     skip: Callable[[MemoryRow], bool] | None = None,
+    skip_on: Executor | None = None,
     strong: bool = False,
     beside: Mapping[str, Mapping[str, Any] | Callable[[MemoryRow], dict[str, Any]]] | None = None,
     exact: bool = False,
@@ -1619,7 +1686,8 @@ async def tombstone_cascade_by_ids(
          the embeddings table collapses onto a tombstoned version too.
 
     `update(existing)` may add overrides (an audit note on source_trace); `skip(existing)`
-    leaves a head as it is (the one the authority holds, which a caller may judge again).
+    leaves a head as it is (the one the authority holds, which a caller may judge again),
+    judged on `skip_on` when given (`write_versions_by_ids`).
     The embeddings mirror is best-effort: the memory tombstone is
     durable and the orphan_vector_reconcile worker heals a missed mirror.
     Returns each tombstoned row's identity tuple, memory_key, memory_id and
@@ -1627,15 +1695,15 @@ async def tombstone_cascade_by_ids(
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
     kinds: dict[str, set[str]] = {}  # each kind's keys
-    # The tombstones' version, which the vector retire carries: drawn on first use, once
-    # every row is read, so a write that landed before the read sorts below it, and above
-    # a head written on a replica whose clock is ahead.
-    drawn: int | None = None
+    # The tombstones' version, which the vector retire carries: drawn before the read, so a
+    # write drawn while the rows are read or judged outranks them, and lifted above a head
+    # the read found newer (`version_over`).
+    drawn = next_version()
     kind_version = 0  # the highest of the kind rows' tombstones
     listed = {str(m) for m in memory_ids}
 
     def _tombstone(existing: MemoryRow) -> dict[str, Any]:
-        nonlocal drawn, kind_version
+        nonlocal kind_version
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
@@ -1644,8 +1712,6 @@ async def tombstone_cascade_by_ids(
                 # Asked for under another spelling of its id: which side it is on is
                 # not known, and a row to keep must not get the tombstone.
                 raise ValueError(f"memory {mid} is on neither side of the write")
-        if drawn is None:
-            drawn = next_version()
         v = version_over(existing, drawn)
         tombstoned.append(memory_change(existing, v))
         if existing.memory_type in KIND_TYPES:
@@ -1669,6 +1735,7 @@ async def tombstone_cascade_by_ids(
         ch=ch,
         namespace=namespace,
         skip=skip,
+        skip_on=skip_on,
         strong=strong,
         exact=exact,
         guard_sha256=guard_sha256,

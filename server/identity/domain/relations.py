@@ -10,7 +10,7 @@ cardinality. A memory verb's aliases count for declared cardinality, for a closu
 the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
 relation fields apply to links only. An entry with a derived rule (`derived`) names links
 computed at read from a path of stored relations, never links stored under its name. A
-reserved seed relation (the decision relations, `relation_seed.RESERVED`) is the one
+reserved seed relation (the decision relations, `is_reserved`) is the one
 exception: no namespace entry replaces it or takes its spellings, and only decision
 lineage writes links under it (`normalise`'s `lineage`).
 
@@ -29,9 +29,12 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from server.core import ttl_cache
 from server.core.datetimes import iso_utc_ms
+from server.identity.domain.vocabulary_fold import key_text
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +42,15 @@ log = logging.getLogger(__name__)
 # live replica runs it.
 RELATION_REGISTRY_MIGRATION: Final = 283
 
-# A relation's name, inverse or alias, and an attribute's name.
-NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# not a setting: the stored registry's bound, in characters, on a relation's name, inverse
+# or alias and an attribute's name, each of which NAME_RE takes
+NAME_CHARS: Final = 64
+NAME_RE: Final = re.compile(rf"[a-z][a-z0-9_]{{0,{NAME_CHARS - 1}}}")
+# An attribute family: such a name, then `.*`. A link carries any number of its members,
+# `<name>.<member>`, each of the family's type, up to the attribute cap in all; a member
+# names an upstream key, such as a declared field's id, so its case is kept.
+FAMILY_RE: Final = re.compile(rf"[a-z][a-z0-9_]{{0,{NAME_CHARS - 3}}}\.\*")
+FAMILY_MEMBER_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # An endpoint type: item, item:<kind>, entity or entity:<kind>.
 ENDPOINT_RE: Final = re.compile(r"(item|entity)(:[a-z][a-z0-9_]{0,63})?")
 # not a setting: the wire contract of from_types and to_types, each
@@ -49,7 +59,7 @@ TYPES_MAX: Final = 16
 ALIASES_MAX: Final = 16
 # not a setting: the wire contract of inverse, a relation name, and of direction, two
 # endpoint types joined by '->'
-INVERSE_CHARS: Final = 64
+INVERSE_CHARS: Final = NAME_CHARS
 DIRECTION_CHARS: Final = 150
 # not a setting: the wire contract of an enum attribute's values
 ENUM_VALUES_MAX: Final = 32
@@ -65,17 +75,23 @@ UNKNOWN_NAMES_LISTED: Final = 16
 
 # What NAME_RE takes, in the words of a refusal.
 NAME_RULE: Final = (
-    "lower-case letters, digits and underscores, starting with a letter, at most 64 characters"
+    "lower-case letters, digits and underscores, starting with a letter,"
+    f" at most {NAME_CHARS} characters"
 )
 _INT_RE = re.compile(r"[+-]?[0-9]{1,30}")
 
 
 @dataclass(frozen=True, slots=True)
 class AttributeDef:
-    name: str
+    name: str  # a name (NAME_RE), or a family's (FAMILY_RE)
     type: str
     enum: tuple[str, ...] = ()
     required: bool = False
+
+    @property
+    def family(self) -> str:
+        """What every member's name starts with, `<name>.`; '' for a plain attribute."""
+        return self.name[:-1] if self.name.endswith(".*") else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +182,10 @@ class RelationIndex:
     # the names of its derived rules, sorted: a link read reads no row stored under one,
     # since a relation tombstoned before its name became a rule keeps its rows
     derived_names: tuple[str, ...] = ()
+    # key_text of an entity type's name or alias -> the keys of the types below it
+    # (`type_tree.endpoint_subtypes`), for each type with a subtype: an `entity:<type>` end
+    # passes a list naming a type above it
+    subtypes: Mapping[str, frozenset[str]] = MappingProxyType({})
 
     def get(self, name: str) -> RelationDef | None:
         return self.relations.get(name)
@@ -257,13 +277,32 @@ def direction_text(direction: tuple[str, str] | None) -> str:
     return f"{direction[0]}->{direction[1]}" if direction[1] else direction[0]
 
 
-def allowed(end: str, types: Iterable[str]) -> bool:
+# An endpoint token's type in the space the type tree keys types in (`key_text`): a token
+# names a type in lower case, as `entity:sales_order` names `Sales Order`. The few kinds a
+# namespace links recur on every link, so each is folded once. A link's address names the
+# kind, so no entry answers past an erasure's bound on process caches (`ttl_cache.memo`).
+_type_key = ttl_cache.memo(maxsize=1024)(key_text)
+
+
+def allowed(
+    end: str, types: Iterable[str], subtypes: Mapping[str, Collection[str]] | None = None
+) -> bool:
     """Whether an endpoint token passes a type list: an empty list, the token listed, its
-    class (`item` or `entity`) listed, or an `item` end of unknown kind against a list
-    naming some item kind. An entity end never passes an item-only list."""
+    class (`item` or `entity`) listed, an `entity:<type>` end of a type below one the list
+    names (`subtypes`: `RelationIndex.subtypes`, which finds both types by `key_text`), or
+    an `item` end of unknown kind against a list naming some item kind. An end of the
+    listed type itself passes only as listed. An entity end never passes an item-only
+    list."""
     types = tuple(types)
     if not types or end in types or end.partition(":")[0] in types:
         return True
+    if subtypes and end.startswith("entity:"):
+        kind = _type_key(end[len("entity:") :])
+        return any(
+            kind in subtypes.get(_type_key(t[len("entity:") :]), ())
+            for t in types
+            if t.startswith("entity:")
+        )
     return end == "item" and any(t.startswith("item:") for t in types)
 
 
@@ -311,20 +350,33 @@ def check_definition(
     for i, alias in enumerate(rel.aliases):
         if not NAME_RE.fullmatch(alias):
             return Refusal("relation_name", f"aliases[{i}]", alias)
-    if refused := _check_attribute_defs(rel.attributes):
+    # A family only as the seed declares it: a namespace copy of a seed relation keeps it.
+    seed = seed_entry(rel.name) if rel.origin != "seed" else None
+    families = (
+        None if rel.origin == "seed" else {a.name for a in seed.attributes} if seed else set()
+    )
+    if refused := _check_attribute_defs(rel.attributes, families=families):
         return refused
     if attributes_max is not None and len(rel.attributes) > attributes_max:
         return Refusal("relation_attributes_max", "attributes", str(len(rel.attributes)))
     return _alias_conflict(rel, others)
 
 
-def _check_attribute_defs(attributes: tuple[AttributeDef, ...]) -> Refusal | None:
+def _check_attribute_defs(
+    attributes: tuple[AttributeDef, ...], *, families: Collection[str] | None
+) -> Refusal | None:
     seen: set[str] = set()
     for i, a in enumerate(attributes):
         at = f"attributes[{i}]"
-        if not NAME_RE.fullmatch(a.name):
+        if not NAME_RE.fullmatch(a.name) and not FAMILY_RE.fullmatch(a.name):
             detail = f"is not an attribute name ({NAME_RULE}): {a.name}"
             return Refusal("relation_attribute", f"{at}.name", detail)
+        if a.family and families is not None and a.name not in families:
+            detail = f"is a family, which only the seed relation of its name declares: {a.name}"
+            return Refusal("relation_attribute", f"{at}.name", detail)
+        if a.family and a.required:
+            detail = f"is a family, which no link must carry: {a.name}"
+            return Refusal("relation_attribute", f"{at}.required", detail)
         if a.name in seen:
             return Refusal("relation_attribute", f"{at}.name", f"repeats the attribute {a.name}")
         seen.add(a.name)
@@ -488,10 +540,12 @@ def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) 
     ignored = trimmed = ""
     for entry in namespace_rows:
         if spells_reserved(entry.name):
-            ignored = ignored or (entry.name if entry.names_links() else "")
+            if not ignored and entry.names_links():
+                ignored = entry.name
             continue
         kept = _without_reserved(entry)
-        trimmed = trimmed or (entry.name if kept is not entry else "")
+        if not trimmed and kept is not entry:
+            trimmed = entry.name
         relations[entry.name] = inherited(kept)
     if ignored:
         log.warning(
@@ -554,7 +608,8 @@ def normalise(
     """A stated link in its stored form. `from_end` and `to_end` are endpoint tokens:
     `item:<kind>`, `item` when the kind is unknown, `item:decision` for a decision, or
     `entity:<kind>`. An inverse spelling swaps the ends, and so does a forward spelling
-    whose ends fit the relation's direction only reversed. A decision relation is
+    whose ends fit the relation's direction only reversed. An `entity:<type>` end fits a
+    type above it as well (`RelationIndex.subtypes`). A decision relation is
     refused `relation_reserved` unless decision lineage writes it (`lineage`). A derived
     rule is computed at read and never stored, so a link under one is refused
     `derived_relation`."""
@@ -571,19 +626,20 @@ def normalise(
     if rel.status != "accepted":
         return Refusal("relation_unknown", "relation", spelling)
     swapped = hit[1]
+    below = ix.subtypes
     if not swapped and rel.direction is not None:
         start, end = rel.direction
-        swapped = not (allowed(from_end, (start,)) and allowed(to_end, (end,))) and (
-            allowed(to_end, (start,)) and allowed(from_end, (end,))
+        swapped = not (allowed(from_end, (start,), below) and allowed(to_end, (end,), below)) and (
+            allowed(to_end, (start,), below) and allowed(from_end, (end,), below)
         )
     if swapped:
         from_end, to_end = to_end, from_end
         from_address, to_address = to_address, from_address
     if from_address == to_address:
         return Refusal("self_link", "to", to_address)
-    if not allowed(from_end, rel.from_types):
+    if not allowed(from_end, rel.from_types, below):
         return Refusal("endpoint_type", "from", from_end)
-    if not allowed(to_end, rel.to_types):
+    if not allowed(to_end, rel.to_types, below):
         return Refusal("endpoint_type", "to", to_end)
     return Normalised(rel.name, from_address, to_address, swapped, rel)
 
@@ -617,13 +673,21 @@ def reserved_text(name: str) -> str:
     )
 
 
-def check_attributes(rel: RelationDef, attrs: Mapping[str, object]) -> Mapping[str, str] | Refusal:
+def check_attributes(
+    rel: RelationDef, attrs: Mapping[str, object], *, attributes_max: int | None = None
+) -> Mapping[str, str] | Refusal:
     """A link's attributes as canonical text by their declared types, or the first
-    refusal: `attribute_unknown`, `attribute_type` or `attribute_missing`."""
-    declared = {a.name: a for a in rel.attributes}
+    refusal: `attribute_unknown` (a name neither declared nor a member of a declared
+    family, `<family>.<member>`), `attribute_type`, `attribute_missing`, or, for a
+    relation that declares a family, `attributes_max` past `attributes_max` attributes,
+    its members counted: a family bounds no count of its own."""
+    declared = {a.name: a for a in rel.attributes if not a.family}
+    families = [a for a in rel.attributes if a.family]
+    if families and attributes_max is not None and len(attrs) > attributes_max:
+        return Refusal("attributes_max", "attributes", str(len(attrs)))
     out: dict[str, str] = {}
     for name, value in attrs.items():
-        attribute = declared.get(name)
+        attribute = declared.get(name) or _family_of(families, name)
         if attribute is None:
             return Refusal("attribute_unknown", f"attributes.{name}", name)
         text = _canonical(attribute, value)
@@ -634,6 +698,18 @@ def check_attributes(rel: RelationDef, attrs: Mapping[str, object]) -> Mapping[s
         if attribute.required and attribute.name not in out:
             return Refusal("attribute_missing", f"attributes.{attribute.name}", attribute.name)
     return out
+
+
+def _family_of(families: Sequence[AttributeDef], name: str) -> AttributeDef | None:
+    """The declared family `name` is a member of; None for none."""
+    return next(
+        (
+            f
+            for f in families
+            if name.startswith(f.family) and FAMILY_MEMBER_RE.fullmatch(name[len(f.family) :])
+        ),
+        None,
+    )
 
 
 def _canonical(attribute: AttributeDef, value: object) -> str | None:

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from server import __version__, boot
-from server.core.errors import shown_unauthenticated
+from server.core.errors import BackendTimeoutError, shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
 from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
@@ -123,6 +123,7 @@ def _health_provider_fields(
     any entry outside `NOT_DEPLOYMENT_FAULTS` is an error — a configured fake is a warn
     unless LOOM_REQUIRE_REAL_PROVIDERS.
     """
+    from server.assistant.app import answer_judge
     from server.assistant.app.service import assistant_state
     from server.auth import attempts, keyring, revocation, sealing
     from server.auth import claims as signin_claims
@@ -142,7 +143,7 @@ def _health_provider_fields(
     from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
-    from server.observability import audit, provider_health
+    from server.observability import audit, provider_health, roots
     from server.observability import egress as _egress
     from server.observability import instance as _instance
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -157,6 +158,7 @@ def _health_provider_fields(
     lease = _leader.current()
     analysis_ok, analysis_error, analysis_fix = analysis_state()
     assistant_ok, assistant_error = assistant_state()
+    judge_ready, judge_unready = answer_judge.readiness()
     from server.core import deployment_config, rmt_carry, secrets_at_rest, settings_overrides
     from server.insights.app import provider_barrier
 
@@ -196,6 +198,10 @@ def _health_provider_fields(
             analysis_doc_set_form=doc_set_form(),
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
+            # An off judge is never a problem, whatever it lacks.
+            answer_judge_unready=(
+                judge_unready if settings.answer_judge_sample_rate > 0 and not judge_ready else ""
+            ),
             sql_surface_closed=sql_surface_pg.closed(),
             # The reason can name Postgres and ClickHouse hosts: deployment detail.
             sql_surface_cause_shown=platform_admin,
@@ -222,6 +228,7 @@ def _health_provider_fields(
             code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
+            trace_orphans=roots.orphan_roots_last_hour() if roots.census_active() else None,
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
             model_endpoints_seen=endpoint_posture.observed(),
@@ -267,13 +274,28 @@ def health_problems() -> list[dict[str, object]]:
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
-    """(answered, error): `SELECT 1`, the check that sets the status code."""
-    from server.core.ch import get_client
+    """(answered, error): `SELECT 1`, the check that sets the status code. It runs under
+    a readiness check's bound on both sides, as the statement's deadline and as the wait
+    for the whole call, a reconnect included, so a store that stops answering fails the
+    ping within that bound, not at the read deadline. Either cut is `BACKEND_TIMEOUT`:
+    a store that is up and busy, or one that accepted no connection within the bound (a
+    paused service, a network that drops packets), which the wait cuts ahead of the
+    driver's own connect error. The `clickhouse_unreachable` problem names both."""
+    from server.core.ch import get_client, statement_timeout
 
+    bound = settings.readiness_check_timeout_s
     try:
-        row = await get_client().query_one("SELECT 1 AS one")
+        async with asyncio.timeout(bound) as wait:
+            with statement_timeout(bound):
+                row = await get_client().query_one("SELECT 1 AS one")
         return bool(row and row["one"] == 1), None
     except Exception as e:  # noqa: BLE001 — health reports any CH failure
+        if isinstance(e, TimeoutError) and wait.expired():
+            e = BackendTimeoutError(
+                f"the ClickHouse ping did not answer in {bound:g} s",
+                statement_class="read",
+                timeout_s=bound,
+            )
         return False, _shown_error(e, "the ClickHouse ping")
 
 
@@ -478,7 +500,9 @@ async def health_ready(response: Response) -> dict[str, object]:
     version against Loom's floor, migrations, token state, warm-up loads,
     calibration, config drift, the sandbox, not draining); 503 with the failing
     checks otherwise. The ClickHouse and migrations checks are startup gates: read
-    until they first pass, then not again in this process. Each check reads
+    until they first pass, then not again in this process. A check that is reported
+    and not required, such as `keeper` (whether a KeeperMap read answers), is
+    listed with `required: false` and never turns the answer 503. Each check reads
     in-memory state or a cached answer, so a probe a second is cheap."""
     from server.core import readiness
 
@@ -503,20 +527,24 @@ async def health(
     status. The JSON body always carries the detail; the status code says
     whether this process's ClickHouse ping answered: 200 when it answers, **503
     when it does not**, so a monitor that reads only the code (an uptime check,
-    a blackbox probe) sees the outage. A full pool fails the ping too, so it is
-    no liveness probe: liveness is `/v1/health/live` and readiness
-    `/v1/health/ready`, which the image's healthcheck reads.
+    a blackbox probe) sees the outage. The ping waits at most a readiness check's
+    bound (`readiness_check_timeout_s`) and the readiness checks run beside it, so a
+    store that stops answering turns the answer 503 within that bound. A full pool
+    fails the ping too, so it is no liveness probe: liveness is `/v1/health/live`
+    and readiness `/v1/health/ready`, which the image's healthcheck reads.
 
     `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
-    from server.core import pg
+    from server.core import pg, readiness
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
     requested = {s.strip() for s in include.split(",") if s.strip()}
-    ch_ok, ch_error = await _ping_clickhouse()
+    # Side by side: under a store that stops answering, the ping and a check that reads
+    # the store each wait the bound, and the answer comes after one bound, not their sum.
+    (ch_ok, ch_error), ready = await asyncio.gather(_ping_clickhouse(), readiness.evaluate())
     admin = await _platform_admin(request)
     platform_admin = admin is not None
     prov = _health_provider_fields(
@@ -576,11 +604,13 @@ async def health(
         from server.core.schema.status import schema_status
 
         out["schema"] = await schema_status()
-    from server.core import readiness
-
     # The same answer /v1/health/ready gives, with the reason for each check.
-    out["readiness"] = (await readiness.evaluate()).as_dict()
+    out["readiness"] = ready.as_dict()
     out["adaptive_thresholds"] = _calibration_block(bool(prov["fake_embedding"]))
+    from server.assistant.app import answer_judge
+
+    # The fingerprint in force is what a calibration of the online judge must name.
+    out["answer_judge"] = answer_judge.status()
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
         out["mirrors"] = await _mirrors_block()

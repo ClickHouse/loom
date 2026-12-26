@@ -1,6 +1,6 @@
-"""Run.grade writes a verdict onto closed runs, carries every
-column, never writes usage events, and hands the relied-on keys to the
-owner's proposal policy."""
+"""Run.grade writes a verdict onto closed runs, an MCP session's own among them, carries
+every column, never writes usage events, and hands the relied-on keys to the owner's
+proposal policy."""
 
 from __future__ import annotations
 
@@ -12,7 +12,10 @@ from pydantic import ValidationError
 
 from server.tasks.api.models_run import RunGradeInput, RunListInput
 from server.tasks.app import run as run_handlers
+from server.tasks.domain.session_runs import session_run_id
 from server.tasks.store import runs as runs_store
+
+SESSION_RUN = session_run_id("o", "sa:a", "s")
 
 
 def _run(
@@ -106,6 +109,29 @@ def test_the_same_verdict_writes_nothing_but_still_applies_the_policy(
     out = _grade(ch, monkeypatch, run_id="r1", grade="pass", source="ci")
     assert (out.graded, out.unchanged) == (0, 1) and ch.inserts == []
     assert env["policy"] == [["lesson_a"]]  # an owner who turned auto on gets the rejection
+
+
+@pytest.mark.parametrize(
+    ("target", "read"),
+    [
+        ({"run_id": SESSION_RUN}, "run_id = {rid:String}"),
+        ({"session_id": "s"}, "session_id = {sid:String}"),
+    ],
+)
+def test_a_sessions_closed_run_is_graded_by_its_id_and_by_its_session(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, target: dict[str, str], read: str
+) -> None:
+    """Of the ids the server reserves, only a curator's row takes no verdict. A closed run
+    of an MCP session is graded as any run is: the dashboard grades a closed run by its
+    id, and a session's runs are graded by `session_id`."""
+    held = [_run(SESSION_RUN, session_id="s")]
+    if "session_id" in target:  # a read by id answers the one row that holds the id
+        held.append(_run("cur-1234567890", session_id="s"))
+    ch = _CH(held)
+    out = _grade(ch, monkeypatch, grade="pass", source="maintainer", **target)
+    assert (out.graded, out.run_ids) == (1, [SESSION_RUN])
+    assert [row["run_id"] for rows in ch.inserts for row in rows] == [SESSION_RUN]
+    assert read in ch.sql[0][0]
 
 
 def test_grade_writes_no_usage_events(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

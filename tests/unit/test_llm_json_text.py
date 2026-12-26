@@ -55,6 +55,15 @@ def test_salvage_objects_without_a_complete_item_is_none() -> None:
     assert salvage_objects('{"kinds": []}', "links") is None
 
 
+def test_salvage_objects_stops_at_an_object_the_parser_refuses() -> None:
+    """Fails when an item nested past the parser's depth, or one holding an integer past
+    its digit limit, raises out of the salvage: the complete items before it are kept."""
+    deep = '{"kinds": [{"row": "N1"}, {"row": ' + "[" * 100_000
+    assert salvage_objects(deep, "kinds") == [{"row": "N1"}]
+    digits = '{"kinds": [{"row": "N1"}, {"row": ' + "9" * 5000 + '}, {"row": "N3"}'
+    assert salvage_objects(digits, "kinds") == [{"row": "N1"}]
+
+
 def test_looks_truncated() -> None:
     assert looks_truncated(CUT)
     assert not looks_truncated('{"kinds": [], "links": []}')

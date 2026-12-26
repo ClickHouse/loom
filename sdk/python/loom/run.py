@@ -753,7 +753,9 @@ class RunClient:
         reported using: `found`, `items` (each with `namespace`, `kind`,
         `key`, `state`, `revisions` and `last_served_at`), `truncated` and
         `coverage`. `request_id` lists what one request served instead of a
-        run; send one of the two. `namespaces` are other namespaces whose
+        run: the caller's own receipts, and every reader's in a namespace the
+        caller administers that is not another person's own. Send `run_id` or
+        `request_id`, not both. `namespaces` are other namespaces whose
         receipts of the run are listed too; the caller needs `viewer` on each,
         else the call is refused. `include_content=True` adds to each revision
         the text the run was served where its history retains it (`match`,
@@ -1124,11 +1126,18 @@ class RunScope:
         )
 
     async def append_note(
-        self, addition: str, *, block_key: str = "scratchpad", separator: str = "\n"
+        self,
+        addition: str,
+        *,
+        block_key: str = "scratchpad",
+        separator: str = "\n",
+        labels: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Append to the run's scratchpad block."""
+        """Append to the run's scratchpad block. `labels` names the namespaces the text came
+        from beyond the run's reads (`[]` for text from outside Loom, which a bot whose run
+        read nothing must send)."""
         return await self._client._agent.working_memory.append(
-            addition, block_key=block_key, separator=separator, run_id=self.run_id
+            addition, block_key=block_key, separator=separator, run_id=self.run_id, labels=labels
         )
 
     async def trace(

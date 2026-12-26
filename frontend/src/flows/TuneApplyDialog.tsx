@@ -92,7 +92,9 @@ export function TuneApplyDialog({
                 </dl>
               )}
               <p className="text-xs text-text-muted">
-                {p.target === "namespace.guide" ? "Undo: available" : "No undo: corrected by registering it again"}
+                {p.target === "namespace.guide"
+                  ? "Undo: available"
+                  : "Undo: available while no memory is filed under it"}
               </p>
             </li>
           ))}

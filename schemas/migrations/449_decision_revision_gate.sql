@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- stamps each decision record with the key's revision (DECISION_REVISION_MIGRATION in
+-- server/memory/domain/decision_schema.py). An older build's decision.record writes a
+-- record with no revision and its decision.outcome copies the revision of the record it
+-- replaces, so neither raises the key's revision; a decision write stamps one only once
+-- every live process runs this version (machines.fleet_at), so every record a key holds
+-- then raises it by one.

@@ -18,7 +18,10 @@ class MemoryMoveToTeamInput(BaseModel):
     team already holds the key with another text, or with the same text for another repository
     or for one session, branch or person, nothing moves and the 409 KEY_TAKEN shows both; a
     pinned memory that contradicts the note refuses the move too (409 PINNED_CONFLICT).
-    Sending the same move again answers `already_there`."""
+    A note written from reads of other namespaces, or one that carries a removal, is refused
+    (422 LABELLED_COPY_REFUSED): the team would serve it to every reader there. A removal of
+    the team itself is refused too: no reader of the team needs it, and the team's row would
+    stop its snapshot and export. Sending the same move again answers `already_there`."""
 
     org: str
     # The team's namespace, which the note was saved about.

@@ -179,8 +179,9 @@ SHOWN = ("from", "to", "relation", "authority", "hop", "via", "projected")
 
 
 def _shown(graph: dict[str, Any]) -> tuple[list[tuple[Any, ...]], Any]:
-    """The derived links of `graph` and its rule warnings."""
-    links = [tuple(e.get(field) for field in SHOWN) for e in _derived(graph)]
+    """The derived links of the lean `graph` and its rule warnings. The lean shape leaves
+    out a graph's empty `edges`."""
+    links = [tuple(e.get(field) for field in SHOWN) for e in _derived({"edges": [], **graph})]
     return links, graph.get("derived_warnings")
 
 
@@ -304,8 +305,9 @@ async def test_a_finding_confirmed_as_the_links_section_confirms_it_reads_decide
     space: Space,
 ) -> None:
     """Fails when the section's read with leads does not list the agent's finding as a lead,
-    when the body its Confirm posts is not applied whole, or when the section's default read
-    then misses the link decided and strong, asserted by the agent and the person."""
+    when the body its Confirm posts is not applied whole, or when the section's reads then
+    miss the link decided and strong. A read names the asserters at its authority: the
+    default read names the person who confirmed, a read with leads the agent as well."""
     await space.write(ISSUE_2)
     agent = agent_asserter(actor_for(space.agent_subject, is_service_account=True))
     person = person_asserter(actor_for(space.admin_subject, is_service_account=False))
@@ -342,5 +344,11 @@ async def test_a_finding_confirmed_as_the_links_section_confirms_it_reads_decide
     assert not confirmed.json().get("ignored_args"), confirmed.json()
 
     [decided] = findings(await links("default"))
+    assert (decided["basis"], decided["authority"], decided["asserters"]) == (
+        "decided",
+        "strong",
+        [person],
+    )
+    [decided] = findings(await links("leads"))
     assert (decided["basis"], decided["authority"]) == ("decided", "strong")
     assert sorted(decided["asserters"]) == sorted([agent, person])

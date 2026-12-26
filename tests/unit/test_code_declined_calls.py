@@ -58,6 +58,15 @@ def test_extractor_dedupes_repeated_sites() -> None:
     _, misses = extract_edges_and_misses(pf, {})
     # two calls on one line from one caller collapse to one row
     assert [(m.callee_name, m.line) for m in misses] == [("g", 2)]
+    assert [src[a:b] for a, b in misses[0].site_ranges] == [b"g()", b"g()"]
+
+
+def test_call_ranges_distinguish_nested_calls_and_function_values() -> None:
+    src = "def double(x): return x+x\r\ndef f(x):\r\n    label='δ'; alias=double; return double(double(x))\r\n".encode()
+    edges, _ = extract_edges_and_misses(parse_python("a.py", src), {})
+    (edge,) = (e for e in edges if e.edge_kind == "calls")
+    assert edge.line == 3
+    assert [src[a:b] for a, b in edge.site_ranges] == [b"double(double(x))", b"double(x)"]
 
 
 # ---- handler: counts ride code.callers and code.impact -------------------------

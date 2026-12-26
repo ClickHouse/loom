@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import attempts, login, revocation
+from server.auth import attempts, keyring, login, revocation
 from server.auth.passwords import hash_password
 from server.core.ch_writes import async_insert_settings
 
@@ -124,6 +125,33 @@ def test_the_lock_lifts_when_the_failures_leave_the_window(auth_attempts: Any) -
         _resolve("alice@acme.io", "correct horse battery staple")
     auth_attempts.now += 901
     assert _resolve("alice@acme.io", "correct horse battery staple") is not None
+
+
+@pytest.mark.parametrize("step_s", [-3600, 3600])
+def test_every_attempt_row_carries_the_servers_time_not_this_hosts(
+    auth_attempts: Any, monkeypatch: pytest.MonkeyPatch, step_s: int
+) -> None:
+    """Under ClickHouse an attempt is counted against the server's `now64(3) - window`, so
+    its rows carry the server's time: an admission the time its count read, which its
+    release repeats, and a failure recorded alone the server's time of the write. A step of
+    this host's wall clock stamps none of them, so none leaves its window early or late."""
+    auth_attempts.now = float(int(auth_attempts.now))
+    host = datetime.fromtimestamp(auth_attempts.now + step_s, UTC).replace(tzinfo=None)
+    monkeypatch.setattr(keyring, "_now", lambda: host)
+    gate = attempts.Attempts("login.test", 5, 900)
+
+    async def attempt() -> None:
+        admission = await attempts.admit([(gate, "k")])
+        assert admission is not None
+        await attempts.release(admission)
+        await gate.record("k")
+
+    asyncio.run(attempt())
+    assert [(r["kind"], r["at"]) for r in auth_attempts.rows] == [
+        ("login.test", auth_attempts.now),
+        ("login.test.ok", auth_attempts.now),
+        ("login.test", auth_attempts.now),
+    ]
 
 
 def test_success_does_not_count_against_the_limit() -> None:

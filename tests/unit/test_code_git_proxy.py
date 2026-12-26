@@ -500,12 +500,13 @@ async def test_every_network_git_job_names_its_remote_and_the_entry_identity(
 
 
 # Network remotes `code.repo.add` does not take: a square bracket in the path, an
-# encoded `/` in the login, port 0, a `login@host:path` whose path starts with `//` or
-# whose login starts with `-`, and a character that does not print. The last has a port
-# of 4,301 digits.
+# encoded `/` in the login, a `:` that ends the user info of an SSH URL, port 0, a
+# `login@host:path` whose path starts with `//` or whose login starts with `-`, and a
+# character that does not print. The last has a port of 4,301 digits.
 NOT_TAKEN = [
     "https://git.example/acme/[team]/api.git",
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
+    "ssh://git:@git.example:2222/acme/api.git",
     "https://git.example:0/acme/api.git",
     "git@git.example://acme/api.git",
     "-git@git.example:acme/api.git",

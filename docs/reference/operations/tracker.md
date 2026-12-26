@@ -262,6 +262,7 @@ Which PR probably fixed this issue — or which issue this PR probably fixed —
 | `record` | `dict[str, Any]` | the tracker graph's fixes edges for the subject: {status served \| empty \| skipped \| tracker_unavailable, numbers: [...]} |
 | `computed_at` | `str` | the table's last write for this namespace (what `not_computed` is relative to) |
 | `tracker_unavailable` | `bool` | the record leg could not be read; the candidates above still stand |
+| `edges` | `list[GraphEdge] \| None` | On a binding over Loom's store, the subject's links as knowledge.get with `links` serves them for its document, less those to a private item the binding withholds; null on any other binding, for a subject with no document knowledge.get… |
 
 ## `tracker.release`
 
@@ -310,7 +311,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 | `frames` | `list[str]` | *(computed)* | qualified frames or raw trace lines, each at most 4,000 characters; normalised the way code.trace parses |
 | `kinds` | `list[str]` | *(computed)* | issue \| pr \| incident (incidents only through a restricted tracker namespace) |
 | `top_k` | `int` | `10` | At most this many items; the server caps it at 50. |
-| `legs` | `list[str]` | *(computed)* | the legs to run — lexical, fields, frames, mentions, vector; the default is all (the bench arms one at a time; `fields` are the equality boosts on the lexical leg and run only with it; `mentions` are the items the text names by number) |
+| `legs` | `list[str]` | *(computed)* | the legs to run — lexical, fields, frames, mentions, vector; the default is all (the bench arms one at a time; `fields` are the equality boosts on the lexical leg and run only with it; `mentions` are the items the text names by number). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -325,7 +326,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 ## `tracker.source.add`
 
-Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it.
+Register a tracker source: an external database, or a binding over Loom's store.
 
 `POST /v1/tracker.source.add` · not served over MCP · role `writer` · write · audited · experimental
 
@@ -333,12 +334,14 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org registering the source. |
 | `name` | `str` | required | Source name: 2–32 lower-case letters, digits, - or _. |
-| `host` | `str` | required | ClickHouse host (a URL is accepted; only the host is kept). |
+| `host` | `str` | `''` | ClickHouse host (a URL is accepted; only the host is kept). |
 | `port` | `int` | `8443` | HTTPS port (8443 on ClickHouse Cloud). |
 | `secure` | `bool` | `True` | TLS. |
-| `database` | `str` | required | The database holding the contract views. |
-| `user` | `str` | required | A READ-ONLY user (SELECT on the views and system.columns). |
-| `password` | `str` | required | Stored encrypted at rest; never returned. |
+| `database` | `str` | `''` | The database holding the contract views. |
+| `user` | `str` | `''` | A READ-ONLY user (SELECT on the views and system.columns). |
+| `password` | `str` | `''` | Stored encrypted at rest; never returned. |
+| `store` | `Literal['external', 'loom']` | `'external'` | external: a ClickHouse database holding the record contract; loom: Loom's own documents, facets and links of the namespaces store_spec names. |
+| `store_spec` | `StoreSpec \| None` | `None` | For store loom: the namespaces, kinds, facet columns, relations and derived tables the binding reads; only read_namespaces is required. |
 | `namespaces` | `list[TrackerSourceNamespaceSpec]` | required | The tracker namespaces reading this source. |
 | `mapping` | `dict[str, Any] \| None` | `None` | Per logical table (github_issues, github_prs, edges, …): the team's table (`source`) and, per logical column, an expression over its columns — a column name, {lit}, {concat}, {coalesce}, {eq}, {in}, {has}, {cast}, {lower}. |
 | `dry_run` | `bool` | `False` | Run every check and write nothing; a schema that fails the contract is returned with view_templates instead of refused. |
@@ -356,6 +359,8 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |
 | `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace the add names; its declared containers are read once the source is stored, so a dry run leaves them unchecked. |
+| `store` | `Literal['external', 'loom']` | What the binding reads. |
+| `store_spec` | `StoreSpec \| None` | For store loom: the spec the binding stores (on a dry run, would store), with every default written out; null for an external source. |
 
 ## `tracker.source.check`
 
@@ -384,6 +389,8 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `id_basis` | `Literal['upstream_id', 'source_id', '']` | What item ids follow: upstream_id when the source holds the upstream's own id, else source_id; "" when unreachable. |
 | `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
 | `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
+| `store` | `Literal['external', 'loom']` | What the source reads. |
+| `health` | `StoreHealth \| None` | On a binding over Loom's store, what it holds, counted under the caller's reach; null on an external source, and when the caller's reach over the binding could not be read. |
 
 ## `tracker.source.inspect`
 
@@ -429,7 +436,7 @@ The tracker sources of an org: every configured source with its contract verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database, configured, feed: {provider, last_run_at, ok, error}\|None (the last feed run; None when none was reported), contract: {ok: bool\|None, summary, checked_at, optional_present[]… |
+| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database (on a loom binding, the external database it keeps for switching back; "" and 0 when it keeps none), configured, store: external\|loom, store_spec (a loom binding's, or the one an… |
 | `self_service` | `bool` | Whether tracker.source.add/rotate/remove answer on this deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the form only when they do |
 
 ## `tracker.source.remove`
@@ -453,7 +460,7 @@ Retire a registered tracker source and its namespaces.
 
 ## `tracker.source.rotate`
 
-Replace a registered source's credential.
+Replace a registered source's credential; on a binding over Loom's store, that of the external database it keeps for switching back.
 
 `POST /v1/tracker.source.rotate` · not served over MCP · role `writer` · write · audited · experimental
 
@@ -495,7 +502,7 @@ Declare which restricted rows one restricted namespace of a registered tracker s
 
 ## `tracker.source.set_mapping`
 
-Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case.
+Change a registered tracker's mapping, or switch the store it reads.
 
 `POST /v1/tracker.source.set_mapping` · MCP `loom_tracker_source_set_mapping` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -503,15 +510,21 @@ Change a registered tracker's mapping, with the same checks as add; `mapping: nu
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `name` | `str` | required | The tracker's name. |
-| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`. |
+| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. |
 | `dry_run` | `bool` | `False` | Check and write nothing. |
+| `store` | `Literal['external', 'loom'] \| None` | `None` | Switch the tracker to this store; omitted keeps the store it reads. |
+| `store_spec` | `StoreSpec \| None` | `None` | For store loom, as tracker.source.add's `store_spec`; omitted keeps the stored one. |
+| `allow_address_ids` | `bool` | `False` | Switch to store loom although some items have no stable host id yet, so their ids follow their addresses. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The tracker source changed. |
-| `contract` | `dict[str, Any]` | The record-contract report for the new mapping (`ok`, missing tables and columns, …). |
+| `contract` | `dict[str, Any]` | The record-contract report for the new mapping or store (`ok`, missing tables and columns, …). |
 | `dry_run` | `bool` | True when the call only checked. |
-| `written` | `bool` | True when the new mapping was stored; False on a dry run. |
+| `written` | `bool` | True when the change was stored; False on a dry run. |
+| `store` | `Literal['external', 'loom']` | The store the binding reads after the call (on a dry run, would read). |
+| `store_spec` | `StoreSpec \| None` | For store loom: the spec the binding stores (on a dry run, would store), with every default written out; null for store external. |
+| `ids_follow_addresses` | `int \| None` | On a switch to store loom: the items whose id would follow their address, for their document holds no host document id, counted under the caller's reach; null otherwise. |
 
 ## `tracker.test_signal`
 

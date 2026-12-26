@@ -97,16 +97,20 @@ async def _admin_execute(admin_dsn: str, *statements: str) -> None:
 
 
 async def _journal_partitions(conn: Any) -> None:
-    """The memory journal's partitions of this hour and the next, which a commit writes
-    into and a server's boot adds (`pg_journal.prepare`)."""
+    """The partitions of this hour and the next of the memory journal and the published
+    document copies, which a commit and a publication write into and a server's boot adds
+    (`hourly_partitions.prepare`)."""
+    from server.core import hourly_partitions
+    from server.knowledge.store.pg_documents import PUBLISHED
     from server.memory.store import pg_journal
 
-    for hour in pg_journal.hours_ahead(await conn.fetchval("SELECT now()"))[:2]:
-        await conn.execute(
-            f"CREATE TABLE loom.{pg_journal.partition_name(hour)} PARTITION OF "
-            f"loom.memory_journal FOR VALUES FROM ('{hour.isoformat()}') "
-            f"TO ('{(hour + timedelta(hours=1)).isoformat()}')"
-        )
+    for table in (pg_journal.TABLE, PUBLISHED):
+        for hour in hourly_partitions.hours_ahead(await conn.fetchval("SELECT now()"))[:2]:
+            await conn.execute(
+                f"CREATE TABLE loom.{hourly_partitions.partition_name(table, hour)} "
+                f"PARTITION OF loom.{table} FOR VALUES FROM ('{hour.isoformat()}') "
+                f"TO ('{(hour + timedelta(hours=1)).isoformat()}')"
+            )
 
 
 @contextlib.asynccontextmanager
@@ -120,13 +124,14 @@ async def own_database(
     owner: bool = False,
 ) -> AsyncIterator[str]:
     """The DSN of a new database holding every Postgres migration and, with `journal`, the
-    journal partitions a commit needs, of `locale` when given. With `threads_copied` it
-    records the copy of ClickHouse's thread rows as ended, as a booted deployment's database
-    does, so erasure steps on the thread heads run, and with `saved_copied` the copy of the
-    saved messages, so a CLI saga runs. With `steps_passed` it records every one-time step
-    of a boot (`boot.MODE_STEPS`) as passed, so a user erasure's steps on a table a boot
-    copied run. With `owner`, a role that is no superuser owns the database and runs the
-    migrations, as on a managed service, and the DSN is that role's."""
+    partitions of the journal and the published copies that a commit and its publication
+    need, of `locale` when given. With `threads_copied` it records the copy of ClickHouse's
+    thread rows as ended, as a booted deployment's database does, so erasure steps on the
+    thread heads run, and with `saved_copied` the copy of the saved messages, so a CLI saga
+    runs. With `steps_passed` it records every one-time step of a boot (`boot.MODE_STEPS`)
+    as passed, so a user erasure's steps on a table a boot copied run. With `owner`, a role
+    that is no superuser owns the database and runs the migrations, as on a managed service,
+    and the DSN is that role's."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     import asyncpg
 

@@ -472,9 +472,25 @@ describe("the Reports tab", () => {
       .getAllByRole("row")
       .slice(1)
       .map(item);
-    expect(items).toEqual(["No target", "A document that is not shown to you", "handbook/refunds.md"]);
-    // Each is still the row's open button.
-    expect(screen.getByRole("button", { name: "No target" })).toHaveAttribute("data-focus-key", "report:rep-none");
+    expect(items).toEqual(["Read report", "A document that is not shown to you", "handbook/refunds.md"]);
+    expect(getReport).not.toHaveBeenCalled();
+    const read = screen.getByRole("button", { name: "Read report" });
+    expect(read).toHaveAttribute("data-focus-key", "report:rep-none");
+    vi.mocked(getReport).mockResolvedValue({
+      found: true,
+      report: {
+        ...detail("rep-none"),
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        problem: "How do I file a refund?",
+      },
+    });
+    await userEvent.click(read);
+    const dialog = within(await screen.findByRole("dialog", { name: "Problem report" }));
+    const question = await dialog.findByText("How do I file a refund?");
+    expect(dialog.getByText("No memory or document linked")).toBeVisible();
+    expect(question).toAppearBefore(dialog.getByRole("button", { name: "Take" }));
   });
 
   // Fails on any violation, such as a chip group with no name or a row button with no

@@ -109,6 +109,49 @@ describe("Sources", () => {
   });
 });
 
+describe("Sources of live operations", () => {
+  const live = (complete: boolean, rowCount = 3, operationTitle = "Ticket status"): Citation => ({
+    kind: "live",
+    text: "[live:0123456789ab]",
+    verified: true,
+    reason: "",
+    ref: "handbook/tickets/status",
+    operation: "handbook/tickets/status",
+    operationTitle,
+    fetchedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+    rowCount,
+    complete,
+  });
+  const row = () => within(screen.getByRole("list", { name: "Sources" })).getByRole("listitem");
+
+  it("names a live call by its operation's title, with its rows and when they were read", () => {
+    render(<Sources citations={[live(true)]} support="supported" answer={1} />);
+    expect(row().textContent).toBe("Ticket status · 3 rows · read 2m ago");
+  });
+
+  it("names a live call by its operation when the operation has no title", () => {
+    render(<Sources citations={[live(true, 3, "")]} support="supported" answer={1} />);
+    expect(row().textContent).toBe("handbook/tickets/status · 3 rows · read 2m ago");
+  });
+
+  it("marks a call that did not answer every row as partial", () => {
+    render(<Sources citations={[live(false, 1)]} support="supported" answer={1} />);
+    expect(row().textContent).toBe("Ticket status · 1 row · read 2m ago · partial");
+  });
+
+  it("names a live citation that was not found by its marker, with why", () => {
+    const missing: Citation = {
+      kind: "live",
+      text: "[live:0123456789ab]",
+      verified: false,
+      reason: "this answer ran no such live operation",
+      ref: "",
+    };
+    render(<Sources citations={[missing]} support="unsupported" answer={1} />);
+    expect(row().textContent).toBe("0123456789ab · not confirmed (this answer ran no such live operation)");
+  });
+});
+
 // The drawer and the Library read the header's namespace: a memory of a conversation about
 // another would open that namespace's row of the same name, or none, and a document of
 // another is loaded in the Library there.

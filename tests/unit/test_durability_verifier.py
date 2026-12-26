@@ -73,6 +73,38 @@ def test_an_unreadable_answer_is_not_ok_and_drops_nothing() -> None:
     assert dv.decide(3, [dv.parse_verdicts("nope", 3)]) == {}
 
 
+def test_an_answer_the_parser_refuses_is_not_ok_and_one_of_another_shape_is_read() -> None:
+    """Fails when a verifier answer raises out of the parse, which runs outside the
+    guard on the model call. JSON nested past the parser's depth and an integer past
+    its digit limit are no answer. An index of `1e999`, which JSON reads as infinity,
+    names no fact, and a list sent as another shape holds no entry."""
+    deep = '{"verdicts": ' + "[" * 100_000 + "]" * 100_000 + "}"
+    digits = '{"verdicts": [{"i": ' + "9" * 5000 + ', "keep": false}]}'
+    for text in (deep, digits):
+        v = dv.parse_verdicts(text, 3)
+        assert not v.ok and not v.drop and not v.folds
+    shaped = (
+        '{"verdicts": [{"i": 1e999, "keep": false}, {"i": 1, "keep": false}],'
+        ' "same_claim": 5, "superseded": 7}'
+    )
+    v = dv.parse_verdicts(shaped, 3)
+    assert v.ok and set(v.drop) == {1} and not v.folds
+    v = dv.parse_verdicts('{"verdicts": [], "same_claim": [{"members": 3, "best": 0}]}', 3)
+    assert v.ok and not v.folds
+
+
+def test_an_index_that_is_no_whole_number_names_no_fact() -> None:
+    """Fails when `int` alone reads an index: it cuts `1.9` to 1 and reads `true` as 1 and
+    `false` as 0, which drops a fact the answer did not name. A float that is whole names
+    its fact."""
+    text = (
+        '{"verdicts": [{"i": 1.9, "keep": false}, {"i": true, "keep": false},'
+        ' {"i": false, "keep": false}, {"i": 2.0, "keep": false}]}'
+    )
+    v = dv.parse_verdicts(text, 3)
+    assert v.ok and set(v.drop) == {2}
+
+
 def test_parsing_ignores_out_of_range_and_self_folds() -> None:
     text = json.dumps(
         {

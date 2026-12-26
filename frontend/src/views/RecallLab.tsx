@@ -235,10 +235,11 @@ function RecallHistory() {
     };
   }, [identity, hours, runFilter, retry]);
 
-  // Recording is an operator switch (LOOM_SEARCH_TRACE_LOG_ENABLED) and the
-  // query wording needs the namespace's own consent on top, so "empty" has two
-  // very different causes. Saying which one avoids reading a settings choice as
-  // a broken page.
+  // Recording is an operator switch (LOOM_SEARCH_TRACE_LOG_ENABLED), the query
+  // wording needs the namespace's own consent on top, and a query Loom composed
+  // from stored records is not recorded either way when they may hold a rolling
+  // source's copy, so "empty" has three very different causes. Saying which one
+  // avoids reading a settings choice as a broken page.
   const anyQueryText = rows != null && rows.some((r) => r.query !== "");
 
   return (
@@ -292,7 +293,8 @@ function RecallHistory() {
             <div className="mb-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted">
               Search wording isn&apos;t being recorded, so these rows show what was retrieved but not what was asked.
               Turn it on for this namespace in its settings &mdash;{" "}
-              <em>&ldquo;Record what I search and what I store&rdquo;</em>.
+              <em>&ldquo;Record what I search and what I store&rdquo;</em>. The wording of a search Loom composed from
+              stored records isn&apos;t recorded when they may hold a copy of a source with a rolling window.
             </div>
           )}
           <div className="space-y-2" aria-busy={loading || undefined}>
@@ -357,10 +359,11 @@ const ASK_HEADERS = [
   { label: <span className="sr-only">Assistant</span>, width: "96px" },
 ];
 
-// What matched a hit of a search at another time, in the badge's words and its tooltip's.
+// How the similarity of a hit of a search at another time was measured, in the badge's words
+// and its tooltip's.
 const MATCHED_ON: Record<string, { text: string; tip: string }> = {
-  vector: { text: "by meaning", tip: "matched by the stored vector of a text unchanged since" },
-  words: { text: "by words", tip: "matched by the words of the text held then" },
+  vector: { text: "by meaning", tip: "similarity from the stored vector of a text unchanged since" },
+  words: { text: "by words", tip: "found by the words of the text held then, with no similarity measured" },
 };
 
 // The agent a namespace's shared copies are held under.
@@ -377,8 +380,9 @@ const SHARED_SINCE: typeof SINCE = {
 /** One scored row: the key opens the memory (a button, so the keyboard reaches it), the
  *  score draws Click UI's table bar against the top ranked hit, and the last cell asks the
  *  assistant about the result (its click, even an unavailable one, opens nothing). A hit of
- *  a search at another time also says what matched it, what happened to its key since and
- *  when the version shown was recorded, and a shared copy is labelled as one. */
+ *  a search at another time also says how its similarity was measured, what happened to
+ *  its key since and when the version shown was recorded, and a shared copy is labelled
+ *  as one. */
 function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow) => void, query: string): TableRowType {
   const hit = row.hit;
   const matched = hit?.matched_on ? MATCHED_ON[hit.matched_on] : undefined;
@@ -447,7 +451,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
       },
       {
         className: CARD,
-        // A hit matched by its words has no measured similarity.
+        // A `words` hit has no measured similarity.
         label: <span className={NUMERIC}>{hit && hit.matched_on !== "words" ? hit.similarity.toFixed(3) : "—"}</span>,
       },
       {

@@ -1,6 +1,7 @@
 """The statements that keep 'high' rows home, run on clickhouse-local against the real
-tables: high_keys finds a key with any high version, overwritten since or under an id since
-re-created (loom.memory_versions keeps every version; loom.memory merges them); a `contains`
+tables: evidence_marks finds a key with any high version, overwritten since or under an id
+since re-created (loom.memory_versions keeps every version; loom.memory merges them), and a
+key every version of which holds Loom's own class; a `contains`
 search skips a high row's value; and the usage overlay reads the epoch non-recall events
 write as no recall."""
 
@@ -38,16 +39,18 @@ class _LocalCH:
         return rows[0] if rows else None
 
 
-def _version(mid: str, key: str, version: int, sensitivity: str) -> str:
+def _version(
+    mid: str, key: str, version: int, sensitivity: str, source_class: str = "asserted"
+) -> str:
     return (
         "INSERT INTO loom.memory_versions (org, namespace, agent, memory_id, memory_key, "
-        f"version, sensitivity) VALUES ('o', 'n', 'a', '{mid}', '{key}', {version}, "
-        f"'{sensitivity}')"
+        f"version, sensitivity, source_class) VALUES ('o', 'n', 'a', '{mid}', '{key}', "
+        f"{version}, '{sensitivity}', '{source_class}')"
     )
 
 
 @pytest.mark.asyncio
-async def test_high_keys_finds_any_high_version_of_a_key() -> None:
+async def test_evidence_marks_find_any_high_version_and_keys_only_ever_loom_s_own() -> None:
     ch = _LocalCH(
         ddl("memory_versions"),
         # overwritten: one id, high then low
@@ -57,13 +60,18 @@ async def test_high_keys_finds_any_high_version_of_a_key() -> None:
         _version(_B, "recreated", 1, "high"),
         _version(_C, "recreated", 2, ""),
         _version(_D, "plain", 1, ""),
+        # copied once, then written as a person's own: the evidence may hold either
+        _version(_E, "copied_once", 1, "", "imported"),
+        _version(_E, "copied_once", 2, "", "asserted"),
+        # stored with no class
+        _version(_F, "unclassed", 1, "", ""),
         # a merge keeps every version: `version` is in the sort key
         "OPTIMIZE TABLE loom.memory_versions FINAL",
     )
-    got = await memory_repo.high_keys(
-        "o", "n", ["overwritten", "recreated", "plain", "absent"], ch=ch
-    )
-    assert got == {"overwritten", "recreated"}
+    keys = ["overwritten", "recreated", "plain", "copied_once", "unclassed", "absent"]
+    got = await memory_repo.evidence_marks("o", "n", keys, ch=ch)
+    assert got.high == {"overwritten", "recreated"}
+    assert got.own == {"overwritten", "recreated", "plain"}
 
 
 @pytest.mark.asyncio
@@ -439,7 +447,7 @@ async def test_related_never_serves_a_high_sources_entities() -> None:
         "'', 1, ['acme-prod'])",
     )
     ident = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
-    ents, rows = await find_related_by_entities(ident, "door", scope=WHOLE_NAMESPACE, ch=ch)
+    ents, rows, _ = await find_related_by_entities(ident, "door", scope=WHOLE_NAMESPACE, ch=ch)
     assert ents == [] and rows == []
 
 

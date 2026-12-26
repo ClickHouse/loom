@@ -121,7 +121,13 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
         for n in range(3):
             r = c.post(
                 "/v1/memory.set",
-                json={**at, "agent": AGENT, "memory_key": f"fact/{n}", "value": f"{word} {n}"},
+                json={
+                    **at,
+                    "agent": AGENT,
+                    "memory_key": f"fact/{n}",
+                    "value": f"{word} {n}",
+                    "wait_for_verdict": True,
+                },
             )
             assert r.status_code == 200, r.text[:300]
         r = c.post(

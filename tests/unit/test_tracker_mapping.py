@@ -438,6 +438,7 @@ async def test_a_source_row_carries_its_mapping(monkeypatch) -> None:
 
 def test_checks_follow_the_tracker_then_the_deployment(monkeypatch) -> None:
     from server.settings import settings
+    from server.tracker.domain.namespaces import tracker_namespace
     from server.tracker.store import source as src
 
     base = {"host": "h", "database": "acme"}
@@ -447,22 +448,21 @@ def test_checks_follow_the_tracker_then_the_deployment(monkeypatch) -> None:
             "namespaces": {"tracker-acme": {"org": "acme", "source": "acme", "repos": ["Acme/w"]}},
         }
     )
+    checks = lambda: src.checks_config(tracker_namespace("acme", "tracker-acme"))  # noqa: E731
     monkeypatch.setattr(settings, "tracker_checks_from", "", raising=False)
     monkeypatch.setattr(settings, "tracker_checks_repo", "", raising=False)
     monkeypatch.setattr(settings, "tracker_sources_json", entry({}), raising=False)
-    assert src.checks_config("acme", "tracker-acme") == ("", "Acme/w")  # none configured
+    assert checks() == ("", "Acme/w")  # none configured
     monkeypatch.setattr(settings, "tracker_checks_from", "remote('x')", raising=False)
-    assert src.checks_config("acme", "tracker-acme") == ("remote('x')", "Acme/w")
+    assert checks() == ("remote('x')", "Acme/w")
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
         entry({"checks": {"from": "acme.ci", "repo": "Acme/w"}}),
         raising=False,
     )
-    assert src.checks_config("acme", "tracker-acme") == (
-        "acme.ci",
-        "Acme/w",
-    )  # the tracker's own wins
+    assert checks() == ("acme.ci", "Acme/w")  # the tracker's own wins
+    assert src.checks_config(None) == ("", "")  # no namespace
 
 
 def test_an_error_on_a_longer_named_table_leaves_its_prefix_twin_mapped() -> None:

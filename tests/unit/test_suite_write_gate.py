@@ -16,20 +16,27 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendUnavailableError, ChecksRequiredError, error_class
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    LoomServerError,
+    error_class,
+)
 from server.core.hashing import sha256_value
+from server.core.naming import shadow_of
 from server.knowledge.app import suite_checks
 from server.knowledge.domain.suite_pins import Current
 from server.memory import store
 from server.memory.app import suite_holds
 from server.memory.domain import suite_gate as gate
-from server.memory.domain.admission import admit
+from server.memory.domain.admission import admit, other_names
+from server.memory.domain.labels import Pair
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
-from server.memory.store import refusals, write_fence
+from server.memory.store import early_admission, refusals, review_gate, write_fence
 from server.memory.store import suite_gate as gate_read
 from server.memory.store.rows import MemoryRow, identity_key
 from tests.unit.test_memory_admission_point import PG_MEMORY, WRITE_FENCE, calls, function
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 REFUSALS = ROOT / "server/memory/store/refusals.py"
@@ -107,7 +114,7 @@ def test_new_served_content_under_a_required_key_is_held() -> None:
             [new],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(new, state="missing"),
         )
@@ -118,7 +125,7 @@ def test_new_served_content_under_a_required_key_is_held() -> None:
         [new],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(new, state="satisfied"),
     )
@@ -134,7 +141,7 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
         [same],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(same, state="failed"),
     )
@@ -142,7 +149,7 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
         [same],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=SuiteAnswer(),
     )
@@ -155,7 +162,7 @@ def test_an_answered_uncovered_key_is_written() -> None:
         [new],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(new, state=None),
     )
@@ -171,14 +178,19 @@ def test_a_candidate_the_read_did_not_answer_refuses() -> None:
             [new],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=SuiteAnswer(),
         )
     first = store.build_memory_version_row(_row(memory_key="fresh", value=_NEW))
     with pytest.raises(BackendUnavailableError):
         admit(
-            [first], {}, writer="human:test", rules={}, protection=frozenset(), suite=SuiteAnswer()
+            [first],
+            {},
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=SuiteAnswer(),
         )
 
 
@@ -276,7 +288,12 @@ def test_a_tombstone_a_rejection_and_a_proposal_are_never_held() -> None:
         assert gate.pairs([row]) == []
         heads = {} if row is proposal else _heads(head)
         admit(
-            [row], heads, writer="human:test", rules={}, protection=frozenset(), suite=SuiteAnswer()
+            [row],
+            heads,
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=SuiteAnswer(),
         )
 
 
@@ -291,7 +308,7 @@ def test_a_row_made_served_from_a_status_that_is_not_served_is_checked(status: s
             [served_again],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(served_again),
         )
@@ -302,7 +319,7 @@ def test_a_row_made_served_from_a_status_that_is_not_served_is_checked(status: s
             [restored],
             _heads(gone),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(restored),
         )
@@ -323,7 +340,7 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
         [older, newer],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(older),
     )
@@ -334,7 +351,7 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
             [newer, served_last, older],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(served_last),
         )
@@ -354,13 +371,18 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field() -> None:
     wrong = SuiteAnswer(frozenset({by_column}), {by_column: Check(_SUITE, _REVISION, "satisfied")})
     with pytest.raises(BackendUnavailableError):
         admit(
-            [new], _heads(head), writer="human:test", rules={}, protection=frozenset(), suite=wrong
+            [new],
+            _heads(head),
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=wrong,
         )
     admit(
         [new],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(new, state="satisfied"),
     )
@@ -378,7 +400,7 @@ def test_the_suite_check_runs_after_the_review_permit() -> None:
             [activated],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(activated),
         )
@@ -493,6 +515,174 @@ async def test_required_only_reads_no_counts_for_a_key_no_required_suite_covers(
     assert set(read) == {("deploy/window", sha)} and read[("deploy/window", sha)].required
     # Without it the advisory suite's checks are read, as a listing shows them.
     assert set(await suite_checks.for_keys("o", "ns", uncovered)) == {("notes/style", sha)}
+
+
+async def test_a_derived_shadow_answers_to_the_suites_of_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row stored in a derived shadow, which has no suite of its own, is asked
+    about there: the required suite of the target would not hold it."""
+    read: list[tuple[str, str]] = []
+
+    async def _selections(_org: str, namespace: str, **_k: Any) -> list[dict[str, Any]]:
+        read.append(("selections", namespace))
+        cover = {"memory_keys": ["deploy_window"], "memory_key_prefixes": []}
+        return [{"suite": _SUITE, "revision": _REVISION, "required": 1, **cover}]
+
+    async def _counts(_org: str, namespace: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        read.append(("counts", namespace))
+        return []
+
+    async def _no_pins(_org: str, namespace: str, *_a: Any, **_k: Any) -> dict[str, list[str]]:
+        read.append(("pins", namespace))
+        return {}
+
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "pinned_cases", _no_pins)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
+    shadow, pair = shadow_of("ns"), ("deploy_window", "a" * 64)
+    answer = await suite_holds.read_required("o", shadow, [pair], ch=None)
+    assert answer.answered == {("o", shadow, *pair)}, "asked under the name the row has"
+    assert answer.checks[("o", shadow, *pair)].state == "missing"
+    assert read == [("selections", "ns"), ("pins", "ns"), ("counts", "ns")]
+
+
+def test_a_labelled_row_that_says_what_its_target_serves_is_not_held() -> None:
+    """Fails when a labelled pin or restatement, stored in the derived shadow, is held for the
+    text its key serves in the target already; or when the target's head is read for a row the
+    suites pass, or for one of the target itself."""
+    head = _row(value=_OLD)
+    label = {"namespace": shadow_of(head.namespace), "input_namespaces": ["elsewhere"]}
+    same, new = _next(head, pinned=1, **label), _next(head, value=_NEW, **label)
+
+    def judged(row: dict[str, Any], *heads: MemoryRow, state: str | None = "missing") -> bool:
+        answer = _answer(row, state=state)
+        listed, unanswered = gate.held([row], _heads(*heads), answer)
+        assert not unanswered
+        return bool(listed)
+
+    assert not judged(same, head) and judged(same) and judged(new, head)
+    # The reverse is new text: the target's readers may not read the shadow's.
+    apart = _row(value=_NEW, **label)
+    assert judged(_next(head, value=_NEW), head, apart)
+
+    def beside(row: dict[str, Any], answer: SuiteAnswer) -> list[Any]:
+        return other_names([row], {}, frozenset(), answer)
+
+    for held_by in (_answer(same), SuiteAnswer()):
+        assert beside(same, held_by) == [identity_key(head)]
+    for passed in ("satisfied", None):
+        assert beside(same, _answer(same, state=passed)) == []
+    unlabelled = _next(head, value=_NEW)
+    assert beside(unlabelled, _answer(unlabelled)) == []
+
+
+@pytest.mark.suite_gate
+async def test_a_text_a_hidden_version_holds_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that repeats a version its request is not served passes, which would
+    tell the writer that text; or when one that repeats a served version is refused, or a
+    write of another text costs a read of the suites."""
+    label = {"namespace": shadow_of("ns"), "input_namespaces": ["elsewhere"]}
+    hidden = _row(value=_NEW, **label)
+    row = _next(_row(value=_OLD), value=_NEW, **{**label, "input_namespaces": ["another"]})
+    asked: list[str] = []
+
+    async def reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        asked.append(namespace)
+        return _answer(row)
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(RULE_OFF, frozenset())
+
+    monkeypatch.setattr(gate_read, "_reader", reader)
+    heads = [hidden]
+
+    async def read(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(*heads)
+
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", read)
+    with pytest.raises(ChecksRequiredError):
+        await early_admission.refuse_hidden_text(row, Pair(None, (hidden,), (hidden,)))
+    assert asked == [shadow_of("ns")]
+    told = _row(value=_NEW)
+    heads.append(told)
+    await early_admission.refuse_hidden_text(row, Pair(told, (hidden,), (told, hidden)))
+    asked.clear()
+    await early_admission.refuse_hidden_text(row, Pair(None, (_row(**label),), (hidden,)))
+    await early_admission.refuse_hidden_text(row, Pair(hidden, (), (hidden,)))
+    assert asked == []
+
+
+_PROPOSED = {"status": "proposed", "requires_review": True}
+_VERIFIED = {
+    "verified_by": "human:ann@acme.com",
+    "verified_at": datetime(2026, 1, 1),
+    "verified_sha256": sha256_value(_NEW),
+}
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("written", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize("held", ["ns", shadow_of("ns")])
+@pytest.mark.parametrize("proposal", [None, "live", "deleted"])
+@pytest.mark.parametrize(
+    "columns", [{}, {"user_id": ""}, _PROPOSED, _VERIFIED, {**_PROPOSED, **_VERIFIED}]
+)
+async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    held: str,
+    proposal: str | None,
+    columns: dict[str, Any],
+) -> None:
+    """Fails when a write that repeats a version its request is not served is refused
+    otherwise than another text is: the difference would tell the text. The version is held
+    under either name of the key, the write is stored under either, and the key's other head
+    may be a proposal, a deleted one included."""
+    hidden = _row(namespace=held, value=_NEW, **columns)
+    heads = [hidden]
+    if proposal:
+        gone = None if proposal == "live" else datetime(2026, 1, 1)
+        name = "ns" if held != "ns" else shadow_of("ns")
+        other = {"user_id": hidden.user_id, "tombstoned_at": gone, **_PROPOSED}
+        heads.append(_row(namespace=name, value="Later.", **other))
+    row = {"namespace": written, "status": "active", "requires_review": False}
+    row |= {"verified_by": "", "verified_at": None, "verified_sha256": ""}
+    repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))
+    protection = frozenset({("o", "ns")})
+
+    async def reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        return _answer(repeats)
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(RULE_OFF, protection)
+
+    async def read(keys: Any, **kwargs: Any) -> dict[Any, Any]:
+        assert kwargs["sequential"] and kwargs["include_tombstoned"]
+        return {k: h for k, h in _heads(*heads).items() if k in keys}
+
+    monkeypatch.setattr(gate_read, "_reader", reader)
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", read)
+    with pytest.raises(LoomServerError) as commit:
+        admit(
+            [another],
+            _heads(*heads),
+            writer=review_gate.writer(),
+            rules=RULE_OFF,
+            protection=protection,
+            suite=_answer(another),
+        )
+    live = tuple(h for h in heads if h.tombstoned_at is None)
+    with pytest.raises(LoomServerError) as early:
+        await early_admission.refuse_hidden_text(repeats, Pair(None, live, live))
+    assert type(early.value) is type(commit.value)
+    assert early.value.message.replace(sha256_value(_NEW), "") == commit.value.message.replace(
+        sha256_value(_OLD), ""
+    )
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(
@@ -654,7 +844,12 @@ async def test_a_write_whose_only_passing_set_has_a_drifted_case_is_held_naming_
     answer = await suite_holds.read_required(org, ns, [(key, sha)], ch=None)
     with pytest.raises(ChecksRequiredError) as refused:
         admit(
-            [new], _heads(head), writer="human:test", rules={}, protection=frozenset(), suite=answer
+            [new],
+            _heads(head),
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=answer,
         )
     (entry,) = refused.value.to_detail()["held"]
     assert (entry["state"], entry["passed"], entry["failed"], entry["drifted"]) == (

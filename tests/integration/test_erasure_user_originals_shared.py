@@ -2,7 +2,8 @@
 ClickHouse: two users of one namespace share content-addressed originals (the
 same file uploaded twice, the same artifact extracted from it), and erasing the
 first leaves the bytes the second's live document, unexpired upload and open
-ingest job hold.
+ingest job hold: the job names the file it was uploaded with, the transcript it
+reads and the artifact it stored.
 """
 
 from __future__ import annotations
@@ -33,15 +34,20 @@ def _own(ch_client: Any, org: str, uid: str) -> set[str]:
 def test_an_original_another_user_still_holds_is_not_the_erased_users(ch_client: Any) -> None:
     org, ns = unique_org("erase-shared"), "docs"
     shared_doc, shared_upload, shared_job, alone = (f"{i:064x}" for i in (1, 2, 3, 4))
+    read_by_job, stored_by_job, read_by_ended, stored_by_ended = (f"{i:064x}" for i in (5, 6, 7, 8))
+    of_open_job = (shared_job, read_by_job, stored_by_job)
+    of_ended_job = (f"{9:064x}", read_by_ended, stored_by_ended)
     now = datetime.now(UTC)  # aware: the client reads a naive value as local time
-    # The erased user uploaded every one of the four originals.
+    # The erased user uploaded every original but the file of the ended job.
+    uploaded = (shared_doc, shared_upload, alone, *of_open_job, read_by_ended, stored_by_ended)
     ch_client.insert(
         "loom.blob_uploads",
-        [[org, ns, sha, "a", now] for sha in (shared_doc, shared_upload, shared_job, alone)],
+        [[org, ns, sha, "a", now] for sha in uploaded],
         column_names=["org", "namespace", "sha256", "user_id", "created_at"],
     )
     # Another user's live document names the first as its artifact, their unexpired
-    # upload holds the second and their open job the third.
+    # upload holds the second, and their open job names the third as its file and two
+    # more as its transcript and its artifact. Their ended job names none.
     ch_client.insert(
         "loom.documents",
         [[org, ns, "repo://b", str(uuid.uuid4()), "b", shared_doc, 1, now]],
@@ -63,7 +69,10 @@ def test_an_original_another_user_still_holds_is_not_the_erased_users(ch_client:
     )
     ch_client.insert(
         "loom.knowledge_ingestions",
-        [[org, ns, uuid.uuid4(), "repo://c", uuid.uuid4(), shared_job, "processing", "b", 1]],
+        [
+            [org, ns, uuid.uuid4(), "repo://c", uuid.uuid4(), *of_open_job, "processing", "b", 1],
+            [org, ns, uuid.uuid4(), "repo://d", uuid.uuid4(), *of_ended_job, "ready", "b", 1],
+        ],
         column_names=[
             "org",
             "namespace",
@@ -71,9 +80,11 @@ def test_an_original_another_user_still_holds_is_not_the_erased_users(ch_client:
             "source_uri",
             "upload_id",
             "sha256",
+            "transcript_sha256",
+            "artifact_sha256",
             "state",
             "user_id",
             "version",
         ],
     )
-    assert _own(ch_client, org, "a") == {alone}
+    assert _own(ch_client, org, "a") == {alone, read_by_ended, stored_by_ended}

@@ -21,9 +21,9 @@ logger = logging.getLogger(__name__)
 class _AskReader:
     """What every synthesis call of one ask reads besides the window: the
     notes, blocks and switches its prompt is built from, fixed once the
-    window has settled. `first_kwargs` is the full set the first synthesis
-    (and its not-recorded / deep-first re-runs) take; the strong escalation
-    and the deep pass pass their own subsets."""
+    window has settled. `first_kwargs` is the full set the first synthesis,
+    its re-runs and the deep-first order's mid-tier escalation take; the
+    escalation of a failed first answer and the deep pass take `later_kwargs`."""
 
     question: str
     answer_chars: int
@@ -65,6 +65,17 @@ class _AskReader:
             world_knowledge=self.world_knowledge,
             scratchpad=self.scratchpad,
         )
+
+    def later_kwargs(self, *, stage: str, raw_evidence: str = "") -> dict[str, Any]:
+        """`first_kwargs` for a later call, with its own stage and source turns. It leaves
+        out the ordering question's turns and their note: no benchmark has measured them
+        in a later call. The stage is passed by keyword, the form the stage registry's
+        test reads (`tests/unit/test_llm_stage_registry.py`)."""
+        return self.first_kwargs() | {
+            "stage": stage,
+            "raw_evidence": raw_evidence,
+            "premise_system": self.premise_system,
+        }
 
 
 def _answer_chars(

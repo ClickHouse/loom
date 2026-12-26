@@ -42,7 +42,10 @@ def test_json_stdout_parses_when_sources_fail(
     async def _check(name: str, database: str) -> None:
         raise ConnectionError("refused")
 
-    eps = {"down": SimpleNamespace(database="d1"), "nocred": SimpleNamespace(database="d2")}
+    eps = {
+        "down": SimpleNamespace(database="d1", store="external"),
+        "nocred": SimpleNamespace(database="d2", store="external"),
+    }
     monkeypatch.setattr(sources, "endpoints", lambda: eps)
     monkeypatch.setattr(
         "server.tracker.domain.sources.credential_configured", lambda name: name == "down"
@@ -122,7 +125,7 @@ def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> None
             restricted=False,
         ),
     }
-    endpoint = SimpleNamespace(database="db", org="acme")
+    endpoint = SimpleNamespace(database="db", org="acme", store="external")
     monkeypatch.setattr(sources, "endpoints", lambda: {"src": endpoint})
     monkeypatch.setattr(sources, "credential_configured", lambda name: True)
     monkeypatch.setattr(sources, "namespace_entries", lambda: entries)
@@ -234,7 +237,9 @@ def test_a_template_not_provided_leaves_the_exit_code_alone(
     async def _check(name: str, database: str) -> Any:
         return _report_without_lifecycle_and_vectors()
 
-    monkeypatch.setattr(sources, "endpoints", lambda: {"widgets": SimpleNamespace(database="d")})
+    monkeypatch.setattr(
+        sources, "endpoints", lambda: {"widgets": SimpleNamespace(database="d", store="external")}
+    )
     monkeypatch.setattr("server.tracker.domain.sources.credential_configured", lambda name: True)
     monkeypatch.setattr(qa_intel, "close", _close)
     monkeypatch.setattr(contract, "check", _check)
@@ -257,3 +262,55 @@ def test_dangling_edges_it_could_not_read_say_why() -> None:
     assert lines == [f"  {note}", "  dangling edges: unchecked: TimeoutError"]
     lines = tracker._render_ids("upstream_id", "", DanglingEdges(sampled=4))
     assert lines == ["  ids follow upstream_id", "  dangling edges: 0 of 4 sampled"]
+
+
+def test_a_binding_on_loom_s_store_is_checked_from_its_spec(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No client and no credential: the report follows from the stored spec, and a spec
+    that does not parse fails the exit code. The text form names the call that reads the
+    binding's health in the binding's org, and counts nothing: the counts read under a
+    caller's reach."""
+    from server.tracker.app import contract, loom_gate
+    from server.tracker.domain import sources, store_loom
+    from server.tracker.store.source import qa_intel
+
+    async def _close() -> None:
+        return None
+
+    async def _check(name: str, database: str) -> None:
+        raise AssertionError("a binding on Loom's store reads no external database")
+
+    async def _read(*args: Any, **kw: Any) -> None:
+        raise AssertionError("the CLI has no caller to count the health under")
+
+    good = store_loom.default_spec(["team"]).stored
+    bound = SimpleNamespace(database="", org="acme", store="loom", store_spec_json=good)
+    eps = {"bound": bound}
+    monkeypatch.setattr(sources, "endpoints", lambda: eps)
+    monkeypatch.setattr(qa_intel, "close", _close)
+    monkeypatch.setattr(contract, "check", _check)
+    monkeypatch.setattr(loom_gate, "read_scope", _read)
+    monkeypatch.setattr(loom_gate, "query_rows", _read)
+
+    args = argparse.Namespace(source="", namespace="", json=True)
+    assert tracker._cmd_tracker_contract_check(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["bound"]["mode"] == "loom" and out["bound"]["ok"] is True
+    assert out["bound"]["readiness"]
+
+    eps["broken"] = SimpleNamespace(database="", store="loom", store_spec_json="{")
+    args = argparse.Namespace(source="", namespace="", json=False)
+    assert tracker._cmd_tracker_contract_check(args) == 1
+    out, err = capsys.readouterr()
+    assert "bound (Loom's store): OK" in out
+    assert "broken (Loom's store): FAIL — store_spec does not parse" in err
+    assert out.rstrip().endswith(
+        "  health: counted under the caller's reach; read it with"
+        " loom call tracker.source.check name=bound --org acme"
+    )
+    # a self-service binding is named by its name, not its registry key
+    eps.pop("broken")
+    eps[sources.registry_key("acme", "code")] = eps.pop("bound")
+    assert tracker._cmd_tracker_contract_check(args) == 0
+    assert capsys.readouterr().out.rstrip().endswith("tracker.source.check name=code --org acme")

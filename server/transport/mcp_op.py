@@ -41,6 +41,7 @@ from server.core.listed_names import (
     quoted_names,
     shown_name,
 )
+from server.identity.api.models_labels import LABEL_FIELDS
 from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
@@ -111,6 +112,9 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
+    # A pinned op names its contract: the number rises only with a breaking change.
+    if op.contract >= 1:
+        row["contract"] = op.contract
     return row
 
 
@@ -384,8 +388,8 @@ def _org_admin_change(what: str) -> str:
     )
 
 
-# One text for the reads of what an org trusts: its sign-in connections, token issuers
-# and mail domains.
+# One text for the reads of what an org trusts that no dashboard page shows: its sign-in
+# connections, token issuers and mail domains.
 _ORG_TRUST_READ = operator_read("over HTTP or an SDK", "the CLI's `loom call` with this operation")
 # One text for both alias changes: the Users page makes them.
 _ALIAS_CHANGE = person_decision(
@@ -463,15 +467,25 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "governance.declassify": person_decision(
+        "on the dashboard's Review queue → Labelled outputs → Declassify, which shows the dry "
+        "run first",
+        "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
+    ),
+    "governance.labelled_list": operator_read(
+        "on the dashboard's Review queue → Labelled outputs",
+        "the CLI's `loom call` with this operation",
+    ),
     "knowledge.source.held": person_decision(
         "on the dashboard's Document sources page, where a source's Held link lists each "
         "held value masked",
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
-        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
-        "import or cancels one",
-        "the CLI's `loom call` with this operation",
+        "in the dashboard's Library → Sources, the source's Jobs section, where a namespace "
+        "admin follows, cancels or undoes an import",
+        "`loom knowledge source import-archive`, which imports a chat source's workspace "
+        "export and confirms the import",
     ),
     "knowledge.links.confirm": person_decision(
         "in the Library document view's Links section → Confirm, which a namespace admin uses",
@@ -481,6 +495,11 @@ _INSTEAD: dict[str, str] = {
     "person.alias_confirm": person_decision(
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
+    ),
+    # The org's identity source is trusted by every source declaring org group evidence.
+    "org.set_identity_source": person_decision(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
     ),
     # Only the person approves a bot reading as them, signed in on the page the link opens.
     "delegation.grant": person_decision(
@@ -498,6 +517,21 @@ _INSTEAD: dict[str, str] = {
     "delegation.admin_consent.revoke": person_decision(
         "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
         "the CLI's `loom call` with this operation, the bot and the group",
+    ),
+    "assistant.feedback.submit": person_decision(
+        "over HTTP or an SDK, where the person who read an answer labels its run with "
+        "their own credential",
+        "the CLI's `loom call` with this operation, the answer's run id and the label",
+    ),
+    "assistant.feedback.list": operator_read(
+        "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
+        "assistant answers",
+        "the CLI's `loom call` with this operation and the namespace",
+    ),
+    "knowledge.suites.decision_sample": operator_read(
+        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
+        "sample of the namespace",
+        "the CLI's `loom call` with this operation, the namespace and the action",
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -527,10 +561,25 @@ _INSTEAD: dict[str, str] = {
         "branch or Retire… on the Access tab",
         "the CLI's `loom call` with this operation",
     ),
-    "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
-        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
-        "remove`: tell the user"
+    "deployment.status": operator_read(
+        "on the dashboard's Stores and moves page", "`loom deployment status`"
+    ),
+    # The source's passwords and sealing root: an absorb's credentials never pass a chat.
+    "instance.absorb": _credential_instead(
+        "a platform admin enters them in Absorb a deployment on the dashboard's Instance "
+        "transfers page, or runs `loom instance absorb`, which reads the passwords from "
+        "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the sealing root from "
+        "--source-secret-file"
+    ),
+    "erasure.suppressions_remove": person_decision(
+        "on the Erasures tab of Holds and erasures, under Words kept out after erasures, "
+        "where a namespace admin removes an entry or lets one document back in",
+        "`loom erasure suppressions remove` (`--address` for one document)",
+    ),
+    "erasure.speaker_preview": person_decision(
+        "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "
+        "and erases a person's words and items across sources",
+        "`loom erasure speaker preview`, then `loom erasure speaker erase`",
     ),
     # Where the user sets each credential: no row names an op an agent could try instead.
     "knowledge.source.add": _credential_instead(
@@ -572,10 +621,20 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "live.catalogue.confirm": person_decision(
+        "a namespace admin confirms a held catalogue partition in the dashboard (Library → "
+        "Sources → Live → Confirm)",
+        "with the CLI's `loom live catalogue confirm`",
+    ),
     "knowledge.composite.approve": person_decision(
         "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
         "composite's parts, its lint findings and the digest first",
         "the CLI's `loom call` with this operation, the composite's name and its digest",
+    ),
+    "knowledge.source.worker_approve": person_decision(
+        "a namespace admin approves a source worker profile by its digest under Worker "
+        "profiles in the Sources section of the dashboard's Documents page, over HTTP or an SDK",
+        "with `loom knowledge source worker-approve`",
     ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
@@ -593,6 +652,10 @@ _INSTEAD: dict[str, str] = {
     "org.issuers.get": _ORG_TRUST_READ,
     "org.issuers.set": _org_admin_change("registers the org's token issuers"),
     "org.issuers.delete": _org_admin_change("removes the org's token issuers"),
+    "org.identity_source": operator_read(
+        "in the dashboard's Settings → Identity, Org identity source",
+        "the CLI's `loom call` with this operation",
+    ),
     "org.domain.add": _org_admin_change("verifies the org's mail domain"),
     "org.domain.verify": _org_admin_change("verifies the org's mail domain"),
     "org.domain.list": _ORG_TRUST_READ,
@@ -719,6 +782,17 @@ _ATTRIBUTION_OPT_OUT = (
     "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
     f"or remove. {_NO_WORKAROUND}"
 )
+_LABEL_SETTINGS = (
+    "A namespace or collection admin changes its label settings, and only an org admin its "
+    "default_label and working_for: in the dashboard (Namespace settings → Governance; for "
+    "a collection, its Library menu → Settings… → Governance) or with the SDK CLI: `loom "
+    "namespace set <ns> --org <org> default_label=<namespace>` prints who loses reach and "
+    "the command that applies it with its preview_sha256 (`label_person_writes=true "
+    "--apply` needs none); for a collection, `loom call collection.settings_set org=<org> "
+    "namespace=<collection> default_label:='[\"<namespace>\"]' dry_run:=true`, then the "
+    "same call with `preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user "
+    f"which value to set. {_NO_WORKAROUND}"
+)
 _SECRET_POLICY = (
     "A namespace admin sets a source's secret policy and allow patterns, in the dashboard "
     "(Documents → the source → Privacy and retention…) or with `loom call "
@@ -733,11 +807,28 @@ _EXCLUDE_AUTHORS = (
     "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
     f"the user which authors to leave out. {_NO_WORKAROUND}"
 )
+_BOT_THREADS = (
+    "A namespace admin sets whether a chat source leaves out the threads no person wrote "
+    "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
+    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
+    f"keep. {_NO_WORKAROUND}"
+)
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
+    "bot_threads": _BOT_THREADS,
     "reads_as": (
         "A namespace admin maps a bot's identity labels to source principals on their own "
         "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
@@ -746,8 +837,20 @@ _PERSON_FIELD_INSTEAD = {
         "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
         f"the user which labels and principals to map. {_NO_WORKAROUND}"
     ),
+    "tier_override_reason": (
+        "A namespace admin records a tier override, in the dashboard (the source's Tier) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> --tier <tier> "
+        "--tier-override-reason <why>`. Tell the user the tiers differ. "
+        f"{_NO_WORKAROUND}"
+    ),
+    "unfurl": (
+        "A namespace admin sets which hosts a source unfurls links from, in the dashboard "
+        "(the source's details → Unfurl links) or with `loom knowledge source update "
+        f"--namespace <ns> --name <source> --unfurl-host <host>`. {_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
+    **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
         "A person confirms a channel's notice: in the dashboard (Document sources → the "
         "source → Channels waiting for their notice) or with `loom knowledge source update "
@@ -808,6 +911,21 @@ _PERSON_FIELD_INSTEAD = {
         "without scope is served: "
         f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
     ),
+    "group_evidence": (
+        "A namespace admin decides where a source's group entries find their members, "
+        "previewed and confirmed, with `loom call knowledge.source.update org=<org> namespace=<ns> "
+        'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
+        "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
+        f"user which evidence to set. {_NO_WORKAROUND}"
+    ),
+    "profile_digest": (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
+    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -829,16 +947,31 @@ _PERSON_FIELD_INSTEAD = {
         f"{_NO_WORKAROUND}"
     ),
 }
+# The texts of a field whose refusal says something else on one op, by (op, field): an
+# export's `scope_type` is refused only for a person's words and items, and a grant's
+# `subject` only for `public`.
+_OP_FIELD_INSTEAD = {
+    ("grants.create", "subject"): _PUBLIC_GRANT,
+    ("erasure.export", "scope_type"): (
+        "Only the speaker scope is refused here: a person previews a person's words and "
+        "items and exports them on the Erasures tab of Holds and erasures in the dashboard "
+        "(Export person data on the preview), or with `loom erasure speaker export "
+        "--preview-file <file>`, the file saved by `loom erasure speaker preview --save "
+        "<file>`. The user_id, namespace and namespace_list scopes stay callable through "
+        f"loom_op. {_NO_WORKAROUND}"
+    ),
+}
 
 
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
+    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+        "instead": instead,
     }
 
 
