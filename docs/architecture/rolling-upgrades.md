@@ -22423,12 +22423,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   searched by each build through its clusters, with the rows a search that asks for
   brute force returns. A base build before migration 441 scans it instead: before
   migration 363 it serves no `ivf`, and from 363 it reads the clusters only once an
-  index worker pass has made the copy `ready`, and the gate runs no workers then. Each
-  build answers its status, this build with a block for every vector class and the
-  documents namespace-wide scope configured `ivf`. A `brute_force` set through this
-  build writes the class's scan over the `ivf` row, and the base build searches by that
-  scan once its cached method state ages out (`vector_methods_across`, rules 480, 735
-  and 881; the base build's checks skipped where it has no vector search method);
+  index worker pass has made the copy `ready`, and the builds run no workers before
+  `one_leader`. Each build answers its status, this build with a block for every vector
+  class and the documents namespace-wide scope configured `ivf`. A `brute_force` set
+  through this build writes the class's scan over the `ivf` row, and the base build
+  searches by that scan once its cached method state ages out (`vector_methods_across`,
+  rules 480, 735 and 881; the base build's checks skipped where it has no vector search
+  method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves
