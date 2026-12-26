@@ -1,6 +1,7 @@
 """What an ad hoc SQL refusal offers instead: the live source's named operations, the
-ones that read the tables the statement names first, and an excerpt of the schema of
-the tables it most likely meant, so an agent needs no further lookup.
+ones that read the tables the statement names first, the proven queries that ran over
+those tables, and an excerpt of the schema of the tables it most likely meant, so an agent
+needs no further lookup.
 
 No I/O.
 """
@@ -111,28 +112,38 @@ def bounded_rewrite(
     operations: Sequence[Mapping[str, Any]],
     objects: Sequence[ObjectSchema],
     cards: Mapping[str, str] | None = None,
+    proven: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """`base` with the `operations` and the schema `excerpt` of `objects`, each naming its
-    schema card's address from `cards` (by table), within `REWRITE_MAX_CHARS` of JSON: the
-    excerpt lists fewer columns first, then leaves out its second table, then its first,
-    and only then are operations left out, from the last."""
+    """`base` with the `operations`, the `proven` queries (as `proven_queries`, left out
+    when None) and the schema `excerpt` of `objects`, each naming its schema card's address
+    from `cards` (by table), within `REWRITE_MAX_CHARS` of JSON: the excerpt lists fewer
+    columns first, then leaves out its second table, then its first. Past that a proven
+    query is left out, from the last, and the excerpt tried whole again, and only then an
+    operation, from the last. A proven query too long to fit alone is never listed."""
     addresses = cards or {}
+    queries = [q for q in proven or () if _chars(q) < REWRITE_MAX_CHARS]
+
+    def listed(n: int) -> dict[str, Any]:
+        return {} if proven is None else {"proven_queries": queries[:n]}
+
     for kept in range(len(operations), -1, -1):
-        for shown in range(len(objects), -1, -1):
-            for columns in _COLUMN_STEPS if shown else (0,):
-                out = {
-                    **base,
-                    "operations": list(operations[:kept]),
-                    "excerpt": [
-                        excerpt(
-                            o,
-                            max_columns=columns,
-                            comment_chars=EXCERPT_COMMENT_CHARS,
-                            card=addresses.get(o.object, ""),
-                        )
-                        for o in objects[:shown]
-                    ],
-                }
-                if _chars(out) <= REWRITE_MAX_CHARS:
-                    return out
-    return {**base, "operations": [], "excerpt": []}
+        for offered in range(len(queries), -1, -1):
+            for shown in range(len(objects), -1, -1):
+                for columns in _COLUMN_STEPS if shown else (0,):
+                    out = {
+                        **base,
+                        "operations": list(operations[:kept]),
+                        **listed(offered),
+                        "excerpt": [
+                            excerpt(
+                                o,
+                                max_columns=columns,
+                                comment_chars=EXCERPT_COMMENT_CHARS,
+                                card=addresses.get(o.object, ""),
+                            )
+                            for o in objects[:shown]
+                        ],
+                    }
+                    if _chars(out) <= REWRITE_MAX_CHARS:
+                        return out
+    return {**base, "operations": [], **listed(0), "excerpt": []}

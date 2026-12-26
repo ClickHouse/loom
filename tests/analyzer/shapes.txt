@@ -565,6 +565,7 @@
 1601b9df270e	SELECT toStartOfHour(ts) AS h, count() AS n FROM loom.read_receipts_private WHERE (org = {org:String} AND (lowerUTF8(user_id) IN {spellings:Array(String)} OR lowerUTF8(actor) IN {spellings:Array(Strin
 1604a971dd21	SELECT source_uri, count() AS n FROM loom.document_drafts WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_u
 1612d436a301	SELECT count() AS n FROM loom.chunk_vectors WHERE org = {org:String} AND user_id = {uid:String}
+161ff7e747e7	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND (memory_type = ? AND agent = ? AND user_id = ? AND session_id = ? AND lowerUTF8(replaceRegexpOne(actor, ?, ?)) IN {spellings:Array(Str
 1628a9ec3f39	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occur, max(l
 162b15e7be10	SELECT count() AS n FROM loom.datasets WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Array(UInt64)}
 162d7485f55e	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND status != ? AND tombstoned_at IS NULL AND status != ? AND status !=
@@ -4490,6 +4491,7 @@ a699f61c8107	SELECT count() AS n FROM loom.decision_proposals WHERE org = {org:S
 a6b15e1ddb36	SELECT callee_name, path, line, from_symbol_id, argMax(from_qualified_name, version) AS from_qualified_name, argMax(call_text, version) AS call_text, argMax(disposition, version) AS disposition, argMa
 a6b21203db8e	SELECT count() AS n FROM loom.knowledge_held_items WHERE org = {org:String} AND namespace = {ns:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARR
 a6c8ae632d73	SELECT argMax(payload_hash, created_at) AS stored_hash, count() AS n FROM loom.code_paths_parts WHERE org = {org:String} AND namespace = {ns:String} AND batch_id = {bid:UUID} AND seq = {seq:UInt32}
+a6cb04aea2d4	SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} AND (memory_type = ? AND agent = ? AND user_id = ? AND session_id = ? AND lowerUTF8(replaceRegexpOne(actor, ?, ?)) IN {spellings:
 a6cfb0061d85	SELECT source_uri, topic, participant_emails, speaker_keys FROM loom.discussion_turns FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} ORDER BY source_
 a6d6245aa89a	SELECT operation, sumMerge(cost_usd_state) AS cost_usd, sumMerge(tokens_state) AS tokens, sumMerge(embed_tokens_state) AS embed_tokens, countMerge(ops_state) AS ops, sumMerge(errors_state) AS errors,
 a6d62a3de03d	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr

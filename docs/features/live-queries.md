@@ -660,11 +660,15 @@ A refused statement reads `refused: sql_refused`, and its `rewrite` holds:
 - `rule`, the rule it broke, and `text`, a sentence that says how to fix it;
 - `operations`, up to three of the source's operations you can call, those that read the
   tables the statement names first, each with an example call that runs as it is sent;
+- `proven_queries`, on a ClickHouse source up to three of its
+  [proven queries](#proven-queries) over the tables the statement names, and on any
+  other source none;
 - `excerpt`, the schema of up to two tables, those the statement names first: the first
   sentence of the table's comment and up to 40 columns with their types and comments.
 
 The rewrite holds at most 4,000 characters: the excerpt lists fewer columns first, then
-leaves out its second table.
+leaves out its second table, then its first. Past that a proven query is left out, from
+the last, and the excerpt tried whole again, and only then an operation.
 
 | `rule`                | The statement                                                           |
 | --------------------- | ----------------------------------------------------------------------- |
@@ -688,6 +692,46 @@ leaves out its second table.
 | `too_complex`         | has a plan too large to check.                                          |
 | `unknown_identifier`  | names a column, table or function the source does not know.             |
 | `access_denied`       | reads what the source's database user may not read.                     |
+
+## Proven queries
+
+When an assistant answer cites an ad hoc statement that ran on a ClickHouse source and
+answered `ok` or `partial`, by the call's `[live:<12 hex>]` marker, Loom keeps the
+statement as a proven query. The record is a shared memory row of the live source's
+namespace: `memory_type` `proven_query`, agent, user and session `-`, class `derived`,
+written after the answer as its asker. Its value holds:
+
+- `statement`, with each literal replaced by a typed parameter `{pN:Type}` (`String`,
+  `Int64`, `UInt64` or `Float64`), and `params`, each parameter's name and type;
+- `example`, the value each parameter held when the statement ran;
+- `statement_digest` and `shape`, the digests of the statement and of its shape with the
+  literals left out;
+- `tables`, the source's tables it reads, and `columns`, the result's names and types;
+- `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
+  `run_id`, the answer's run.
+
+A literal that shapes the statement stays as written: the count of a `LIMIT`, `OFFSET`,
+`TOP` or `SAMPLE`, a tuple index, a positional `ORDER BY` or `GROUP BY` item, a type's
+argument and a number written with a leading zero. Only a `SELECT` or `WITH` query is
+kept, and not one with more than 256 literals or with a value no parameter type carries.
+The key is `proven_query:<live source>:<12 hex of the shape>:<12 hex of the run>`, so an
+answer keeps one record per statement shape of each source. The tags `live-source:<name>`
+and `live-table:<db.table>` name the source and its tables, 16 tags at most.
+
+An answer keeps no record when it read a mirror or more than one namespace, since a
+record holds only what its namespace's readers read, and none is kept until every live
+process runs the migration that indexes the records' writers for erasure. The server
+alone writes the record's `source_trace`, `live.proven:<12 hex of the run>`.
+
+A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
+`proven_queries`, up to three of the source's proven queries over the tables it names:
+one per shape, the most tables in common first, then the newest. Each holds `statement`,
+`params`, `example`, `tables`, `as_of` and `memory_key`. A record written for a live source
+of the same name that was removed since is not offered. The namespace's readers read the
+records as any memory row: `memory.list` with `memory_type: "proven_query"`, `memory.get`
+and search. A record leaves by `memory.delete`, by retention, or by the erasure of the
+person who wrote it, which removes every record whose writer is them
+([the saga](memory/retention-and-erasure.md#the-saga)).
 
 ## PromQL sources
 
@@ -789,7 +833,9 @@ their column names, one row a line. `--estimate-only` asks for the estimate alon
 only it and reads no rows, `--max-rows` sends the call's `max_rows`, and `--max-age-s`
 sends `max_age_s`. A call that answers no rows prints its `status`, its `reason` and the
 `rewrite` (its `text`, else the whole rewrite as JSON) on standard error, and the command
-exits 1. Where the rewrite suggests operations, as for an address that names none, each
+exits 1. Each proven query a refused statement offers follows, as
+`  proven query (as of <time>):`, its statement a line at a time and its `example`'s values.
+Where the rewrite suggests operations, as for an address that names none, each
 one's example call follows as a `try:` line holding the `loom live query` command that
 runs it, with the run's `--org`, `--server` and `--profile`: a parameter is written
 `name=text`, or `name:=json` for any other value and for a text that starts with `@` or

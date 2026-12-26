@@ -79,7 +79,7 @@ from server.live.api.models import (
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
-from server.live.app import broker, engines, handles, registration_tiers, registrations
+from server.live.app import broker, engines, handles, proven, registration_tiers, registrations
 from server.live.app import sources as source_handlers
 from server.live.app.handles import (
     HandleExpired,
@@ -124,6 +124,7 @@ from server.live.domain.model import (
     Spec,
     op_mode,
 )
+from server.live.domain.proven import proven_tables
 from server.live.domain.spec import (
     Bound,
     ParamRefusal,
@@ -711,12 +712,19 @@ async def suggestion_rewrite(
     `sql_refused`, or with its own sentence and rule (`text`, `rule`: an ad hoc PromQL
     call's): the rule's sentence and name, the source's operations the caller's
     audience admits that best match what the statement names (`suggest.rank_operations`),
-    and an excerpt of the schema of the tables it most likely meant, each naming its
-    schema card, within
-    `suggest.REWRITE_MAX_CHARS`. Operations are best effort: a store that fails while
-    they are read leaves the sentence, which then never says none is open to the caller,
-    and the excerpt."""
+    for `sql_refused` the proven queries of a ClickHouse source over the source's tables
+    the statement names (`proven.examples`), and an excerpt of the schema of the tables it
+    most likely meant, each naming its schema card, within `suggest.REWRITE_MAX_CHARS`.
+    Operations and proven queries are best effort: a store that fails while operations are
+    read leaves the sentence, which then never says none is open to the caller, and the
+    excerpt."""
     reg = row.registration()
+    refused = refusal is not None or rule is not None
+    offered = (
+        await proven.examples(row, proven_tables(named.tables, row.objects))
+        if refusal is not None and row.engine == "clickhouse"
+        else []
+    )
     read = True
     try:
         spec = await registrations.active_spec(reg)
@@ -753,6 +761,7 @@ async def suggestion_rewrite(
         [_suggestion(f"{prefix}/{op.id}", op) for op in ranked],
         [described[t] for t in tables if t in described],
         {t: schema_cards.card_address(row.source_name, t) for t in tables},
+        [q.model_dump(mode="json") for q in offered] if refused else None,
     )
 
 

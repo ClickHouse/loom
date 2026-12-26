@@ -2,12 +2,12 @@
 when its catalogue, read under the answer's token, lists operations of a live source
 that serves now, which its system block lists as data, the home namespace's first: each
 call counts as one tool call, toward the wrap-up share too, and a cut result's next page
-read as one, a request is checked before it is sent (named operations of the set only,
-calls or a page read and never both, within the tool budget and the time before the
-answer's wrap-up threshold), a whole request refused for load is shown to the model, may
-be sent again, and the answer goes on, as it does when a page read meets an expired
-handle; a refusal is a failed step and no read, and the calls that answered are cited by
-their receipt digests, a page's rows by the marker of the call that stored them.
+read as one, a request is checked before it is sent (named operations and ad hoc SQL of
+the set only, calls or a page read and never both, within the tool budget and the time
+before the answer's wrap-up threshold), a whole request refused for load is shown to the
+model, may be sent again, and the answer goes on, as it does when a page read meets an
+expired handle; a refusal is a failed step and no read, and the calls that answered are
+cited by their receipt digests, a page's rows by the marker of the call that stored them.
 `live: false` offers no live operation."""
 
 from __future__ import annotations
@@ -295,15 +295,28 @@ def test_a_repeated_live_request_is_a_repeat_however_long_it_may_wait(
     assert [args["deadline_ms"] for _, args in offline] == [10_000]
 
 
-def test_a_call_with_a_statement_of_its_own_is_refused_as_named_operations_only(
-    offline: list,
-) -> None:
+def test_a_call_with_a_promql_query_is_refused_as_named_operations_only(offline: list) -> None:
     tool = tools.Tools("acme", HOME, "t", "r")
-    for own in ({"sql": "SELECT 1"}, {"source": "tickets"}, {"promql": "up"}):
-        refused = _sent(tool, {"calls": [{"op": STATUS, **own}]})
+    for call in ({"source": f"{HOME}/metrics", "promql": "up"}, {"op": STATUS, "promql": "up"}):
+        refused = _sent(tool, {"calls": [call]})
         assert refused.result["error"]["code"] == "NAMED_OPERATIONS_ONLY"
         assert refused.result["error"]["message"] == "this answer runs named operations only"
-    assert offline == [] and tool.calls_used == 3
+    assert offline == [] and tool.calls_used == 2
+
+
+def test_an_ad_hoc_statement_on_a_source_of_the_set_is_sent_and_one_outside_ends_the_answer(
+    offline: list,
+) -> None:
+    """Fails when an answer's ad hoc SQL is refused before the live plane reads it, or
+    when a statement on a source of a namespace outside the answer's set is sent."""
+    tool = tools.Tools("acme", HOME, "t", "r", (HOME, PUBLIC))
+    sql = {"source": f"{PUBLIC}/tickets", "sql": "SELECT count() FROM t.tickets"}
+    assert _sent(tool, {"calls": [{"op": STATUS}, sql]}).outcome == "ok"
+    assert offline[-1][1]["calls"] == [{"op": STATUS}, sql]
+    with pytest.raises(AssistantUpstreamError) as refused:
+        _sent(tool, {"calls": [{"source": f"{RESTRICTED}/tickets", "sql": "SELECT 1"}]})
+    assert refused.value.extra["reason"] == "namespace_not_in_set"
+    assert RESTRICTED not in str(refused.value) and len(offline) == 1
 
 
 def test_a_request_refused_unsent_is_a_repeat_when_sent_again_and_counts_once(
@@ -311,15 +324,15 @@ def test_a_request_refused_unsent_is_a_repeat_when_sent_again_and_counts_once(
 ) -> None:
     monkeypatch.setattr(settings, "assistant_max_tool_calls", 2)
     tool = tools.Tools("acme", HOME, "t", "r")
-    request = {"calls": [{"op": STATUS, "sql": "SELECT 1"}]}
+    request = {"calls": [{"op": STATUS, "promql": "up"}]}
     refused = _sent(tool, request)
     # The same request would be refused the same way: it is answered as a repeat.
     again = _sent(tool, request)
     assert _refused_unsent(refused) and again.result == {"repeat_of": refused.call_id}
     assert offline == [] and tool.calls_used == 1
-    assert _refused_unsent(_sent(tool, {"calls": [{"op": STATUS, "promql": "up"}]}))
+    assert _refused_unsent(_sent(tool, {"calls": [{"source": f"{HOME}/m", "promql": "up"}]}))
     with pytest.raises(AssistantUpstreamError) as ended:
-        _sent(tool, {"calls": [{"op": STATUS, "source": "tickets"}]})
+        _sent(tool, {"calls": [{"source": f"{HOME}/m", "promql": "down"}]})
     assert ended.value.extra["reason"] == "tool_budget"
 
 
@@ -345,7 +358,17 @@ def test_a_call_of_a_namespace_outside_the_set_ends_the_answer_naming_only_the_s
     assert [args["calls"][0]["op"] for _, args in offline] == [f"{PUBLIC}/tickets/status"]
 
 
-@pytest.mark.parametrize("call", [{"op": STATUS, "bogus": 1}, {"params": {}}, {"op": 7}])
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"op": STATUS, "bogus": 1},
+        {"params": {}},
+        {"op": 7},
+        # A statement that names no live source as text.
+        {"sql": "SELECT 1"},
+        {"source": 7, "sql": "SELECT 1"},
+    ],
+)
 def test_a_call_outside_the_operation_s_schema_ends_the_answer(
     offline: list, call: dict[str, Any]
 ) -> None:
@@ -422,10 +445,10 @@ def test_live_query_offers_its_calls_and_never_the_page_read_a_cut_s_next_names(
     monkeypatch.setitem(tool.operations, LIVE, dataclasses.replace(op, input_model=Paged))
     (offered,) = tool.descriptors({"live.query"})
     assert set(offered["function"]["parameters"]["properties"]) == {"calls"}
-    # Each call is an approved operation: no ad hoc statement is offered, nor named.
+    # Each call is an approved operation or ad hoc SQL: no PromQL query is offered, nor named.
     call = offered["function"]["parameters"]["$defs"]["LiveCallIn"]
-    assert not {"source", "sql", "promql"} & set(call["properties"])
-    assert call["required"] == ["op"] and "SQL" not in call["description"]
+    assert {"op", "source", "sql"} <= set(call["properties"]) and "promql" not in call["properties"]
+    assert "required" not in call and "PromQL" not in call["description"]
 
 
 def _cut(

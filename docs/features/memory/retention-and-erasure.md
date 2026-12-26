@@ -802,6 +802,19 @@ flowchart TD
   older than that is reached only by issuing its `erasure.request` again, which starts a
   new saga: it erases everything the user holds then, what they wrote after the first
   erasure included.
+- **Proven queries a person wrote**: the
+  shared records of the ad hoc statements their assistant answers cited
+  ([proven queries](../live-queries.md#proven-queries)) hold agent, user and session `-`,
+  so no step that matches a user id finds them. `memory.proven_query_by_actor` finds
+  them by the principal their `actor` names, under every spelling the directory ties to
+  the user, in `loom.memory` and `loom.memory_versions` and, under the Postgres
+  authority, in the heads and the journal's rows. It runs before `memory.tombstone` and
+  `memory_principals.scrub`, which rewrites that writer, and removes each record with
+  every version, copy and search row, as a mined decision's purge does. A record whose
+  history is still being deleted when the step's 30-second wait ends fails the step, and
+  the saga runs it again, which finds the record by that history. The census counts the
+  rows left (`proven_query:<table>`, and under the Postgres authority
+  `proven_query:pg:<table>`). Another person's records stay.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and that no other writer's live document,

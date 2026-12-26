@@ -20,7 +20,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
@@ -73,6 +73,7 @@ from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
+from server.core.background import create_deferred_task
 from server.core.ch import query_tag, set_query_tag
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
@@ -94,6 +95,8 @@ from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import token_read_narrowed
 from server.knowledge.app import source_access
 from server.knowledge.app.readable import readable_subset
+from server.live.app import proven as live_proven
+from server.live.domain.proven import cited_statements
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.memory.app import run_reads
 from server.observability import metrics
@@ -1035,7 +1038,8 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     leaves the answer unsupported unless another citation verified; a name the build
     neither serves nor documents, and that no receipt's result holds verbatim, is listed
     and makes it unsupported. Neither withholds its text. The checks' outcome is the
-    answer's quality trail (`_note_trail`)."""
+    answer's quality trail (`_note_trail`), and the ad hoc statements its verified live
+    citations name are kept as proven queries (`_keep_proven`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1046,6 +1050,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
     _note_trail(text, answer)
+    _keep_proven(ticket, answer.run_id, evidence.cited_live_calls(receipts, answer.citations))
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
@@ -1120,6 +1125,21 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     if not recorded:
         metrics.record_answer_record_failure()
     return recorded
+
+
+def _keep_proven(
+    ticket: Ticket, run_id: str, cited: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]
+) -> None:
+    """Keep the ad hoc statements among the `cited` live calls as proven queries, after
+    the answer, in the request's context so their records are the asker's
+    (`live_proven.keep`). An answer that read mirrors, or more than one namespace, keeps
+    none: a record lives in its live source's namespace, so it may hold only what that
+    namespace's readers read."""
+    statements = cited_statements(cited)
+    if statements and not ticket.mirrored and len(ticket.members) == 1:
+        create_deferred_task(
+            live_proven.keep(ticket.org, run_id, statements), name="live.proven.keep"
+        )
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:

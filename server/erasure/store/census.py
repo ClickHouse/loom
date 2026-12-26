@@ -142,6 +142,7 @@ from server.erasure.store.steps_pg import (
     pg_people_args,
     pg_residue,
 )
+from server.erasure.store.steps_proven import PROVEN_RESIDUE, PROVEN_STEP, count_proven_queries
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -2112,6 +2113,12 @@ def _principal_keys(scope_type: str) -> list[str]:
     return list(PRINCIPAL_RESIDUE) if scope_type == "user_id" else []
 
 
+def _proven_keys(scope_type: str) -> list[str]:
+    """The keys of the user's shared proven-query records left in ClickHouse
+    (`steps_proven.PROVEN_RESIDUE`), which only a user scope counts."""
+    return list(PROVEN_RESIDUE) if scope_type == "user_id" else []
+
+
 def _mapped_code_vector_tables() -> list[str]:
     """Extra chunk tables configured in LOOM_CODE_VECTOR_TABLES outside the static
     schema registry: counted in namespace scope and owned by code_index.purge."""
@@ -2152,11 +2159,12 @@ async def _live_substrates(scope_type: str, ch: _CHClient) -> tuple[Substrate, .
 
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
-    ClickHouse tables, a user's principal keys (`PRINCIPAL_RESIDUE`), then the Postgres
-    authority's (`pg:`)."""
+    ClickHouse tables, a user's principal keys (`PRINCIPAL_RESIDUE`) and proven-query
+    keys (`PROVEN_RESIDUE`), then the Postgres authority's (`pg:`)."""
     return [
         *(s.table for s in _substrates(scope_type) if s.counted_in(scope_type)),
         *_principal_keys(scope_type),
+        *_proven_keys(scope_type),
         *_pg_census(scope_type),
     ]
 
@@ -2216,6 +2224,8 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
             out.setdefault(step, []).append(s.table)
     if keys := _principal_keys(scope_type):
         out[_PRINCIPAL_OWNER] = keys
+    if keys := _proven_keys(scope_type):
+        out[PROVEN_STEP] = keys
     for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
@@ -2549,6 +2559,7 @@ async def table_residue(
         for table, n in (await _erased_message_residue(org, params, ch)).items():
             out[table] += n
         out.update(await count_principals(org, params["spellings"], named=named, ch=ch))
+        out.update(await count_proven_queries(org, params["spellings"], ch=ch))
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
 

@@ -562,6 +562,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
 # deleted, with the summaries built from them, in `memory.retire`.
 USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory.refusals", _SILENT),
+    ("memory.proven_query_by_actor", ()),
     ("memory.tombstone", ((U, "loom.memory"),)),
     (
         "consolidated.tombstone",

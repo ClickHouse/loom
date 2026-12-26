@@ -143,8 +143,10 @@ from server.erasure.store.predicates import (
     RESOLVER_ERASED,
     label_actors,
     pg_names_user,
+    pg_proven_query_actor,
     resolver_pattern,
 )
+from server.erasure.store.steps_proven import PROVEN_PREFIX, PROVEN_STEP
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import (
@@ -2728,6 +2730,34 @@ _PRINCIPALS_STEP = "pg_memory_principals.scrub"
 PG_PRINCIPAL_CENSUS = {
     f"{c}:pg:{t}": _PRINCIPALS_STEP for t in _PG_MEMORY_ROWS for c in MEMORY_PRINCIPALS
 }
+# A user's shared proven-query records, found by the principal their writer names as
+# `steps_proven` finds them in ClickHouse: the heads and the journal's rows, each with its
+# predicate over the user's spellings bound as `$2`. Counted in a user scope beside the
+# ClickHouse rows, and purged by the same step.
+_PG_PROVEN: dict[str, str] = {
+    _MEMORY_HEADS: pg_proven_query_actor("row", "row->>'actor'", "$2"),
+    _MEMORY_JOURNAL: pg_proven_query_actor("(payload->'row')", "actor", "$2"),
+}
+PG_PROVEN_CENSUS = {f"{PROVEN_PREFIX}pg:{t}": PROVEN_STEP for t in _PG_PROVEN}
+
+
+async def pg_proven_query_keys(org: str, spellings: Sequence[str]) -> dict[str, list[str]]:
+    """The keys of the records the user (`spellings`, lower-cased) wrote that the
+    authority holds, by namespace, each sorted, read on a connection of its own: the
+    org's shared rows, with no statement timeout."""
+    names = [s for s in spellings if not pg.unstorable(s)]
+    if not names or pg.unstorable(org):
+        return {}  # no row holds what Postgres cannot store
+    sql = " UNION ".join(
+        f"SELECT namespace, memory_key FROM {t} WHERE org = $1 AND {pred}"
+        for t, pred in _PG_PROVEN.items()
+    )
+    async with pg.dedicated(session_class="long") as conn:
+        rows = await conn.fetch(sql, org, names)
+    found: dict[str, set[str]] = {}
+    for r in rows:
+        found.setdefault(str(r["namespace"]), set()).add(str(r["memory_key"]))
+    return {ns: sorted(keys) for ns, keys in sorted(found.items())}
 
 
 def _memory_row(table: str) -> str:
@@ -4730,13 +4760,14 @@ PG_SESSION = frozenset(
 def pg_census(scope_type: str) -> dict[str, str]:
     """PG_CENSUS's substrates a scope counts: a user scope leaves out PG_NAMESPACE_ONLY and
     adds the memory rows of any writer that name the user as the principal of an act on
-    the memory (`PG_PRINCIPAL_CENSUS`), and a session scope counts PG_SESSION alone."""
+    the memory (`PG_PRINCIPAL_CENSUS`) and the user's shared proven-query records
+    (`PG_PROVEN_CENSUS`), and a session scope counts PG_SESSION alone."""
     if scope_type == "namespace":
         return PG_CENSUS
     if scope_type == "session":
         return {t: step for t, step in PG_CENSUS.items() if t in PG_SESSION}
     kept = {t: step for t, step in PG_CENSUS.items() if t not in PG_NAMESPACE_ONLY}
-    return kept | PG_PRINCIPAL_CENSUS
+    return kept | PG_PRINCIPAL_CENSUS | PG_PROVEN_CENSUS
 
 
 # The governance outbox, in Postgres and in ClickHouse (`census.NO_MEMORY_CONTENT`).
@@ -5588,7 +5619,8 @@ async def _residue_no_user_id_finds(
     """A user scope's rows that no user id finds, as the user's steps take them: the org's
     curator drafts whose report is gone, whatever the user id (a candidate has no user
     column), the rows written by the user (`_BY_ACTOR`) or that name the user
-    (`_BY_PERSON`) under any spelling (`_names_held`, over the storable `names`), and the
+    (`_BY_PERSON`) under any spelling (`_names_held`, over the storable `names`), the
+    shared proven-query records the user wrote (`_PG_PROVEN`), and the
     memory rows of any writer that name the user as the principal of an act on the memory
     (`PG_PRINCIPAL_CENSUS`), the writer and the resolver on the memories `named`, read
     here under all the `spellings` when the caller passes None."""
@@ -5600,6 +5632,11 @@ async def _residue_no_user_id_finds(
     for table, (held, bound) in _names_held(org, names).items():
         sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
         out["pg:" + table] = await _count_named(conn, sql, org, bound)
+    for table, pred in _PG_PROVEN.items():
+        n = await conn.fetchval(
+            f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, names
+        )
+        out[f"{PROVEN_PREFIX}pg:{table}"] = int(n or 0)
     return out | await _count_principals(conn, org, names, named)
 
 

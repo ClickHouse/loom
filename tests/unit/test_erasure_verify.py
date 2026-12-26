@@ -16,6 +16,7 @@ from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_proven
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -314,15 +315,17 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.speaker_outside_rows" in out
     # the staging rows of the vector index builds that copied the user's vectors
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
-    assert len(out) == 127
+    # the shared proven queries the user wrote, and their history
+    assert set(steps_proven.PROVEN_RESIDUE) <= set(out)
+    assert len(out) == 129
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
     # Each count is the user's, but the principals', which find any writer's memories by the
-    # user's spellings.
+    # user's spellings, and the proven queries', which find the user's records by them.
     for sql, params in ch.query_one_calls:
-        if "verified_by" in sql:
+        if "verified_by" in sql or "memory_type = 'proven_query'" in sql:
             assert params == {"org": "o", "spellings": ["alice"]}
         else:
             assert params["uid"] == "alice"

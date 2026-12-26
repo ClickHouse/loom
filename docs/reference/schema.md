@@ -347,7 +347,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `live_specs` | `ReplacingMergeTree(version)` | `(org, namespace, source_name, spec_digest, operation)` |  |  |  |
 | `llm_response_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(7)` |  |
 | `machine_identities` | `ReplacingMergeTree(version)` | `name` |  |  |  |
-| `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 12 skip index (bloom_filter, minmax, ngrambf_v1, set) |
+| `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 13 skip index (bloom_filter, minmax, ngrambf_v1, set) |
 | `memory_ask_precedents` | `ReplacingMergeTree(version)` | `(org, namespace, precedent_key)` |  | `created_at + toIntervalDay(30)` |  |
 | `memory_belief_sources` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, evidence_id)` |  |  |  |
 | `memory_categories` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, category_id)` |  |  |  |
@@ -388,7 +388,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_vector_state` | `ReplacingMergeTree(written_at)` | `(org, namespace, slot)` |  |  |  |
 | `memory_vectors` | `MergeTree` | `(org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)` | `(org, namespace, embedding_model, scope)` |  | 1 skip index (vector_similarity) |
 | `memory_vectors_staging` | `MergeTree` | `(org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)` | `(org, namespace, embedding_model, scope)` |  | 1 skip index (vector_similarity) |
-| `memory_versions` | `ReplacingMergeTree` | `(org, namespace, agent, user_id, session_id, memory_key, version)` | `toYYYYMM(created_at)` |  | 3 skip index (bloom_filter); 1 projection |
+| `memory_versions` | `ReplacingMergeTree` | `(org, namespace, agent, user_id, session_id, memory_key, version)` | `toYYYYMM(created_at)` |  | 4 skip index (bloom_filter); 1 projection |
 | `memory_webhook_attempts` | `MergeTree` | `(event_id, version)` | `toDate(recorded_at)` | `toDateTime(recorded_at) + toIntervalDay(3)` |  |
 | `memory_webhook_outbox` | `MergeTree` | `(org, namespace, webhook_id, occurred_at, event_id)` | `toDate(occurred_at)` | `toDateTime(occurred_at) + toIntervalDay(3)` |  |
 | `memory_webhooks` | `ReplacingMergeTree(version)` | `(org, namespace, webhook_id)` |  |  |  |

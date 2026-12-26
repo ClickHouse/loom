@@ -124,6 +124,7 @@ from server.erasure.store import (
     steps_memory,
     steps_pg,
     steps_principals,
+    steps_proven,
 )
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
@@ -2211,6 +2212,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
         contact_keys=[],
         spellings=["ada"],
+    ),
+    # The shared proven-query records a user erasure purges by their writer.
+    "proven query keys": lambda c: steps_proven.proven_query_keys(
+        "acme",
+        ["ada"],
+        ch=c,  # type: ignore[arg-type]
     ),
     "speaker erasure census": _speaker_census,
     "speaker people-field decisions": _speaker_people_fields,

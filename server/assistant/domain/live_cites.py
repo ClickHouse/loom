@@ -9,7 +9,7 @@ belong to the app layer."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 # The op whose results this module reads.
@@ -95,3 +95,43 @@ def matches(
         if succeeded(c) and (d := digest(c)).startswith(prefix):
             found.setdefault(d, c)
     return found
+
+
+def cited_calls(
+    requests: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]], prefixes: Iterable[str]
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """The (request entry, reply entry) of the call each verified citation names, once
+    per call. `requests` holds each `live.query` request's arguments and result, in call
+    order; `prefixes` the digest each verified citation wrote. A citation names the first
+    successful call of its digest (`matches`), and the request entry is the call at the
+    same place of the same request, which the reply answers under its `id`: a reply entry
+    with no such request entry is left out."""
+    pairs = [
+        (request, reply)
+        for arguments, result in requests
+        for request, reply in _placed(arguments, result)
+    ]
+    chosen: dict[str, tuple[Mapping[str, Any], Mapping[str, Any]]] = {}
+    for prefix in prefixes:
+        hit = matches([reply for _, reply in pairs], prefix)
+        if len(hit) != 1:
+            continue
+        (named,) = hit.values()
+        for request, reply in pairs:
+            if reply is named:
+                chosen.setdefault(digest(reply), (request, reply))
+                break
+    return list(chosen.values())
+
+
+def _placed(
+    arguments: Mapping[str, Any], result: Mapping[str, Any]
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """Each call of a request with its answer: the answers come in the request's order,
+    each under the call's `id`, or `c<place>` for a call that sent none."""
+    sent = calls(arguments)
+    return [
+        (request, reply)
+        for at, (request, reply) in enumerate(zip(sent, calls(result), strict=False))
+        if reply.get("id") == (request.get("id") or f"c{at}")
+    ]

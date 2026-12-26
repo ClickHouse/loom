@@ -25,6 +25,7 @@ from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
+from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -355,6 +356,17 @@ CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_rol
 PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
 
 
+# The principal a memory row's actor names, as the `actor_subject_bloom` index holds it:
+# the migration's expression, byte for byte (tests/unit/test_proven_query_migration.py).
+ACTOR_SUBJECT = f"lowerUTF8(replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', ''))"
+# A shared proven-query record (`server.live.domain.proven`) the user wrote, under one of
+# their spellings: `IN`, the form the bloom index serves.
+PROVEN_QUERY_ACTOR = (
+    f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
+    f" AND {ACTOR_SUBJECT} IN {{spellings:Array(String)}})"
+)
+
+
 def names_user(column: str) -> str:
     """A principal column (`kind:subject`) naming the user under one of their spellings
     (`spellings`, lower-cased)."""
@@ -423,6 +435,16 @@ def pg_names_user(principal: str, param: str) -> str:
     """In Postgres, the principal `principal` (SQL text, `kind:subject`) naming the user under
     one of their spellings (`param`, lower-cased), as `names_user`."""
     return f"lower(regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
+
+
+def pg_proven_query_actor(row: str, actor: str, param: str) -> str:
+    """In Postgres, `PROVEN_QUERY_ACTOR` over a table holding the identity columns, whose
+    memory row is `row` (SQL text, JSON) and its writer `actor`, the user's spellings
+    bound as `param`."""
+    return (
+        f"(agent = '-' AND user_id = '-' AND session_id = '-'"
+        f" AND {row}->>'memory_type' = '{PROVEN_QUERY}' AND {pg_names_user(actor, param)})"
+    )
 
 
 # A character ClickHouse's and Postgres's regular expressions both read as itself once a

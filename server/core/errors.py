@@ -2224,7 +2224,8 @@ class OverloadedError(LoomServerError):
     live replica lacks the live source tables, a person erasure (`erasure.request`, scope
     `speaker`) whose preview record holds a derived document, memory or shadow row, and a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    (`delegation.revoke`), and a `learnings.review` promote of a proposed live operation,
+    which a later build approves; a live source's add, rotate or remove while another change of
     the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,

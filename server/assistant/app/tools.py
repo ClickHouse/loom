@@ -46,7 +46,7 @@ from server.core.errors import (
 from server.core.read_envelope import RESUME_ARGS, LegCoverage
 from server.identity.domain.read_scope import keeps_audience
 from server.live.api.models import LiveCallIn
-from server.live.app.query import parse_address
+from server.live.app.query import parse_address, parse_source
 from server.llm import endpoint_posture
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
@@ -116,16 +116,18 @@ RESULT_HEADROOM_CHARS: Final = 512
 _LIVE_PAGE: Final = frozenset({"handle", "offset", "limit", "format"})
 # The input the host sets on every live request that runs calls: how long it may wait.
 _LIVE_DEADLINE: Final = "deadline_ms"
-# The keys of an ad hoc statement on a live source: an answer runs approved operations
+# The key of an ad hoc PromQL query: an answer runs approved operations and ad hoc SQL
 # only, so a call carrying one is refused before the rest of its keys are checked, and
-# the call the model is offered holds none of them (`_named_calls`).
-_AD_HOC_KEYS: Final = frozenset({"source", "sql", "promql"})
+# the call the model is offered does not hold it (`_offered_calls`).
+_PROMQL_KEY: Final = "promql"
 _CALL_KEYS: Final = frozenset(LiveCallIn.model_fields)
 # What the model reads of one call of `live.query`, in place of `LiveCallIn`'s own
-# description, which names the ad hoc statements an answer never runs.
-_NAMED_CALL: Final = (
+# description, which names the PromQL queries an answer never runs.
+_OFFERED_CALL: Final = (
     "One call of an approved operation: its `op`, <namespace>/<live source>/<operation>, "
-    "and its typed `params`."
+    "and its typed `params`. Or one read-only SQL statement, `sql`, on a live source, "
+    "`source` as <namespace>/<live source>, which runs only where its admin turned ad "
+    "hoc SQL on."
 )
 # not a setting: the least time worth sending a live call in, before the answer's
 # wrap-up threshold; with less left, the call is refused
@@ -398,7 +400,7 @@ class Tools:
             if "$defs" in schema:
                 schema["$defs"] = _unmarked(schema["$defs"])
             if op.name == LIVE_OP:
-                schema["$defs"] = _named_calls(schema["$defs"])
+                schema["$defs"] = _offered_calls(schema["$defs"])
             tools.append(
                 {
                     "type": "function",
@@ -598,20 +600,23 @@ class Tools:
 
     def _live_refusal(self, args: Mapping[str, Any], left_ms: int | None) -> Recoverable | None:
         """Why a `live.query` request is refused before it is sent, as the model reads it,
-        or None to send it; `left_ms` is the time it may use. Two checks end the answer
-        instead: a call with a key no live call takes (`tool_outside_plan`), and a call of
-        a namespace outside the answer's set (`namespace_not_in_set`). A read of a stored
-        result's page holds no calls, and counts as one."""
+        or None to send it; `left_ms` is the time it may use. A call runs an approved
+        operation (`op`) or ad hoc SQL on a live source (`source` and `sql`), which the
+        live plane runs only where the source admits it; one with PromQL is refused. Two
+        checks end the answer instead: a call with a key no live call takes, or that names
+        neither an operation nor a source (`tool_outside_plan`), and a call of a namespace
+        outside the answer's set (`namespace_not_in_set`). A read of a stored result's page
+        holds no calls, and counts as one."""
         entries = live_cites.calls(args)
-        if any(_AD_HOC_KEYS & c.keys() for c in entries):
+        if any(_PROMQL_KEY in c for c in entries):
             return Recoverable("NAMED_OPERATIONS_ONLY", "this answer runs named operations only")
-        if any(set(c) - _CALL_KEYS or not isinstance(c.get("op"), str) for c in entries):
+        if any(set(c) - _CALL_KEYS or not _names_a_target(c) for c in entries):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
         # An address that does not parse is sent on: the live plane answers it not_found,
         # with the operations it may have meant.
-        named = {address[0] for c in entries if (address := parse_address(c["op"]))}
+        named = {namespace for c in entries for namespace in _namespaces(c)}
         if not named.issubset(self.members):
             # Names only what the answer may read, never the namespace the model sent.
             raise AssistantUpstreamError(
@@ -923,13 +928,13 @@ def _next_page(result: dict[str, Any]) -> str:
     return handle if isinstance(handle, str) else ""
 
 
-def _named_calls(defs: dict[str, Any]) -> dict[str, Any]:
-    """`live.query`'s nested models with each call an approved operation's alone: no ad
-    hoc statement (`_AD_HOC_KEYS`), which the host refuses, and its `op` required."""
+def _offered_calls(defs: dict[str, Any]) -> dict[str, Any]:
+    """`live.query`'s nested models with each call an approved operation's or an ad hoc
+    SQL statement's: no PromQL query (`_PROMQL_KEY`), which the host refuses."""
     call = defs[LiveCallIn.__name__]
-    properties = {k: v for k, v in call["properties"].items() if k not in _AD_HOC_KEYS}
-    named = {**call, "description": _NAMED_CALL, "properties": properties, "required": ["op"]}
-    return {**defs, LiveCallIn.__name__: named}
+    properties = {k: v for k, v in call["properties"].items() if k != _PROMQL_KEY}
+    offered = {**call, "description": _OFFERED_CALL, "properties": properties}
+    return {**defs, LiveCallIn.__name__: offered}
 
 
 def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
@@ -965,6 +970,25 @@ def _live_inputs(raw: Mapping[str, Any], offered: AbstractSet[str]) -> dict[str,
         for k, v in raw.items()
         if k != _LIVE_DEADLINE and (v is not None or k not in offered | _LIVE_PAGE)
     }
+
+
+def _names_a_target(call: Mapping[str, Any]) -> bool:
+    """Whether a live call names an operation or a live source as text. A call that names
+    both, or a source without a statement, is sent on: the live plane refuses its shape
+    as an input the model can correct."""
+    return isinstance(call.get("op"), str) or isinstance(call.get("source"), str)
+
+
+def _namespaces(call: Mapping[str, Any]) -> set[str]:
+    """The namespaces a live call names: its operation's and its live source's, those
+    that parse."""
+    op, source = call.get("op"), call.get("source")
+    found = set()
+    if isinstance(op, str) and (address := parse_address(op)):
+        found.add(address[0])
+    if isinstance(source, str) and (parsed := parse_source(source)):
+        found.add(parsed[0])
+    return found
 
 
 def _runs_or_pages(args: Mapping[str, Any]) -> bool:

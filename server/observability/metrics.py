@@ -238,6 +238,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_registrations_tier_held: Any = None
 _live_owner_notices: Any = None
+_live_proven: Any = None
 _live_verifies: Any = None
 _fetch_fresh: Any = None
 _live_cancels: Any = None
@@ -1923,7 +1924,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_registrations_tier_held
-    global _live_owner_notices
+    global _live_owner_notices, _live_proven
     global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
@@ -1980,6 +1981,14 @@ def _init_live_instruments(meter: Any) -> None:
         name="loom.live.owner_notices",
         description="Notices to a live source's owners, by kind: a source its checklist refused "
         "(refused), or operations whose golden-parameter probe turned failing (probe_failing)",
+        unit="1",
+    )
+    # A rising share of `skipped` beside `kept` says cited statements leave no record:
+    # their sources are gone or not ClickHouse, or their records cannot be stored.
+    _live_proven = meter.create_counter(
+        name="loom.live.proven",
+        description="Proven queries, by result: a cited statement kept as a record (kept) or "
+        "not (skipped), or a record a refused statement was offered (returned)",
         unit="1",
     )
     # Every `fresh.verify` outside private work. A rising share of `unavailable` or
@@ -3268,6 +3277,16 @@ def record_live_owner_notice(*, kind: str) -> None:
         return
     try:
         _live_owner_notices.add(1, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_live_proven(*, result: str, n: int = 1) -> None:
+    """`n` ticks of `loom.live.proven`: `kept`, `skipped` or `returned`. Never raises."""
+    if _live_proven is None:
+        return
+    try:
+        _live_proven.add(n, attributes={"result": result})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

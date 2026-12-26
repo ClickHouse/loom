@@ -24,6 +24,7 @@ from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Cut, Envelope
 from server.live.domain.formats import Format
 from server.live.domain.model import LegResult
+from server.live.domain.proven import ProvenParam
 from server.live.domain.reduce import REDUCE_GROUPS_MAX
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -294,6 +295,24 @@ class LiveReceipt(BaseModel):
     params_digest: str
     # The rows the digest covers.
     rows: int
+
+
+class ProvenQueryOut(BaseModel):
+    """A statement that ran over the refused statement's tables, as a `sql_refused`
+    rewrite's `proven_queries` lists it: its literals written `{pN:Type}`, the type of
+    each and the value each held when it ran."""
+
+    # The statement as it ran, each literal a typed parameter.
+    statement: Annotated[str, CONTENT]
+    params: list[ProvenParam]
+    # The value each parameter held, by name.
+    example: Annotated[dict[str, str | int | float], CONTENT]
+    # The live source's tables it reads, as lower-case `db.table`.
+    tables: Annotated[list[str], CONTENT]
+    # When the live source read its rows.
+    as_of: datetime | None = None
+    # The key of its record, which memory.get reads in the source's namespace.
+    memory_key: str
 
 
 class LiveCallResult(BaseModel):

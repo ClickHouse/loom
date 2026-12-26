@@ -398,6 +398,33 @@ async def test_only_the_extractors_decisions_are_purged(world: _World) -> None:
     assert world.log == []
 
 
+async def test_keys_of_another_identity_are_purged_without_lineage(world: _World) -> None:
+    shared = ("-", "-", "-")
+    world.instant = True
+    world.versions_left = {"proven_query:q:1"}
+    keys = [("team", *shared, "proven_query:q:1"), ("team", *shared, "proven_query:q:2")]
+    with pytest.raises(ValueError):
+        await app.purge_keys(
+            ORG,
+            [*keys, _key("team", "decision:a")],
+            identity=shared,
+            lineage=False,
+            cause="erasure",
+            pass_id="s1",
+            vectors="now",
+        )
+    assert world.log == []
+    confirmed = await app.purge_keys(
+        ORG, keys, identity=shared, lineage=False, cause="erasure", pass_id="s1", vectors="now"
+    )
+    # Both keys' rows read clean once the history's mutation ran; no edge is read or
+    # written and no page is queued.
+    assert confirmed == keys
+    assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
+    assert world.edge_writes == [] and world.focused == []
+    assert {step[1] for step in world.identities if step[0] == "incarnations"} == {shared}
+
+
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m2")}
     world.incarnations = {"decision:a": {"m1"}}

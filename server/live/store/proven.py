@@ -1,0 +1,63 @@
+"""The keys of a live source's proven-query records (`server.live.domain.proven`): a
+primary-key range read over the source's key prefix in its namespace, at the shared
+identity, since `loom.memory` sorts by (org, namespace, agent, user_id, session_id,
+memory_key). Only a record the live plane wrote answers: its type, its reserved trace and
+its key together, which no caller's write carries. The caller reads the rows themselves as
+the request is served them."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Final
+
+from server.core.repo_base import _CHClient, _default_client
+from server.live.domain.proven import EXAMPLES_MAX, key_prefix
+from server.memory.domain.delete_marks import PROVEN_TRACE
+from server.memory.domain.memory_types import PROVEN_QUERY
+
+# At most one key per shape (the key's third part), the most tables in common first, then
+# the newest.
+_EXAMPLE_KEYS: Final = """
+SELECT memory_key
+FROM loom.memory FINAL
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND agent = '-' AND user_id = '-' AND session_id = '-'
+  AND startsWith(memory_key, {prefix:String})
+  AND memory_type = {type:String}
+  AND startsWith(source_trace, {trace:String})
+  AND tombstoned_at IS NULL AND status = 'active'
+  AND hasAny(tags, {table_tags:Array(String)})
+ORDER BY length(arrayIntersect(tags, {table_tags:Array(String)})) DESC, created_at DESC,
+  memory_key
+LIMIT 1 BY splitByChar(':', memory_key)[3]
+LIMIT {limit:UInt8}
+"""
+
+
+async def example_keys(
+    org: str,
+    namespace: str,
+    source_name: str,
+    table_tags: Sequence[str],
+    *,
+    limit: int = EXAMPLES_MAX,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The keys of up to `limit` records of `source_name` in `namespace` that carry one
+    of `table_tags`, one per shape, best overlap first, then newest."""
+    if not table_tags:
+        return []
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _EXAMPLE_KEYS,
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": key_prefix(source_name),
+            "type": PROVEN_QUERY,
+            "trace": PROVEN_TRACE,
+            "table_tags": list(table_tags),
+            "limit": limit,
+        },
+    )
+    return [str(r["memory_key"]) for r in rows]

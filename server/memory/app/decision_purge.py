@@ -26,6 +26,9 @@ rows go once, after the groups, so one writer's never keeps the next waiting. It
 check alone confirms a row, and it writes no lineage edge: a derived extractor decision's
 are its own cascade's. A group that fails is the next pass's, and a stopped pass starts no
 further group.
+
+`purge_keys` runs `purge_decisions`' steps over the keys of another identity, with no
+lineage: the shared proven-query records a user erasure removes by their writer.
 """
 
 from __future__ import annotations
@@ -94,12 +97,12 @@ async def mutations_behind() -> bool:
     return any(n >= MUTATIONS_AHEAD_PER_TABLE for n in running.values())
 
 
-def _groups(keys: Sequence[MemoryKey]) -> dict[str, list[str]]:
+def _groups(keys: Sequence[MemoryKey], identity: store.Identity) -> dict[str, list[str]]:
     """The keys by namespace; ValueError for a key of another identity."""
     out: dict[str, set[str]] = defaultdict(set)
     for ns, agent, user_id, session_id, key in keys:
-        if (agent, user_id, session_id) != store.EXTRACTOR:
-            raise ValueError("purge_decisions takes the extractor's decisions only")
+        if (agent, user_id, session_id) != identity:
+            raise ValueError("a purge takes the keys of its own identity only")
         out[ns].add(key)
     return {ns: sorted(ks) for ns, ks in sorted(out.items())}
 
@@ -151,29 +154,65 @@ async def purge_decisions(
     `saga`: the erasure whose receipt counts the content keys the purge deletes ('' for
     none). Idempotent. Answers the keys confirmed purged (edges written `deleted`); the
     caller calls again with the rest."""
+    confirmed = await purge_keys(
+        org,
+        keys,
+        identity=store.EXTRACTOR,
+        lineage=True,
+        cause=cause,
+        pass_id=pass_id,
+        vectors=vectors,
+        due_by=due_by,
+        saga=saga,
+    )
+    return len(confirmed)
+
+
+async def mutations_running() -> bool:
+    """True while a table of `MUTATION_TABLES` runs a mutation, any writer's: a caller
+    waiting on its purge's own mutations reads the keys again once none runs."""
+    return bool(await store.unfinished_mutations())
+
+
+async def purge_keys(
+    org: str,
+    keys: Sequence[MemoryKey],
+    *,
+    identity: store.Identity,
+    lineage: bool,
+    cause: str,
+    pass_id: str,
+    vectors: Literal["now", "window"],
+    due_by: datetime | None = None,
+    saga: str = "",
+) -> list[MemoryKey]:
+    """`purge_decisions` for the keys of `identity`: a key of another identity raises
+    ValueError. `lineage` (the extractor's decisions, which alone have lineage edges)
+    writes a confirmed key's edges `deleted` and queues the pages resting on it; without
+    it a key is confirmed once its residue check finds nothing left, as the shared
+    records a user erasure removes by their writer are. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
-    confirmed = 0
-    for namespace, names in _groups(keys).items():
+    confirmed: list[MemoryKey] = []
+    for namespace, names in _groups(keys, identity).items():
         for start in range(0, len(names), store.GROUP_KEYS):
             group = names[start : start + store.GROUP_KEYS]
             with governance_journal.not_journalled("decision.purge"):
-                ready = await _purge_group(
+                done = await _purge_group(
                     org,
                     namespace,
-                    store.EXTRACTOR,
+                    identity,
                     group,
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
                 )
-                if not ready:
-                    continue
-                clean = [(namespace, *store.EXTRACTOR, k) for k in ready]
-                done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
-                if done:
-                    await _focus_resting(org, namespace, done)
-            confirmed += len(done)
+                if done and lineage:
+                    clean = [(namespace, *identity, k) for k in done]
+                    done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
+                    if done:
+                        await _focus_resting(org, namespace, done)
+            confirmed += [(namespace, *identity, k) for k in done]
     return confirmed
 
 
