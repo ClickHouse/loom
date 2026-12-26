@@ -27,8 +27,8 @@ from server.erasure.domain.scope_sentences import DERIVED_LINE, SCOPE_SENTENCES
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _in_process, _speakers
+from tests.integration._document_search import post_op
 from tests.integration._eventually import eventually
-from tests.integration._migration_guide import served_call
 from tests.integration._resources import unique_org
 from tests.unit._migration_example import load_example
 
@@ -120,8 +120,8 @@ def _preview_request(org: str, ns: str) -> dict[str, Any]:
 
 async def _finished(server: httpx.AsyncClient, admin: str, org: str, erasure_id: str) -> Any:
     async def ended() -> Any:
-        status = await served_call(
-            server, admin, "erasure.status", {"org": org, "erasure_id": erasure_id}
+        status = await post_op(
+            server, "erasure.status", {"org": org, "erasure_id": erasure_id}, admin
         )
         return status if status.get("status") in ("completed", "failed", "abandoned") else None
 
@@ -141,7 +141,7 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
 
     async with httpx.AsyncClient(base_url=url, timeout=90) as server:
         request = _preview_request(org, ns)
-        answer = await served_call(server, admin, "erasure.speaker_preview", request)
+        answer = await post_op(server, "erasure.speaker_preview", request, admin)
         [block] = answer["namespaces"]
         assert uri in {d["source_uri"] for d in block["documents"]}
         listed = {(r["kind"], r["key"]): r for r in block["derived_rows"]}
@@ -153,7 +153,7 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
         body = speaker_request_from_preview(
             {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-7"
         )
-        started = await served_call(server, admin, "erasure.request", {"org": org, **body})
+        started = await post_op(server, "erasure.request", {"org": org, **body}, admin)
         status = await _finished(server, admin, org, started["erasure_id"])
         assert (status["status"], status["residue_count"]) == ("completed", 0), status
 
@@ -161,19 +161,19 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
         # version up to it, which its history lists with no text. The run-only one stays
         # as written.
         key = {"org": org, "namespace": ns, "agent": AGENT}
-        gone = await served_call(server, admin, "memory.get", {**key, "memory_key": WITH_CITATIONS})
+        gone = await post_op(server, "memory.get", {**key, "memory_key": WITH_CITATIONS}, admin)
         assert gone["found"] is False
         await eventually(
             _versions_erased(ch_client, org, WITH_CITATIONS),
             max_wait=60,
             description="every version of the cited answer erased",
         )
-        history = await served_call(
-            server, admin, "memory.history", {**key, "memory_key": WITH_CITATIONS}
+        history = await post_op(
+            server, "memory.history", {**key, "memory_key": WITH_CITATIONS}, admin
         )
         assert history["rows"] and all(r["redacted_at"] for r in history["rows"]), history
         assert QUOTE not in json.dumps(history)
-        kept = await served_call(server, admin, "memory.get", {**key, "memory_key": RUN_ONLY})
+        kept = await post_op(server, "memory.get", {**key, "memory_key": RUN_ONLY}, admin)
         assert (kept["found"], kept["value"]) == (True, RUN_ONLY_ANSWER)
         assert status["scope_sentence"] == SCOPE_SENTENCES["namespace_admin"]
         assert status["derived_line"] == DERIVED_LINE
@@ -181,8 +181,8 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
         # Another org's admin of a namespace of the same name finds nothing of this org.
         other = unique_org("mig-guide-provenance")
         outsider = mint_test_token(org=other, namespaces=[ns], roles=["admin"], subject="ada")
-        elsewhere = await served_call(
-            server, outsider, "erasure.speaker_preview", _preview_request(other, ns)
+        elsewhere = await post_op(
+            server, "erasure.speaker_preview", _preview_request(other, ns), outsider
         )
-        for found in elsewhere["namespaces"]:
-            assert (found["documents"], found["derived_rows"]) == ([], [])
+        [found] = elsewhere["namespaces"]
+        assert (found["namespace"], found["documents"], found["derived_rows"]) == (ns, [], [])

@@ -1,6 +1,5 @@
-"""The labels examples of docs/guides/migrate-agent-framework.md (`stage_one`, `stage_two`,
-`publish_unlabelled`) run as shipped by bot x of `label_world`, on a client built with
-`require_write_labels`.
+"""The labels examples of docs/guides/migrate-agent-framework.md (`stage_one`, `stage_two`)
+run as shipped by bot x of `label_world`, on a client built with `require_write_labels`.
 
 Stage one reads the restricted namespace `r1` under its run and writes its ledger into the
 company-wide `c`, labelled with `r1`. Stage two, a new client, begins its run under stage
@@ -140,7 +139,10 @@ async def test_an_empty_label_after_a_read_is_refused(seeded: World) -> None:
         run_id = (await agent.client.run.begin({"goal": "publish"}))["run_id"]
         await agent.client.knowledge.search({"namespace": "r1", "query": QUERY}, run_id=run_id)
         with pytest.raises(ValidationError) as refused:
-            await example.publish_unlabelled(agent, SUMMARY_URI, SUMMARY, run_id=run_id)
+            # Content from outside Loom, which a run that read through Loom may not send.
+            await agent.client.knowledge.upsert(
+                {"source_uri": SUMMARY_URI, "content": SUMMARY, "labels": []}, run_id=run_id
+            )
         got = await agent.client.knowledge.get({"source_uri": SUMMARY_URI})
     err = refused.value
     assert err.status == 422
