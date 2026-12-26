@@ -112,7 +112,6 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     cases = {
         None: "missing",
         AuthUnavailable("revocation list not loaded"): "unavailable",
-        AuthUnavailable("provisioning not read yet", reason="provisioning"): "unavailable",
         TokenError("not provisioned", reason="provisioning"): "invalid",
         TokenError("bad header", reason="malformed"): "malformed",
         TokenError("token expired: Signature has expired", reason="expired"): "expired",
@@ -123,6 +122,20 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     for error, reason in cases.items():
         assert auth_refusal_reason(error) == reason
         assert reason in AUTH_REFUSAL_REASONS
+
+
+def test_every_wait_class_carries_a_reason_the_refusal_metric_lists() -> None:
+    """`auth_refusal_reason` reads a wait's `reason` as any other refusal's, and a wait
+    is raised with its class's: one the metric does not list would count as `invalid`,
+    a token the server judged."""
+
+    def _with_subclasses(cls: type) -> list[type]:
+        return [cls, *(c for sub in cls.__subclasses__() for c in _with_subclasses(sub))]
+
+    waits = _with_subclasses(AuthUnavailable)
+    assert len(waits) > 1
+    assert {wait.__name__: wait.reason for wait in waits if wait.reason == "invalid"} == {}
+    assert sorted({wait.reason for wait in waits} - set(AUTH_REFUSAL_REASONS)) == []
 
 
 def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:

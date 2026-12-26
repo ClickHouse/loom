@@ -670,6 +670,7 @@
   "memory.search_trace::digest_descent": 1,
   "memory.search_trace::diversify": 1,
   "memory.search_trace::diversify_session_cap": 1,
+  "memory.search_trace::entity_type": 1,
   "memory.search_trace::exclude_keys": 1,
   "memory.search_trace::exclude_tags": 1,
   "memory.search_trace::explain": 1,

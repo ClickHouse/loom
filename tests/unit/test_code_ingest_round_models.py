@@ -239,7 +239,14 @@ class _Probe(_Repo):
         return ""
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = 20, path: str = ""
+        self,
+        org: str,
+        ns: str,
+        name: str,
+        *,
+        limit: int = 20,
+        path: str = "",
+        path_prefix: str = "",
     ) -> list:
         self.reads.append(f"byname:{name}")
         return []

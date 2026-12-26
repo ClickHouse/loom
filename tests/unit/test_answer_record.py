@@ -323,7 +323,7 @@ async def _ended_events(ticket: runtime.Ticket, answer: runtime.Answer) -> list[
     data, and `[DONE]` as the string."""
     checked = await runtime._checked(ticket, answer)
     events: list[Any] = []
-    async for chunk in runtime._ended(ticket, answer, checked, live=True):
+    async for chunk in runtime._ended(ticket, answer, checked, progress=True):
         data = chunk.decode().removeprefix("data: ").strip()
         events.append(data if data == "[DONE]" else json.loads(data))
     return events
