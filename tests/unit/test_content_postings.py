@@ -284,6 +284,48 @@ def test_the_leg_statement_reads_one_range_a_term_and_only_readable_groups() -> 
     assert store.readable_groups({}) == ("0", {})
 
 
+def test_the_leg_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    t = postings.term_id("alpha")
+    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, (10_000,) + (0,) * 15)})}
+    s = content_bm25.settings
+    monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 1000)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.3)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 8.0)
+
+    def cutoff(share: float) -> int:
+        (r,) = content_bm25.leg_ranges(stats, [t], {1: share})
+        assert r.cutoff is not None
+        return int.from_bytes(r.cutoff, "big")
+
+    full = cutoff(1.0)
+    assert cutoff(0.1) / full == pytest.approx(3.0, rel=1e-6)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 2.0)
+    assert cutoff(0.1) / full == pytest.approx(2.0, rel=1e-6)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.1)
+    assert cutoff(0.1) == full
+    monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 500)
+    assert cutoff(1.0) / full == pytest.approx(0.5, rel=1e-6)
+    monkeypatch.setattr(s, "knowledge_content_lexical_candidates", 50)
+    ranges = content_bm25.leg_ranges(stats, [t], {1: 1.0})
+    readable = store.readable_groups({1: [0]})
+    _, params = content_bm25.leg_statement(
+        9, ranges, postings.summed(stats.values(), [t]), readable
+    )
+    assert params["keep"] == 50
+
+
+def test_the_recount_runs_on_its_interval_within_one_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.workers import registry
+
+    monkeypatch.setattr(registry.settings, "knowledge_content_recount_interval_seconds", 600)
+    spec = registry.worker_spec("content_recount")
+    assert spec.interval_seconds == 600 and spec.first_pass_due is not None
+    # The lowest interval still leaves the longest settle wait (600 s) room to write.
+    assert spec.deadline_seconds() > 600
+
+
 class FakeShard:
     """A content shard client that answers `term_df` reads from rows and records what is
     sent."""
