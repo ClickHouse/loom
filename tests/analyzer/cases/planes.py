@@ -3033,8 +3033,9 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
     the read of a key's records, its active records and their field rows; the insert of
     each record again at a higher version and the read of the ones that landed; and the
-    erasure form's deletes of their lower rows and of the conflict rows naming them. `whole`
-    is a bound parameter, so one insert shape serves both forms."""
+    erasure form's deletes of their lower rows and of the conflict rows naming them, every
+    one or (a person's keys cleared) those of an owner or decision maker ref holding one of
+    the keys. `whole` is a bound parameter, so one insert shape serves both forms."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.store import record_rewrites as store
 
@@ -3046,6 +3047,7 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
+    await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
 
 
 async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:

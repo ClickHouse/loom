@@ -1,5 +1,7 @@
 """GET /v1/whoami — service-account self-introspection, and `loom whoami`, which prints
-the endpoint's answer for the same token and headers."""
+the endpoint's answer for the same token and headers. Every answer is the pinned
+`WhoamiAnswer` (`server.operations.route_contracts`), a consented bot's and a trusted
+caller's acting for a person among them."""
 
 from __future__ import annotations
 
@@ -16,8 +18,12 @@ import httpx
 import jwt as pyjwt
 import pytest
 
+from tests.integration._delegation import FRONT_DOOR, World
+from tests.integration._delegation import world as world  # the fixture
 from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import unique_org
+from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _tokens
+from tests.integration.test_delegation_tokens import served as served
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -258,3 +264,29 @@ def test_loom_whoami_from_a_bearer_that_is_not_trusted_answers_its_own_identity(
     assert cli == http
     assert (http["act"], http["acting_for_mode"], http["impersonated_by"]) == ("", "own", "")
     assert person not in json.dumps(http)
+
+
+@pytest.mark.asyncio
+async def test_whoami_answers_a_delegation_through_its_pinned_model(world: World) -> None:
+    """Fails when whoami's answer for a consented bot's token, or for a trusted caller
+    acting for the person, is not what `WhoamiAnswer` pins, or leaves out the delegated
+    mode, the consent's end or whether the person holds a grant of their own."""
+    from server.auth.route_models import WhoamiAnswer
+
+    w = world
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    await _grant_ada(w, w.ordinary)
+    delegated, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+    trusted = w.mint(org=w.org, namespaces=[w.ordinary], roles=["viewer"], subject=FRONT_DOOR)
+    answers = []
+    for bearer, acting_for in ((delegated, {}), (trusted, {"X-Loom-On-Behalf-Of": w.ada})):
+        headers = {"Authorization": f"Bearer {bearer}", **acting_for}
+        r = await w.client.get("/v1/whoami", headers=headers)
+        assert r.status_code == 200, r.text[:400]
+        assert WhoamiAnswer.answered(r.json()) == r.json()
+        answers.append(r.json())
+    by_bot, by_caller = answers
+    assert (by_bot["subject"], by_bot["acting_for_mode"]) == (w.ada, "delegated")
+    assert by_bot["delegation_id"] and isinstance(by_bot["consent_expires_at"], str)
+    assert (by_caller["effective_subject"], by_caller["impersonated_by"]) == (w.ada, FRONT_DOOR)
+    assert by_caller["holds_own_grant"] is True

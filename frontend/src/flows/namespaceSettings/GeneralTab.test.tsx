@@ -32,6 +32,7 @@ const INFO: NamespaceInfo = {
   archived_on: "2026-01-31",
   preferred_namespaces: ["docs"],
   archived_down_rank_factor: null,
+  assistant_default_namespaces: [],
   attribution_opt_out: [],
   facet_person_grouping: "allow",
   label_person_writes: false,

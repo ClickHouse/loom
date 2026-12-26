@@ -387,7 +387,8 @@ class SpeakerReceiptMirror(BaseModel):
     count: int | None = None
     # The rows derived from the person's items behind this mirror that the erasure erased,
     # scrubbed of the person's words or left outside its reach: rows stored in a mirror,
-    # or whose label carries items, which no other figure of the receipt counts. For a
+    # or whose label carries items, and the decisions stored in the mirror it purged or
+    # kept with the person removed, which no other figure of the receipt counts. For a
     # platform admin only.
     derived: int | None = None
 
@@ -515,6 +516,9 @@ class ErasureStatusOutput(BaseModel):
     titles_kept: int | None = None
     decisions_purged: int | None = None
     decisions_outside_scope: int | None = None
+    # kept decisions this erasure removed the person from (an earlier version scrubbed, a
+    # proposal deleted or the person's keys cleared), each counted once
+    decisions_person_removed: int | None = None
     found_after_preview: int | None = None
     name_only_not_erased: int | None = None
     deleted_documents_purged: int | None = None
@@ -836,6 +840,9 @@ class ErasureListRow(BaseModel):
     documents_rewritten: int | None = None
     turns_removed: int | None = None
     decisions_purged: int | None = None
+    # kept decisions this erasure removed the person from (an earlier version scrubbed, a
+    # proposal deleted or the person's keys cleared), each counted once
+    decisions_person_removed: int | None = None
     # Its documents, memories and shadow rows built from the person's items erased with
     # every version, by kind; a held document counts once its hold is released, in a
     # namespace you administer.

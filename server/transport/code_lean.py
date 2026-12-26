@@ -15,8 +15,8 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 `trace_run_id` stays: the plugin's capture hook labels outcomes with it.
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
 
-A `code.search` answer lists places unless the call asks for source with
-`bodies: "auto"` or `"preview"` (`_search_places`). An agent pays for a search reply on
+A `code.search` answer lists places unless the call selects source, paths or a preview with
+`bodies: "auto"`, `"paths"` or `"preview"` (`_search_places`). An agent pays for a search reply on
 every later request of its session, and whole bodies of five results are
 mostly source it does not read: a place says where to read and why.
 """
@@ -717,7 +717,7 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
     """A search reply lists places unless the call asks for source."""
-    return (arguments or {}).get("bodies") not in ("auto", "preview")
+    return (arguments or {}).get("bodies") not in ("auto", "preview", "paths")
 
 
 def _places_budget(arguments: dict[str, Any]) -> int:
@@ -1030,6 +1030,10 @@ def lean_code(
         )
         if note:
             out["search_note"] = note
+        if (arguments or {}).get("bodies") == "paths":
+            out["results"] = [{"path": row["path"]} for row in out.get("results", [])]
+            _search_summary(out)
+            return out
         if (arguments or {}).get("bodies") == "preview":
             _search_preview(out)
             return out

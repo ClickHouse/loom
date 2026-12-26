@@ -14,6 +14,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
+from server.core.refusals import next_step_for
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -687,10 +688,13 @@ class OrderRecentNeedsAWordError(ValidationError):
     `search.query` whose query holds no word) names no word, no `contains` and no filter
     that says which documents to list. `detail.admits` names the filters that count and
     `detail.list_op` the op that reads documents by date without any: add a word or one
-    of them, or call `knowledge.list`."""
+    of them, or call `knowledge.list`. `reason` is `order_recent_needs_a_word`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422
+
+    def __init__(self, message: str, **extra: Any) -> None:
+        super().__init__(message, reason="order_recent_needs_a_word", **extra)
 
 
 class LimitExceededError(ValidationError):
@@ -1232,9 +1236,7 @@ class PreconditionFailedError(LoomServerError):
     correction that is not open, a closed one's `result` beside it: open the same inputs
     again for the next attempt. A checkpoint also answers it with `reason:
     "stage_differs"` when the stage's name is stored with other content: record the
-    stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
-    a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    stage under another name. `knowledge.vector_search_set` answers it with
     `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
     deployment state, or for `ivf` a graph still in place): the message is the sentence
     a namespace admin's `knowledge.vector_search_status` answers for the method in the
@@ -2653,6 +2655,8 @@ class DerivationPendingError(BackendUnavailableError):
             return
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
+        # No resend passes, so the row's retry step does not apply.
+        self.extra["next_step"] = "Begin a new run for this write."
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
@@ -3141,13 +3145,17 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
 
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     """`detail` with the `category` and `retryable` every coded error body carries,
-    unless the error set them itself."""
+    unless the error set them itself, and the `next_step` of its reason's row
+    (`server.core.refusals`) when it sets none."""
     category, retryable = error_class(str(detail.get("code") or ""), status)
-    return {
+    out = {
         **detail,
         "category": detail.get("category", category),
         "retryable": detail.get("retryable", retryable),
     }
+    if "next_step" not in out and (step := next_step_for(out)) is not None:
+        out["next_step"] = step
+    return out
 
 
 def default_code(status: int) -> str:

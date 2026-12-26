@@ -193,6 +193,35 @@ async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
         assert (passed.probes, passed.codes_multiplier, passed.sizes) == (0, 0, sizes)
 
 
+async def test_a_generation_the_row_moved_on_from_keeps_the_namespace_band(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller whose cached state names generation 2 loads it after the row
+    moved on to 3 with band 0: its writes would file clustered rows in the shared buckets
+    instead of the namespace's band partitions, and nothing moves them back."""
+    rows = {
+        methods.GENERATION_SLOT: {"value": "3:b2", "detail": {"band": 72, "probes": 96}},
+        methods.TABLE_SLOT: {"value": "loom.chunk_ivf", "detail": {"band": 72}},
+    }
+
+    async def read_slots(spec: Any, slots: Any, *, org: Any = None, namespace: Any = None) -> Any:
+        return [{"org": ORG, "namespace": NS, "slot": s, **rows[s]} for s in slots if s in rows]
+
+    async def read_generation(*args: Any, generation: int, **kw: Any) -> Any:
+        return vector_centroids.Generation(
+            ids=np.asarray([1, 2], dtype=np.uint32),
+            matrix=np.eye(2, dtype=np.float32),
+            rows={1: 5, 2: 6},
+        )
+
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    monkeypatch.setattr(vector_centroids, "read_generation", read_generation)
+
+    passed = await ivf_routers.load_generation(ORG, NS, MODEL, "2:a1")
+    assert passed is not None
+    assert (passed.generation, passed.band, passed.probes) == (2, 72, 0)
+
+
 class _Driver:
     """The driver under a real `CHClient`: it answers a generation's width and its
     RowBinary rows, and opens streams that stay open until their reader closes them."""

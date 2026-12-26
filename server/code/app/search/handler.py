@@ -154,7 +154,9 @@ async def _single_search(
         shipment=across.applied or "",
     )
     # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
-    memo_on = bodies != "preview" and memo.enabled(input) and not input.exclude_unit_ids
+    memo_on = (
+        bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids
+    )
     if memo_on:
         with code_span("search.memo_probe"):
             hit = await memo.get(org, ns, memo_key)

@@ -382,8 +382,10 @@ async def test_each_reason_for_a_complete_snapshot_gives_one(
     live = ["src/a.py", "src/b.py", "src/side.py"]
     assert [r["path"] for r in body if "path" in r] == live
     assert _live_paths(body) == live
-    # the records are the rows this instance holds, doc lines and contract facets included
-    record = fmt.PathSnapshot.model_validate(body[0])
+    # the records are the rows this instance holds, doc lines and contract facets included,
+    # read from the line as the serving deployment reads it
+    record, problem = fmt.parse_line(json.dumps(body[0]).encode())
+    assert problem == "" and isinstance(record, fmt.PathSnapshot)
     assert record.chunks[0].doc_lines == [1] and record.contracts
 
 
@@ -421,7 +423,10 @@ async def test_a_shape_or_format_that_differs_is_refused_before_a_part_is_cut(
     world.serving.entry.update(shape=shape, format_version=1)
     assert await code_ship.ship(world.run) == code_ship.REFUSED
     err = capsys.readouterr().err
-    assert "format_version: this instance writes 2 and the serving deployment reads 1" in err
+    assert (
+        f"format_version: this instance writes {fmt.FORMAT_VERSION} "
+        "and the serving deployment reads 1"
+    ) in err
     assert (
         "shape.embed_exclude: this instance's entry has [] (embed_exclude, else "
         'LOOM_CODE_EMBED_EXCLUDE), the serving entry has ["tests/**"] '

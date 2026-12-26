@@ -424,8 +424,9 @@ class ErasureClient:
         """Erase the words a speaker preview answered: posts
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
         `status`. PRECONDITION_FAILED `preview_stale` when the person's words in a
-        selected document or an added row changed since the preview, or the preview holds
-        an added row the caller may not read: preview again. OVERLOADED
+        selected document or an added row changed since the preview, the preview holds
+        an added row the caller may not read, or the preview expired or was made before an
+        upgrade: preview again. OVERLOADED
         `rollout_incomplete` until every server runs a version that erases a person the
         way this one does: try again in a minute."""
         body = speaker_request_from_preview(

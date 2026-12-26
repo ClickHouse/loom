@@ -8891,8 +8891,9 @@ class Scenario:
         subject = "Logs" if a == "N" else "Backups"
         key = f"retention/{a}"
         for days in (30, 90):
-            body = {**self.ident, "memory_key": f"{key}/{days}"}
-            out = self.call(a, "memory.set", {**body, "value": f"{subject} are kept {days} days."})
+            fact = {"memory_key": f"{key}/{days}", "value": f"{subject} are kept {days} days."}
+            # The second is judged against the first's vector, then read at once: both wait.
+            out = self.call(a, "memory.set", {**self.ident, **fact, "wait_for_verdict": True})
         verdict = self.get(a, f"{key}/90")
         self.check(verdict.get("status") == "conflicted", f"{a} judges the second fact conflicted")
         tags = {"org": self.org, "memory_id": out["memory_id"], "tags": ["touched"]}

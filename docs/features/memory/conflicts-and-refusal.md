@@ -281,12 +281,15 @@ Who waits:
 
 After the answer the write embeds the row and stores its search document, then judges it and
 lands the verdict on the row while the row still holds the value judged; the search document
-takes the status the verdict leaves. A conflict flags the row and its peers `conflicted`, a
-refinement retires the rows it refines, a duplicate or a merge marks the row
-`status='duplicate'` with `duplicate_of` (a merge also reinforces the canonical row when the
-writer may read it), and a close pinned row, whether the writer may read it or not, flags
-the row `conflicted` with the pinned row in `conflict_with`, leaving the pinned row as it
-is. The answer of such a write names no row a refinement retired;
+takes the status the verdict leaves. A row verified or pinned meanwhile holds that value and
+takes the verdict, except that an agent's save never marks a
+[protected](#protected-memories) one a duplicate; one given another value or redacted does
+not. A conflict flags the row and its peers `conflicted`, a refinement retires the rows it
+refines, a duplicate or a merge marks the row `status='duplicate'` with `duplicate_of` (a
+merge also reinforces the canonical row when the writer may read it), and a close pinned
+row, whether the writer may read it or not, flags the row `conflicted` with the pinned row
+in `conflict_with`, leaving the pinned row as it is. The answer of such a write names no row
+a refinement retired;
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or

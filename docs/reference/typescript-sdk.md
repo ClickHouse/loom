@@ -376,7 +376,13 @@ read live sources, each sent in the body's `loom` object, the audience in the
 `live` option it applied (empty, or `null`, from an older server), and a server that did
 not apply `namespaces`, `audience` or `live` throws `NotAppliedError` once the answer
 ends, in place of the answer. The audience travels as a header, so it must be printable
-ASCII: for a person whose address is not, send `user:<handle>`. The live
+ASCII: for a person whose address is not, send `user:<handle>`. The answer's `charts` are
+the charts it declared over the rows of its own queries (`AssistantChart`: `title`,
+`mark`, `x`, `y`, `color`, `receipt`, `points`, `lowerBound` and `spec`, a Vega-Lite v5
+spec whose inline values are the rows it plots), read from its `loom.chart` events, and
+`chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
+[charts](../architecture/assistant.md#charts); `[]` from an older server);
+`charts: false`, sent in the `loom` object, offers the answer no chart. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
@@ -701,7 +707,8 @@ floor, unless `honourAbstain: false`. See
 
 ## Errors
 
-Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`),
+Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`), `reason`
+(its `detail.reason`, `""` when it names none),
 `message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
 `retryable` from the server's `detail`
 ([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
@@ -807,12 +814,15 @@ own class answers (`detail` stays what the server sent):
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
-The subclass follows the HTTP status (`errorFromResponse`):
+The subclass follows a `detail.reason` with a class of its own under its code, then the HTTP
+status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 
 | Class                  | When                                                                                                                                                                                                                    |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ValidationError`      | 400, 422                                                                                                                                                                                                                |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError` |
 | `AuthError`            | 401, 403                                                                                                                                                                                                                |
+| `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone; no fresh token is asked and the call is not resent; a subclass of `AuthError`              |
 | `NotFound`             | 404                                                                                                                                                                                                                     |
 | `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
 | `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |

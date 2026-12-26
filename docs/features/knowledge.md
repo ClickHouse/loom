@@ -947,7 +947,7 @@ costs more per pass than one folder holding them.
 | `notion` | `page`, `database`    | `id`, 32 hex digits with or without dashes (stored dashed, lower case)                              | the page and its child pages; the database's pages                                                              |
 | `notion` | `workspace`           | none                                                                                                | every page and data-source row shared with the integration ([workspace](#a-page-stores-workspace))              |
 | `notion` | `exclude_data_source` | `id`, a data source's id or a link to it (stored dashed, lower case)                                | beside a `workspace` item: none of the data source's rows                                                       |
-| `notion` | `exclude_creator`     | `id`, a person's or an integration's id                                                             | beside a `workspace` item: no page that person or integration created, nor any page under one                   |
+| `notion` | `exclude_creator`     | `id`, a person's or an integration's id                                                             | beside a `workspace` item: no page, database or data source they created, nor any page under one                |
 | `linear` | `project`             | `id` (a project UUID) or `slug_id` (the 12 hex characters a project link ends with)                 | the project's documents                                                                                         |
 | `linear` | `team`                | `id` (a team UUID) or `key` (`ENG`), optionally `include`                                           | the team's issues and the data sets `include` names                                                             |
 | `linear` | `workspace`           | optionally `include`                                                                                | every team the key sees                                                                                         |
@@ -4167,8 +4167,7 @@ another address) before such re-reads, so a pass bound spent on them delays no e
 stored copy whose revision has no [turn map](#who-wrote-each-part-of-a-page), written by
 a build that kept none or one whose map's write failed after the copy, is read and
 written again at its unchanged revision like a copy read too soon, until it has one. A
-changed page's blocks are read,
-nested blocks included, at most 300 requests a page, and
+changed page's blocks are read, nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
 to-dos (`- [x]`), quotes and callouts as `>` quotes, code fenced with its language,
 tables as Markdown tables (the first row as the header row), equations as `$$` blocks,
@@ -4205,11 +4204,11 @@ page keeps at most 20 such tags (its `state:` tag among them) and 20 leading lin
 properties are read in name order, so the same ones are kept each time. What a page's
 properties lose is counted in its copy's `dropped` metadata, by reason: the tags past the
 bound (`tags_over_limit`), the lines past it (`lead_over_limit`) and the values with
-nothing left (`value_empty`). A title is the
-copy's title, and any other property type (a number, a date, a person, a relation) gives
-nothing. Only the `state:` and `prop-` prefixes are written, whatever a property is
-named, so no property sets a tag of the namespace's own vocabulary. An edit of a property
-alone is a new revision of the page, so its copy is written again with its new tags.
+nothing left (`value_empty`). A title is the copy's title, and any other property type
+(a number, a date, a person, a relation) gives nothing. Only the `state:` and `prop-`
+prefixes are written, whatever a property is named, so no property sets a tag of the
+namespace's own vocabulary. An edit of a property alone is a new revision of the page, so
+its copy is written again with its new tags.
 
 ##### Who wrote each part of a page
 
@@ -4286,17 +4285,19 @@ place), and an id the integration does not see is refused
 `not shared with the integration`. A database's id stored past those 20 keeps out the
 database's rows all the same. Every probe of the source, an add's, an update's, a check's
 or a rotation's, leaves the exclusions out of its sample and out of the item count its
-`sampled` weighs that sample against. An
-`exclude_creator` item keeps out every page a person or an integration created, and every
-page under one. Removing an exclusion takes its link or either form of its id. An add or
-update that stores a workspace item or an exclusion answers 503 `OVERLOADED`
-(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
-build that reads them ([rolling upgrades](../architecture/rolling-upgrades.md)), and any
-change of the items asks for a full sync. Replacing the workspace item with page or
-database items drops the traversal's state.
+`sampled` weighs that sample against. An `exclude_creator` item keeps out every page,
+database and data source a person or an integration created, and every page under one:
+the rows of a database they created are kept out whoever wrote them. Removing an
+exclusion takes its link or either form of its id. An add or update that stores a
+workspace item or an exclusion answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+`retry_after_s` 30) until every Loom process runs the build that reads them
+([rolling upgrades](../architecture/rolling-upgrades.md)), and any change of the items
+asks for a full sync. Replacing the workspace item with page or database items drops the
+traversal's state.
 
-Every turn first reads what changed since its own stamp: the search's pages edited after
-it, newest first. A data-source row is a page, so the search lists an edited row too. A
+Every turn first handles again the pages a failure put off (below), then reads what
+changed since its own stamp: the search's pages edited after it, newest first. A
+data-source row is a page, so the search lists an edited row too. A
 listed page whose stored copy has the listed edit is not read, and a row of an excluded
 data source is not read at all. When the pass's budget runs out first, the next turn
 resumes where this one stopped, and the stamp moves once the whole list is read, unless
@@ -5492,11 +5493,14 @@ retells them, so a meeting whose speakers, participants or topic name the person
 summary copied either, counted `summary_withheld`, and its stored summary is retired. A
 stored transcript names the person no more, so its meeting is judged by the turns the
 erasure left as `[A turn was removed]` and by the participants the store gives for it then.
-A summary stored before the erasure rewrote its transcript is retired within an hour, by
-the source's first turn that looks (its next full turn with summaries off), when the
-person spoke in the meeting, and otherwise judged with the store's participants at the
-next full listing. One whose meeting names the person nowhere Loom can read (a person
-who never spoke, and no participant scope) stays; exclude its address to retire it.
+A summary stored before the erasure rewrote its transcript is retired when the person
+spoke in the meeting, and otherwise judged with the store's participants at the next full
+listing. The source's next full turn finds every such summary; with summaries on, another
+turn looks at most once an hour and judges up to 100 of them a look, the latest rewrites
+first, so an erasure that rewrote more transcripts of one source takes an hour for each
+further 100 unless a full turn comes first. One whose meeting names the person nowhere
+Loom can read (a person who never spoke, and no participant scope) stays; exclude its
+address to retire it.
 
 Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
@@ -5544,7 +5548,10 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   move. At the same revision, `too_long` and `too_large` are tried again once the
   operator raises that bound; `no_speech`, `corrupt`, `format_mismatch`, `secret_refused`
   and `write_refused` never are; any other code, a meeting's `source_changed` included,
-  is tried again at a full listing 24 hours after its job ended.
+  is tried again at a full listing 24 hours after its job ended. Ended jobs expire, while
+  the source's sync state keeps the code the item was given up with: a code never tried
+  again keeps it given up with no job, and any other, `too_long` and `too_large`
+  whatever the bound, is queued again at the next full listing once its job expired.
 - **Held by a required suite.** A copy whose text a
   [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
   holds ends its job `checks_required`. The next listing that names the item (for an
@@ -5594,22 +5601,24 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
   `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
   `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
-  source's media yet) or `unread` (the route's capabilities could not be read). The count
-  runs within what is left of the probe's time bound and starts from what the probe read.
-  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`), and a
-  file the source's retention or an exclusion rule keeps out of its turns counts nothing
-  (a dry run of the add judges by the retention and rules it sets). A recording source
-  counts each meeting without a finished transcript in the newest month of up to 20
-  people of its scope, the first of them as the probe listed it, and scales their hours
-  to every person it reads. A rolling Drive source transcribes each file
-  each time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before
-  the window ends, and never before half of the window less 24 hours. A 28-day window at
-  the default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
+  source's media yet) or `unread` (the route's capabilities, or the deployment's processes,
+  could not be read). The count runs within what is left of the probe's time bound and
+  starts from what the probe read. A Drive file counts its video length, else its size at
+  128 kbit/s (`estimated`); a file the source's retention or an exclusion rule keeps out
+  of its turns counts nothing (a dry run of the add judges by the retention and rules it
+  sets), and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
+  longer than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS`, which no job transcribes. A recording
+  source read by scope counts each meeting without a finished transcript in the newest
+  month of up to 20 people of its scope, the first of them as the probe listed it, and
+  scales their hours to every person it reads; one with an id list counts each instance
+  its probe listed, read one at a time. A rolling Drive source transcribes each file each
+  time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the
+  window ends, and never before half of the window less 24 hours. A 28-day window at the
+  default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
   hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
   old, so `fits` is true when the quota transcribes every file within that span; the
   window then transcribes no more than the quota does in it, which bounds its
-  `audio_hours_per_window` and cost. A
-  recording source keeping the store's own meeting
+  `audio_hours_per_window` and cost. A recording source keeping the store's own meeting
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
   written from that transcript and not transcribed, so its hours are at most the figure

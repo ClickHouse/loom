@@ -148,18 +148,8 @@ async def _link(
     wanted = sorted(store_ids - linked.keys())
     if not wanted:
         return set()
-    found: Mapping[str, tuple[str, ...]] = {}
     try:
-        kinds = await load_entity_kinds(org, scope.namespace)
-        if people := sorted(name for name, spec in kinds.items() if spec.person):
-            found = await entity_records.store_id_records(
-                org,
-                scope.namespace,
-                people,
-                wanted,
-                origin=scope.origin,
-                history_days=settings.knowledge_entity_catalog_history_days,
-            )
+        found = await linked_keys(org, scope, wanted)
     except Exception as e:  # noqa: BLE001 — a record read must not fail a turn-map write
         log.warning(
             "person identities: the records of %s/%s unread: %s",
@@ -170,6 +160,27 @@ async def _link(
         return set(wanted)
     linked.update((i, found.get(i, ())) for i in wanted)
     return set()
+
+
+async def linked_keys(
+    org: str, scope: IdentityScope, store_ids: Sequence[str]
+) -> Mapping[str, tuple[str, ...]]:
+    """Store id -> the keys of the person record each of `store_ids` names in the scope's
+    identity stream, the read `identify` links a participant by; an id no record links is
+    absent, and a namespace with no person kind reads no record. Raises on a failed read,
+    which `identify` takes for no link."""
+    kinds = await load_entity_kinds(org, scope.namespace)
+    people = sorted(name for name, spec in kinds.items() if spec.person)
+    if not people:
+        return {}
+    return await entity_records.store_id_records(
+        org,
+        scope.namespace,
+        people,
+        store_ids,
+        origin=scope.origin,
+        history_days=settings.knowledge_entity_catalog_history_days,
+    )
 
 
 async def identify_principal(
@@ -513,4 +524,5 @@ __all__ = [
     "identify_principal",
     "identities_open",
     "keys_of_address",
+    "linked_keys",
 ]

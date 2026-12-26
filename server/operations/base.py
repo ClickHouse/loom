@@ -226,6 +226,11 @@ class Operation:
     # the gate only asks that it hold the role somewhere in the org; the handler
     # decides, and hides a foreign row as not found.
     row_scoped: bool = False
+    # The op administers who has access to the namespace it names (the grant ops): an org
+    # admin's own token passes the gate on every namespace of its org but a personal
+    # collection, a restricted one, a repository and a shared collection included
+    # (`authz._administers_access`). Reading the namespace still needs a grant.
+    administers_access: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".

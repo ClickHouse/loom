@@ -340,8 +340,8 @@ async def read_carried_participants(
 async def read_live(
     ch: Any, *, all_deployments: bool = False, cache: bool = True
 ) -> list[dict[str, Any]]:
-    """Newest live beat per process. Ordinary reads cache this process's kind
-    (`live_rows`), but for a caller that keeps its own read (`cache` off); security
+    """Newest live beat per process. A read of this process's kind is cached
+    (`live_rows`) unless `cache` is off, for a caller that keeps its own read; security
     checks can include every process sharing the database."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1

@@ -174,12 +174,25 @@ export interface SpeakerQuotingDecision {
   frozen: boolean;
   frozen_by: string;
   source_uri: string;
+  /** Kept: only its earlier versions or pending proposals quote the person (absent from a
+   *  server a release behind). */
+  scrub_only?: boolean;
+  /** Kept whatever it quotes: another writer than the decision extractor holds it. Without
+   *  `scrub_only` its current version still quotes the person (absent from a server a
+   *  release behind). */
+  kept?: boolean;
 }
 
 export interface SpeakerNamingDecision {
   memory_id: string;
   namespace: string;
   outcome: string;
+  /** A stored record or a pending proposal links the person as owner or decision maker
+   *  (absent from a server a release behind). */
+  by_field?: boolean;
+  /** Kept whatever the naming option asks: another writer than the decision extractor
+   *  holds it (absent from a server a release behind). */
+  kept?: boolean;
 }
 
 /** A document, memory or shadow row built from the person's items, found through the
@@ -537,7 +550,8 @@ export function requestSpeakerErasure(org: string, body: ErasureRequestBody): Pr
   return post("/v1/erasure.request", { org, ...body });
 }
 
-function count(n: number, one: string, many: string): string {
+/** "1 decision", "2,400 decisions". */
+export function count(n: number, one: string, many: string): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
 
@@ -576,18 +590,24 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
 }
 
 /** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions", with
- *  ", 3 derived records" after them when it erased any. */
+ *  ", 2 decisions kept with this person removed" and ", 3 derived records" after them when
+ *  it changed or erased any. */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  decisions_person_removed?: number | null;
   derived_erased?: Record<string, number> | null;
 }): string {
   const derived = Object.values(r.derived_erased ?? {}).reduce((sum, n) => sum + n, 0);
+  const removed = r.decisions_person_removed ?? 0;
   return [
     count(r.documents_rewritten ?? 0, "document", "documents"),
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
+    ...(removed > 0
+      ? [count(removed, "decision kept with this person removed", "decisions kept with this person removed")]
+      : []),
     ...(derived > 0 ? [count(derived, "derived record", "derived records")] : []),
   ].join(", ");
 }

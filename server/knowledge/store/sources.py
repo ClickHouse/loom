@@ -106,6 +106,7 @@ from server.knowledge.domain.sources import (
     GROUP_EVIDENCE,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    NO_ACCESS_KEY,
     PASSED_STATUSES,
     PAUSED,
     PAUSED_ONLY,
@@ -2303,7 +2304,7 @@ SELECT
     namespace,
     substring(state_key, {{start:UInt64}}) AS source_name,
     JSONExtractString(detail, 'status') AS status,
-    JSONExtract(detail, 'no_access', 'Array(String)') AS no_access,
+    JSONExtract(detail, '{NO_ACCESS_KEY}', 'Array(String)') AS no_access,
     count() OVER () AS failing
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
@@ -2350,7 +2351,7 @@ async def failing_sources(
     """How many of the org's sources shown to their namespace's readers ended their last
     turn failing, and `sample` of them ({namespace, name, status, no_access}), the latest
     first; `no_access` is the items the turns could not read, as the sync state names them
-    (`source_sync_github.NO_ACCESS`).
+    (NO_ACCESS_KEY).
     `scope` is a WHERE fragment on `namespace` with its `scope_params`: the collections
     the caller cannot read (`collection_clause`), `""` only for a caller that reads
     every one. In Postgres mode one statement joins the registry to the namespace heads
@@ -3259,8 +3260,9 @@ async def count_documents(
     org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
 ) -> int:
     """How many live documents the sync wrote under `tag` (`domain.home`). A decision
-    statement: the count decides an incremental turn's room for new documents, and
-    whether a removal left a copy."""
+    statement: the count decides an incremental turn's room for new documents, whether a
+    removal left a copy, and whether a recording source's follow candidates are past the
+    absent share of its copies (`source_governance._follow_held`)."""
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",

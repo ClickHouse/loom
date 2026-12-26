@@ -448,7 +448,8 @@ answer holds or their order:
 - `snippet_chars` (40 to 4,000) cuts the content of each document hit of the knowledge
   section to a window around the `contains` match, else around the most query words. A
   cut hit carries `snippet_truncated: true` and a `next` that reads the whole passage.
-  Memory, conversation, tracker and catalogue hits are not cut.
+  Memory, conversation, tracker and catalogue hits are not cut, so an answer over its
+  reply budget offers `snippet_chars` to narrow the call only when it holds a document hit.
 - `fields` keeps only the named hit fields, in every section. Each hit also keeps what
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's

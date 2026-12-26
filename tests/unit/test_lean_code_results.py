@@ -13,6 +13,8 @@ import server.transport.lean_results as lr
 from server.code.api.models_read import CodeReadInput
 from server.code.app.read import _request_ranges
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.memory.domain import prompt_fence
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_tools
 from server.transport.code_lean import lean_code
@@ -1350,3 +1352,33 @@ def test_preview_keeps_distinct_read_hints_and_nondefault_coverage(pins):
     assert [r["next"] for r in out["results"]] == [r["next"] for r in source["results"]]
     assert out["matched_files"] == 8 and out["abstain"] and out["partial"]
     assert out["partial_reason"] == "deadline" and out["as_of"]["status"] == "stale"
+
+
+@pytest.mark.parametrize(
+    "args", [{}, {"bodies": "preview"}, {"bodies": "none"}, {"bodies": "auto"}, {"explain": True}]
+)
+def test_search_text_is_compact_json_of_the_structured_result(args):
+    op = OPERATIONS_BY_NAME["code.search"]
+    source = _preview_page("a" * 40, "a" * 40, partial=True, partial_reason="deadline")
+    source["results"][0].update(path="café.py", body='3\t    return "x: y, z"\r\n')
+    structured = lr.mcp_op_result(op.name, source, args, None, toolset="coding")
+    saved = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
+    text = lr.tool_text(op.output_model, structured)
+    assert text == saved and json.loads(text) == structured
+    assert structured["trace_run_id"] == "run" and structured["partial_reason"] == "deadline"
+    assert len(text) < len(json.dumps(structured, ensure_ascii=False))
+
+
+def test_search_text_keeps_the_fence_note_and_escapes_line_separators():
+    body = prompt_fence.fenced_line("source", "x: y, z") + "\u2028"
+    structured = {"results": [{"body": body}]}
+    text = lr.tool_text(OPERATIONS_BY_NAME["code.search"].output_model, structured)
+    note, rendered = text.split("\n")
+    assert note == prompt_fence.UNTRUSTED_NOTE and r"\u2028" in rendered
+    assert json.loads(rendered) == structured
+
+
+def test_code_read_text_keeps_its_json_spacing():
+    structured = {"path": "café.py", "body": "x: y, z"}
+    text = lr.tool_text(OPERATIONS_BY_NAME["code.read"].output_model, structured)
+    assert text == json.dumps(structured, ensure_ascii=False)

@@ -327,6 +327,22 @@ async def test_a_failed_record_read_is_not_kept(world: World) -> None:
     assert len(world.reads) == 2
 
 
+async def test_the_linked_keys_read_is_the_one_identify_makes_and_raises_when_it_fails(
+    world: World,
+) -> None:
+    """The person erasure's preview reads the keys of the records the person's ids name
+    as a participant is linked, but a failed read raises there, never answering no link."""
+    world.records["U01ADA"] = (_key("ada@example.com"),)
+    found = await person_identity.linked_keys(ORG, SCOPE, ["U01ADA", "U02BO"])
+    assert found == {"U01ADA": (_key("ada@example.com"),)}
+    assert [(r["namespace"], r["kinds"], r["origin"]) for r in world.reads] == [
+        (SCOPE.namespace, ["employee"], SCOPE.origin)
+    ]
+    world.fail_read = True
+    with pytest.raises(RuntimeError):
+        await person_identity.linked_keys(ORG, SCOPE, ["U01ADA"])
+
+
 async def test_one_call_takes_at_most_its_bound(world: World) -> None:
     refs = [ParticipantRef()] * (IDENTITIES_MAX + 1)
     with pytest.raises(ValueError, match=str(IDENTITIES_MAX)):

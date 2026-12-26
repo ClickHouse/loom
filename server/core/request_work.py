@@ -461,9 +461,9 @@ def note_row_namespace(org: str, namespace: str) -> None:
     """Note the (org, namespace) a handler's check just admitted the caller on as the
     namespace of the row this call acts on. Called only where that check passed
     (`authz.row_in_scope`, the lookups of `id_namespace`, the writer check of
-    `code.draft_doc`, the admin check of an update in `namespace.register` and the answer
-    lookup of `assistant.feedback.submit`); a later note replaces an earlier one. The
-    namespace also counts as one the reply serves from (`note_served`)."""
+    `code.draft_doc` and the admin check of an update in `namespace.register`); a later
+    note replaces an earlier one. The namespace also counts as one the reply serves from
+    (`note_served`)."""
     note_served(namespace)
     bag = _current.get()
     if bag is not None:

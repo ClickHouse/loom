@@ -13,6 +13,7 @@ export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
   AssistantAnswer,
+  AssistantChart,
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
@@ -24,6 +25,7 @@ export type {
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
+  ChartDropped,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {
@@ -64,6 +66,7 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  LabelRefused,
   Locked,
   LoomError,
   NETWORK_ERROR_CODE,

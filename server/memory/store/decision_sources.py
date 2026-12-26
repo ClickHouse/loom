@@ -748,6 +748,23 @@ async def stamp_versions(
     return written
 
 
+async def unstamped(
+    org: str,
+    key: MemoryKey,
+    record_ids: Collection[str],
+    *,
+    active_id: str | None,
+    ch: _CHClient | None = None,
+) -> int:
+    """The edges of `key` that a `stamp_versions` of `record_ids` would still change: those
+    a stamp left because they were rewritten since its read."""
+    if not record_ids:
+        return 0
+    with own_write_reads():
+        edges = (await edges_of_decisions(org, [key], ch=ch)).get(key, [])
+    return sum(1 for e in edges if _unstamped(e, record_ids, active_id, "") is not None)
+
+
 def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
     return ch_params.rendered_width(edge_key(edge)), ch_params.rendered_width(edge.version)
 
