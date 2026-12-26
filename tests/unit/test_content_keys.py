@@ -138,6 +138,9 @@ _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}
 # a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
     ("server/core/label_scope.py", "name"): 1,
+    ("server/erasure/store/pg_spellings.py", "WRITER"): 1,
+    ("server/erasure/store/pg_spellings.py", "c"): 2,
+    ("server/erasure/store/pg_spellings.py", "k"): 1,
     ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
     ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
     ("server/erasure/store/steps_pg.py", "c"): 1,

@@ -17,6 +17,7 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
 from server.knowledge.domain.addresses import key, person_address
@@ -421,8 +422,10 @@ def memory_act(column: str, *, before: bool = False) -> str:
 
 def pg_names_user(principal: str, param: str) -> str:
     """In Postgres, the principal `principal` (SQL text, `kind:subject`) naming the user under
-    one of their spellings (`param`, lower-cased), as `names_user`."""
-    return f"lower(regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
+    one of their spellings (`param`, as `pg_spellings` widens them), as `names_user`: folded
+    under "C", whatever the database's locale."""
+    subject = f"regexp_replace({principal}, '{PRINCIPAL_KINDS}', '')"
+    return f"{folded(subject)} = ANY({param}::text[])"
 
 
 # A character ClickHouse's and Postgres's regular expressions both read as itself once a

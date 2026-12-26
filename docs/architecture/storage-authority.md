@@ -2533,6 +2533,19 @@ of one of those heads, such as another writer's update of a memory the user chec
 locked or of a document that names the user, waits for that page; a commit of any other
 head does not, nor does a commit of a memory whose earlier versions alone name the user.
 
+Each Postgres statement of a user erasure matches the user's name in a writer, user id or
+people column as ClickHouse-only's lowerUTF8 does, whatever the database's locale.
+Postgres's lower() follows the locale, and under C it keeps `É`, so a statement folds the
+column under `"C"` instead, which lowers ASCII letters alone in any locale. Only a value
+longer in bytes than in characters can keep a capital that fold leaves, so each step first
+reads those values once. It then binds the user's spellings together with the `"C"` fold of
+each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
+adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
+matched by the spellings as given, under the database's locale, so under C a marker's
+capital beyond ASCII is not matched. The count of what a user erasure leaves
+(`memories_written_left`) groups such writers in its own statement and lowercases them in
+Python instead, so the polled `erasure.status` reads the heads once.
+
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history
 (`memory_names`). It scans the journal under no lock, then runs in pages: transactions of
