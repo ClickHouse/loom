@@ -385,6 +385,25 @@ async def test_another_spelling_of_a_name_is_no_second_name(plane: Any) -> None:
     assert out.repo == "acme/handbook" and len(_registered(plane)) == 2
 
 
+@pytest.mark.parametrize("remote", ["acme/widgets", "acme/widgets-lite"])
+async def test_another_spelling_of_a_name_given_here_is_refused(
+    plane: Any,  # noqa: F811
+    remote: str,
+) -> None:
+    """The reviewer's repro: `acme/widgets-lite` over acme/widgets, then
+    `Acme/Widgets-Lite` over it, or over the repository the remote calls so. Fails where
+    both are registered, since a lookup by either name answers the first."""
+    first = {"org": ORG, "repo": "acme/widgets", "repo_name": "acme/widgets-lite"}
+    await admin.handle_code_repo_add(CodeRepoAddInput(**first, branch="main"))
+    call = {"org": ORG, "repo": remote, "branch": "dev"}
+    name = "Acme/Widgets-Lite"
+    with pytest.raises(ValidationError, match="'acme/widgets-lite'") as refused:
+        await admin.handle_code_repo_add(CodeRepoAddInput(**call, repo_name=name, confirm=name))
+    assert refused.value.to_detail()["code"] == "BAD_REPO"
+    out = await admin.handle_code_repo_add(CodeRepoAddInput(**call, repo_name="acme/widgets-lite"))
+    assert out.repo == "acme/widgets-lite" and len(_registered(plane)) == 2
+
+
 async def test_the_refusal_carries_the_name_to_confirm_with_its_host(
     plane: Any,  # noqa: F811
 ) -> None:

@@ -2611,13 +2611,18 @@ async def test_a_repository_document_in_a_collection_is_placed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stored_collection_of_another_name_is_not_written_to(world: World) -> None:
+async def test_a_stored_collection_of_another_name_keeps_its_documents(world: World) -> None:
     """An option an earlier build stored for a page entry under another name than its
-    remote gives. Fails where the pass writes in the collection and not in the entry's own
-    namespace."""
-    world.cfg = dataclasses.replace(world.cfg, repo="acme/handbook-lite", source="registry")
+    remote gives, whose documents have the addresses of those the remote's own name writes
+    there. Fails where its pass takes the documents out of the collection."""
+    world.cfg = dataclasses.replace(world.cfg, source="registry")
     world.members = [world.cfg]
     world.commit({"README.md": "# Home\n"})
     world.option(collection="col-handbook")
     await world.run()
-    assert world.written and {ns for _, ns, _ in world.where} == {NS}
+    held = dict(world.space("col-handbook"))
+    world.cfg = dataclasses.replace(world.cfg, repo="acme/handbook-lite")
+    world.members = [world.cfg]
+    await world.run()
+    assert held and world.space("col-handbook") == held
+    assert world.retired == [] and not world.docs

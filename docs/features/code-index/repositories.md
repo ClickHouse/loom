@@ -511,11 +511,11 @@ asks both ways round, so an add without `repo_name` asks too where the remote is
 only under a name of its own. The refusal does not say what the other name is, since the
 caller may not be allowed to read that index. The dashboard's **Add repository** then asks
 for the new name and sends it with the same add. An add under a name the remote already has
-asks nothing, and neither does an entry of the configuration. A name that differs from the
-remote's own in its spelling alone (`Acme/Widgets` beside `acme/widgets`) is no second name:
-it is refused (`BAD_REPO`) with the spelling to send as `repo_name`. A second name waits for
-an upgrade to end, whichever of the two is added last: while a process of a build before this
-is live, the call answers 503 `rollout_incomplete` and stores nothing. What two names over one
+asks nothing, and neither does an entry of the configuration. A name that differs from
+one the org has in its spelling alone (`Acme/Widgets` beside `acme/widgets`), the remote's
+own or not, is no second name: it is refused (`BAD_REPO`) with the spelling to send as
+`repo_name`. A second name waits for an upgrade to end, whichever of the two is added
+last: while a process of a build before this is live, the call answers 503 `rollout_incomplete` and stores nothing. What two names over one
 remote have apart and in common:
 
 - Documents and decisions are kept in the namespace of each name's trunk, under that
@@ -1063,11 +1063,11 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
   maintainer who does not administer it can still change the other fields, turn the
   documents off or write them into the trunk again.
 - A repository added here under [another name](#a-repositorys-name) than its remote gives
-  keeps its documents in its own namespace: naming a collection answers 422
-  `INVALID_COLLECTION`, and an option an earlier build stored writes nothing there. A
-  branch from another remote is one, also once it is its repository's trunk. To place the
-  documents, add the remote under its own name. An operator's entry takes a collection under
-  any name, so keep two names of one remote out of one collection.
+  keeps its documents in its own namespace: moving them to a collection answers 422
+  `INVALID_COLLECTION`. A branch from another remote is one, also once it is its
+  repository's trunk. To place the documents, add the remote under its own name. An
+  operator's entry takes a collection under any name, so keep two names of one remote out
+  of one collection.
 - The documents keep their addresses, tags, actor and provenance. Readers of the
   collection read them and find them with `knowledge.search` and `knowledge.list` there; a
   reader of the repository who does not read the collection does not, and `loom_search`

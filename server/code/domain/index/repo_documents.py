@@ -435,14 +435,6 @@ def another_name(repo: str, git_remote: str) -> bool:
     return bool(rid) and repo_id("/", repo) != rid
 
 
-def kept_apart(cfg: Any) -> bool:
-    """Whether an entry's documents stay in its own namespace, whatever collection its
-    option names: one added here, not by the configuration, under another name than its
-    remote gives. Their addresses hold the remote's id, so in a collection they would be
-    the documents of the repository under the remote's own name."""
-    return cfg.source == "registry" and another_name(cfg.repo, cfg.git_remote)
-
-
 def is_markdown(path: str) -> bool:
     """Whether a repository file is Markdown by its name: only those become documents."""
     return path.lower().endswith(_MARKDOWN)

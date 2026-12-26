@@ -386,8 +386,6 @@ async def _beside_the_trunk(
     kept = tuple(pair for pair in leaving if pair not in theirs)
     if options is None or not (options.enabled and options.collection and rid):
         return kept, frozenset()
-    if docs.kept_apart(trunk):  # its option places nothing there
-        return kept, frozenset()
     return kept, frozenset(kept) & {(options.collection, rid)}
 
 
@@ -403,7 +401,7 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     rid = docs.repo_id(cfg.git_remote, cfg.repo)
     on = options.enabled and trunk and bool(rid)  # no id: its files have no address
     # The collection the documents are written into; '' for the trunk.
-    place = options.collection if on and not docs.kept_apart(cfg) else ""
+    place = options.collection if on else ""
     if place and not await _collection_live(cfg.org, place):
         await _unavailable(cfg, repo, was, result)
         return

@@ -522,19 +522,15 @@ async def _require_name_fleet(org: str, repo: str, git_remote: str) -> None:
     await machines.require_fleet(get_client(), code_repos.CODE_REPO_SETTINGS_MIGRATION)
 
 
-def _require_one_spelling(org: str, repo: str, git_remote: str) -> None:
-    """BAD_REPO for a remote's own name spelled as no entry here spells it, while one
-    spells it another way (`Acme/Widgets` and `acme/widgets`): the two would be two
-    repositories with one document address."""
-    rid = docs.repo_id(git_remote, repo)
-    if not rid or docs.another_name(repo, git_remote):
-        return
+def _require_one_spelling(org: str, repo: str) -> None:
+    """BAD_REPO for a name spelled as no entry here spells it, while one spells it another
+    way (`Acme/Widgets` and `acme/widgets`), the remote's own or not: the two would be two
+    repositories, and a lookup by either name answers one of them."""
+    named = docs.repo_id("/", repo)
     held = {
         c.repo
         for c in code_repos.configured_repos()
-        if c.org == org
-        and docs.repo_id(c.git_remote, c.repo) == rid
-        and not docs.another_name(c.repo, c.git_remote)
+        if named and c.org == org and docs.repo_id("/", c.repo) == named
     }
     if held and repo not in held:
         raise ValidationError(
@@ -598,15 +594,16 @@ async def _branch_claimed(
     one finds the name free. So does an add that may give its remote a second name
     (`confirm` given), which is asked about once the branch is found free
     (`_require_name_confirmed`): of two at once, one finds the other's name. It claims the
-    name it stores next: of two remotes added at once under one name, the later one finds
-    the other and is registered after it (`repo_registry._registered_at`)."""
+    name it stores next, in any spelling (`_require_one_spelling`): of two remotes added at
+    once under one name, the later one finds the other and is registered after it
+    (`repo_registry._registered_at`)."""
     named = (
         account_change(org, _branch_claim_key(repo, git_remote, ""))
         if by_path or confirm is not None
         else nullcontext()
     )
     stored = (
-        account_change(org, "repository:" + json.dumps(repo))
+        account_change(org, "repository:" + (docs.repo_id("/", repo) or json.dumps(repo)))
         if confirm is not None
         else nullcontext()
     )
@@ -623,7 +620,7 @@ async def _branch_claimed(
                 "join it instead",
                 code="REPO_EXISTS",
             )
-        _require_one_spelling(org, repo, git_remote)
+        _require_one_spelling(org, repo)
         if confirm is not None:
             _require_name_confirmed(org, repo, git_remote, confirm)
         yield
@@ -1973,11 +1970,10 @@ async def _require_no_placed_documents(cfg: Any) -> None:
 
 async def _card_to_take_back(cfg: Any) -> docs.Options | None:
     """The entry's option when the collection it names holds the set's card, which a
-    retirement of the entry takes back; None when it names none, when the entry's name
-    places nothing in one (`docs.kept_apart`), or when the trunk's option, another
-    entry's, names the same one: the card there is the trunk's set's."""
+    retirement of the entry takes back; None when it names none, or when the trunk's
+    option, another entry's, names the same one: the card there is the trunk's set's."""
     options, _ = await _documents_state(cfg.org, cfg.namespace)
-    if not options.collection or docs.kept_apart(cfg):
+    if not options.collection:
         return None
     trunk = trunk_namespace_of(cfg.org, cfg.namespace)
     if trunk and cfg.namespace != trunk:
@@ -3872,8 +3868,6 @@ async def handle_code_repo_set_documents(
     with own_write_reads():  # the option set a moment ago on another replica is the previous one
         state = await repo.all_state(input.org, input.namespace)
     previous = docs.option_and_head(state)[0] or docs.Options()
-    if apart := docs.kept_apart(cfg):  # one a build before this stored places nothing
-        previous = replace(previous, collection="")
     wanted = _anchor_switches(
         replace(previous, enabled=input.enabled, paths=tuple(paths), link_template=template),
         auto_anchors=input.auto_anchors,
@@ -3885,7 +3879,8 @@ async def handle_code_repo_set_documents(
         raise ValidationError(problem, code="INVALID_LINK_RULES")
     if wanted.collection and (problem := docs.collection_problem(wanted.collection)):
         raise ValidationError(problem, code="INVALID_COLLECTION")
-    if wanted.collection and apart:
+    changed = wanted.collection and wanted.collection != previous.collection
+    if changed and cfg.source == "registry" and docs.another_name(cfg.repo, cfg.git_remote):
         raise ValidationError(
             f"{quoted_name(cfg.repo)} is not the name its remote gives, and a document's "
             "address holds the remote's id, so in a collection its documents would be those "
@@ -3894,7 +3889,7 @@ async def handle_code_repo_set_documents(
             "and place that one's",
             code="INVALID_COLLECTION",
         )
-    if wanted.collection and wanted.collection != previous.collection:
+    if changed:
         # A collection the option already names stays without asking again, so a
         # maintainer who no longer administers it still saves the rest of the option.
         await _require_collection(input.org, wanted.collection)

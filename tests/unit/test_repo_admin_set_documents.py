@@ -386,9 +386,9 @@ async def test_only_the_remotes_own_name_puts_its_documents_in_a_collection(
 ) -> None:
     """A document's address holds the remote's id, so two names of one remote would retire
     each other's documents in one collection. Fails where an entry added here under
-    another name, or from another remote than its name's, takes one, or loses its own
-    namespace with it; where the configuration's entry no longer does; or where the
-    removal of such an entry takes a card from the collection."""
+    another name, or from another remote than its name's, takes one, or can no longer save
+    the rest of an option that already names one; or where the configuration's entry no
+    longer does."""
     cfg = admin.world.cfg = replace(admin.world.cfg, repo=repo, source=source)
     admin.world.members = [cfg]
     if taken:
@@ -399,9 +399,8 @@ async def test_only_the_remotes_own_name_puts_its_documents_in_a_collection(
     assert e.value.to_detail()["code"] == "INVALID_COLLECTION" and repr(repo) in e.value.message
     assert admin.asked == [] and admin.moves == [] and docs.STATE_KEY not in admin.world.state
     admin.world.option(collection=COL)  # as a build before this stored it
-    assert await repo_admin._card_to_take_back(cfg) is None
     out = await admin.ask(link_template=SITE)
-    assert out.enabled and out.collection == "" and admin.moves == []
+    assert out.link_template == SITE and out.collection == COL and admin.moves == []
 
 
 def test_the_gate_names_the_migration_that_adds_the_placed_scope() -> None:

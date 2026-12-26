@@ -274,7 +274,7 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
     expect(within(dialog).getByLabelText("chat (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("tracker (copies in the mirror)")).toBeEnabled();
     expect(within(dialog).getByLabelText("mirror (its copies live elsewhere)")).toBeDisabled();
-    await user.click(await within(dialog).findByLabelText("git.example/acme/handbook (12 documents)"));
+    await user.click(await within(dialog).findByLabelText("acme/handbook (12 documents)"));
     expect(within(dialog).queryByText(/0123456789|3 documents/)).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Check coverage" }));
     expect(vi.mocked(placeLegalHold).mock.calls[0][1]).toEqual({
@@ -287,9 +287,16 @@ describe("PlaceLegalHoldDialog: mirrored sources and repository documents", () =
     });
     expect(
       await within(dialog).findByText(
-        "Covers 12 documents: drive: copies in the mirror are kept (not counted), git.example/acme/handbook 12",
+        "Covers 12 documents: drive: copies in the mirror are kept (not counted), acme/handbook 12",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("names a document set by its repository where a fork's branch is listed first", () => {
+    const docs = { repo_id: "9dc8f06881", namespace: "eng", count: 3 };
+    const row = (repo_key: string) => ({ repo: "acme/handbook", repo_key, documents: docs });
+    const rows = [row("github.com/fork/handbook"), row("github.com/acme/handbook")] as CodeRepoSummary[];
+    expect(repositoriesIn(rows, "eng")).toEqual([{ id: "9dc8f06881", name: "acme/handbook", documents: 3 }]);
   });
 
   it("offers no repository where none keeps its documents, or when the read fails", async () => {
