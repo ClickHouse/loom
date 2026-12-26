@@ -69,7 +69,7 @@ Approve or reject a pending learning.
 | `value` | `str` | `''` | On `rewrite`: the reviewer's text of the fact, at most 2,000 characters, not blank and not the draft's own text (422). |
 | `destination` | `Literal['memory', 'knowledge', 'both'] \| None` | `None` | Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history, knowledge_gap and curator_draft candidates allow only 'memory'; unset is 'knowledge' for an assistant_turn rule and 'memory' otherwise. |
 | `approver` | `str` | `'learnings-reviewer'` | Promotion label for other candidates (default 'learnings-reviewer'); query_history, knowledge_gap and curator_draft use the authenticated actor instead, and the audit subject always records the authenticated actor. |
-| `approved_sha256` | `str` | `''` | To promote or rewrite a `curator_draft`: the `content_sha256` `learnings.list` served for it, so the text decided on is the text read. |
+| `approved_sha256` | `str` | `''` | To promote or rewrite a `curator_draft`, or to promote a `live_operation`: the `content_sha256` `learnings.list` served for it, so the text or the golden parameters decided on are the ones read. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

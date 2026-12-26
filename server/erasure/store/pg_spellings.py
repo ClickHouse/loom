@@ -20,7 +20,7 @@ from typing import Any
 
 from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS, WRITER
-from server.erasure.store.predicates import PRINCIPAL_KINDS
+from server.memory.domain.trust import PRINCIPAL_KINDS
 
 _KINDS = re.compile(PRINCIPAL_KINDS)
 _HEADS, _OWED = "loom.knowledge_heads", "loom.knowledge_deliveries"
