@@ -44,6 +44,7 @@ class BotFlagsAnswer(_Answer):
     require_audience: bool
     companion_writer: str
     declares_derivation: bool
+    isolates_contexts: bool
     unknown: list[str]
 
 

@@ -26826,6 +26826,12 @@
       "string"
      ]
     },
+    "flags.isolates_contexts": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
     "flags.read_only": {
      "required": true,
      "type": [
