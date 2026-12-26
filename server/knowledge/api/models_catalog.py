@@ -773,8 +773,8 @@ class KnowledgeCatalogInput(ReplyChars, PerItemInput, AudienceInput):
     sources: list[FilterName] = Field(default_factory=list, max_length=CATALOG_SOURCES_MAX)
     # Source kinds to keep, such as slack; [] keeps every kind.
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
-    # Optional card parts to fill; [] fills every part but `contract`, which repeats the
-    # mode, capabilities and data sets, and `progress`, and a part left out is not read.
+    # Optional card parts to fill; [] fills every part but `progress` and `contract`, which
+    # repeats the mode, capabilities and data sets; a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
     # Whether each card lists its items; true by default.
     include_items: bool = True

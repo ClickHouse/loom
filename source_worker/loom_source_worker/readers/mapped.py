@@ -10,11 +10,12 @@ a result cut short and a result the mapping cannot read all refuse; none becomes
 partial document.
 
 Every call ends by its own deadline, `call_timeout_s` after it starts and never past
-the step's. A step of the turn (a page of the listing, a fetch, a removal check) may
-make more than one call: the pages of a listing level, a listing page asked again
-smaller (`page_step.call_stepping`) or read in parts at that size, and the follow-ups of
-a fetch. The turn's share of its upstream budget allows a step's first call, and the
-reader awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
+the step's. A step of the turn (a page of the listing, a fetch) may make more than one
+call: the pages of a listing level, a listing page asked again smaller
+(`page_step.call_stepping`) or read in parts at that size, and the follow-ups of a
+fetch. The turn's share of its upstream budget allows a step's first call, and the
+reader awaits `before_call` before each call after it, and before every call of a
+removal check, which is no step of the turn (`sync_types.CallsPerStep`). The
 mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
 its `concurrency` in flight, so the slower of the two holds, and a call's deadline
 starts once its wait is over. A call whose wait would reach the step's deadline is not

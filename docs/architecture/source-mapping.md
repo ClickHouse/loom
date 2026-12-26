@@ -726,14 +726,15 @@ listing either ends the turn.
 
 A rate limit carries the answer's status and rate-limit headers alone to the server.
 
-**Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
-make more than one call: the pages of the levels above the documents', a restart after
-an expired cursor, a listing page asked again smaller or read in parts
-([page size](#page-size)), and the follow-ups of a fetch.
+**Budget and pacing.** A step of the turn (a listing page, a fetch) may make more than
+one call: the pages of the levels above the documents', a restart after an expired
+cursor, a listing page asked again smaller or read in parts ([page size](#page-size)),
+and the follow-ups of a fetch. A removal check is no step of the turn.
 
 - **The share.** The turn's share of the upstream budget allows the step's first call.
-  The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
-  every call is one step of the share.
+  The reader awaits the share before each call after it, and before every call of a
+  removal check, its first included (`sync_types.CallsPerStep`), so every call is one
+  step of the share and a check that calls nothing spends none.
 - **The pace.** The mapping's `pacing` spaces the calls at the upstream's own rate as
   well, with at most its `concurrency` in flight at once. A call's own deadline starts
   once its wait is over.
@@ -1393,10 +1394,10 @@ carries the upstream's answer (`rate_limit_answers`). A document it cut is not c
 `cursor_hold_left` above 0, the page it was on commits its removals with the checkpoint
 the page started from, the turn ends with `listing: partial`, and its last commit says
 `held`. The server starts the next turn a minute later, or at once on a request, and
-that turn lists the page again. The server counts the turns in a row that held one
-cursor and answers `cursor_hold_left` as 3 less that count, so after three of them the
-turn commits the page and moves on, the document counted failed until a listing names it
-again. A commit that moves the checkpoint gives the passes back, and a server that
+that turn lists the page again. The server counts the turns that held the cursor since
+it last moved, a turn that ended on it without holding it counting none, and answers
+`cursor_hold_left` as 3 less that count, so after three of them the turn commits the page
+and moves on, the document counted failed until a listing names it again. A commit that moves the checkpoint gives the passes back, and a server that
 answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
 first goes on from that page's cursor, so, as for any listing that does not fit one
 turn, that pass reports no `absent`. A turn that gives up a file on such a page commits

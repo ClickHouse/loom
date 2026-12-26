@@ -68,9 +68,6 @@ const TAG_CHARS = 64;
 const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
 // Entry statuses the commit's counts name; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
-// Attention statuses of a source whose turns go on: the claim waits for its turn as for one
-// not due. Any other status waits for a person.
-const TURNS_GO_ON = new Set(["qualification_required"]);
 const NO_WEB_CRYPTO = "a push session needs Web Crypto (globalThis.crypto.subtle)";
 
 /** Who may read a document, as the owner's system lists it when `checked_at` says. */
@@ -326,9 +323,9 @@ export class PushSession {
         );
       }
       if (claimed) break;
-      // The claim names the source, so the attention it answers is that source's.
-      const attention = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
-      const waiting = attention.find((a) => !TURNS_GO_ON.has(String(a.status)));
+      // The claim names the source, so the attention it answers is that source's, and each
+      // status in it waits for a person.
+      const waiting = Array.isArray(answer.attention) ? (answer.attention as Json[])[0] : undefined;
       if (waiting !== undefined) {
         const reason = waiting.reason ? ` (${String(waiting.reason)})` : "";
         throw new PushNotDue(

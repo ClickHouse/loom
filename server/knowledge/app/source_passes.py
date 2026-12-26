@@ -178,10 +178,11 @@ async def coverage(
         s.source_id: mirror if mirror and s.source_id in mirrored_ids else namespace for s in srcs
     }
     good: dict[str, list[KnowledgeSourcePass]] = {}
-    rates: dict[tuple[str, str], int] | None = {}
+    rates: dict[tuple[str, str], int] = {}
     rows: list[dict[str, Any]] = []
     try:
         with query_tag("knowledge.source_passes.read"), private_work() if mirror else nullcontext():
+            # Nothing is recorded before every live replica writes the records.
             if await machines.fleet_at_cached(store.PASSES_MIGRATION):
                 nss = sorted({namespace, mirror} - {""})
                 synced = [s.source_id for s in srcs if s.name in sync_block_shown]
@@ -191,11 +192,8 @@ async def coverage(
                     store.last_good(org, nss, synced, now - GOOD_WINDOW),
                     store.written_since(org, nss, rated, now - RATE_WINDOW),
                 )
-            else:
-                rates = None  # nothing is recorded yet
     except Exception as e:  # noqa: BLE001 — the pass records must not fail the answer
         degradations.partial(op, "passes_unread", e)
-        rows, rates = [], None
     by_id = {s.source_id: s for s in srcs}
     for row in rows:
         src = by_id.get(str(row["source_id"]))
@@ -206,7 +204,7 @@ async def coverage(
     for src in srcs:
         detail = details.get(src.name) or {}
         state = mirrored_states.get(src.source_id, {}) if passes.listing_in_mirror(src) else detail
-        rate = None if rates is None else rates.get((src.source_id, read_from[src.source_id]))
+        rate = rates.get((src.source_id, read_from[src.source_id]))
         view = passes.progress_view(
             engine=passes.engine_of(src),
             listing=passes.ListingProgress.of(state),

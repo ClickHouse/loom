@@ -46,7 +46,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDisabled,
     ProbeOut,
 )
-from server.knowledge.app import mirrors, source_health, source_passes, sources, sync_health
+from server.knowledge.app import (
+    connected_accounts,
+    mirrors,
+    source_health,
+    source_passes,
+    sources,
+    sync_health,
+)
 from server.knowledge.app.sync_health import RateState
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.source_probe_state import REASONS
@@ -57,6 +64,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     wire_kind,
 )
+from server.knowledge.store import connected_accounts as account_store
 from server.knowledge.store import source_passes as passes_store
 from server.knowledge.store import sources as store
 from server.live.app import broker, registrations
@@ -1054,10 +1062,32 @@ async def test_a_page_reads_its_pass_records_once_per_namespace(
     assert [r.progress is not None for r in out.sources] == [True] * 4
 
 
-async def test_a_row_answers_the_listings_its_namespace_list_answers(world: World) -> None:
+def _connected_owner(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
+    """A caller whose own sign-in is `subject`'s, in a request that may read a mirror, with
+    every connected account of the org in standing."""
+
+    async def own_subject(auth: Any) -> tuple[str, str]:
+        return ORG, subject
+
+    async def get(org: str, owner: str, kind: str) -> Any:
+        return SimpleNamespace(org=org, subject=owner, kind=kind)
+
+    async def standing(src: KnowledgeSource, account: Any) -> KnowledgeSource:
+        return src
+
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr(account_store, "get", get)
+    monkeypatch.setattr(connected_accounts, "_source_standing", standing)
+
+
+async def test_a_row_answers_the_listings_its_namespace_list_answers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a source every reader sees loses its listing, rate, last good pass or
-    full-listing times, or a connected source the caller does not own shows its listing,
-    its times or a pass, which knowledge.source.list shows only its owner."""
+    full-listing times, a connected source the caller does not own shows its listing,
+    its times or a pass, which knowledge.source.list shows only its owner, or its owner
+    is not shown its times and last good pass."""
     world.sources = [
         _source("a", "docs"),
         _source("a", "private", credential_mode="connected", owner_subject="pat"),
@@ -1067,6 +1097,7 @@ async def test_a_row_answers_the_listings_its_namespace_list_answers(world: Worl
         world.states[("a", name)] = _with(_completed(_state("ok", recent)), **_listing(40, 120))
     world.good = [_good_row("a/docs", "a"), _good_row("a/private", "a")]
     world.written = {("a/docs", "a"): 12, ("a/private", "a"): 7}
+    _connected_owner(monkeypatch, "sam")
     rows = {r.name: r for r in (await _list()).sources}
     docs = rows["docs"]
     assert docs.progress is not None
@@ -1088,6 +1119,18 @@ async def test_a_row_answers_the_listings_its_namespace_list_answers(world: Worl
     assert (private.first_full_at, private.last_full_at, private.last_good_pass) == ("", "", [])
     # Only the source whose sync block the caller is shown has its passes read.
     assert world.pass_reads == [(("a",), ("a/docs",))]
+
+    # The owner is shown its times and its last good pass, whose counts describe copies
+    # only some readers of the namespace may read.
+    _connected_owner(monkeypatch, "pat")
+    world.pass_reads.clear()
+    private = {r.name: r for r in (await _list()).sources}["private"]
+    assert private.progress is not None
+    assert (private.progress.scope, private.progress.documents_done) == ("admitted", None)
+    assert (private.first_full_at, private.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    [good] = private.last_good_pass
+    assert (good.pass_id, good.listed, good.written) == ("pass-a", 0, 0)
+    assert world.pass_reads == [(("a",), ("a/docs", "a/private"))]
 
 
 async def test_an_assigned_source_shows_its_listings_and_a_worker_registration_none(
@@ -1116,12 +1159,8 @@ async def test_an_assigned_source_shows_its_listings_and_a_worker_registration_n
     assert world.pass_reads == [(("a",), ("a/assigned",))]
 
 
-async def test_a_state_filter_reads_listings_only_for_the_rows_it_keeps(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a page filtered by state checks the sync block or reads the pass records
-    of a row its state drops."""
-    _filtered(world, {"r01", "r03"}, 4)
+def _blocks_checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the sources whose sync block a page checks, in order."""
     checked: list[str] = []
     shown = sources.sync_blocks_shown
 
@@ -1131,10 +1170,40 @@ async def test_a_state_filter_reads_listings_only_for_the_rows_it_keeps(
         return await shown(srcs)
 
     monkeypatch.setattr(sources, "sync_blocks_shown", sync_blocks_shown)
+    return checked
+
+
+async def test_a_state_filter_reads_listings_only_for_the_rows_it_keeps(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page filtered by state checks the sync block or reads the pass records
+    of a row its state drops."""
+    _filtered(world, {"r01", "r03"}, 4)
+    checked = _blocks_checked(monkeypatch)
     out = await _list(page_size=4, states=["not_syncing"])
     assert [r.name for r in out.sources] == ["r01", "r03"] and out.next is None
     assert checked == ["r01", "r03"]
     assert world.pass_reads == [(("a",), ("a/r01", "a/r03"))]
+
+
+async def test_a_state_filter_reads_listings_only_for_the_rows_its_page_has_room_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page filtered by state checks the sync block or reads the pass records
+    of a row past its size, which the next page reads again, or reads a namespace's pass
+    records once for each page of sources it scanned."""
+    _filtered(world, {"r01", "r03", "r04"}, 4)
+    checked = _blocks_checked(monkeypatch)
+    out = await _list(page_size=2, states=["not_syncing"])
+    assert [r.name for r in out.sources] == ["r01", "r03"] and out.next is not None
+    assert checked == ["r01", "r03"]
+    assert world.pass_reads == [(("a",), ("a/r01", "a/r03"))]
+    checked.clear()
+    world.pass_reads.clear()
+    out = await _list(**{k: v for k, v in out.next.arguments.items() if k != "org"})
+    assert [r.name for r in out.sources] == ["r04"] and out.next is None
+    assert checked == ["r04"]
+    assert world.pass_reads == [(("a",), ("a/r04",))]
 
 
 async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(

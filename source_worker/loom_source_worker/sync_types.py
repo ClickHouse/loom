@@ -11,6 +11,10 @@ from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 from .budget import Observation
 from .field_profile import FieldCounts
 
+# Why a document is sent to nobody: it carries no access list the reader can read, or
+# one read upstream longer ago than the source's permission lag. None of it left the
+# worker.
+Withheld = Literal["access_missing", "acl_stale"]
 ReaderCode = Literal[
     "reconnect_required",
     "access_revoked",
@@ -32,10 +36,7 @@ ReaderCode = Literal[
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
-    # The document carries no access list the reader can read, or one read upstream
-    # longer ago than the source's permission lag: none of it left the worker.
-    "access_missing",
-    "acl_stale",
+    Withheld,
     # The upstream reports another API version than the one its mapping was reviewed
     # against: a person reviews the mapping again.
     "api_version_changed",
@@ -64,12 +65,12 @@ class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
     headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's, or with
-    `api_version_changed` the version the upstream reported, at most 64 visible ASCII
-    characters: with `upstream_disabled`, what an upstream admin does to turn the API on
-    again. `follow_up` says a fetch failed in a call after its first, one that reads more
-    of the document: the document is counted under that reason, and the failure says
-    nothing of whether the document is there or readable."""
+    is text the approved mapping itself holds, never the upstream's: with
+    `upstream_disabled`, what an upstream admin does to turn the API on again. With
+    `api_version_changed` it is the version the upstream reported, at most 64 visible
+    ASCII characters. `follow_up` says a fetch failed in a call after its first, one that
+    reads more of the document: the document is counted under that reason, and the
+    failure says nothing of whether the document is there or readable."""
 
     def __init__(
         self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""

@@ -1358,7 +1358,7 @@ class TableReader:
         asks the table about each copy it did not name (`still_held`). One call lists
         PAGES_PER_CALL pages at most and leaves `more` true on its last page when rows
         are left. A call that starts a walk counts the scope's rows before or with its
-        first page (`_estimate`), and each of its pages carries that count as the
+        first page (`_row_count`), and each of its pages carries that count as the
         listing's estimate."""
         cursor = _decode(checkpoint)
         legs: tuple[_Leg, ...]
@@ -1387,7 +1387,7 @@ class TableReader:
             # scope.
             await self._refuse_repeated_ids(deadline)
         if started and not counted:
-            total = await self._estimate(deadline)
+            total = await self._row_count(deadline)
         leg = 0
         for _ in range(self._pages_per_call):
             if legs[leg] == "walk":
@@ -1527,10 +1527,10 @@ class TableReader:
         )
         return answered_count(found[0].get("total")) if len(found) == 1 else None
 
-    async def _estimate(self, deadline: float) -> int | None:
-        """A column listing's estimate, the scope's rows read before its first page: a
-        progress figure, so a count the table's ClickHouse does not answer in time, or
-        at all, leaves it None and the listing goes on without it."""
+    async def _row_count(self, deadline: float) -> int | None:
+        """The scope's rows now, as a column listing's estimate before its first page and
+        a snapshot listing's end count after its last: a count the table's ClickHouse
+        does not answer in time, or at all, reads None and the listing goes on."""
         try:
             return await self._scope_rows(deadline)
         except ReaderError as error:
@@ -1544,9 +1544,18 @@ class TableReader:
         the call's last page, and the call named that many: a row added or removed while
         it was read would make its absence say nothing about the table. A row added
         above the walk's first row and another removed below its cursor change neither,
-        and the call then named the table as it ended."""
-        ended = await self._scope_rows(deadline)
-        if total is not None and ended == total == seen:
+        and the call then named the table as it ended. A count that was not read says
+        nothing either way, and the listing ends incomplete."""
+        ended = await self._row_count(deadline)
+        if total is None or ended is None:
+            log.warning(
+                "table snapshot count unread: source=%r total=%s ended=%s",
+                self._source,
+                total,
+                ended,
+            )
+            return False
+        if ended == total == seen:
             return True
         log.warning(
             "table snapshot changed during its listing: source=%r total=%s ended=%s seen=%d",

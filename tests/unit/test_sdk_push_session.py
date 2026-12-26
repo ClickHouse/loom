@@ -447,28 +447,6 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
     assert len(fake.ops("knowledge.source.worker.claim")) == 4
 
 
-async def test_a_source_whose_turns_go_on_is_claimed_again_after_the_wait(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a `none` answer whose attention names a status the source's turns go on
-    under (`qualification_required`) raises PushNotDue at once, instead of claiming again
-    after the answer's wait as for another turn of the source that still runs."""
-    fake = FakeTurn()
-    attention = [{"namespace": "docs", "name": "pages", "status": "qualification_required"}]
-    fake.claims = [{"status": "none", "retry_after_s": 15, "attention": attention}]
-    waits: list[float] = []
-
-    async def sleep(seconds: float) -> None:
-        waits.append(seconds)
-
-    monkeypatch.setattr(push_module, "_sleep", sleep)
-    agent = await _agent(fake)
-    async with PushSession(agent, namespace="docs", source="pages") as push:
-        result = await push.finish()
-    assert (result.status, waits) == ("ok", [15])
-    assert len(fake.ops("knowledge.source.worker.claim")) == 2
-
-
 async def test_a_stored_answer_that_repeats_its_page_ends_the_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

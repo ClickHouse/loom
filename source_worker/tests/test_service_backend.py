@@ -12,9 +12,9 @@ from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.service_backend import (
     Profile,
-    ProfileRefused,
     ServiceBackend,
     load_profiles,
     parse_profile,
@@ -59,6 +59,23 @@ async def test_a_claimed_source_gets_the_reader_of_its_profile() -> None:
     ]
     assert [put["document_id"] for put in loom.sent("put")] == ["a"]
     assert loom.sent("commit")[-1]["error"] == ""
+
+
+async def test_a_claim_that_names_no_access_binds_a_namespace_source() -> None:
+    """Fails when the claim of a server that names no access mode or permission lag bound
+    binds its source as mirrored, or with a bound: the reader would send each document's
+    access list to a server that stores none."""
+    profile = _profile(_PAGES)
+    built: list[Pages] = []
+
+    def pages(held: Profile) -> Pages:
+        built.append(Pages(held))
+        return built[-1]
+
+    backend = ServiceBackend([profile], {"pages": pages})
+    assert await _turn(Loom(digest=profile.digest), backend) == "done"
+    [[binding]] = [reader.bound for reader in built]
+    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)
 
 
 async def test_a_digest_the_worker_does_not_hold_ends_the_turn_with_mapping_changed() -> None:

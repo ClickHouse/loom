@@ -1,12 +1,13 @@
 """What a source worker profile's spec is proven to do, as an administrator approving or
 assigning it reads it: from the newest qualification report of its digest stored on a
-source of the caller's namespace (`conformance`). Reports are read in that namespace
-alone, so no summary shows what another namespace's sources proved.
+source of the caller's namespace (`conformance`), the report of a revision a source
+qualified beside its assigned spec included. Reports are read in that namespace alone,
+so no summary shows what another namespace's sources proved.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from typing import Any, Final
 
 from server.core.ch import query_tag
@@ -35,10 +36,11 @@ async def spec_summaries(
     judged_on: KnowledgeSource | None = None,
 ) -> dict[str, WorkerSpecSummary]:
     """{digest: summary} for each of `digests` a source of `namespace` holds a report of:
-    the newest by its run time among the namespace's sources assigned that digest. A
-    digest no source here holds a report of is left out. Each ceiling is judged for
-    `judged_on`, the row an assignment preview would store, else for the source that
-    stored the report: a source's access decides which rungs it may reach."""
+    the newest by its run time among the reports of that digest on the namespace's
+    assigned sources (`_reported`). A digest no source here holds a report of is left
+    out. Each ceiling is judged for `judged_on`, the row an assignment preview would
+    store, else for the source that stored the report: a source's access decides which
+    rungs it may reach."""
     wanted = frozenset(digests)
     if not wanted:
         return {}
@@ -46,7 +48,7 @@ async def spec_summaries(
         assigned = {
             src.name: (src, config)
             for src in await store.list_sources(org, namespace)
-            if (config := _config(src)) is not None and config.profile_digest in wanted
+            if (config := _config(src)) is not None
         }
         if not assigned:
             return {}
@@ -57,17 +59,34 @@ async def spec_summaries(
         str, tuple[QualificationReport, KnowledgeSource, Mapping[str, Any], AssignedSourceConfig]
     ] = {}
     for name, (src, config) in assigned.items():
-        detail = json_object(states.get(name, {}).get("detail", ""))
-        report = parse_report(detail.get(conformance.REPORT_KEY))
-        if report is None or report.spec_digest != config.profile_digest:
-            continue
-        held = newest.get(report.spec_digest)
-        if held is None or report.ran_at > held[0].ran_at:
-            newest[report.spec_digest] = (report, src, detail, config)
+        stored = json_object(states.get(name, {}).get("detail", ""))
+        for digest, detail in _reported(stored, config.profile_digest, wanted):
+            report = parse_report(detail.get(conformance.REPORT_KEY))
+            if report is None or report.spec_digest != digest:
+                continue
+            held = newest.get(digest)
+            if held is None or report.ran_at > held[0].ran_at:
+                newest[digest] = (report, src, detail, config)
     return {
         digest: _summary(report, src, detail, config, judged_on or src)
         for digest, (report, src, detail, config) in newest.items()
     }
+
+
+def _reported(
+    detail: Mapping[str, Any], assigned: str, wanted: Collection[str]
+) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each digest of `wanted` whose report a source's sync state `detail` may hold, with
+    the state as that digest's spec reads it: the `assigned` spec's own, and the record of
+    a revision the source qualified beside it as its approval would carry it into the
+    assigned keys (`conformance.approved`), so a preview of the revision reads its report
+    before the approval."""
+    if assigned in wanted:
+        yield assigned, detail
+    record = detail.get(conformance.REVISION_RECORD_KEY)
+    revision = record.get("digest") if isinstance(record, Mapping) else None
+    if isinstance(revision, str) and revision in wanted:
+        yield revision, conformance.approved(detail, revision)
 
 
 def _config(src: KnowledgeSource) -> AssignedSourceConfig | None:
@@ -91,7 +110,7 @@ def _summary(
     (`contract_view`): each data set of the spec's contract `detail` holds, by the words
     the report proves, whether the namespace is a team's and whether the copies are read
     by their lists."""
-    contract = contract_view.contract_of(src, detail, digest=config.profile_digest)
+    contract = contract_view.contract_of(src, detail, digest=report.spec_digest)
     flags = contract_view.mode_flags(judged_on)
     ceilings = [
         (ds, modes.capability_ceiling(contract.capabilities, ds, **flags))
