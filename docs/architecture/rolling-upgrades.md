@@ -22085,7 +22085,7 @@ in ClickHouse as before.
      `tests/unit/test_procedure_fork.py` check N's side; the mixed-version gate does not
      check this rule.
 
-905. **A cited ad hoc statement is kept as a proven query only once every live process
+906. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`452_memory_actor_subject_index.sql`, Postgres migrations
      `175_learning_candidates_private_kinds.sql` and
      `176_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
