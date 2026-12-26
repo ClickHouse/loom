@@ -146,10 +146,11 @@ async def mirror_status_to_embeddings(
     """Re-emit each identity's live vector rows with its memory row's `status` (and
     `invalid_at`, and `tombstoned_at` for a tombstone), at the memory row's `version`, or
     at read + 1 without one; a vector at or above that version (a newer write's) and one
-    already mirrored are left alone. Read by the full identity: a key repeats across
-    identities, each with its own status. Returns the rows re-emitted (with `dry_run`,
-    the rows it would). Never raises, unless `strict`. `sequential` reads the vector
-    rows sequentially consistent, so a vector row written just before is found.
+    already mirrored are left alone, except that a tombstone retires one above it when the
+    key's head is deleted. Read by the full identity: a key repeats across identities, each
+    with its own status. Returns the rows re-emitted (with `dry_run`, the rows it would).
+    Never raises, unless `strict`. `sequential` reads the vector rows sequentially
+    consistent, so a vector row written just before is found.
 
     `carry` names more columns copied from the memory row (a decision's `tags`): a vector
     whose carried column differs is re-emitted even when its status is mirrored already.
@@ -194,6 +195,7 @@ async def mirror_status_to_embeddings(
         wanted[key] = overrides
     keys = list(wanted)
     out: list[dict[str, Any]] = []
+    above: list[dict[str, Any]] = []  # live rows a tombstone's version does not cover
     step = max(1, int(batch))
     for start in range(0, len(keys), step):
         chunk = keys[start : start + step]
@@ -224,15 +226,13 @@ async def mirror_status_to_embeddings(
             row = _copy_row(r, want)
             if row is not None:
                 out.append(row)
+            elif "tombstoned_at" in want:
+                above.append(r)
     if dry_run:
         return len(out)
-    if out:
+    if out or above:
         try:
-            candidates = out
-            out = await insert_embedding_rows(candidates, ch=ch)
-            if not judged:
-                out += await _retire_held_status_copies(candidates, out, wanted, ch=ch)
-            await retire_copies_under_unembedded_heads(out, ch=ch)
+            out = await _send_mirrored(out, above, wanted, judged=judged, ch=ch)
         except Exception as e:  # a mirror, never the write; strict re-raises
             if strict:
                 raise
@@ -259,6 +259,25 @@ def _carried(memory_row: Mapping[str, Any], column: str) -> Any:
     # Indexed: a row without the attestation columns fails here; read with a default it
     # would clear a live flag.
     return attested_flag({c: memory_row[c] for c in ATTESTATION_COLUMNS})
+
+
+async def _send_mirrored(
+    copies: list[dict[str, Any]],
+    above: list[dict[str, Any]],
+    wanted: Mapping[IdentityKey, dict[str, Any]],
+    *,
+    judged: bool,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    """Insert a mirror's `copies` and retire, with those that landed under a deleted or
+    'high' head, the live rows `above` a tombstone's version. The rows it wrote."""
+    out = await insert_embedding_rows(copies, ch=ch) if copies else []
+    if not judged:
+        out += await _retire_held_status_copies(copies, out, wanted, ch=ch)
+    await retire_copies_under_unembedded_heads(
+        [*out, *above], ch=ch, sequential=judged or bool(above)
+    )
+    return out
 
 
 async def _retire_held_status_copies(
@@ -478,7 +497,8 @@ async def reemit_embedding_rows_for_keys(
     per key (one-row parts from a sweep of ~1,000 keys a pass would dominate
     memory_embeddings' part count). Each key keeps its own overrides (a
     `version` among them replaces the read row's + 1, and only rows older than it are
-    re-emitted); a key listed twice takes the last. A key in `of_content` re-emits only
+    re-emitted; a tombstone also retires a newer one whose key's head is deleted or
+    'high'); a key listed twice takes the last. A key in `of_content` re-emits only
     the rows of that content hash, so a copy never carries another version's text; the
     caller names only a real hash (`is_content_hash`), since a placeholder is shared by
     every version written before hashes. Returns the rows re-emitted."""
@@ -487,8 +507,11 @@ async def reemit_embedding_rows_for_keys(
     keys = list(by_key)
     written = 0
     for start in range(0, len(keys), max(1, int(batch))):
-        rows = await _live_rows_for_keys(ch, keys[start : start + max(1, int(batch))])
-        out = []
+        chunk = keys[start : start + max(1, int(batch))]
+        deletion = any(by_key[k].get("tombstoned_at") is not None for k in chunk)
+        rows = await _live_rows_for_keys(ch, chunk, sequential=deletion)
+        out: list[dict[str, Any]] = []
+        above: list[dict[str, Any]] = []
         for r in rows:
             key = identity_key(r)
             want = (of_content or {}).get(key)
@@ -498,9 +521,11 @@ async def reemit_embedding_rows_for_keys(
             row = _copy_row(r, overrides) if overrides is not None else None
             if row is not None:
                 out.append(row)
-        if out:
-            out = await insert_embedding_rows(out, ch=ch)
-            await retire_copies_under_unembedded_heads(out, ch=ch)
+            elif overrides is not None and overrides.get("tombstoned_at") is not None:
+                above.append(r)
+        if out or above:
+            out = await insert_embedding_rows(out, ch=ch) if out else []
+            await retire_copies_under_unembedded_heads([*out, *above], ch=ch, sequential=deletion)
             written += len(out)
     return written
 
@@ -781,18 +806,20 @@ _HEAD_READ_BATCH = 500
 
 
 async def retire_copies_under_unembedded_heads(
-    written: list[dict[str, Any]], *, ch: _CHClient | None = None
+    written: list[dict[str, Any]], *, ch: _CHClient | None = None, sequential: bool = False
 ) -> int:
     """After a copy of live vector rows (a touch, a verify, a tag, a status mirror),
     re-read the keys' heads; a key whose head is 'high' or deleted has each copied
     row tombstoned two above itself. A copy that read its head before a 'high' write
     landed would otherwise carry the vector up past that write's retire, and copies
     chain: each one checks after its own insert, so the last to land retires above
-    itself. Tombstones, dim-0 rows and shared-scope rows (no head of their own) are
-    not checked. A missing head counts only on a sequentially consistent read (a
-    lagging replica can miss a fresh key). Never raises: the copy already landed, and
-    a failed check is logged (the orphan reconcile is the backstop for a deleted
-    head). Returns the rows tombstoned."""
+    itself. A deletion passes the live rows its version does not cover, and a write its
+    own when the row was deleted before they were in: whichever lands last reads the other.
+    Tombstones, dim-0 rows and shared-scope rows (no head of their own) are not checked.
+    A missing head counts only on a sequentially consistent read (a lagging replica can
+    miss a fresh key); `sequential` asks for one whatever `ch_read_your_writes` says.
+    Never raises: the rows already landed, and a failed check is logged (the orphan
+    reconcile is the backstop for a deleted head). Returns the rows tombstoned."""
     from server.memory.store.sql import read_your_writes_enabled
 
     copies = [
@@ -805,7 +832,7 @@ async def retire_copies_under_unembedded_heads(
     if not copies:
         return 0
     ch = ch or _default_client()
-    sequential = read_your_writes_enabled()
+    sequential = sequential or read_your_writes_enabled()
     try:
         keys = sorted({identity_key(r) for r in copies})
         heads = await head_sensitivities(keys, ch=ch, sequential=sequential)

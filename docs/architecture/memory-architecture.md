@@ -2519,6 +2519,18 @@ mirror leaves it alone, for the caller to reconcile once the head is seen; with 
 `on_unconfirmed` it is mirrored, since it most likely landed. `on_written` runs before
 the mirror, so a caller knows what changed even when the mirror then raises.
 
+A deletion tombstones the memory's vector rows at the memory row's version, after that
+row is in. A vector row can hold a higher version: a verdict or a metadata change copies
+it at a version drawn later, and a newer write brings its own. So a deletion that finds a
+live vector row above its version reads the key's head
+(`retire_copies_under_unembedded_heads` in `memory/store/embeddings.py`): under a deleted
+head it retires the row two versions above, under a live one it leaves it. A copy, and a
+write whose memory was deleted since its vector's insert read the head, make the same read
+after their own insert, and both sides read with sequential consistency, so whichever lands
+last retires the vector. A deletion that finds nothing above it reads no head.
+`orphan_vector_reconcile` retires what a crash between two of these statements leaves, and
+the vectors of a summary deleted with its source, whose retirement makes no such read.
+
 A version is a wall-clock nanosecond, and `memory.set` and `memory.bulk_set` draw it
 before their slow work (the embed). A delete of the key that commits in that window draws
 a higher version, and its tombstone would hide the write that finished after it. Right

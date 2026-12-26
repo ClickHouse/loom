@@ -19,7 +19,11 @@ from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_bulk import MemoryBulkSetInput
-from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput
+from server.memory.api.models_crud import (
+    MemoryDeleteInput,
+    MemorySetInput,
+    MemoryUpdateByIdInput,
+)
 from server.memory.app import (
     after_write,
     blacklist_guard,
@@ -27,6 +31,7 @@ from server.memory.app import (
     bulk_set,
     set_after_answer,
     set_commit,
+    update,
     write,
 )
 from server.memory.app import handlers as hm
@@ -638,3 +643,126 @@ async def test_a_wildcard_write_reads_a_live_proposal_before_a_newer_deleted_hea
         ch=ch,
     )
     assert (head.agent, head.tombstoned_at) == ("b", None)
+
+
+# ------------------------------------------------------------- the vectors of a deleted row
+
+
+async def _update(world: _World, value: str) -> Any:
+    world.monkeypatch.setattr(update, "get_client", lambda: world.ch)
+    return await update.handle_memory_update_by_id(
+        MemoryUpdateByIdInput(org="o", memory_id=_MID, value=value), in_namespace="n"
+    )
+
+
+def _vector(version: int, value: str = "Tuesdays") -> dict[str, Any]:
+    dim = 3072
+    return memory_repo.build_embedding_row(
+        **_ID,
+        memory_key=_KEY,
+        memory_type="semantic",
+        version=version,
+        embedding_model="m",
+        embedding_dim=dim,
+        embedding=[0.1] * dim,
+        memory_key_embedding=[0.1] * dim,
+        memory_key_embedding_dim=dim,
+        content_sha256=_row(value, 1)["content_sha256"],
+        status="active",
+    )
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("by", ["sweep", "delete"])
+async def test_a_deletion_retires_a_vector_copied_above_its_tombstone(
+    ch: KeptCH,  # noqa: F811
+    world: _World,
+    by: str,
+) -> None:
+    """Fails when the text of a deleted memory stays a search candidate through a copy of its
+    vector, such as a verdict's, whose version is above the deletion's."""
+    drawn = time.time_ns() - 10 * S
+    await ch.insert("loom.memory", [_row("Tuesdays", drawn)])
+    await ch.insert("loom.memory_embeddings", [_vector(drawn)])
+    await ch.insert("loom.memory_embeddings", [_vector(time.time_ns() + 60 * S)])
+    if by == "sweep":
+        assert (await world.sweep()).tombstoned == 1
+    else:
+        await hm.handle_memory_delete(MemoryDeleteInput(**_ID, memory_key=_KEY))
+    assert (await _head(ch)).tombstoned_at is not None
+    assert await _live_vectors(ch) == []
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("by", ["sweep", "delete"])
+async def test_a_deletion_keeps_the_vector_of_a_newer_live_write(
+    ch: KeptCH,  # noqa: F811
+    world: _World,
+    by: str,
+) -> None:
+    """Fails when a deletion that finds a vector above its tombstone retires it without
+    reading whose it is: a write that landed after the deletion keeps its own."""
+    drawn = time.time_ns() - 10 * S
+    await ch.insert("loom.memory", [_row("Tuesdays", drawn)])
+    await ch.insert("loom.memory_embeddings", [_vector(drawn)])
+    insert = ch.insert
+    newer: list[int] = []
+
+    async def then_a_write(table: str, rows: Any, **kw: Any) -> Any:
+        done = await insert(table, rows, **kw)
+        if table == "loom.memory" and not newer:
+            newer.append((await _head(ch)).version + 2)
+            await insert("loom.memory", [_row("Thursdays", newer[0])])
+            await insert("loom.memory_embeddings", [_vector(newer[0], "Thursdays")])
+        return done
+
+    world.monkeypatch.setattr(ch, "insert", then_a_write)
+    if by == "sweep":
+        assert (await world.sweep()).tombstoned == 1
+    else:
+        await hm.handle_memory_delete(MemoryDeleteInput(**_ID, memory_key=_KEY))
+    got = await _read_back(ch)
+    assert got is not None and got.value == "Thursdays"
+    assert [int(v["version"]) for v in await _live_vectors(ch)] == newer
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("write_op", ["memory.set", "memory.bulk_set", "memory.update_by_id"])
+async def test_a_writes_own_vector_that_lands_after_the_sweeps_mirror_is_retired(
+    ch: KeptCH,  # noqa: F811
+    world: _World,
+    write_op: str,
+) -> None:
+    """Fails when a write's vector outlives its memory: the sweep deleted the row between
+    the write's two inserts, and read the key's vectors before the second."""
+    await ch.insert("loom.memory", [_row("Mondays", time.time_ns() - 10 * S)])
+    insert = ch.insert
+    swept: list[int] = []
+
+    async def sweep() -> None:
+        swept.append((await world.sweep(pattern="thursdays")).tombstoned)
+
+    sweeps = _once(sweep)
+
+    async def sweep_first(table: str, rows: Any, **kw: Any) -> Any:
+        if table == "loom.memory_embeddings":
+            await sweeps()
+        return await insert(table, rows, **kw)
+
+    async def nothing() -> None:
+        return None
+
+    world.monkeypatch.setattr(ch, "insert", sweep_first)
+    if write_op == "memory.set":
+        await _set(world, memory_type="semantic")
+    elif write_op == "memory.bulk_set":
+        await _bulk(world, nothing, "Thursdays", memory_type="semantic")
+    else:
+        await _update(world, "Thursdays")
+    assert swept == [1] and (await _head(ch)).tombstoned_at is not None
+    assert [v["memory_key"] for v in await _live_vectors(ch)] == (
+        ["other"] if write_op == "memory.bulk_set" else []
+    )

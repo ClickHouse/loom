@@ -261,7 +261,9 @@ async def lift_after_insert(
     tombstones, each aimed at a version older than the rows, and copies of the live row
     they replace (`read`, by memory key; `_kind`), are written again just above the
     newest (their embedding rows too), and the rows given carry the new versions.
-    (memory_key, old version) → new, for each row written again."""
+    (memory_key, old version) → new, for each row written again. A key left deleted has
+    the embedding rows given retired: the deletion can have read the key's vectors before
+    they were in."""
     import server.memory.store as memory_repo
 
     committed = await _committed_above(org, namespace, memory_rows, ch)
@@ -270,6 +272,7 @@ async def lift_after_insert(
         return lifted
     by_key, replaced = _by_key(memory_rows, read)
     hashes = await _copy_hashes(org, namespace, by_key, replaced, committed, ch)
+    deleted: set[Key] = set()
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
         # The batch's own rows are in by now: the key's other versions decide.
@@ -280,6 +283,10 @@ async def lift_after_insert(
             for v, d, t, sha, _w in above
         ):
             _lift(rows, embedding_rows, above[0][0], lifted)
+        elif above and not above[0][3]:
+            deleted.add(key)
+    if left := [vec for vec in embedding_rows if _key(vec) in deleted]:
+        await memory_repo.retire_copies_under_unembedded_heads(left, ch=ch, sequential=True)
     if not lifted:
         return lifted
     moved = set(lifted.values())
