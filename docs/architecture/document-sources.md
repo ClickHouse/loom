@@ -530,7 +530,10 @@ words that speak of that source alone, since no other source's documents were re
 `loom knowledge source locate ENTRY... [--source NAME] [--json]` prints a line per
 match; in the dashboard, a source's Coverage section holds **Check a link**, which sends
 the entries with no `source`. The op's ledger row counts the entries (`out_entries`) and
-the matches by state (`out_states`), never a link or an address.
+the matches by state (`out_states`), never a link or an address. Beside each holder with
+`whole`, **Let a document back in…** opens that entry's one-document Remove with the
+match's address filled in ([words kept out](speaker-erasure.md#words-kept-out)); a holder
+that keeps out only the person's turns has none, since that Remove would be refused.
 
 ### A repository's own documents in a collection
 

@@ -241,10 +241,10 @@ NOT_READS: dict[str, frozenset[str]] = {
             "commit",
             "complete",
             "complete_own",
+            "content_key",  # a claimed delivery's key read again: no document
             "decode_row",
             "delete_pg_knowledge_by_uris",
-            "delete_revision_copies",
-            "delete_revision_deliveries",
+            "delete_revisions",
             "drop_purged",
             "drop_unbacked",
             "drop_version",
@@ -259,6 +259,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "refuse_unstorable_keys",
             "release",
             "release_held",
+            "rotate_keys",  # a purge's seal again of a source's rows under its new key: a write
             "sweep_erasure_evidence",
             "sweep_settled",
         }

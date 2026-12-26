@@ -2779,7 +2779,7 @@ Send one page of a claimed identity turn: the source's users become entity recor
 | `users_unverified` | `int` | Users sent without an email the upstream verified, whatever was written for them: a record written for one has no contact match value. |
 | `users_refused` | `int` | Users refused, each counted once whatever the reason. |
 | `groups_written` | `int` | Groups stored, with their members or with none. |
-| `groups_incomplete` | `int` | Groups stored with no member, because they were sent incomplete or with more members than one group holds, or not stored, because they passed the bound on one source's groups, had a blank id or repeated an id of the page; each counted once. |
+| `groups_incomplete` | `int` | Groups stored with no member, because they were sent incomplete, or not stored, because they passed the bound on one source's groups, had a blank id or repeated an id of the page; each counted once. |
 | `groups_skipped` | `int` | Groups not stored, because the source's copies are not mirrored. |
 | `groups_retired` | `int` | Groups a complete turn's last page retired, because the turn did not send them. |
 | `next_due_s` | `int` | With `done`: seconds until the source's next turn of either kind may start. |

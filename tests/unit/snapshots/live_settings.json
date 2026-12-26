@@ -142,6 +142,7 @@
  "environment_tier",
  "erasure_compaction_interval_hours",
  "erasure_export_conversation_max_bytes",
+ "erasure_held_out_read_s",
  "erasure_keep_out_max_entries",
  "erasure_ledger_days",
  "erasure_preview_org_max_namespaces",

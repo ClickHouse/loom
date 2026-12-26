@@ -847,7 +847,7 @@ def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
 
 # The sync state's key of a source's identity stream (`IdentityState`): a document turn
 # keeps it as it reads it, and an identity turn writes nothing else.
-IDENTITIES = "identities"
+IDENTITIES_KEY = "identities"
 # An identity turn's error that is no reader's: the worker runs no identity reader for
 # the source.
 NO_IDENTITY_READER = "no_identity_reader"
@@ -930,7 +930,7 @@ class IdentityState:
 
 
 def identity_state(detail: dict[str, Any]) -> IdentityState:
-    raw = detail.get(IDENTITIES)
+    raw = detail.get(IDENTITIES_KEY)
     held = raw if isinstance(raw, dict) else {}
     return IdentityState(
         turn=_text(held.get("turn")),
@@ -954,7 +954,7 @@ def identity_state(detail: dict[str, Any]) -> IdentityState:
 
 def _with_identities(detail: dict[str, Any], state: IdentityState) -> dict[str, Any]:
     after = dict(detail)
-    after[IDENTITIES] = {
+    after[IDENTITIES_KEY] = {
         "turn": state.turn,
         "seq": state.seq,
         "done": state.done,
@@ -1001,7 +1001,8 @@ def identities_due_at(state: IdentityState, *, bound_s: int, now: datetime) -> d
 
 def _identity_wait(interval: int, bound_s: int, failures: int) -> int:
     """Seconds the next identity turn waits after `failures` turns in a row that did not
-    end ok: `min(interval, bound_s // 2)`, doubled for each, at most 16 times."""
+    end ok, a partial one as a failed one: `min(interval, bound_s // 2)`, doubled for
+    each, at most 16 times."""
     return min(interval, max(1, bound_s // 2)) << min(failures, 4)
 
 
@@ -1112,7 +1113,9 @@ def identities_ended(
     as the org's last whole turn (`OrgTurn`); any other waits from `now` as its claim
     counted it (`identities_claimed`) and leaves the clocks where they were, so its
     memberships age past the bound rather than look fresher than their last whole
-    read."""
+    read. A partial turn backs off as a failed one does: a source whose groups pass what
+    one turn stores ends partial every turn, and the reads it would spend at the whole
+    turn's pace move no clock."""
     state = identity_state(detail)
     status = identity_status(
         complete=complete and not state.overflow and not state.unread, error=error
@@ -1167,7 +1170,7 @@ __all__ = [
     "FAILED",
     "FAILED_REASONS",
     "HEALTHY",
-    "IDENTITIES",
+    "IDENTITIES_KEY",
     "IDENTITY_OK",
     "IDENTITY_PARTIAL",
     "IDENTITY_RATE_LIMITED",

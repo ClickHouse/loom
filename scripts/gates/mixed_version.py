@@ -422,6 +422,9 @@ Then it writes from each build and reads from the other, and checks:
   and neither build then lists a source of the name;
 - a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
   answered as a dry run, and both builds then list the grant active;
+- a one-document Remove, confirmed with the document's address, is refused by an N-1
+  that does not know `address` with a 422 `CONFIRM_REQUIRED`, its entry still keeping
+  the document out, and N then lets the document back while the entry stays active;
 - a bot's row N writes into a place from a collection everyone in the org reads carries
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
@@ -1360,6 +1363,7 @@ class Scenario:
         self.private_channels_across()
         self.assignment_preview_unknown_to_base()
         self.revoke_dry_run_across()
+        self.one_document_remove_on_the_base()
         self.removal_lapse_across()
         self.public_grant_across()
         self.link_check_across()
@@ -7426,6 +7430,81 @@ class Scenario:
                 ),
                 f"{label} lists the grant active after the dry runs",
             )
+
+    def one_document_remove_on_the_base(self) -> None:
+        """A one-document Remove of an entry that keeps one document out whole, its
+        address sent as `address` and as `confirm`. A base build that does not know
+        `address` refuses it 422 `CONFIRM_REQUIRED`, and the entry still holds the
+        address; this build then lets the document back, and the entry, still active,
+        holds it no more (rule 891; the base build's part skipped where it knows
+        `address`). The entry is inserted as a speaker erasure writes one."""
+        from server.erasure.app.speaker_entries import entry_id_of
+        from server.knowledge.app.removal_audit import address_sha256
+
+        scope = {"org": self.org, "namespace": "mixed-keep-out"}
+        token = mint(self.org, scope["namespace"])
+        erasure_id = str(uuid.uuid4())
+        entry_id = entry_id_of(erasure_id, scope["namespace"])
+        address = "doc://gate/kept-out-page"
+        at = address_sha256(address)
+        row = {
+            **scope,
+            "entry_id": entry_id,
+            "erasure_id": erasure_id,
+            "reference": "T-891",
+            # Hashes no write of the gate holds: the entry keeps nothing else out.
+            "email_sha256": ["0" * 64],
+            "slack_id_sha256": [],
+            "name_sha256": [],
+            "title_token_sha256": [],
+            "added_sha256": [at],
+            "form_sha256": ["1" * 64],
+            "state": "active",
+            "version": time.time_ns(),
+        }
+        asyncio.run(StoreRows(self.ch_port).insert("loom.speaker_suppressions", [row]))
+
+        def held() -> tuple[str, bool]:
+            """The entry's state, and whether it still holds the address."""
+            got = sql(
+                self.ch_port,
+                "SELECT state, has(added_sha256, {at:String}) FROM loom.speaker_suppressions"
+                " FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+                " AND entry_id = {id:String}",
+                {"org": self.org, "ns": scope["namespace"], "id": entry_id, "at": at},
+            )
+            state, _, has = got.partition("\t")
+            return state, has == "1"
+
+        body = {**scope, "entry_id": entry_id, "confirm": address, "address": address}
+        op = "erasure.suppressions_remove"
+        base = self.builds["N-1"].tree / "server" / "erasure" / "app" / "suppressions.py"
+        if base.is_file() and "confirm_is_entry_id" in base.read_text(encoding="utf-8"):
+            print("  skip  a one-document Remove on N-1: N-1 knows address")
+        else:
+            status, detail = self.answer("N-1", op, body, token=token)
+            self.check(
+                (status, detail.get("code")) == (422, "CONFIRM_REQUIRED"),
+                "N-1 refuses a one-document Remove with a 422 CONFIRM_REQUIRED "
+                f"({status} {detail.get('code')})",
+            )
+            self.check(
+                held() == ("active", True),
+                "the entry keeps the document out after N-1 refused the one-document Remove",
+            )
+        try:
+            done = self.call("N", op, body, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            done = {}
+        self.check(
+            (done.get("removed"), done.get("address")) == (True, address),
+            "N lets the one document back",
+        )
+        self.check(
+            held() == ("active", False),
+            "the entry N let the document out of stays active and holds its address no more",
+        )
 
     def removal_lapse_across(self) -> None:
         """A bot's row N writes into the place `t` from the collection `n`, which everyone

@@ -426,11 +426,11 @@ server for these rows, and the confirm names each place you read that holds them
 4 rows in Team notes were written from Handbook; after this only people who can still read
 Handbook see them." A document counts as one row with its chunks. A place where some of
 these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
-A place you cannot read is not named. When the
-count fails, the confirm says the rows could not be counted, and the revoke can still go
-ahead. A server a release behind has no such count, and the confirm says it cannot count
-them yet. **Remove** on a public grant asks the same, titled "Stop making Handbook
-readable outside the org?", and its **Stop sharing** revokes the grant.
+A place you cannot read is not named. When the count fails, the confirm says the rows
+could not be counted, and the revoke can still go ahead. A server a release behind has no
+such count, and the confirm says it cannot count them yet. **Remove** on a public grant
+asks the same, titled "Stop making Handbook readable outside the org?", and its **Stop
+sharing** revokes the grant.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so

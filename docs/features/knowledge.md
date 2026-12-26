@@ -634,10 +634,12 @@ operation.
 - `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
   a namespace admin pastes links or stored addresses and reads, for each document they
   name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
-  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
-  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
-  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
-  only and calls no upstream
+  `not_seen`), why, and the person erasures that keep it out, each that keeps the
+  document out whole with **Let a document back in…**
+  ([let one document back in](memory/retention-and-erasure.md#words-kept-out-after-erasures)):
+  in the dashboard, a source's details → Coverage → **Check a link**;
+  `loom knowledge source locate`; `loom call knowledge.source.locate`; over MCP, through
+  `loom_op`. It reads stored state only and calls no upstream
   ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
@@ -2021,9 +2023,10 @@ whole, waits longer.
 - On a mirrored source each group's members are stored with the turn's start as the
   time they were read. An access list that names the group admits them while that time
   is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
-  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
-  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
-  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+  is turned off. A group sent with `complete: false` admits nobody, and the worker
+  sends a group of more than 20,000 members that way: a page with a larger group, or
+  with a member longer than 320 characters, is refused (`VALIDATION_FAILED`). A group
+  past the bound of 50,000 on one source's groups is not stored.
 - The last page of a turn counts the readers in more of the source's groups than
   `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
   longer admits them, only an entry that names them. Until a source's first count, no

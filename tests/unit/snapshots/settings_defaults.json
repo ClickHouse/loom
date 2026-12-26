@@ -650,6 +650,7 @@
  "erasure_compaction_interval_hours": 24,
  "erasure_event_drain_timeout_s": 5.0,
  "erasure_export_conversation_max_bytes": 67108864,
+ "erasure_held_out_read_s": 5.0,
  "erasure_keep_out_max_entries": 10000,
  "erasure_ledger_days": 89,
  "erasure_mutation_wait_s": 3600,

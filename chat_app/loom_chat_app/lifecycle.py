@@ -362,7 +362,8 @@ class Runner:
     ) -> tuple[Resolution, ConversationKind] | Refused:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
-        when its members cannot be read, by the membership check or after it. Its members
+        when its members cannot be read, by the membership check or after it, or are read
+        with no reader among them. Its members
         are read only when the rules need them (`audience.reads_members`); a mapped
         private conversation's membership check reads them first, afresh, and the read
         for its guests finds them kept."""
@@ -382,8 +383,14 @@ class Runner:
             except PlatformError as e:
                 logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=e.code)
                 return admission.LOOKUP_FAILED
-            guests = any(p.is_guest for p in audience.readers(members))
-            facts = dataclasses.replace(facts, has_guests=guests)
+            people = audience.readers(members)
+            if not people:
+                # The asker is one, so a list with no reader is no answer, as the
+                # membership check reads it: a guest left out of it would read the answer.
+                error = audience.NO_READERS
+                logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=error)
+                return admission.LOOKUP_FAILED
+            facts = dataclasses.replace(facts, has_guests=any(p.is_guest for p in people))
         res = audience.resolve(
             facts, turn.conversation, cfg=self.cfg.audience, member=member, groups=state.groups
         )
@@ -674,8 +681,15 @@ class Runner:
     ) -> bool:
         """Tell the asker beside their answer that the audience left out sources they may
         read (`_aside`); whether it was posted."""
-        entry, failed = "withheld_for_audience", "withheld_note_failed"
-        return await self._aside(turn, target, entry, "note", failed, kind=kind, place=place)
+        return await self._aside(
+            turn,
+            target,
+            "withheld_for_audience",
+            "note",
+            log_event="withheld_note_failed",
+            kind=kind,
+            place=place,
+        )
 
     async def record_delivery(
         self, turn: Turn, delivery: Delivery, *, dm_conversation: str = "", dm_message_key: str = ""
@@ -723,7 +737,9 @@ class Runner:
         """Point the asker alone at what was posted in their direct conversation
         (`_aside`)."""
         target = _thread(turn)
-        await self._aside(turn, target, "delivered_pointer", "pointer", "pointer_failed", kind=kind)
+        await self._aside(
+            turn, target, "delivered_pointer", "pointer", log_event="pointer_failed", kind=kind
+        )
 
     async def _aside(
         self,
@@ -731,19 +747,19 @@ class Runner:
         target: Target,
         entry: str,
         part: Part,
-        failed: str,
         *,
+        log_event: str,
         kind: ConversationKind | None = None,
         place: ir.Place | None = None,
     ) -> bool:
         """A post that follows the one the asker reads, the answer or a note: the
         platform refusing it, as when the asker left the conversation meanwhile, is
-        logged as `failed`, and the turn settles from what was posted; whether it was
+        logged as `log_event`, and the turn settles from what was posted; whether it was
         posted."""
         try:
             await self.post(turn, target, entry, {}, part=part, kind=kind, place=place)
         except PlatformError as e:
-            logs.warning(failed, turn_id=turn.turn_id, error=e.code)
+            logs.warning(log_event, turn_id=turn.turn_id, error=e.code)
             return False
         return True
 

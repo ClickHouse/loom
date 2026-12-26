@@ -302,7 +302,7 @@ def _application(settings: _Settings) -> Starlette:
             worker_id=settings.worker_id,
             verifier=verifier,
         )
-        if live_profiles
+        if settings.live_ops
         else None
     )
     enrollment = (

@@ -3436,7 +3436,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
-    "public grant dry run": lambda c: public_previews.recorded(
+    "public grant confirm's dry run record": lambda c: public_previews.recorded(
         "acme",
         "col-launch",
         "a" * 64,

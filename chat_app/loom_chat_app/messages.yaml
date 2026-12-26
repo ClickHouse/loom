@@ -338,7 +338,7 @@
   trigger: Full members of the workspace are outside a group audience.workspace or audience.private names
   visibility: owner
   template:
-    - text: "{count} full workspace members are outside the audience group {group}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
+    - text: "Full workspace members outside the audience group {group}: {count}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
   example: { count: "3", group: "group:staff" }
 - id: owner_audience_group_unchecked
   trigger: The latest count of a group audience.workspace or audience.private names failed, or no count succeeded for two periods of audience.group_check_s and none runs
