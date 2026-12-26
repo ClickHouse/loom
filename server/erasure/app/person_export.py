@@ -289,7 +289,7 @@ async def _walk(
     nothing is the last, as if they were not recorded. A read takes at most the rows the
     page has room for, so a page that needs one more row reads and loads one; a full page
     that looks ahead, and a read after one none of whose rows served, take `_BATCH`, as
-    rows that serve nothing load no text."""
+    most rows that serve nothing load no text."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
