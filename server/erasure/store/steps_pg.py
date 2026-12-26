@@ -2757,28 +2757,19 @@ _PG_PROVEN_SHARED = (
 )
 
 
-async def pg_proven_query_keys(org: str, spellings: Sequence[str]) -> set[tuple[str, str]]:
-    """The (namespace, key) of the records the user (`spellings`, lower-cased) wrote that
-    the authority holds, read on a connection of its own: the org's shared rows, with no
-    statement timeout."""
+async def pg_proven_own_keys(
+    org: str, spellings: Sequence[str], found: Collection[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """`found`, the (namespace, key) of the records ClickHouse holds that the user
+    (`spellings`, lower-cased) wrote, with those the authority holds, less each key whose
+    journal holds a version a writer other than the user wrote: both read on one
+    connection of its own, over the org's shared rows, with no statement timeout."""
     names = _storable(spellings)
     if not names or pg.unstorable(org):
-        return set()  # no row holds what Postgres cannot store
+        return set(found)  # no row holds what Postgres cannot store
     async with pg.dedicated(session_class="long") as conn:
-        rows = await _pg_proven_rows(conn, org, names)
-    return set().union(*rows.values())
-
-
-async def pg_proven_shared_keys(
-    org: str, spellings: Sequence[str], keys: Collection[tuple[str, str]]
-) -> set[tuple[str, str]]:
-    """Of `keys`, those whose journal holds a version a writer other than the user wrote,
-    read on a connection of its own."""
-    names = _storable(spellings)
-    if not names or not keys or pg.unstorable(org):
-        return set()
-    async with pg.dedicated(session_class="long") as conn:
-        return await _pg_proven_shared(conn, org, names, keys)
+        keys = set(found).union(*(await _pg_proven_rows(conn, org, names)).values())
+        return keys - await _pg_proven_shared(conn, org, names, keys)
 
 
 async def _pg_proven_rows(

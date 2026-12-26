@@ -231,9 +231,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     pinned peer refuses it. A `definition`, `requirement`, `hypothesis`, `experiment` or
     `proven_query` row, also key-identified, is judged alone (`JUDGED_ALONE_TYPES`): it
     answers `clear` with no peer read, and no flag, fold or automatic retirement judges it
-    against a row under another key; two such rows conflict only through a
-    `memory.link contradicts`
-    ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
+    against a row under another key; only a `memory.link contradicts` makes two such rows
+    conflict ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 
     Under a token bounded to one user (`read_user_id`), or for a write that names its
     `user_id` under any token, the peer read is that user's rows (`_writer_scope`): a

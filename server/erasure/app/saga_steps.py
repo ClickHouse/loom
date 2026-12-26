@@ -644,20 +644,18 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     actor names under every spelling the directory ties to them, in ClickHouse's rows and
     history and in the Postgres authority, purged with every version, copy and search row
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
-    version at stays (`steps_proven`). A key a purge leaves unconfirmed is purged again
+    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
     once the purge's own mutations, which carry the step's tag, finish, each waited for up
     to `erasure_mutation_wait_s` (`_own_mutations_waited`). With none of them left, a
     mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
     whose attempt the saga gives back); with none of those either, the step purges once
     more, then fails, and the saga runs it again, which finds the key by its history."""
     spellings = await folded_spellings(org, user_id)
-    found = await proven_steps.proven_query_keys(org, spellings)
+    keys = await proven_steps.proven_query_keys(org, spellings)
     if pg.enabled():
-        found |= await pg_steps.pg_proven_query_keys(org, spellings)
-    shared = await proven_steps.shared_keys(org, spellings, found)
-    if pg.enabled():
-        shared |= await pg_steps.pg_proven_shared_keys(org, spellings, found)
-    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(found - shared)]
+        keys = await pg_steps.pg_proven_own_keys(org, spellings, keys)
+    own = keys - await proven_steps.shared_keys(org, spellings, keys)
+    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
         return 0
     saga, _ = current_saga()

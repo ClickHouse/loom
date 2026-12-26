@@ -559,9 +559,14 @@ before it plans, and keeps it as the catalogue is kept.
 
 The answer offers `live.query` beside its roster, in corpus mode or not, only when it has
 an operation to offer and its `live` option is not `false`; an unread catalogue offers
-none, and one cut short the operations of the cards it holds. `live.query`'s description is the same for every answer. The system block ends with
-the offered operations under the heading `## Live operations`, each one's address, title
-and parameters (name, type, and whether it is required), in a `data` fence whose nonce is
+none, and one cut short the operations of the cards it holds. The set runs ad hoc SQL
+when the card of one of its live sources that serves now says the source runs it
+(`ad_hoc_sql`, which holds the deployment's `live_sql_enabled` and the source's own
+switch) and the source's engine reads SQL. `live.query`'s description is then one that
+also offers ad hoc SQL, and otherwise one that names approved operations alone; either
+is the same for every answer of the set. The system block ends with the offered
+operations under the heading `## Live operations`, each one's address, title and
+parameters (name, type, and whether it is required), in a `data` fence whose nonce is
 drawn from the lines it holds: an admin wrote each title and parameter in the source's
 spec, so they are data the model reads, never instructions. The block lists them in the
 set's order, the home namespace's first, then by source name, and counts the rest past
@@ -582,35 +587,38 @@ the rest of its turn, and the wrap-up follows. A cut live result's `next` names 
 of the next page of the call's stored result (`handle`, `offset`, `limit` and `format`,
 which `live.query` takes and no other op does); that read holds no calls and counts as
 one. The model sends a `next` back as it came, so `live.query` offers it `calls` alone,
-each call an approved operation's (its `op` and `params`) or an ad hoc SQL statement's
-(its `source` and `sql`), and the call's own options; the offered call leaves out
-`promql`. A call's own `cut.next` can
-carry an input no offered call does, such as a capped reduction's wider plan (`handle`
-and `reduce`) or the `audience` of a page read under one; the host records each `next` a
-result names, those of its calls included, and sends one the model sends back with every
-argument it carries. An input of `live.query` sent as null is left out, so a null
-`handle` beside calls is no page read. A request that is no [repeat](#repeats) is checked
-before it is sent, in this order:
+each call an approved operation's (its `op`, required, and `params`) with the call's own
+options, and no `source`, `sql` or `promql`. Where the set runs ad hoc SQL, a call may
+instead be an ad hoc SQL statement's (its `source` and `sql`), and only `promql` is left
+out. A call's own `cut.next` can carry an input no offered call does, such as a capped
+reduction's wider plan (`handle` and `reduce`) or the `audience` of a page read under one;
+the host records each `next` a result names, those of its calls included, and sends one
+the model sends back with every argument it carries. An input of `live.query` sent as
+null is left out, so a null `handle` beside calls is no page read. A request that is no
+[repeat](#repeats) is checked before it is sent, in this order:
 
 | Check                                                                    | A failure                                                                       |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| A call carries an ad hoc PromQL query (`promql`)                         | Shown to the model: `this answer runs operations and SQL, not PromQL`           |
+| A call carries a key of an ad hoc statement the answer does not run      | Shown to the model: `this answer runs named operations only`                    |
 | A call carries any other key `live.query` does not take                  | The answer ends, `tool_outside_plan`                                            |
-| A call names neither an operation nor a live source                      | Shown to the model: `each live call names an op, or a source with its sql`      |
+| A call names neither an operation nor a live source                      | Shown to the model: `each live call names an op`                                |
 | A call's operation or live source belongs to a namespace outside the set | The answer ends, `namespace_not_in_set`, naming only the set                    |
 | It holds calls and a page input, or neither calls nor a `handle`         | Shown to the model: `send calls, or a cut result's next arguments as they came` |
 | Its calls would pass the tool budget                                     | Shown to the model: `the answer has N tool calls left`                          |
 | It holds more calls than `live_query_max_calls`                          | Shown to the model: `a live request holds at most N calls`                      |
 | Less than a second is left before the answer's wrap-up threshold         | Shown to the model: `no time is left for a live operation`                      |
 
-A call runs an approved operation (`op`) or ad hoc SQL on a live source (`source` with
-`sql`), which the live plane runs only on a source whose admin turned it on. A call
-carrying `promql` is refused as `PROMQL_NOT_RUN` before its other keys are checked, and
-one that names neither an operation nor a live source as `OP_OR_SOURCE`, which the model
-can correct. A request with no
-calls and no `handle` (an empty list of calls included), or with a page input beside its
-calls, is refused as `CALLS_OR_PAGE`, since the live handler would refuse it for the
-`deadline_ms` the host sets. An address that does not parse as
+A call runs an approved operation (`op`), or, where the set runs ad hoc SQL, an ad hoc
+SQL statement on a live source (`source` with `sql`), which the live plane runs only on a
+source whose admin turned it on. Before its other keys are checked, a call carrying
+`source`, `sql` or `promql` is refused as `NAMED_OPERATIONS_ONLY`; where the set runs ad
+hoc SQL, only one carrying `promql` is, as `PROMQL_NOT_RUN` (`this answer runs
+operations and SQL, not PromQL`). A call that names neither an operation nor a live
+source is refused as `OP_OR_SOURCE`, which the model can correct; where the set runs ad
+hoc SQL, the message reads `each live call names an op, or a source with its sql`. A
+request with no calls and no `handle` (an empty list of calls included), or with a page
+input beside its calls, is refused as `CALLS_OR_PAGE`, since the live handler would
+refuse it for the `deadline_ms` the host sets. An address that does not parse as
 `<namespace>/<live source>/<operation>` names no namespace, so it is sent on, and the live
 plane answers that call `not_found` with the operations it may have meant.
 
@@ -658,14 +666,22 @@ digests share is `the live citation is ambiguous`, and one no call has is
 `this answer ran no such live operation`. A verified live citation carries the call's
 `operation` (its `ref`), the title the call carries when the answer offered its operation
 (`operation_title`), `namespace`, `parameter_digest`, `fetched_at`, `row_count`, the
-live `source` it ran on, and `complete`: the call answered `ok` and was not truncated.
-A call of ad hoc SQL (`generated`) has no operation: its citation names the live source
-as `<namespace>/<live source>` in `ref`, the source's namespace, and the statement's
-digest as its `parameter_digest`.
-A page read's calls carry no receipt of their own. Each of them that answered gains the
-`cite` marker of the call whose stored result it read, since that call's digest covers
-every row it read, the stored ones included: a citation of a row from any page names
-that call.
+live `source` it ran on, and `complete`: the call answered `ok` and was not truncated. A
+call of ad hoc SQL (`generated`) has no operation: its citation names the live source as
+`<namespace>/<live source>` in `ref`, the source's namespace, and the statement's digest
+as its `parameter_digest`. A page read's calls carry no receipt of their own. Each of
+them that answered gains the `cite` marker of the call whose stored result it read,
+since that call's digest covers every row it read, the stored ones included: a citation
+of a row from any page names that call.
+
+Once the answer is checked, each ad hoc ClickHouse statement a verified live citation
+names is kept as a [proven query](../features/live-queries.md#proven-queries), after the
+answer and as its asker, when the answer may keep one (`runtime._may_keep_proven`): it
+read one namespace and no mirror, for no audience narrower than the asker's, holds no
+result with the text of another namespace or of none, and read no stored content but its
+live results. Every reader of the namespace recalls the record, so the live plane checks
+the rest before it writes one: that the asker holds `writer` there, and that every live
+result was read as its registration by every reader of the namespace.
 
 The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
 marks are added after them, before the receipt is stored, so the receipt and the model

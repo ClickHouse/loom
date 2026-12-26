@@ -92,14 +92,17 @@ async def test_a_refusal_offers_three_records_over_its_tables_newest_first(
 
     with signed_in(org, BO, [NS]):
         offered = await proven.examples(source(org, NS), [EVENTS])
-    assert [q.example for q in offered] == [{"p1": "k4"}, {"p1": "k3"}, {"p1": "k2"}], offered
-    assert all(q.tables == [EVENTS] for q in offered), offered
-    assert len({q.statement for q in offered}) == 3
+    # Each proven query comes with the record it is served from.
+    assert all(r.memory_key == q.memory_key for r, q in offered), offered
+    queries = [q for _, q in offered]
+    assert [q.example for q in queries] == [{"p1": "k4"}, {"p1": "k3"}, {"p1": "k2"}], queries
+    assert all(q.tables == [EVENTS] for q in queries), queries
+    assert len({q.statement for q in queries}) == 3
 
     # Another org's reader, on a registration of the same name, reads its own alone.
     with signed_in(other_org, MALLORY, [NS]):
         theirs = await proven.examples(source(other_org, NS), [EVENTS])
-    assert [q.example for q in theirs] == [{"p1": "other-org"}], theirs
+    assert [q.example for _, q in theirs] == [{"p1": "other-org"}], theirs
     with signed_in(org, BO, [OTHER_NS]):
         other = await proven.examples(source(org, OTHER_NS), [EVENTS])
-    assert [q.example for q in other] == [{"p1": "other-namespace"}], other
+    assert [q.example for _, q in other] == [{"p1": "other-namespace"}], other

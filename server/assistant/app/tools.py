@@ -117,18 +117,28 @@ RESULT_HEADROOM_CHARS: Final = 512
 _LIVE_PAGE: Final = frozenset({"handle", "offset", "limit", "format"})
 # The input the host sets on every live request that runs calls: how long it may wait.
 _LIVE_DEADLINE: Final = "deadline_ms"
-# The key of an ad hoc PromQL query: an answer runs approved operations and ad hoc SQL
-# only, so a call carrying one is refused before the rest of its keys are checked, and
-# the call the model is offered does not hold it (`_offered_calls`).
-_PROMQL_KEY: Final = "promql"
+# The keys of an ad hoc statement on a live source: an answer runs approved operations,
+# and ad hoc SQL where a live source of its set runs it (`Tools.live_sql`), never
+# PromQL. A call carrying a key it does not run is refused before the rest of its keys
+# are checked, and the call the model is offered holds none of them (`_offered_calls`).
+_AD_HOC_KEYS: Final = frozenset({"source", "sql", "promql"})
+_PROMQL_KEYS: Final = frozenset({"promql"})
 _CALL_KEYS: Final = frozenset(LiveCallIn.model_fields)
 # What the model reads of one call of `live.query`, in place of `LiveCallIn`'s own
-# description, which names the PromQL queries an answer never runs.
-_OFFERED_CALL: Final = (
+# description, which names the PromQL queries an answer never runs: an approved
+# operation's, or with ad hoc SQL a statement's too.
+_NAMED_CALL: Final = (
     "One call of an approved operation: its `op`, <namespace>/<live source>/<operation>, "
-    "and its typed `params`. Or one read-only SQL statement, `sql`, on a live source, "
-    "`source` as <namespace>/<live source>, which runs only where its admin turned ad "
-    "hoc SQL on."
+    "and its typed `params`."
+)
+_SQL_CALL: Final = (
+    f"{_NAMED_CALL} Or one read-only SQL statement, `sql`, on a live source, `source` as "
+    "<namespace>/<live source>, which runs only where its admin turned ad hoc SQL on."
+)
+# Why a live call holding an ad hoc key the answer does not run is refused, unsent.
+_NAMED_ONLY: Final = Recoverable("NAMED_OPERATIONS_ONLY", "this answer runs named operations only")
+_PROMQL_NOT_RUN: Final = Recoverable(
+    "PROMQL_NOT_RUN", "this answer runs operations and SQL, not PromQL"
 )
 # not a setting: the least time worth sending a live call in, before the answer's
 # wrap-up threshold; with less left, the call is refused
@@ -279,9 +289,11 @@ class Tools:
         self.repeat_results = repeat_results
         self.ends = ends
         self.live = live
-        # Each offered live operation's title, by address, which its calls carry: set
-        # with the offer, from the answer's catalogue (`agent._mode`).
+        # Each offered live operation's title, by address, which its calls carry, and
+        # whether a live source of the answer's set runs ad hoc SQL, which its calls are
+        # then offered: set with the offer, from the answer's catalogue (`agent._mode`).
         self.live_titles: dict[str, str] = {}
+        self.live_sql = False
         # The model is not handed a tool that always refuses: SQL without a ClickHouse
         # user per statement to run it as, or an op the audience's gate refuses.
         sql = settings.ch_users_per_statement()
@@ -414,19 +426,16 @@ class Tools:
             if "$defs" in schema:
                 schema["$defs"] = _unmarked(schema["$defs"])
             if op.name == LIVE_OP:
-                schema["$defs"] = _offered_calls(schema["$defs"])
+                schema["$defs"] = _offered_calls(schema["$defs"], sql=self.live_sql)
+                described = (
+                    context.LIVE_SQL_DESCRIPTION if self.live_sql else context.LIVE_DESCRIPTION
+                )
+            else:
+                described = context.description(op.name, over_a_set=len(self.members) > 1)
             tools.append(
                 {
                     "type": "function",
-                    "function": {
-                        "name": name,
-                        "description": (
-                            context.LIVE_DESCRIPTION
-                            if op.name == LIVE_OP
-                            else context.description(op.name, over_a_set=len(self.members) > 1)
-                        ),
-                        "parameters": schema,
-                    },
+                    "function": {"name": name, "description": described, "parameters": schema},
                 }
             )
         return tools
@@ -615,23 +624,26 @@ class Tools:
     def _live_refusal(self, args: Mapping[str, Any], left_ms: int | None) -> Recoverable | None:
         """Why a `live.query` request is refused before it is sent, as the model reads it,
         or None to send it; `left_ms` is the time it may use. A call runs an approved
-        operation (`op`) or ad hoc SQL on a live source (`source` and `sql`), which the
-        live plane runs only where the source admits it; one with PromQL is refused, and so
-        is one that names neither an operation nor a source. Two checks end the answer
-        instead: a call with a key no live call takes (`tool_outside_plan`), and a call of
-        a namespace outside the answer's set (`namespace_not_in_set`). A read of a stored
-        result's page holds no calls, and counts as one."""
+        operation (`op`), or ad hoc SQL on a live source (`source` and `sql`) where a live
+        source of the answer's set runs it (`live_sql`), which the live plane runs only
+        where the source admits it; one with an ad hoc key the answer does not run is
+        refused, and so is one that names neither an operation nor a source. Two checks
+        end the answer instead: a call with a key no live call takes (`tool_outside_plan`),
+        and a call of a namespace outside the answer's set (`namespace_not_in_set`). A read
+        of a stored result's page holds no calls, and counts as one."""
         entries = live_cites.calls(args)
-        if any(_PROMQL_KEY in c for c in entries):
-            return Recoverable("PROMQL_NOT_RUN", "this answer runs operations and SQL, not PromQL")
+        not_run, refusal = (
+            (_PROMQL_KEYS, _PROMQL_NOT_RUN) if self.live_sql else (_AD_HOC_KEYS, _NAMED_ONLY)
+        )
+        if any(not_run & c.keys() for c in entries):
+            return refusal
         if any(set(c) - _CALL_KEYS for c in entries):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
         if not all(map(_names_a_target, entries)):
-            return Recoverable(
-                "OP_OR_SOURCE", "each live call names an op, or a source with its sql"
-            )
+            source = ", or a source with its sql" if self.live_sql else ""
+            return Recoverable("OP_OR_SOURCE", f"each live call names an op{source}")
         # An address that does not parse is sent on: the live plane answers it not_found,
         # with the operations it may have meant.
         named = {namespace for c in entries for namespace in _namespaces(c)}
@@ -946,12 +958,19 @@ def _next_page(result: dict[str, Any]) -> str:
     return handle if isinstance(handle, str) else ""
 
 
-def _offered_calls(defs: dict[str, Any]) -> dict[str, Any]:
-    """`live.query`'s nested models with each call an approved operation's or an ad hoc
-    SQL statement's: no PromQL query (`_PROMQL_KEY`), which the host refuses."""
+def _offered_calls(defs: dict[str, Any], *, sql: bool) -> dict[str, Any]:
+    """`live.query`'s nested models with each call an approved operation's, its `op`
+    required, or with `sql` an ad hoc SQL statement's too: no ad hoc key the host refuses
+    (`_AD_HOC_KEYS`)."""
     call = defs[LiveCallIn.__name__]
-    properties = {k: v for k, v in call["properties"].items() if k != _PROMQL_KEY}
-    offered = {**call, "description": _OFFERED_CALL, "properties": properties}
+    refused = _PROMQL_KEYS if sql else _AD_HOC_KEYS
+    offered = {
+        **call,
+        "description": _SQL_CALL if sql else _NAMED_CALL,
+        "properties": {k: v for k, v in call["properties"].items() if k not in refused},
+    }
+    if not sql:
+        offered["required"] = ["op"]
     return {**defs, LiveCallIn.__name__: offered}
 
 

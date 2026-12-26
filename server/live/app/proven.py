@@ -1,7 +1,8 @@
 """Proven queries (`server.live.domain.proven`): the record of each ad hoc ClickHouse
 statement an answer cited (`keep`), written through the memory write path as a shared row
 of its live source's namespace, and those a refusal offers over the tables a refused
-statement names (`examples`), noted as served once the refusal lists them (`served`).
+statement names (`examples`), noted as served once the refusal lists them
+(`note_served`).
 
 A record is written by its asker (`writer_actor`), who must hold `writer` on the source's
 namespace, under the label `memory.set` gives the asker's write in the same request, so
@@ -211,7 +212,7 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
     `db.table`), one per shape, the most tables in common first, then the newest, each
     with the record the request is served it from: a record whose value is not a proven
     query's, or that a registration of the same name removed since wrote, is left out.
-    Only those a refusal lists are served (`served`). Best effort: a store that fails
+    Only those a refusal lists are served (`note_served`). Best effort: a store that fails
     answers none. Its statements carry the request's tag and this step's."""
     tags = table_tags(tables)
     if not tags:
@@ -251,7 +252,7 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
     ]
 
 
-def served(row: SourceRow, offered: Sequence[Offer], rewrite: Mapping[str, Any]) -> None:
+def note_served(row: SourceRow, offered: Sequence[Offer], rewrite: Mapping[str, Any]) -> None:
     """Note the records of `offered` whose proven queries the bounded `rewrite` of a
     refusal lists (`proven_queries`, by key) as served: the request's read receipts and
     exposure ledger name them (`note_shared_served`), and they count as returned. One the

@@ -651,11 +651,11 @@ the source's address, and `statement_digest`, the digest of the statement with i
 whitespace collapsed, in place of `operation_digest`. Its `receipt` names the source's
 address as `op`, with no `params` and the statement's digest as `params_digest`, so two
 statements that answer the same rows have different receipts. Its handle stores no
-statement, so an expired one names no call that makes it again. A column name the result repeats takes a `_<n>` suffix
-no other column has, so `SELECT n, n` answers `n` and `n_2`. Loom never logs or stores
-the statement's text. Every other answer to an ad hoc call carries `generated` and
-`statement_digest` as well, a refusal given before anything is sent included; only
-`not_found` and `reach_unverified` read as an operation call's.
+statement, so an expired one names no call that makes it again. A column name the result
+repeats takes a `_<n>` suffix no other column has, so `SELECT n, n` answers `n` and
+`n_2`. Loom never logs or stores the statement's text. Every other answer to an ad hoc
+call carries `generated` and `statement_digest` as well, a refusal given before anything
+is sent included; only `not_found` and `reach_unverified` read as an operation call's.
 
 A refused statement reads `refused: sql_refused`, and its `rewrite` holds:
 
@@ -740,12 +740,12 @@ A statement refused as `sql_refused` on a ClickHouse source then offers, in its 
 `proven_queries`, up to three of the source's proven queries over the tables it names:
 one per shape, the most tables in common first, then the most recently written. Each
 holds `statement`, `params`, `example`, `tables`, `as_of` and `memory_key`, and the
-request's read receipts name each record offered, at its version. A record written for a live source
-of the same name that was removed since is not offered. The namespace's readers read the
-records as any memory row: `memory.list` with `memory_type: "proven_query"`, `memory.get`
-and search. A record classed `high` is never offered. A record leaves by
-`memory.delete`, by retention, or by the erasure of the person who wrote it, which removes
-every record no other writer wrote a version of
+request's read receipts name each record offered, at its version. A record written for a
+live source of the same name that was removed since is not offered. The namespace's
+readers read the records as any memory row: `memory.list` with
+`memory_type: "proven_query"`, `memory.get` and search. A record classed `high` is never
+offered. A record leaves by `memory.delete`, by retention, or by the erasure of the
+person who wrote it, which removes every record no other writer wrote a version of
 ([the saga](memory/retention-and-erasure.md#the-saga)).
 
 ## PromQL sources
@@ -854,10 +854,11 @@ runs it, with the run's `--org`, `--server` and `--profile`: a parameter is writ
 `name=text`, or `name:=json` for any other value and for a text that starts with `@` or
 holds a character a terminal shows escaped, so the command sends what the example holds.
 Each proven query a refused statement offers follows the `try:` lines, as
-`  proven query (as of <time>):`, its statement a line at a time and its `example`'s values.
-The command sends no `reply_chars`, so each call answers whole and stores no handle. A
-call whose reading stopped short, at `max_rows` or `live_result_max_bytes`, prints its
-rows, then on standard error how many it read, the least there are in all and why.
+`  proven query (as of <time>):`, its statement a line at a time and its `example`'s
+values. The command sends no `reply_chars`, so each call answers whole and stores no
+handle. A call whose reading stopped short, at `max_rows` or `live_result_max_bytes`,
+prints its rows, then on standard error how many it read, the least there are in all and
+why.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
 any call field such as `max_rows` or `format` included, in one request, and prints each

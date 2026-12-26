@@ -21736,11 +21736,11 @@ in ClickHouse as before.
      kind approves it. Postgres migration 175 builds the partial index of private
      candidates over the four kinds online, and 176 drops the index of three: N-1's
      statements, which spell three, imply the new index's predicate and read through it.
-     A rollback below migration 448 keeps the records and the indexes: an N-1
-     erasure leaves a record its user wrote, which a later N's erasure of that user
-     removes. `tests/unit/test_live_proven_keep.py`,
-     `tests/unit/test_erasure_proven_queries.py` and `tests/unit/test_live_operation_draft.py`
-     check N's side; the mixed-version gate does not check this rule.
+     A rollback below migration 448 keeps the records and the indexes: an N-1 erasure
+     leaves a record its user wrote, which a later N's erasure of that user removes.
+     `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
+     and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

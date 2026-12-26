@@ -196,7 +196,7 @@ async def test_a_users_erasure_removes_the_records_they_alone_wrote(
         # Bo's records are still offered.
         with signed_in(e.org, BO, [NS]):
             offered = await proven.examples(source(e.org, NS), [EVENTS])
-        assert set(e.bos) <= {q.memory_key for q in offered}, offered
+        assert set(e.bos) <= {q.memory_key for _, q in offered}, offered
 
 
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads and journal")

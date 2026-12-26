@@ -1052,7 +1052,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
     _note_trail(text, answer)
-    if _keeps_proven(ticket, answer.state):
+    if _may_keep_proven(ticket, answer.state):
         _keep_proven(ticket, answer.run_id, receipts, answer.citations)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
@@ -1130,7 +1130,7 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     return recorded
 
 
-def _keeps_proven(ticket: Ticket, state: agent.State | None) -> bool:
+def _may_keep_proven(ticket: Ticket, state: agent.State | None) -> bool:
     """Whether the answer may keep proven queries. A record is a shared row of its live
     source's namespace, which every reader of the namespace recalls, so the answer read
     nothing beyond what they read: one namespace and no mirror, for no audience narrower

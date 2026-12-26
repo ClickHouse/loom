@@ -128,14 +128,13 @@ def bounded_rewrite(
     never listed. Each part is written once and measured once: a try adds up their
     sizes."""
     addresses = cards or {}
-    queries: list[Mapping[str, Any]] = []
 
-    def listed(n: int) -> dict[str, Any]:
-        return {} if proven is None else {"proven_queries": queries[:n]}
+    def listed(items: list[Mapping[str, Any]]) -> dict[str, Any]:
+        return {} if proven is None else {"proven_queries": items}
 
     # The rewrite with every list empty. A proven query too long to fit beside it alone is
     # left out before any try, so it never displaces a shorter one after it.
-    empty = _chars({**base, "operations": [], **listed(0), "excerpt": []})
+    empty = _chars({**base, "operations": [], **listed([]), "excerpt": []})
     queries = [q for q in proven or () if empty + _chars(q) <= REWRITE_MAX_CHARS]
 
     # Each object's excerpt at each column step, and its size.
@@ -165,7 +164,7 @@ def bounded_rewrite(
                     return {
                         **base,
                         "operations": list(operations[:kept]),
-                        **listed(offered),
+                        **listed(queries[:offered]),
                         "excerpt": [cut[i][step] for i in range(shown)],
                     }
-    return {**base, "operations": [], **listed(0), "excerpt": []}
+    return {**base, "operations": [], **listed([]), "excerpt": []}

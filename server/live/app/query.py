@@ -718,7 +718,7 @@ async def suggestion_rewrite(
     Operations and proven queries are best effort: a store that fails while operations are
     read leaves the sentence, which then never says none is open to the caller, and the
     excerpt. The proven queries and the spec are read together, and the records of those
-    the bound leaves listed are served (`proven.served`)."""
+    the bound leaves listed are served (`proven.note_served`)."""
     reg = row.registration()
     refused = refusal is not None or rule is not None
 
@@ -760,7 +760,7 @@ async def suggestion_rewrite(
         {t: schema_cards.card_address(row.source_name, t) for t in tables},
         [q.model_dump(mode="json") for _, q in offered] if refused else None,
     )
-    proven.served(row, offered, rewrite)
+    proven.note_served(row, offered, rewrite)
     return rewrite
 
 

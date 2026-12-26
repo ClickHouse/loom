@@ -342,8 +342,8 @@ def test_an_answer_keeps_records_only_when_it_read_nothing_beyond_its_namespace(
     base = {"org": "acme", "namespace": NS, "mirrored": False, "members": (NS,)}
     held = SimpleNamespace(**(base | {"answer_reach": None} | ticket))
     state = SimpleNamespace(carried=carried, receipts=[_receipt(op) for op in ops])
-    assert runtime._keeps_proven(held, state) is kept  # type: ignore[arg-type]
-    assert runtime._keeps_proven(held, None) is False  # type: ignore[arg-type]
+    assert runtime._may_keep_proven(held, state) is kept  # type: ignore[arg-type]
+    assert runtime._may_keep_proven(held, None) is False  # type: ignore[arg-type]
 
 
 def test_a_kept_answer_keeps_its_cited_statements_after_it_with_what_it_read(
@@ -447,12 +447,12 @@ def test_only_the_records_a_bounded_rewrite_lists_are_served(world: _World) -> N
     counted as returned: the caller never read it."""
     offered = [(_record(k, proven_value()), SimpleNamespace(memory_key=k)) for k in "abc"]
     listed = {"proven_queries": [{"memory_key": "a"}, {"memory_key": "b"}]}
-    proven.served(source_row(), offered, listed)  # type: ignore[arg-type]
+    proven.note_served(source_row(), offered, listed)  # type: ignore[arg-type]
     assert world.noted == [("live.query", "acme", NS, ["a", "b"])]
     assert world.counted == [("returned", 2)]
     # A rewrite that lists none, or has no proven queries, serves none.
-    proven.served(source_row(), offered, {"proven_queries": []})  # type: ignore[arg-type]
-    proven.served(source_row(), offered, {"text": "x"})  # type: ignore[arg-type]
+    proven.note_served(source_row(), offered, {"proven_queries": []})  # type: ignore[arg-type]
+    proven.note_served(source_row(), offered, {"text": "x"})  # type: ignore[arg-type]
     assert len(world.noted) == 1 and len(world.counted) == 1
 
 
