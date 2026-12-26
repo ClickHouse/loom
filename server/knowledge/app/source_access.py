@@ -1050,9 +1050,10 @@ def listing_state(plan: ReadPlan | None, src: KnowledgeSource) -> str:
     return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
 
 
-async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
-    """Read public registration presence after the caller authorizes the namespace."""
-    return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
+async def has_active_mirrored_sources(org: str, namespaces: Sequence[str]) -> bool:
+    """Whether any of `namespaces` has an active mirrored source, in one read of public
+    registration presence, after the caller authorizes them."""
+    return bool(await store.active_sources(org, list(namespaces), workers=_worker_copies()))
 
 
 def _reads_mirrors(auth: AuthInfo | None, namespaces: Sequence[str]) -> bool:

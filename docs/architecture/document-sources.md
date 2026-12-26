@@ -369,27 +369,28 @@ robin across the reasons so none crowds out another, goes into
 private part's under its mirror; the rows expire after 30 days. A part is `truncated` when
 an address it noted is not stored: past the sample's bound, in the private part of a source
 with no mirror, or while the rows are not inserted yet (below). The part keeps how many rows
-it stored, and an inspect that reads fewer, once they expired, answers `truncated` too. Each keep-out entry that
-held a document gets one line in its part, at most 200 a part: the entry's id, its date and
-how many documents it held, never an address, a title or the person. The entries are those
-of the source's namespace, whose entries every write of the source applies, also where its
-copies live in the mirror, and the lines are dated from that namespace's entries. A held
-document the turn did not fetch, past the source's or the org's document bound, is not in
-the count.
+it stored, and an inspect that reads fewer, once they expired, answers `truncated` too. Each
+keep-out entry that held a document gets one line in its part, at most 200 a part: the
+entry's id, its date and how many documents it held, never an address, a title or the
+person. The entries are those of the source's namespace, whose entries every write of the
+source applies, also where its copies live in the mirror, and the lines are dated from that
+namespace's entries. A held document the turn did not fetch, past the source's or the org's
+document bound, is not in the count.
 
 An entry is private when every item of its source is a private entry (a source whose copies
 are not shown to every reader of its namespace, live in the mirror, or that reads private
-chat channels: `all_private`); only such a source lists private items. `knowledge.source.list` and
-`knowledge.source.inspect` answer `unread` to a namespace admin alone (`answers`): a
-platform admin sees both parts summed, and any other admin the shared part alone,
-byte-identical whether or not the listing noted private entries, so nothing such an admin
-receives is computed from one. For a source whose every item is private that admin gets
-`private_only: true` with no counts, from the source's configuration and with no read, so
-it is never told that the listing read everything. List and inspect both carry the keep-out
-lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a platform
-admin; the source's namespace holds no private row. Only a platform admin's request reads the mirror, once for the progress and the
-record of every source whose sync state lives there (`source_passes.mirror_side`). A failed
-read answers `unread: null` and names `unread_failed` in `degraded`.
+chat channels: `all_private`); only such a source lists private items.
+`knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a namespace admin
+alone (`answers`): a platform admin sees both parts summed, and any other admin the shared
+part alone, byte-identical whether or not the listing noted private entries, so nothing such
+an admin receives is computed from one. For a source whose every item is private that admin
+gets `private_only: true` with no counts, from the source's configuration and with no read,
+so it is never told that the listing read everything. List and inspect both carry the
+keep-out lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a
+platform admin; the source's namespace holds the shared part's rows alone. Only a platform
+admin's request reads the mirror, once for the progress and the record of every source whose
+sync state lives there (`source_passes.mirror_side`). A failed read answers `unread: null`
+and names `unread_failed` in `degraded`.
 
 A native listing counts no copy under `acl_stale`: the access lists its sync reads carry no
 read time of their own, their evidence being the source's listing time, and a recorded
@@ -3224,11 +3225,13 @@ the public fallback. No reranking provider receives the provisional pools.
 - **The flag.** The answer of every marked request carries `mirrored: true` as its first
   field or line, whether or not anything was admitted, for the same reason as the mark,
   and each admitted item carries it again, so a truncated copy still carries it. Every
-  assistant answer on a namespace with an active mirrored source (the `assistant.ask` op
-  and the chat route, `POST /v1/assistant/chat/completions`, which carries the flag in
-  its stream's first event or its response's first field) is marked and flagged, since
-  its answer is model text written from tool results and need not carry the field the
-  tools answered. While the session refusal holds, from the first time
+  assistant answer whose [answer set](answer-sets.md) holds a namespace with an active
+  mirrored source (the `assistant.ask` op and the chat route,
+  `POST /v1/assistant/chat/completions`, which carries the flag in its stream's first
+  event or its response's first field) is marked and flagged, since its answer is model
+  text written from tool results and need not carry the field the tools answered. An
+  answer under a narrowed audience reads no mirror, so it is neither marked nor flagged.
+  While the session refusal holds, from the first time
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, whether or
   not the setting is on, both transports refuse every session-content op of a client
   that does not declare that it honours the flag, with 409

@@ -428,6 +428,14 @@ SKIPPED_SHAPES: tuple[Unprobed, ...] = (
     ),
 )
 
+# The tie group of a lexical page: each caller of `lexical.nearest`, which sends
+# `lexical.nearest_sql`, binds the cut.
+_TIE_GROUP = (
+    "ranks only the chunks whose lexical score (`lexical.tie_group`, `{bits:UInt64}`), score "
+    "from the postings (`chunk_terms.group_nearest`, `{bits:UInt64}`) or count of the "
+    "query's keys (`lexical.keys_tie_group`, `{matched_n:UInt32}`) is the page cut's"
+)
+
 # Reads whose ranked rows a predicate built from the request bounds, a set often within
 # the shortlist, where codes-first reads what exact reads: a whole namespace would
 # measure a statement the server never runs.
@@ -443,17 +451,16 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_tie_group",
         file="server/knowledge/store/lexical.py",
-        function="tie_group",
+        function="nearest_sql",
         table="loom.chunks",
-        reason="ranks only the chunks whose lexical score is the page cut's (`{bits:UInt64}`)",
+        reason=_TIE_GROUP,
     ),
     Unprobed(
-        name="knowledge_keys_tie_group",
+        name="knowledge_copy_tie_group",
         file="server/knowledge/store/lexical.py",
-        function="keys_tie_group",
-        table="loom.chunks",
-        reason="ranks only the chunks that hold the page cut's count of the query's keys "
-        "(`{matched_n:UInt32}`)",
+        function="nearest_sql",
+        table="loom.chunk_ivf",
+        reason=f"{_TIE_GROUP}, from their copy rows",
     ),
     Unprobed(
         name="memory_lexical_cut",
@@ -461,14 +468,6 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         function="level_nearest",
         table="loom.memory_embeddings",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
-    ),
-    Unprobed(
-        name="knowledge_postings_tie_group",
-        file="server/knowledge/store/chunk_terms.py",
-        function="group_nearest",
-        table="loom.chunks",
-        reason="ranks only the chunks whose score from the postings is the page cut's "
-        "(`{bits:UInt64}`)",
     ),
 )
 
@@ -482,6 +481,16 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         table="loom.chunks",
         reason="knowledge_scan's statement over the namespaces a request's audience cut; it "
         "ranks their chunks to count them and serves none",
+    ),
+    Unprobed(
+        name="knowledge_scan_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="ranked",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="knowledge_scan's statement, and the audience count's, over namespaces whose "
+        "copy is complete, ranked from the copy rows under the same scope: the values "
+        "knowledge_copy probes, under the same codec and multiplier",
     ),
 )
 

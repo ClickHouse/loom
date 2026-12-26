@@ -19,6 +19,7 @@ from server.assistant.domain.steps import LABEL_MAX
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -82,7 +83,9 @@ class AskOptions(BaseModel):
     """What one answer may be asked for beyond its question.
 
     `assistant.ask` takes each option as a top-level field, the chat route in its `loom`
-    body object. Every default leaves the answer as it would be without the option."""
+    body object. Every default leaves the answer as it would be without the option. The
+    audience is no option: the op takes it as its `audience` field and the chat route as
+    `loom.audience`, each read once by the request's reach."""
 
     answer_chars: int | None = Field(
         default=None,
@@ -122,6 +125,15 @@ class AskOptions(BaseModel):
         description=(
             "How hard the model reasons: low, medium or high, sent where the provider takes "
             "one; '' (the default) takes the deployment's assistant_reasoning_effort."
+        ),
+    )
+    # At most 100 on the wire, the ceiling of `assistant_max_namespaces`, whose value the
+    # answer checks when it opens (`namespaces_over_limit`).
+    namespaces: NamedNamespaces | None = Field(
+        default=None,
+        description=(
+            "Namespaces to read besides the home namespace (`@me`: your personal "
+            "collection); omitted or [] reads the home namespace only."
         ),
     )
 
@@ -455,3 +467,9 @@ class AssistantAskOutput(AudienceEcho):
         default=None,
         description="How the answer ran: its cost, time, usage, ids and outcome.",
     )
+    # The namespaces this answer read, the home namespace first: exactly what its token
+    # holds. Null from a build that reads the home namespace alone.
+    namespaces_read: list[str] | None = None
+    # The requested namespaces left out: unknown, unreadable, outside the audience or not
+    # delegable, counted together and never named.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)

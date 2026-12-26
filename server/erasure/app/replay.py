@@ -616,6 +616,7 @@ async def replay(
                     input.scope_type,
                     scope,
                     erasure_id=erasure_id,
+                    reference=row["reference"],
                     before=names_before,
                     in_force_from=in_force_from,
                 ),

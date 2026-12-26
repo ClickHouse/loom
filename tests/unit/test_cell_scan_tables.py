@@ -168,6 +168,7 @@ _DATA_TABLES = frozenset(
         "loom.knowledge_suite_results",
         "loom.knowledge_suites",
         "loom.knowledge_uploads",
+        "loom.label_item_sets",
         "loom.label_removals",
         "loom.label_sets",
         "loom.learnings_queue",

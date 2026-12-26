@@ -2352,7 +2352,7 @@ Then, for the source it names:
 
 - Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
   `withheld_n1` counts the documents the worker kept back because the server stored no
-  lists, which a server upgrade ends.
+  lists or took no files, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
 - For a `table` source whose profile sets `access: per_document`, the worker sends only

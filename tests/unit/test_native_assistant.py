@@ -13,6 +13,7 @@ import pytest
 from server.assistant.app import agent, evidence, runtime, service, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
+from server.assistant.domain.answer_set import AnswerSet
 from server.code.api.models_symbol import CodeSymbolInput
 from server.core.errors import AssistantUpstreamError, classified
 from server.core.read_envelope import RESUME_ARGS, ReplyBudget
@@ -26,6 +27,9 @@ from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
 from tests.unit._assistant_script import tool_call
+
+# The set of an answer that reads the namespace `ns` alone.
+ALONE = AnswerSet("ns", ("ns",))
 
 
 @pytest.fixture
@@ -1090,7 +1094,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
 @pytest.mark.parametrize(
     ("changed", "refusal"),
     [
-        ({"namespace": "other"}, "cannot change this answer's scope"),
+        ({"namespace": "other"}, "outside this answer's set"),
         ({"lesson_namespaces": ["other"]}, "outside its bounded schema"),
         ({"token_budget": 1}, "outside its bounded schema"),
         ({"namespaces": ["other"]}, "outside its bounded schema"),
@@ -1102,7 +1106,7 @@ def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
 ) -> None:
     """Fails when what the host, the connection or the input's validators set on a code
     read is accepted from a call other than the `cut.next` a reply named: another namespace
-    changes the answer's scope, and the others are no input the tool offers. The call names
+    is outside the answer's set, and the others are no input the tool offers. The call names
     only the one field it changes, so the check of that field is what refuses it."""
     follow, first = _cut_code_read()
     set_for_it = {"namespace", "lesson_namespaces", "token_budget", "namespaces"}
@@ -1282,12 +1286,12 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(tools.Tools, "_request", blocked)
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 0.02)
-    ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader")
+    ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
 
     async def scenario() -> None:
         with pytest.raises(AssistantUpstreamError, match="deadline"):
             async for _ in runtime.stream(
-                ticket, [{"role": "user", "content": "policy"}], runtime.Answer()
+                ticket, [{"role": "user", "content": "policy"}], runtime.Answer(ALONE)
             ):
                 pass
         # Both reads of the host plan, sent together, are joined.
@@ -1791,9 +1795,9 @@ def test_mirror_marker_precedes_native_producer_work(monkeypatch):
 
     async def scenario():
         stream = runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", True, reader_digest="reader"),
+            runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, True, reader_digest="reader"),
             [{"role": "user", "content": "policy"}],
-            runtime.Answer(),
+            runtime.Answer(ALONE),
         )
         assert await anext(stream) == b'data: {"mirrored":true}\n\n'
         assert called == []
@@ -1818,11 +1822,11 @@ def _whole_answer(
     monkeypatch.setattr(model, "model_for", lambda *_: Writes())
 
     async def scenario() -> tuple[runtime.Answer, list[bytes]]:
-        answer = runtime.Answer()
+        answer = runtime.Answer(ALONE)
         received = [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": question}],
                 answer,
             )
@@ -1877,9 +1881,9 @@ def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict
     async def scenario() -> AssistantUpstreamError:
         with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
-                runtime.Answer(),
+                runtime.Answer(ALONE),
             ):
                 pass
         return raised.value
@@ -1956,9 +1960,9 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
 
     async def asked(cited: bool) -> tuple[runtime.Answer, list[bytes]]:
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
-        answer, received = runtime.Answer(), []
+        answer, received = runtime.Answer(ALONE), []
         async for frame in runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+            runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
             runtime.admitted_messages(messages),
             answer,
         ):
@@ -2057,11 +2061,11 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
     monkeypatch.setattr(model, "model_for", lambda *_: Oversized())
 
     async def scenario():
-        ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader")
+        ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
         seen = []
         with pytest.raises(AssistantUpstreamError, match="output bound"):
             async for chunk in runtime.stream(
-                ticket, [{"role": "user", "content": "policy"}], runtime.Answer()
+                ticket, [{"role": "user", "content": "policy"}], runtime.Answer(ALONE)
             ):
                 seen.append(chunk)
         assert b"data: [DONE]\n\n" not in seen
@@ -2167,11 +2171,11 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
     monkeypatch.setattr(model, "model_for", lambda *_: Followup())
 
     async def scenario():
-        answer = runtime.Answer()
+        answer = runtime.Answer(ALONE)
         received = []
         with pytest.raises(AssistantUpstreamError, match="injected tool failure"):
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "policy"}],
                 answer,
                 live=True,
@@ -2705,13 +2709,13 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     monkeypatch.setattr(tools.Tools, "_request", request)
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
-    answer = runtime.Answer()
+    answer = runtime.Answer(ALONE)
 
     async def scenario():
         return [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "What waits for a decision here?"}],
                 answer,
             )

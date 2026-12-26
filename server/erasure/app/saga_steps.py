@@ -1982,6 +1982,7 @@ async def record_held_waits(
     scope: str | Sequence[str],
     *,
     erasure_id: str,
+    reference: str,
     before: datetime | None = None,
     in_force_from: datetime | None = None,
 ) -> int:
@@ -2003,6 +2004,7 @@ async def record_held_waits(
     the active holds that cover it, an empty list when none does: the release leg runs
     such a row on its next pass. With no active hold and no such head it writes none and
     reads no spelling.
+    Each row carries `reference`, the reference of the erasure's ledger row, empty for none.
     The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
@@ -2043,7 +2045,7 @@ async def record_held_waits(
             erasure_id,
             scope_type,
             holds,
-            reference="",
+            reference=reference,
             user_id=user_id if user else "-",
             source_names=names,
         )

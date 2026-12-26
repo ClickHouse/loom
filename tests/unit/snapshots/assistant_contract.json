@@ -50,6 +50,8 @@
       "history_used",
       "id",
       "model",
+      "namespaces_read",
+      "namespaces_unread_count",
       "not_checked",
       "object",
       "searched",
@@ -200,6 +202,25 @@
         "namespace": {
           "title": "Namespace",
           "type": "string"
+        },
+        "namespaces": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only.",
+          "title": "Namespaces"
         },
         "org": {
           "title": "Org",
@@ -1701,6 +1722,34 @@
           "title": "Model",
           "type": "string"
         },
+        "namespaces_read": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Read"
+        },
+        "namespaces_unread_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Unread Count"
+        },
         "not_checked": {
           "description": "The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default.",
           "items": {
@@ -1809,6 +1858,10 @@
         [
           "OVERLOADED",
           "answer_slots"
+        ],
+        [
+          "OVERLOADED",
+          "rollout_incomplete"
         ]
       ]
     },
@@ -1900,6 +1953,10 @@
         ],
         [
           "ASSISTANT_UPSTREAM_FAILED",
+          "namespace_not_in_set"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
           "tool_failed"
         ],
         [
@@ -1960,19 +2017,6 @@
         [
           null,
           "audience_unresolved"
-        ]
-      ]
-    },
-    {
-      "category": "configuration",
-      "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
-      "outcome": "misconfigured",
-      "retryable": false,
-      "row": "assistant_audience_unsupported",
-      "when": [
-        [
-          "AUTH_INSUFFICIENT",
-          "assistant_audience_unsupported"
         ]
       ]
     },
@@ -2323,6 +2367,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [],
         "object": "loom.citations",
         "searched": [
@@ -2624,6 +2672,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [],
         "object": "loom.citations",
         "searched": [
@@ -2996,6 +3048,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [
           {
             "label": "Searching memories",

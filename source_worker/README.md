@@ -1441,6 +1441,14 @@ are the same for every reader:
   under the rules of the token file. It needs an `https` `origin`. The worker reads
   it before each request and sends it only to `origin`, following no redirect.
 
+A `table` profile that reads a manifest of bucket objects (`body_format: object`) names
+a second file in its `objects` block: the bucket's credential, a JSON object with
+`access_key_id`, `secret_access_key` and an optional `session_token`, under the rules of
+the token file. The worker reads it at each turn and again when the bucket refuses the
+credential it read, signs each `GET` to the profile's endpoint with it and sends it
+nowhere else; Loom never receives it
+([a manifest of bucket objects](../docs/guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+
 A `profiles_dir` that cannot be listed, a file that is not a profile, more than
 64 profiles or 16 reader names, and a profile its reader does not admit stop the
 process when it starts. A profile whose reader this build has no class for is
@@ -1484,10 +1492,15 @@ approved: it connects with the profile's user and password file and prints one
 `PASS`, `FAIL` or `INFO` line a check (the profile, the connection, `readonly = 2`,
 the grants, the mapped columns' types and the columns `fields` keep, the access
 columns, the clock, unique ids, a snapshot table's count and a per-document table's
-access freshness). A failed profile, connection, `readonly` or grant check runs no
+access freshness). For a profile of objects it then checks the bucket hosts and the
+credential file, and reads the objects of the newest current rows (`--rows N`, 20
+by default) or of the rows `--row ID` names, each whole and checked against its row,
+up to `--max-bytes` (1 GiB by default), with an indented line under that check's line
+for each row that failed. A failed profile, connection, `readonly` or grant check runs no
 further one. It reads no settings file and calls no Loom op, and no line holds a
-row's value or the password. It exits 0 when no check fails, 1 when one does, and 2
-when the profile file cannot be read or `--item` is not one of the profile's items
+row's value but a failed row's id, or a credential. It exits 0 when no check fails, 1
+when one does, and 2 when the profile file cannot be read or `--item` is not one of
+the profile's items
 ([check the table](../docs/guides/document-worker-as-a-service.md#check-the-table)).
 
 **The loop.** After a turn that ended, the next claim follows at once. When

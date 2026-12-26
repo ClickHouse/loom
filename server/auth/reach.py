@@ -170,9 +170,10 @@ class Reach:
     name (`agents.bot_of`), as the ledger, the read receipts and its own quota name it;
     `person` the person read as or for (by login handle once a person audience is compared
     with it): the token's own person, a delegation's or the one a trusted bot acts for;
-    `reader` the person mirrored documents are read as; `recorded` whether the ledger
-    records the audience: once every live process runs `AUDIENCE_MIGRATION` (`state`),
-    whose user erasure takes a person audience under any of the person's spellings."""
+    `reader` the person mirrored documents are read as; `recorded` whether every live
+    process runs `AUDIENCE_MIGRATION` (`state`): the ledger then records the audience,
+    whose user erasure takes a person audience under any of the person's spellings, and
+    an assistant answer may be served under it (`answer_set.admit_audience`)."""
 
     org: str
     mode: Mode = "own"
@@ -475,6 +476,18 @@ def note_served() -> None:
         held.served = True
 
 
+@contextmanager
+def rebound(reach: Reach) -> Iterator[None]:
+    """`reach` again for what its request records after its `bound` block ended, such as
+    a streamed answer's ledger row: `current` answers it. Its reads were counted in
+    `loom.read.audience` by that block, so nothing is counted here."""
+    token = _BOUND.set(_Bound(reach))
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
+
+
 def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
@@ -763,6 +776,7 @@ __all__ = [
     "note_withheld",
     "parse_audience",
     "person_of",
+    "rebound",
     "resolve",
     "sent_argument",
     "state",

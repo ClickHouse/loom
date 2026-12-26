@@ -43,14 +43,16 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from typing import Any, Final
 
+from server.auth import machines
 from server.core import ch_params, instances
 from server.core.vectors.index import build, ivf, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_copy
+from server.knowledge.domain.vector_copy import COPY_BACKFILL_MIGRATION
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
 
@@ -128,6 +130,51 @@ async def complete_copies(org: str, namespaces: Collection[str], *, model: str) 
         and r["value"] == vi.READY
         and r["detail"].get("model") == model
     }
+
+
+async def read_copies(
+    org: str,
+    namespaces: Iterable[str],
+    *,
+    model: str,
+    values: Mapping[tuple[str, str], str] | None = None,
+) -> dict[str, int]:
+    """Of `namespaces`, those whose coded copy a read takes for `model` in place of the
+    chunks' own vectors, each with the `total` its `copy/documents` row records: the
+    org's cached state says the copy is `ready` and of `model`, since a copy of another
+    model holds none of the vectors a query of this one ranks. None while the state
+    cannot be read, and none until every live replica runs `COPY_BACKFILL_MIGRATION`: an
+    earlier build publishes an embedding rebuild's emptied copies as soon as it clears
+    their rows, while a cached state still says they are complete. A derived shadow has
+    no copy (`vector_copy.holds`), so it is never among them. `values` is the org's
+    state as the caller read it (`index_state.slot_values`), read here when None."""
+    if values is None:
+        values = await index_state.slot_values(DOCUMENT_INDEX, org)
+    if not values:
+        return {}
+    ready = [
+        ns for ns in dict.fromkeys(namespaces) if values.get((ns, methods.COPY_SLOT)) == vi.READY
+    ]
+    if not ready:
+        return {}
+    held = await index_state.slot_vectors(DOCUMENT_INDEX, org) or {}
+    copies = {
+        ns: row.total
+        for ns in ready
+        if (row := held.get((ns, methods.COPY_SLOT))) and row.model == model
+    }
+    if copies and not await machines.fleet_at_cached(COPY_BACKFILL_MIGRATION):
+        return {}
+    return copies
+
+
+async def copies_serve(org: str, namespaces: Collection[str], *, model: str) -> bool:
+    """Whether a read of `namespaces`' chunks under `model` takes every vector it ranks
+    or measures from their coded copies: each one's copy is one a read takes
+    (`read_copies`). A read of any other namespace takes the chunks' own."""
+    if not namespaces:
+        return False
+    return set(namespaces) <= (await read_copies(org, namespaces, model=model)).keys()
 
 
 def progress(value: str, detail: dict[str, Any]) -> int:

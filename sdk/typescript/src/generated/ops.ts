@@ -110,6 +110,8 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only. */
+  namespaces?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -383,6 +385,8 @@ export interface AssistantAskOutput {
   history_used?: AssistantHistoryUsed;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
+  namespaces_read?: string[] | null;
+  namespaces_unread_count?: number | null;
 }
 
 export interface AuditListInput {
@@ -7408,7 +7412,7 @@ export interface ErasureRequestInput {
   external?: boolean;
   /** For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. */
   preview_sha256?: string;
-  /** The request's ticket id, shown in erasure.list; never a name or an email. */
+  /** The request's ticket id, never a name or an email: erasure.list shows it, and a legal hold that keeps a document of the erasure shows it to its admins. */
   reference?: string;
   /** For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. Refused for every other scope. */
   report_id?: string;
@@ -14839,7 +14843,7 @@ export interface KnowledgeSourceInspectOutput {
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a sou */
   profile?: SourceProfile | null;
@@ -14987,7 +14991,7 @@ export interface KnowledgeSourceEntry {
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
   extractors?: SourceExtractor[];
@@ -16023,7 +16027,7 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
   acl_stale?: number;
-  /** Documents the worker kept back: they carry an access list and the server stores none. */
+  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, or a file where the server ta */
   withheld_n1?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
@@ -16043,7 +16047,7 @@ export interface KnowledgeSourceWorkerCounts {
   object_missing?: number;
   /** Objects whose size or SHA-256 differs from what their row names. */
   object_mismatch?: number;
-  /** Objects their bucket refused to the worker's credential (HTTP 401 or 403). */
+  /** Objects their bucket refused to serve the worker: a 4xx answer other than 404, 408 and 429, such as AccessDenied. */
   object_refused?: number;
   /** Object rows naming a bucket or prefix outside the worker's profile, refused before any request. */
   object_outside?: number;
@@ -31257,7 +31261,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"namespaces": "namespaces_read", "audience": "audience"} },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },

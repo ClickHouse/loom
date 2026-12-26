@@ -19,10 +19,15 @@ The checks, in the order they run:
 9. `snapshot_count`: a snapshot listing's count is the scope's `count()`.
 10. `access_freshness`: how many per-document rows are served to nobody for an access
     list that is missing or older than the profile's lag; never a failure.
+11. `object_endpoint`: a manifest's objects are read at hosts that resolve to an address
+    the profile allows, with a credential file that reads.
+12. `object_rows`: the sampled rows of a manifest match their objects, each read whole;
+    a failed row's id and reason are a detail line of the one finding.
 
 A turn runs 2 to 7 before its first read and 8 at the start of a full listing; a failure
-ends the turn with the check's code (KIT_CODES). A failure's text names a column, a type
-or a grant, never a row's value or a user's name.
+ends the turn with the check's code (KIT_CODES). A failure's text names a column, a type,
+a grant or a host, never a row's value or a user's name; only `object_rows` names a row,
+by its id.
 """
 
 from __future__ import annotations
@@ -69,6 +74,16 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     # The namespaces a row was produced from, and the run it derives from.
     "labels": ("Array(String)",),
     "derived_from_run": ("String",),
+    # An object row's file: its `s3://` URI, media type, size and SHA-256 as 64 hex
+    # digits, which the row read takes as text, and a recording's link, start and
+    # participants as JSON text.
+    "object_uri": ("String", "Nullable(String)"),
+    "media_type": ("String", "Nullable(String)"),
+    "size_bytes": ("UInt32", "UInt64", "Nullable(UInt32)", "Nullable(UInt64)"),
+    "content_sha256": ("String", "Nullable(String)", "FixedString(64)"),
+    "recording_link": ("String", "Nullable(String)"),
+    "started_at": ("DateTime", "DateTime64(3)", "Nullable(DateTime)", "Nullable(DateTime64(3))"),
+    "participants": ("String", "Nullable(String)"),
 }
 # Not a setting: the skew a row's time may run ahead of the table server's clock, the
 # one an access list's check time may run ahead of the server's.
@@ -99,14 +114,20 @@ _ENUM_LABEL = re.compile(r"'((?:[^'\\]|\\.)*)'\s*=\s*-?\d+")
 class Finding(NamedTuple):
     """One check's verdict: `text` says what was found, naming a column, a type or a
     grant and never a value. A type or a grant is the origin's text, so each place that
-    shows `text` escapes it (`escaped_for_terminal`)."""
+    shows `text` escapes it (`escaped_for_terminal`). `details` are the lines under it,
+    such as each failed row of `object_rows`, which no count of the checks reads."""
 
     check: str
     status: Status
     text: str
+    details: tuple[str, ...] = ()
 
     def line(self) -> str:
-        return f"{self.status} {self.check}: {escaped_for_terminal(self.text)}"
+        """The verdict's line, then each detail on an indented line of its own, which
+        starts with no status."""
+        shown = [f"{self.status} {self.check}: {escaped_for_terminal(self.text)}"]
+        shown += [f"    {escaped_for_terminal(detail)}" for detail in self.details]
+        return "\n".join(shown)
 
 
 @dataclass(frozen=True)
@@ -312,9 +333,71 @@ def judge_freshness(rows: Sequence[Mapping[str, Any]], lag_s: int) -> Finding:
     )
 
 
+def judge_endpoint(
+    hosts: Sequence[str], refused: Sequence[str], *, credential_read: bool
+) -> Finding:
+    """`object_endpoint`: each of `hosts` resolves to an address the profile allows but
+    those of `refused`, and the credential file reads when `credential_read`."""
+    failed = []
+    if refused:
+        verb = "resolves" if len(refused) == 1 else "resolve"
+        failed.append(f"{', '.join(refused)} {verb} to no allowed address")
+    if not credential_read:
+        failed.append("the credential file cannot be read")
+    if failed:
+        return Finding("object_endpoint", "FAIL", "; ".join(failed))
+    named = (
+        f"{hosts[0]} resolves to an allowed address"
+        if len(hosts) == 1
+        else f"the {len(hosts)} bucket hosts resolve to allowed addresses"
+    )
+    return Finding("object_endpoint", "PASS", f"{named}, and the credential file reads")
+
+
+def judge_object_rows(
+    matched: int,
+    failed: Sequence[tuple[str, str]],
+    unread: int,
+    read: int,
+    max_bytes: int,
+    *,
+    late: int = 0,
+) -> Finding:
+    """`object_rows`, over `matched` rows that match their objects, the `failed` rows by
+    id and reason, `unread` rows whose objects `max_bytes` left unread and `late` rows
+    the check's time ran out before, `read` bytes read. A failed row, which has a detail
+    line, or a late one fails the check: the store or the table answered slower than a
+    turn plans for, and a turn would cut such reads too. Else a row that matched passes
+    it, and the byte bound alone, or a table with no current row, is an INFO, which
+    counts neither way. The rows left unread or late are named in each."""
+    shown = []
+    if failed:
+        shown.append(f"{len(failed)} of {_rows(matched + len(failed))} failed")
+    elif matched:
+        agree = "matches its object" if matched == 1 else "match their objects"
+        shown.append(f"{_rows(matched)} {agree} ({_size(read)} read)")
+    shown += [
+        f"{_rows(n)} not fetched: {why}"
+        for n, why in ((unread, f"past --max-bytes {_size(max_bytes)}"), (late, "out of time"))
+        if n
+    ]
+    status: Status = "FAIL" if failed or late else "PASS" if matched else "INFO"
+    details = tuple(f"{document_id}: {reason}" for document_id, reason in failed)
+    text = "; ".join(shown) or "the table has no current row to check"
+    return Finding("object_rows", status, text, details)
+
+
 def _rows(n: int) -> str:
     """`n` with the noun that agrees with it."""
     return f"{n} row" if n == 1 else f"{n} rows"
+
+
+def _size(n: int) -> str:
+    """`n` bytes in the largest binary unit it reaches, to a tenth at most."""
+    for unit, scale in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= scale:
+            return f"{n / scale:.1f}".removesuffix(".0") + f" {unit}"
+    return f"{n} B"
 
 
 __all__ = [
@@ -329,8 +412,10 @@ __all__ = [
     "judge_access_columns",
     "judge_clock",
     "judge_columns",
+    "judge_endpoint",
     "judge_freshness",
     "judge_grants",
+    "judge_object_rows",
     "judge_readonly",
     "judge_snapshot",
     "judge_unique",

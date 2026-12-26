@@ -395,15 +395,15 @@ surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refu
 with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
 
-| Refusal                              | When                                                                                                                                                                                                                                    |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400 `audience_conflict`              | The field and the header name different audiences                                                                                                                                                                                       |
-| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                                                                                                                                     |
-| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                                                                                                                                             |
-| 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                             |
-| 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                                                                                                        |
-| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` |
-| 503 `audience_directory_unread`      | The namespace directory or the repositories' audience grants, which decide the repositories the audience reads, could not be read                                                                                                       |
+| Refusal                         | When                                                                                                                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `audience_conflict`         | The field and the header name different audiences                                                                                                          |
+| 403 `audience_bound`            | The request names another audience than the token's `aud_principal`                                                                                        |
+| 422 `audience_unresolved`       | No audience, no group of the org with a member, no person of the org, or unreadable members                                                                |
+| 403 `audience_user_rows`        | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                |
+| 403 `audience_unsupported`      | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                           |
+| 503 `rollout_incomplete`        | `assistant.ask` and the chat route under an audience, while a live replica does not read an audience-bound token ([answer sets](answer-sets.md#audiences)) |
+| 503 `audience_directory_unread` | The namespace directory or the repositories' audience grants, which decide the repositories the audience reads, could not be read                          |
 
 ### Audiences and code
 

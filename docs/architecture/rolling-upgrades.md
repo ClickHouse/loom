@@ -16917,7 +16917,7 @@ in ClickHouse as before.
      copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
      copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
      at once. So N reads a namespace through its whole copy only behind the same gate
-     (`vector_index_read._copy_ready`); N's clustered reads, as N-1's, read the row
+     (`vector_copy_fill.read_copies`); N's clustered reads, as N-1's, read the row
      again when they come back short. A rollback to N-1 stops the back-fill and the
      whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
      `ready` rows still hold when N serves again. A rollback below migration 361
@@ -21324,6 +21324,58 @@ in ClickHouse as before.
      state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
      mixed-version gate does not check this rule.
 
+878. **The reads of a chunk's vector take it from a complete coded copy** (no migration;
+     `vector_copy_fill.read_copies`): N's vector scans (at a past time, filtered,
+     brute-force, literal, the rewrite leg's and the audience count's), the rewrite leg's
+     distance from the query on the index, cluster and copy pages, the lexical leg's
+     distances and tie groups, a write's stored-vector lookup, the near-duplicate check and
+     the `hnsw` build's recall check read the vectors of a namespace whose `copy/documents`
+     row is `ready` for the model from `loom.chunk_ivf`, behind the gate of rule 722; N-1
+     reads them from `loom.chunks`. Both builds write each vector to both tables, the copy
+     row first, so each build's read finds every row the other wrote, and both hold the
+     same BFloat16 values, so the two builds rank, measure and reuse alike. A namespace
+     with no complete copy, a derived shadow among them, is read from `loom.chunks` by
+     both. A build may stop storing the vector in `loom.chunks` only behind a migration of
+     its own that `machines.fleet_at` says every live replica runs: a build that reads
+     `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
+     write. `tests/unit/test_chunk_vector_reads.py` lists the statements that still read
+     `chunks.embedding`; the mixed-version gate does not check this rule.
+
+879. **An assistant answer reads a declared namespace set, and answers under an audience
+     once every process reads an audience-bound token** (no migration, nothing stored;
+     `reach.AUDIENCE_MIGRATION`). N's `assistant.ask` takes `namespaces`, and its chat
+     route reads the body's `loom` object (`namespaces`, `audience`) and the
+     `X-Loom-Audience` header; each answer echoes `namespaces_read`,
+     `namespaces_unread_count` and, when one was sent, `audience`. N answers under a
+     narrowed audience only once the request's reach records it (`Reach.recorded`: every
+     live process runs migration 347), and before that answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, a retry after 30 s), since the answer token carries
+     the audience in its `aud_principal` claim. N-1 names `namespaces` in `ignored_args`
+     on `assistant.ask`, and `loom.namespaces` and `loom.audience` in the chat route's
+     `ignored_args`, and answers over the home namespace alone with no echo. It refuses an
+     audience that narrows, sent in the `audience` field or a token claim, and on the chat
+     route any `X-Loom-Audience` header, 403 `AUTH_INSUFFICIENT`
+     (`reason: "assistant_audience_unsupported"`), and its `ops.capabilities` answers
+     `assistant_audience: "unsupported"`, where N's answers `enforced`; a build older than
+     rule 660 ignores the audience and echoes none. So the Python and TypeScript SDKs send
+     an audience in both the `loom` object and the header: N reads the two as one, and
+     N-1 refuses the answer before it writes any text, so no text written for the caller
+     alone reaches a host that posts it to the audience. While both builds serve, one
+     request is answered over its set on N and over its home namespace on N-1, and an
+     audience is answered on N and refused on N-1. A client checks the echo: the SDKs
+     raise `NotAppliedError` when `namespaces` or `audience` was sent and its echo
+     (`namespaces_read`, `audience`) is absent, and a client that met N-1's refusal asks
+     again once `ops.capabilities` reads `assistant_audience: "enforced"`. N's answer
+     token never leaves the process that minted it (its tool calls are in-process), so no
+     N-1 process verifies one. A rollback needs no step.
+     `tests/unit/test_assistant_answer_set_app.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side and its readers against both shapes; the mixed-version gate checks
+     that N-1's chat route answers a request naming `loom.namespaces` without
+     `namespaces_read`, that the Python SDK raises `NotAppliedError` there, and that N-1
+     refuses an audience the Python SDK sends before the answer starts
+     (`answer_sets_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -21561,6 +21613,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   record with no field the caller's reach, read scope or removal entries decide and not
   the hash this build answered (`public_grant_across`, rule 867; a base build that
   answers the dry run itself is printed and not judged);
+- an assistant chat answer whose `loom` object names a namespace its asker cannot read
+  is answered by this build over the home namespace, with `namespaces_read` and the
+  name counted in `namespaces_unread_count`, and by a base build that does not read the
+  object without either field, which the Python SDK raises as `NotAppliedError`; such a
+  base build refuses an audience the Python SDK sends, in the header as well as the
+  object, before the answer starts (`answer_sets_across`, rule 879; skipped where the
+  base build reads the object);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

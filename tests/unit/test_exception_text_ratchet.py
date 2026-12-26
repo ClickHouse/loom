@@ -32,6 +32,8 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 
 # {path: places inside `except ... as e` that format `e` outside a logging call}.
 BASELINE = {
+    # OverLimit's count and limit: two integers Loom counted, no name the request sent
+    "server/assistant/app/answer_set.py": 2,
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
     # read_link: open_artifact's refusal, which quotes only the link the caller sent, kept

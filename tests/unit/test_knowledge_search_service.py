@@ -422,6 +422,45 @@ async def test_a_shortlisted_tie_group_is_named_in_the_answer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("copies", [False, True])
+@pytest.mark.parametrize("posted", [(), ("n",)])
+async def test_a_tie_group_ranks_the_copy_rows_exactly_when_its_scope_reads_the_copies(
+    monkeypatch: pytest.MonkeyPatch, posted: tuple[str, ...], copies: bool
+) -> None:
+    """The tie group of a page ranked from the text or from the postings. Fails when it
+    ranks the copy rows of a scope one of whose names holds no complete copy, or the
+    chunks' own vectors once every name holds one (`vector_copy_fill.copies_serve`)."""
+    tied = [("n", f"kb://{i}.md", 2.0, 0.9 - i / 10) for i in range(5)]
+    stores = _LexicalStores(tied, posted=posted)
+    _serve_search(monkeypatch, stores)
+    asked: list[tuple[str, tuple[str, ...]]] = []
+    grouped: list[bool] = []
+
+    async def serve(org: str, namespaces: Any, *, model: str) -> bool:
+        asked.append((org, tuple(namespaces)))
+        return copies
+
+    async def group(
+        ch: Any, where: Any, params: dict[str, Any], *, copy: bool, **kw: Any
+    ) -> list[dict[str, Any]]:
+        grouped.append(copy)
+        return await stores.tie_group(ch, where, params, **kw)
+
+    async def distances(org: str, model: str, q: Any, keys: Any, *, ch: Any) -> dict[Any, float]:
+        held = {stores._key(at): chunk[3] for at, chunk in enumerate(stores.chunks)}
+        return {key: held[key] for key in keys if key in held}
+
+    monkeypatch.setattr(lexical_leg.vector_copy_fill, "copies_serve", serve)
+    monkeypatch.setattr(lexical_leg.lexical, "tie_group", group)
+    monkeypatch.setattr(lexical_leg.chunk_terms, "group_nearest", group)
+    monkeypatch.setattr(lexical_leg.copy_repo, "distances", distances)
+    out = await _answer(["n"], top_k=2)
+    assert [hit.source_uri for hit in out.results] == ["kb://4.md", "kb://3.md"]
+    assert grouped == [copies]
+    assert set(asked) == {("o", ("n",))}
+
+
+@pytest.mark.asyncio
 async def test_a_tie_group_below_the_merged_page_names_no_leg(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
