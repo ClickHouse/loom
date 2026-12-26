@@ -172,19 +172,9 @@ def class_line(j: capacity_class.Judgement | str, *, check: bool = False) -> tup
     if isinstance(j, str):
         return "capacity_class", WARN, j
     text = capacity_class.detail(j)
-    if j.state == "near_bound":
-        text += (
-            f"; past {percent(capacity_class.NEAR_SHARE)}% of the class bound; "
-            f"the next class needs {capacity_class.next_run(j)}"
-        )
-    elif j.state == "above_class":
-        text += (
-            "; past the class bound: published SLOs read not_admitted; the next class needs "
-            + capacity_class.next_run(j)
-        )
     if not capacity_class.warns(j):
         return "capacity_class", PASS, text
-    return "capacity_class", FAIL if check else WARN, text
+    return "capacity_class", FAIL if check else WARN, f"{text}; {capacity_class.warning(j)}"
 
 
 def threshold_settings(written: Mapping[tuple[str, ...], datetime]) -> str:

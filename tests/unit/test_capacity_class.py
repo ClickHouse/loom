@@ -121,16 +121,32 @@ def test_none_admitted_names_the_first_class_the_deployment_fits() -> None:
     above_10m = cc.judge("", cc.Observed(80_000_000, 0, 0))
     assert (above_10m.next_class, above_10m.next_built) == ("100m", True)
     assert cc.next_run(above_10m) == NEXT_100M
-    # Above 100m's documents bound, and above the namespaces bound 10m and 100m share.
-    for seen in (cc.Observed(0, 20_000_000, 0), cc.Observed(0, 0, 15_000)):
-        j = cc.judge("", seen)
-        assert (j.next_class, j.next_built) == ("1b", False)
-        assert cc.next_run(j) == "the 1b class run, which is not built yet"
-    beyond = cc.judge("", cc.Observed(200_000_000_000, 0, 0))
-    assert (beyond.next_class, beyond.next_built) == (None, False)
-    assert cc.next_run(beyond) == (
-        "a class whose bounds the deployment does not exceed, and none is defined"
-    )
+    # Above 100m's documents bound.
+    j = cc.judge("", cc.Observed(0, 20_000_000, 0))
+    assert (j.next_class, j.next_built) == ("1b", False)
+    assert cc.next_run(j) == "the 1b class run, which is not built yet"
+    # Above every class's vectors bound, and above the namespaces bound of 10m, which no
+    # larger class raises, as when a class is declared.
+    for seen in (cc.Observed(200_000_000_000, 0, 0), cc.Observed(0, 0, 15_000)):
+        beyond = cc.judge("", seen)
+        assert (beyond.next_class, beyond.next_built) == (None, False)
+        assert cc.next_run(beyond) == (
+            "a class whose bounds the deployment does not exceed, and none is defined"
+        )
+    declared = cc.judge("10m", cc.Observed(0, 0, 12_000))
+    assert (declared.state, declared.next_class) == ("above_class", None)
+    assert cc.next_run(declared) == "a class that admits more namespaces, and none is defined"
+
+
+def test_a_bound_a_class_leaves_undefined_is_the_last_an_earlier_class_defines() -> None:
+    assert {c: dict(b) for c, b in cc.IN_FORCE.items()} == {
+        c: {
+            "vectors": cc.BOUNDS[c].vectors,
+            "documents": cc.BOUNDS[c].documents,
+            "namespaces": 10_000,
+        }
+        for c in cc.ORDER
+    }
 
 
 def test_100m_names_the_unbuilt_next_class() -> None:
@@ -143,7 +159,7 @@ def test_100m_names_the_unbuilt_next_class() -> None:
 
 
 def test_the_next_class_is_the_first_the_deployment_fits_that_raises_the_bound_used() -> None:
-    # 100m keeps 10m's namespaces bound, and no larger class defines one.
+    # No class raises 10m's namespaces bound: 100m keeps it, and larger classes leave it.
     namespaces = cc.judge("10m", cc.Observed(500_000, 10_000, 9_000))
     assert (namespaces.bound_used, namespaces.next_class, namespaces.next_built) == (
         "namespaces",
@@ -214,6 +230,9 @@ def test_the_incident_names_the_class_and_the_next_run_and_carries_no_count() ->
     # The unauthenticated readiness probe shows the text: no count reaches it.
     for j in (near, above, cc.judge("100m", _at(2.0, cls="100m"))):
         assert not re.search(r"\d{4,}", cc.incident_text(j))
+        # The doctor line appends the same warning to the counts.
+        assert cc.incident_text(j) == f"capacity class {j.admitted}: {cc.warning(j)}"
+    assert cc.warning(cc.judge("10m", _at(0.5))) == ""
 
 
 def test_the_summary_is_the_health_checks_data_block() -> None:

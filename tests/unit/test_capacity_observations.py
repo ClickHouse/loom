@@ -618,12 +618,12 @@ def test_doctor_names_the_class_near_its_bound_from_the_override_in_force(
     code, checks = _doctor(observed, monkeypatch, capsys)
     line = checks["capacity_class"]
     assert (code, line["grade"]) == (0, "WARN")
-    assert line["detail"].startswith(
-        "10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%)"
-    )
-    assert line["detail"].endswith(
-        "past 80% of the class bound; the next class needs the 100m class run on the reference "
-        "shape (docs/benchmarks/running.md), then set capacity_class to 100m"
+    # The warning is the incident's, after the counts.
+    assert line["detail"] == (
+        "10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents "
+        "400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of its vectors bound; the "
+        "next class needs the 100m class run on the reference shape "
+        "(docs/benchmarks/running.md), then set capacity_class to 100m"
     )
     # The overrides are adopted before the class is read: the CLI's environment says ''.
     sqls = [sql for sql, _ in observed.calls]

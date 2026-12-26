@@ -83,6 +83,21 @@ BOUNDS: Final[Mapping[ClassName, ClassBounds]] = MappingProxyType(
 ORDER: Final[tuple[ClassName, ...]] = tuple(BOUNDS)
 
 
+def _carried() -> dict[ClassName, dict[BoundKind, int]]:
+    table: dict[ClassName, dict[BoundKind, int]] = {}
+    last: dict[BoundKind, int] = {}
+    for c in BOUNDS.values():
+        last = {k: last[k] if (b := getattr(c, k)) is None else b for k in BOUND_KINDS}
+        table[c.name] = last
+    return table
+
+
+# The bound of each kind in force at each class. One a class leaves undefined, as 1b
+# leaves the namespaces one, is the last an earlier class defines: no class run admits a
+# deployment past it, so it holds a deployment above it and raises nothing.
+IN_FORCE: Final[Mapping[ClassName, Mapping[BoundKind, int]]] = MappingProxyType(_carried())
+
+
 @dataclass(frozen=True)
 class Slo:
     key: str
@@ -185,9 +200,9 @@ class Judgement:
     bound_used: BoundKind | None
     bound: int | None
     observed: Observed
-    # The first later class whose bounds the deployment does not exceed and which, past
-    # `NEAR_SHARE`, raises the bound used; with no class admitted, the first class whose
-    # bounds it does not exceed. None when none does.
+    # The first later class whose bounds in force (`IN_FORCE`) the deployment does not
+    # exceed and which, past `NEAR_SHARE`, raises the bound used; with no class admitted,
+    # the first class whose bounds in force it does not exceed. None when none does.
     next_class: ClassName | None
     next_built: bool
     # The bounds past `NEAR_SHARE` that the next class does not raise, so the deployment
@@ -195,18 +210,14 @@ class Judgement:
     keeps: tuple[BoundKind, ...]
 
 
-def _shares(bounds: ClassBounds, seen: Observed) -> list[tuple[float, BoundKind, int]]:
-    """The share of each bound the class defines, in `BOUND_KINDS` order."""
-    return [
-        (getattr(seen, kind) / bound, kind, bound)
-        for kind in BOUND_KINDS
-        if (bound := getattr(bounds, kind)) is not None
-    ]
+def _shares(c: ClassName, seen: Observed) -> list[tuple[float, BoundKind, int]]:
+    """The share of each bound in force at class `c`, in `BOUND_KINDS` order."""
+    return [(getattr(seen, kind) / bound, kind, bound) for kind, bound in IN_FORCE[c].items()]
 
 
 def _fits(c: ClassName, seen: Observed) -> bool:
-    """Whether the deployment exceeds none of the bounds class `c` defines."""
-    return all(s <= 1.0 for s, _, _ in _shares(BOUNDS[c], seen))
+    """Whether the deployment exceeds none of the bounds in force at class `c`."""
+    return all(s <= 1.0 for s, _, _ in _shares(c, seen))
 
 
 def judge(admitted: str, seen: Observed) -> Judgement:
@@ -227,21 +238,18 @@ def judge(admitted: str, seen: Observed) -> Judgement:
             next_built=first is not None and BOUNDS[first].built,
             keeps=(),
         )
-    shares = _shares(bounds, seen)
+    shares = _shares(bounds.name, seen)
     share, kind, bound = max(shares, key=lambda s: s[0])  # the first of a tie
     state: State = (
         "above_class" if share > 1.0 else "near_bound" if share > NEAR_SHARE else "within"
     )
 
     def raises(c: ClassName, k: BoundKind) -> bool:
-        # A bound the class leaves undefined raises nothing.
-        larger: int | None = getattr(BOUNDS[c], k)
-        return larger is not None and larger > getattr(bounds, k)
+        return IN_FORCE[c][k] > IN_FORCE[bounds.name][k]
 
     # The next class is the first later one whose bounds the deployment does not exceed;
-    # past `NEAR_SHARE` it must also raise the bound used: 100m keeps 10m's namespaces
-    # bound, so it is no remedy for a deployment near that bound. A bound a class leaves
-    # undefined, as 1b leaves the namespaces one, holds no deployment above it.
+    # past `NEAR_SHARE` it must also raise the bound used: no class raises 10m's
+    # namespaces bound, so none is a remedy for a deployment near that bound.
     nxt = next(
         (
             c
@@ -322,11 +330,10 @@ def detail(j: Judgement) -> str:
             "no capacity class admitted: published SLOs read not_admitted until a class run "
             "admits one; " + next_run(j)
         )
-    bounds = BOUNDS[j.admitted]
     others = "".join(
         f"; {kind} {getattr(j.observed, kind):,} of {bound:,}"
-        for kind in BOUND_KINDS
-        if kind != j.bound_used and (bound := getattr(bounds, kind)) is not None
+        for kind, bound in IN_FORCE[j.admitted].items()
+        if kind != j.bound_used
     )
     return (
         f"{j.admitted} admitted; bound used: {j.bound_used} {j.bound:,}; observed "
@@ -334,20 +341,26 @@ def detail(j: Judgement) -> str:
     )
 
 
-def incident_text(j: Judgement) -> str:
-    """The incident of a deployment past `NEAR_SHARE` of its bound, '' otherwise. It
-    carries no count: readiness reasons reach the unauthenticated readiness probe."""
+def warning(j: Judgement) -> str:
+    """What a deployment past `NEAR_SHARE` of its class's bound is warned of, read after
+    its class, '' otherwise. It carries no count."""
     if j.state == "near_bound":
         return (
-            f"capacity class {j.admitted}: past {percent(NEAR_SHARE)}% of its {j.bound_used} "
-            f"bound; the next class needs {next_run(j)}"
+            f"past {percent(NEAR_SHARE)}% of its {j.bound_used} bound; the next class needs "
+            f"{next_run(j)}"
         )
     if j.state == "above_class":
         return (
-            f"capacity class {j.admitted}: past its {j.bound_used} bound; published SLOs read "
-            f"not_admitted; the next class needs {next_run(j)}"
+            f"past its {j.bound_used} bound; published SLOs read not_admitted; the next class "
+            f"needs {next_run(j)}"
         )
     return ""
+
+
+def incident_text(j: Judgement) -> str:
+    """The incident of a deployment past `NEAR_SHARE` of its bound, '' otherwise. It
+    carries no count: readiness reasons reach the unauthenticated readiness probe."""
+    return f"capacity class {j.admitted}: {w}" if (w := warning(j)) else ""
 
 
 def summary(j: Judgement) -> dict[str, object]:
