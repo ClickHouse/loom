@@ -224,11 +224,15 @@ async def ch() -> AsyncIterator[Any]:
 
 
 async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_there(
-    postgres: str, ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    postgres: str,
+    ch: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The fill before migration 441 copies the chunk vectors of a namespace Postgres holds
-    no `ready` copy of, once, and leaves one it holds `ready` and a stub alone; a dry run
-    copies nothing."""
+    no `ready` copy of, once, and leaves one it holds `ready` and a stub alone, saying how
+    many rows the server wrote; a dry run copies nothing."""
     org = unique_org("cvw")
     model = f"it-model-{uuid.uuid4().hex[:6]}"
     width = int(settings.embedding_dim)
@@ -256,7 +260,7 @@ async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_ther
     monkeypatch.setattr(
         prechecks, "COPY_NAMESPACES", f"SELECT * FROM ({COPY_NAMESPACES}) WHERE org = '{org}'"
     )
-    runner = ch_names.NamedClient(ch_client)  # as the migration runner's names its database
+    runner: Any = ch_names.NamedClient(ch_client)  # as the migration runner names its database
 
     def copied() -> list[tuple[Any, ...]]:
         return [
@@ -269,11 +273,13 @@ async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_ther
         ]
 
     prechecks.copy_backfill_complete(runner, True)
-    assert copied() == []
+    assert copied() == [] and "of their 2 chunk vectors" in capsys.readouterr().out
     prechecks.copy_backfill_complete(runner, False)
     assert copied() == [("docs", "docs/doc", 0, width), ("docs", "docs/doc", 1, width)]
+    assert "copied 2 copy rows into loom.chunk_ivf" in capsys.readouterr().out
     prechecks.copy_backfill_complete(runner, False)
     assert len(copied()) == 2
+    assert "copied 0 copy rows into loom.chunk_ivf" in capsys.readouterr().out
     # The read's own loop leaves no pool behind, and this loop's closes as it always does.
     assert set(pg._pools) <= {asyncio.get_running_loop()}
     await pg.close_pool()

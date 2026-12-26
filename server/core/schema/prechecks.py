@@ -202,21 +202,28 @@ _COPY_SLOT = "copy/documents"
 # The models the chunk vectors are of, a retired ingestion's too: `COPY_NAMESPACES` lists
 # the namespaces whose live chunks hold one.
 _CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embedding_dim > 0"
-# The addresses one statement of the copy fill takes at most.
-# not a setting: it bounds the chunk rows one statement copies and the copy keys it holds
-FILL_ADDRESSES = 1_000
+# The addresses one statement of the copy fill takes at most: enough that the granules a
+# statement reads past its range at each end of each partition are a small share of it.
+# not a setting: the keys of one range's rows are what a statement holds in memory
+FILL_ADDRESSES = 10_000
+# The copied vectors between two lines of the fill's progress.
+# not a setting: how often a long first boot says it is still copying
+FILL_REPORT_EVERY = 1_000_000
 _FILL_NS = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
 _FILL_RANGE = "source_uri > {after:String} AND source_uri <= {upto:String}"
-# The last of the next `{n:UInt32}` addresses after `{after:String}` whose live chunk rows
-# carry a width: '' past the last one. It reads along the chunks' key.
+# The last of the next `{n:UInt32}` addresses after `{after:String}` whose chunk rows no
+# erasure stamped (`doc_superseded_at`) carry a width: '' past the last one. It reads along
+# the chunks' key.
 FILL_UPTO = (
     "SELECT max(source_uri) FROM (SELECT DISTINCT source_uri FROM loom.chunks "
     f"WHERE {_FILL_NS} AND source_uri > {{after:String}} AND embedding_dim > 0 "
     "AND doc_superseded_at IS NULL ORDER BY source_uri LIMIT {n:UInt32})"
 )
 # The copy rows the chunk rows of one range of addresses lack, copied inside ClickHouse as
-# a chunk write takes them (`vector_copy.copy_rows`): one a key, of each live chunk row
-# that carries a vector and has no copy row at its key, with the chunk's own retention
+# a chunk write takes them (`vector_copy.copy_rows`): one a key, of each chunk row no
+# erasure stamped that carries a vector and has no copy row at its key, a retired
+# version's too, which a restore serves again with no copy row of its own (`chunk_writes`),
+# with the chunk's own retention
 # stamps, in the fresh tier (`set_id`, `cid` and `band` 0), which every read probes and
 # the `ivf` turns place. A statement run twice copies nothing more. The target's columns
 # are spelled out: tests/unit/test_copy_fill_before_migration.py ties them to
@@ -276,10 +283,12 @@ def _ready_copies(ch: Client) -> set[tuple[str, str, str]]:
 def copy_backfill_complete(ch: Client, dry: bool) -> None:
     """Complete the coded copies before the migration from which a document chunk stores no
     vector of its own in loom.chunks, its copy row being the one place a search reads it.
-    A namespace that holds live chunk vectors of a model the copies are for
+    A namespace that holds chunk vectors no erasure stamped of a model the copies are for
     (`COPY_NAMESPACES`) and has no `ready` copy of that model has the copy rows its chunks
     lack copied here, inside ClickHouse, `FILL_ADDRESSES` addresses a statement
-    (`FILL_COPY`); a dry run reports how many chunk vectors those namespaces hold.
+    (`FILL_COPY`), with a line of progress at each `FILL_REPORT_EVERY` rows. A dry run
+    reports how many namespaces it copies and how many chunk vectors they hold, against a
+    store from before the copy too.
 
     The copies are for the models their `ready` rows name: the back-fill of a build that
     had one writes them for the model that serves, and an embedding rebuild's publication
@@ -293,12 +302,12 @@ def copy_backfill_complete(ch: Client, dry: bool) -> None:
     1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a
     chunk's copy row with the chunk. The daily count writes each namespace's `ready` row
     on the first pass of the index worker (`vector_copy_state`)."""
-    present = _present(ch, ["chunks", "chunk_vector_state", "chunk_ivf"])
-    if len(present) < 3:
-        if dry and "chunks" in present:
-            print("    · the run copies the document chunks' vectors into loom.chunk_ivf here")
-        return  # a dry run against a new server, or before the run makes the copy
-    ready = _ready_copies(ch)
+    present = _present(ch, ["chunks", "chunk_ivf"])
+    if "chunks" not in present:
+        return  # a dry run against a new server
+    # A dry run against a store from before the copy, as from 1.4, finds no copy `ready`;
+    # a run has made the copy and its state table by this file.
+    ready = _ready_copies(ch) if "chunk_ivf" in present else set()
     if ready:
         models = {m for _, _, m in ready}
     else:
@@ -320,21 +329,27 @@ def copy_backfill_complete(ch: Client, dry: bool) -> None:
         f"    · copying the copy rows {len(todo):,} namespaces lack, of their {vectors:,} "
         "chunk vectors, into loom.chunk_ivf"
     )
+    done = 0
     for org, namespace, model, _ in todo:
-        _fill_copy(ch, {"org": org, "ns": namespace, "model": model})
+        done = _fill_copy(ch, {"org": org, "ns": namespace, "model": model}, done)
+    print(f"    · copied {done:,} copy rows into loom.chunk_ivf")
 
 
-def _fill_copy(ch: Client, scope: dict[str, str]) -> None:
-    """Copy the copy rows one namespace's chunks of one model lack, along its addresses."""
+def _fill_copy(ch: Client, scope: dict[str, str], done: int) -> int:
+    """Copy the copy rows one namespace's chunks of one model lack, along its addresses;
+    `done` plus the rows copied, with a line at each `FILL_REPORT_EVERY` passed."""
     settings = decision_settings()
     after = ""
     while True:
         params = {**scope, "after": after, "n": FILL_ADDRESSES}
         [(upto,)] = ch.query(FILL_UPTO, parameters=params, settings=settings).result_rows
         if not upto:
-            return
-        ch.command(FILL_COPY, parameters={**params, "upto": upto}, settings=settings)
-        after = str(upto)
+            return done
+        summary = ch.command(FILL_COPY, parameters={**params, "upto": upto}, settings=settings)
+        copied = done + int(getattr(summary, "written_rows", 0) or 0)
+        if copied // FILL_REPORT_EVERY > done // FILL_REPORT_EVERY:
+            print(f"    · copied {copied:,} copy rows so far")
+        done, after = copied, str(upto)
 
 
 PRECHECKS: dict[str, Callable[[Client], None]] = {

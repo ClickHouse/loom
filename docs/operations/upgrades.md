@@ -1262,12 +1262,13 @@ shadow's chunks alone. Every other document chunk's vector is in its coded copy,
 and the index and cluster builds read it.
 
 - **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
-  the runner copies into `loom.chunk_ivf`, inside ClickHouse, a thousand documents a
+  the runner copies into `loom.chunk_ivf`, inside ClickHouse, ten thousand documents a
   statement, the vectors of every namespace whose copy is not complete. From 1.4, whose
-  releases keep no copy, that is every live chunk vector, and the first boot lasts
-  about as long as ClickHouse takes to read `chunks.embedding` once and write it again.
-  The size it copies, with the database `LOOM_CH_DATABASE` sets in place of
-  `<LOOM_CH_DATABASE>`:
+  releases keep no copy, that is every chunk vector no erasure stamped, a retired
+  version's too, and the first boot lasts about as long as ClickHouse takes to read
+  `chunks.embedding` once and write it again: on a 32-core server shared with other
+  work, about 40 seconds per GiB this query reports, with the database
+  `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
   ```sql
   SELECT formatReadableSize(sum(data_compressed_bytes)) FROM system.parts_columns
@@ -1276,8 +1277,12 @@ and the index and cluster builds read it.
   ```
 
   `loom migrate --dry-run` says how many namespaces the run copies and how many chunk
-  vectors they hold. A run stopped part way copies only what is still missing when it
-  runs again.
+  vectors they hold, and the run prints a line per million rows it copied. A run
+  stopped part way copies only what is still missing when it runs again. Where the
+  copy may pass the startup probe's 15 minutes (`probes.startup`), run the new build's
+  `loom migrate` before it starts, as step 6 of [the full stop](#the-full-stop-from-14)
+  says, or raise `probes.startup.failureThreshold`: a pod the probe stops keeps what it
+  copied, but the rollout waits through its restarts.
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.
@@ -2731,7 +2736,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    learnings queue, the conversation threads, the messages' saved state, the knowledge
    reports and the corrections among them; a boot would do both under the startup probe's
    budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
-   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   messages, naming `loom migrate`. Under either authority, where the copy of the document
+   vectors may pass the startup probe's 15 minutes ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy) sizes it), run the new build's
+   `loom migrate` first too, with the chart as `new_job loom-migrate 'loom migrate'`
+   (`new_job` is defined in step 2 of the [upgrade procedure](#upgrade-procedure)), while
+   every 1.4 process stays stopped. No sync state is read before their copy ends (rules 322,
    370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
    give the queries that size the sync states, the learnings queue, the knowledge reports
    and the corrections). The copy of the working-memory blocks and the conflict allowlist

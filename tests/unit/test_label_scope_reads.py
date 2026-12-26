@@ -792,6 +792,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.core.schema.prechecks:_fill_copy": _WRITE,
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:
     # every row is read, each write carries its title's removals, and the request path
     # (`thread_heads`) applies `admits` to what it serves.
