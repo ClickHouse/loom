@@ -112,25 +112,26 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                                                     |
-| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches` and a `repo_name`; access, filters, `scip_producer`, `access_token`, `indexer`                        |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                           |
+| Op                          | Role   | Does                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                                                                                                                                                                       |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches` and a `repo_name`; access, filters, `scip_producer`, `access_token`, `indexer`                                                                                                                                                                               |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings; with `git_remote` it is fetched from that remote, with its own `access_token` or none ([a branch from another remote](#a-branch-from-another-remote)) |
+| `code.repo.update`          | admin  | change `forge`, `depends_on`, `org_readable` (a platform admin's) or the `access_token` of a repository added here ([changing a repository's settings](#changing-a-repositorys-settings))                                                                                                                                                       |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                                                                                                                                                                         |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                                                                                                                                                                                 |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                                                                                                                                                                                |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                                                                                                                                                                       |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                                                                                                                                                                                  |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
 `code.repo.remote_branches`, `code.repo.add`, `code.repo.add_branch`,
-`code.repo.set_access`, `code.repo.remove` and `code.repo.remove_all` are not callable
-over MCP: a call answers `OP_NOT_ON_MCP`. Adding a repository clones it, stores and embeds
-its files and can run its build code, its access setting decides who reads it, and
-retiring an index erases its namespace. The six stay on HTTP with the roles above, for
-the dashboard, `loom call` and the SDKs.
+`code.repo.update`, `code.repo.set_access`, `code.repo.remove` and `code.repo.remove_all`
+are not callable over MCP: a call answers `OP_NOT_ON_MCP`. Adding a repository clones it,
+stores and embeds its files and can run its build code, an update can replace its access
+token, its access setting decides who reads it, and retiring an index erases its namespace.
+The seven stay on HTTP with the roles above, for the dashboard, `loom call` and the SDKs.
 
 `code.repo.add` names no namespace, so the token's own role decides and no grant raises
 it. A token whose role is `viewer` adds no repository on any transport, so a coding-agent
@@ -416,8 +417,10 @@ The answer names each branch's namespace. Branches it could not add come back in
 
 ### Settings an add takes
 
-`code.repo.add` and `code.repo.add_branch` take the fields an operator's entry sets in
-`LOOM_CODE_REPOS_JSON`, each stored on the entry's registry row:
+`code.repo.add` takes the fields an operator's entry sets in `LOOM_CODE_REPOS_JSON`, each
+stored on the entry's registry row. `code.repo.add_branch` takes them too, but for
+`git_extra_branches`, `git_fetch_pr_heads`, `exclude_generated` and `embed_exclude`, which a
+branch has from the index it is added from:
 
 - `forge` (`forgejo` or `git`; blank lets the host say) decides where the entry's merged
   pull requests are read from.
@@ -436,9 +439,10 @@ The answer names each branch's namespace. Branches it could not add come back in
   named `checkout-<name>` with no dot, the names the mirror sweep and `code.repo.remove`
   already handle for the derived ones, so a removed entry's directories go as theirs do.
   Neither holds an underscore, which every derived name holds, so a named directory is
-  never the one another entry derives. Any other path, and a
-  directory another index here already uses (a mirror of another repository, or another
-  index's checkout), is refused (`BAD_DIRECTORY`). So is a mirror that an operator's entry
+  never the one another entry derives. Any other path is refused (`BAD_DIRECTORY`), and so
+  is a directory another index here already uses: a mirror of another repository, or
+  another index's checkout, also where a further tier would use it (`checkout-<name>.<tier>`
+  beside the named one). So is a mirror that an operator's entry
   of the same repository spells another way (with a trailing slash, through a link): spell
   it in `LOOM_CODE_REPOS_JSON` as it is named here.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
@@ -585,7 +589,8 @@ contrib and ignore-file rules: naming one is refused
 (`REMOVE_AND_ADD`); remove the repository and add it again.
 An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
 An entry another Loom instance indexes takes no `access_token` (`INDEXED_ELSEWHERE`):
-nothing fetches it here, and its indexer builds the index from its own entry.
+nothing fetches it here, and its indexer builds the index from its own entry. Nor does an
+entry read at a path on the server (`BAD_REPO`), where git uses none.
 
 ### An index another Loom instance builds
 

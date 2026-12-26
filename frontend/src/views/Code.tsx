@@ -2253,7 +2253,7 @@ export function AddBranchDialog({
   // A card holds every entry of one name, which can come from several remotes (`repo_key`,
   // "" on a row the caller may not read). The branch is fetched from the remote of the entry
   // it is added from, so with more than one to add from the maintainer chooses, and only
-  // that remote's branches are already indexed.
+  // the branches known to be that remote's are already indexed: the server compares the rest.
   const branches = group?.branches ?? [];
   const sources = branches.filter(
     (b, i, all) =>
@@ -2262,7 +2262,7 @@ export function AddBranchDialog({
   const several = sources.length > 1 || new Set(branches.map((b) => b.repo_key).filter(Boolean)).size > 1;
   const src =
     sources.length > 1 ? (sources.find((b) => b.namespace === chosen) ?? null) : (sources[0] ?? group?.primary ?? null);
-  const indexed = several ? branches.filter((b) => b.repo_key === src?.repo_key) : branches;
+  const indexed = branches.filter((b) => b.repo_key === src?.repo_key);
   const taken = new Set(indexed.map((b) => b.branch));
   const valid = !!src && branch.trim().length > 0 && !taken.has(branch.trim());
   const submit = async (e: React.FormEvent) => {

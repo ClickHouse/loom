@@ -509,6 +509,54 @@ async def test_an_update_of_an_unknown_namespace_is_refused(plane: Any) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "repo", ["local/0123456789/widgets", "acme/widgets"], ids=["added by path", "an operator's"]
+)
+async def test_an_entry_read_at_a_path_takes_no_token(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    repo: str,
+) -> None:
+    """git reads no token for a path, so an update would store one nothing uses. Fails where
+    the path is read with it, or the row is written, for an entry added by path and for a
+    branch of an operator's entry over one."""
+    from server.code.store.index import CodeRepo
+
+    row = _row(repo=repo, git_remote="/srv/src/widgets")
+    cfg = reg.row_to_config(row)
+    asked: list[str] = []
+    written: list[Any] = []
+
+    async def _maintainer(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _write(_self: Any, _row: Any, changes: Any) -> bool:
+        written.append(changes)
+        return True
+
+    async def _entry(_input: Any) -> Any:
+        return cfg
+
+    async def _live(_cfg: Any, _ch: Any) -> dict[str, Any]:
+        return row
+
+    async def _probe(*_a: Any, **_k: Any) -> str:
+        asked.append("read")
+        return "a" * 40
+
+    monkeypatch.setattr(admin.authz, "check_authorized", _maintainer)
+    monkeypatch.setattr(CodeRepo, "change_code_repo_fields", _write)
+    monkeypatch.setattr(admin, "_require_updatable", _entry)
+    monkeypatch.setattr(reg, "live_row", _live)
+    monkeypatch.setattr(reg, "remote_has_branch", _probe)
+    with pytest.raises(ValidationError, match="takes no access_token") as refused:
+        await admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=ORG, namespace=cfg.namespace, access_token="unused")
+        )
+    assert refused.value.to_detail()["code"] == "BAD_REPO"
+    assert asked == [] and written == []
+
+
 async def test_a_rotated_token_the_remote_refuses_answers_with_its_sentence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -530,8 +578,6 @@ async def test_a_rotated_token_is_read_against_the_remote_through_the_real_call(
     """Fails when the rotation check calls `remote_has_branch` other than by its signature
     (a missing keyword-only `by_path` crashed every rotation): only the `git ls-remote`
     under it is replaced, with that function's own keyword-only arguments."""
-    from server.code.app.index.gitrepo import is_path_entry
-
     seen: dict[str, Any] = {}
 
     async def ls_remote(
@@ -554,7 +600,7 @@ async def test_a_rotated_token_is_read_against_the_remote_through_the_real_call(
         "repo": "acme/acme",
         "token": "new-token",
         "refs": ("refs/heads/main",),
-        "by_path": is_path_entry(cfg),
+        "by_path": False,
     }
 
 
@@ -728,6 +774,46 @@ async def test_another_branch_of_an_add_holds_the_mirror_the_add_named(
     await reg.refresh_db_repos(force=True)
     held = [c.namespace for c in reg.registry_repos() if c.git_dir == mirror]
     assert held == ["code-second-dev"]
+
+
+async def test_a_named_checkout_leaves_no_tier_the_checkout_of_another_index(
+    plane: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's repro: an operator's entry names `checkout-api.go`, where the Go tier
+    of an entry on `checkout-api` whose first tier is Python works. Fails where the add
+    compares the two directories as named and both tiers move one working tree."""
+    import json
+
+    from tests.unit.principals import acting_as
+
+    entry = {
+        "org": ORG,
+        "namespace": "code-api",
+        "repo": "acme/api",
+        "git_branch": "main",
+        "scip_producer": "go",
+        "scip_checkout_dir": f"{ROOT}/checkout-api.go",
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    call: dict[str, Any] = {
+        "org": ORG,
+        "repo": "acme/widgets",
+        "branch": "main",
+        "scip_producer": "python",
+        "scip_extra_producers": ["go"],
+    }
+    with acting_as(_platform_admin()):
+        with pytest.raises(ValidationError, match="another index") as refused:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(**call, scip_checkout_dir=f"{ROOT}/checkout-api")
+            )
+        assert refused.value.to_detail()["code"] == "BAD_DIRECTORY"
+        assert _registered(plane) == []
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(**call, scip_checkout_dir=f"{ROOT}/checkout-widgets")
+        )
+    assert len(_registered(plane)) == 1
 
 
 async def test_only_a_platform_admin_names_a_directory(plane: Any) -> None:  # noqa: F811

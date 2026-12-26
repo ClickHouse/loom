@@ -80,6 +80,7 @@ from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from server.code.domain.index.remote import (
     CredentialInUrl,
     parse_remote,
@@ -453,10 +454,15 @@ def _require_directories_free(repo: str, git_remote: str, named: Mapping[str, st
     """BAD_DIRECTORY for a directory of `named` (`_named_directories`) another listed
     entry holds, among the entries as the registry snapshot reads them. Entries of one
     repository share a mirror only under one spelling: its lock files, the fetch groups,
-    `trunk_entry` and the readers of a mirror's branches compare `git_dir` as written."""
+    `trunk_entry` and the readers of a mirror's branches compare `git_dir` as written. A
+    checkout stands for its tiers' siblings too (`checkout_for`), any of which an operator's
+    entry can name as its own."""
     want = repo_key(repo, git_remote)
     for field, path in named.items():
-        keys = set(code_repos._clone_keys(path))
+        paths = [path]
+        if field == "scip_checkout_dir":
+            paths += [code_repos.sibling_checkout(path, tier) for tier in TIER_PRODUCERS]
+        keys = {key for p in paths for key in code_repos._clone_keys(p)}
         for c in code_repos.configured_repos():
             held = c.git_dir if field == "git_dir" else c.scip_checkout_dir
             if not held or not keys & set(code_repos._clone_keys(held)):
@@ -1620,6 +1626,8 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
     account claim: refused when it is not the entry `cfg` the call named (the namespace was
     retired and taken by another repository, branch or remote since), or when it refuses
     what `input` sets. Every check reads the row the write replaces, none the snapshot."""
+    from server.code.app.index import gitrepo
+
     if row.get("row_kind") == "access":
         raise ValidationError(
             f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
@@ -1641,6 +1649,11 @@ def _require_row_updatable(input: CodeRepoUpdateInput, cfg: Any, row: dict[str, 
             "an entry another Loom instance indexes takes no access_token: nothing is "
             "fetched for it here, as its add takes no token",
             code="INDEXED_ELSEWHERE",
+        )
+    if gitrepo.is_local_remote(entry.git_remote) and input.access_token is not None:
+        raise ValidationError(
+            "an entry read at a path on the server takes no access_token: git uses none there",
+            code="BAD_REPO",
         )
     if input.org_readable and entry.classification == "restricted":
         raise ValidationError(
@@ -1681,16 +1694,15 @@ async def _branch_head(
 
 async def _check_token(cfg: Any, token: str) -> None:
     """A rotated token opens the entry's remote, before it is stored: `git ls-remote` of
-    its branch with the token, as an add checks it."""
-    from server.code.app.index.gitrepo import is_path_entry
-
+    its branch with the token, as an add checks it. An entry read at a path takes none
+    (`_require_row_updatable`)."""
     await _branch_head(
         cfg.repo,
         cfg.git_branch,
         token,
         git_remote=cfg.git_remote,
         proxy_identity=cfg.git_proxy_identity,
-        by_path=is_path_entry(cfg),
+        by_path=False,
     )
 
 

@@ -2116,12 +2116,16 @@ describe("Add branch — a card that holds more than one remote", () => {
     await waitFor(() => expect(addCodeBranch).toHaveBeenCalledWith("dev", "code-fork", "dev"));
   });
 
-  it("asks nothing on a card of one remote, a row the caller may not read included", () => {
-    show([release, row({ namespace: "code-widgets-dev", branch: "dev", repo_key: "", my_role: "" })]);
+  it("asks nothing on a card of one remote, and blocks no branch for a row the caller may not read", async () => {
+    // That row's remote is unknown here and may be a fork's: the server compares it.
+    show([release, row({ namespace: "code-fork-dev", branch: "dev", repo_key: "", my_role: "" })]);
     expect(screen.queryByLabelText("Remote")).toBeNull();
-    expect(screen.getByText(/^Already indexed: /)).toHaveTextContent(/dev.*release|release.*dev/);
-    type("dev");
+    expect(screen.getByText("Already indexed: release")).toBeInTheDocument();
+    type("release");
     expect(button()).toBeDisabled();
+    type("dev");
+    fireEvent.click(button());
+    await waitFor(() => expect(addCodeBranch).toHaveBeenCalledWith("dev", "code-widgets-release", "dev"));
   });
 });
 
