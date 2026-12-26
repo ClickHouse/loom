@@ -672,8 +672,9 @@ between the two leaves a record the purge finds. Under the Postgres authority th
 first asks, in the read a list delete uses, whether an address of the call (one it was
 given, or the summary's address of a recording's transcript it was given) has a head
 above the row it read of it, or a head and no row. With one, the whole call is refused
-with 409 (`HeadMoved`) before it writes a record, a tombstone or an audit row
-([storage authority](storage-authority.md#knowledge-documents)). It writes one
+with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that
+read) before it writes a record, a tombstone or an audit row ([storage
+authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
 naming it by `address_sha256`, never by title or upstream id.
 
