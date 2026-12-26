@@ -18,9 +18,9 @@ loaded it since its start, and an answer that names no method or no reason.
 
 The method row is written through the state module, to the store that holds the state,
 before the first write, so the server's writes carry their index rows; the build's
-turns run in the test's process, and each test searches once every server process reads
-the build as ready (`_Namespace.indexed`). The removal entry is seeded to the store, as
-the label lapse tests seed one: no op writes it.
+turns run in the test's process, and each test searches only after every server process
+reads the build as ready (`_Namespace.indexed`). The removal entry is seeded to the
+store, as the label lapse tests seed one: no op writes it.
 """
 
 from __future__ import annotations
