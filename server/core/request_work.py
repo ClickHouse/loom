@@ -1176,11 +1176,11 @@ def note_vector_leg(
 ) -> None:
     """One vector leg over a scope: the method that ranked it, why it is not its own
     method (`skipped`), why a graph could not serve it whatever the scope's method
-    (`would_skip`: a filter, label removals or a past record time) and the stage that
-    read it (`search`, or `conflict` for a write's conflict check). A leg is named by the
-    address its control sets it by: a derived shadow's as its target's scope `derived`,
-    and a mirror's not at all, as no ledger row names a mirror. No bag bound: nothing
-    happens."""
+    (`would_skip`: a filter, label removals, a past record time, or a read across scopes)
+    and the stage that read it (`search`, or `conflict` for a write's conflict check). A
+    leg is named by the address its control sets it by: a derived shadow's as its
+    target's scope `derived`, and a mirror's not at all, as no ledger row names a mirror.
+    No bag bound: nothing happens."""
     bag = current()
     if bag is None or len(bag.vector_legs) >= _MAX_VECTOR_LEGS or naming.is_mirror_name(namespace):
         return

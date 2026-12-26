@@ -50,7 +50,6 @@ from server.core.background import bounded_gather
 from server.core.ch import get_client, set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
-from server.core.repo_base import _CHClient
 from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, thresholds
 from server.core.vectors.index import state as index_state
@@ -146,14 +145,14 @@ def _thresholds(graph_memory: int) -> report.Thresholds:
     )
 
 
-async def _graph_memory(ch: _CHClient | None) -> int:
+async def _graph_memory() -> int:
     """The bytes one org's graphs may take: 0 with every index off."""
     if budget.switched_off():
         return 0
-    return int(await budget.limit_bytes(ch=ch) * settings.vector_index_memory_org_share_max)
+    return int(await budget.limit_bytes() * settings.vector_index_memory_org_share_max)
 
 
-async def _refused_graphs(ch: _CHClient) -> dict[VectorClass, report.GraphRefusal]:
+async def _refused_graphs() -> dict[VectorClass, report.GraphRefusal]:
     """Each class whose graphs are refused everywhere now, with the first fact
     `knowledge.vector_search_set` refuses `hnsw` on: every index turned off, a live
     process below the migration the set waits for (the method slots' or the class's
@@ -162,6 +161,7 @@ async def _refused_graphs(ch: _CHClient) -> dict[VectorClass, report.GraphRefusa
     graphed = [cls for cls in VECTOR_CLASSES if "hnsw" in methods.SERVED[cls]]
     if budget.switched_off():
         return dict.fromkeys(graphed, "indexes_off")
+    ch = get_client()
     try:
         floor = preflight.floor_refusal(await preflight.oldest_replica_version(ch))
     except Exception as e:  # noqa: BLE001 — an unread release refuses graphs, never fails the pass
@@ -176,7 +176,7 @@ async def _refused_graphs(ch: _CHClient) -> dict[VectorClass, report.GraphRefusa
     return out
 
 
-async def _graph_rows(keys: Sequence[GraphKey], ch: _CHClient | None) -> list[int]:
+async def _graph_rows(keys: Sequence[GraphKey]) -> list[int]:
     """The rows of each (class, org, namespace)'s graph as the set prices it: the
     namespace's live document chunks of the serving model, those not past their expiry
     where its chunks expire, read under the size reads' bounds; a memory graph's rows its
@@ -189,7 +189,7 @@ async def _graph_rows(keys: Sequence[GraphKey], ch: _CHClient | None) -> list[in
         _STATE_READS,
         [
             chunk_index.live_chunks(
-                org, ns, model=model, days=days[org, ns], settings=store.SIZE_SETTINGS, ch=ch
+                org, ns, model=model, days=days[org, ns], settings=store.SIZE_SETTINGS
             )
             if cls == "documents"
             else memory_vector_index_build.graph_rows(org, ns)
@@ -201,7 +201,7 @@ async def _graph_rows(keys: Sequence[GraphKey], ch: _CHClient | None) -> list[in
 
 
 async def _namespace_refusals(
-    keys: Collection[GraphKey], widths: Mapping[IndexSpec, int], ch: _CHClient | None
+    keys: Collection[GraphKey], widths: Mapping[IndexSpec, int]
 ) -> dict[GraphKey, report.GraphRefusal]:
     """The refusal of each (class, org, namespace)'s graph on its own size, as
     `knowledge.vector_search_set` weighs it: its rows (`_graph_rows`) at its index's
@@ -210,13 +210,13 @@ async def _namespace_refusals(
     if not keys:
         return {}
     ordered = sorted(keys)
-    rows = await _graph_rows(ordered, ch)
+    rows = await _graph_rows(ordered)
     sized = [
         budget.BuildRequest(org, ns, cls, rows=n, dim=widths[state_spec(cls)])
         for (cls, org, ns), n in zip(ordered, rows, strict=True)
     ]
     passed = await bounded_gather(
-        _STATE_READS, [budget.refusal(b, specs=INDEX_SPECS, ch=ch) for b in sized]
+        _STATE_READS, [budget.refusal(b, specs=INDEX_SPECS) for b in sized]
     )
     return {
         (b.cls, b.org, b.namespace): "memory_budget"
@@ -263,13 +263,17 @@ def _reads(
 ) -> dict[ScopeKey, tuple[int, int]]:
     """(reads, filtered reads) by the slot address of their scope. A leg note is
     `namespace|class|scope|method|skipped|would_skip|stage`; one of another shape (a
-    later release's) is skipped."""
+    later release's) is skipped. A conversation's agent scope counts as its namespace's
+    whole one, whose graph one build fills for every agent and which the pass sizes."""
     out: dict[ScopeKey, tuple[int, int]] = {}
     for org, leg, n in legs:
         parts = leg.rsplit("|", 6)
         cls = _CLASS_OF.get(parts[1]) if len(parts) == 7 else None
-        at = None if cls is None else address(cls, org, parts[0], parts[2], owners)
-        if cls is None or at is None:
+        if cls is None:
+            continue
+        agent = cls == "conversations" and parts[2].startswith(methods.AGENT_SCOPE)
+        at = address(cls, org, parts[0], "" if agent else parts[2], owners)
+        if at is None:
             continue
         key: ScopeKey = (cls, org, at.slot_namespace, at.slot_scope)
         reads, filtered = out.get(key, (0, 0))
@@ -289,26 +293,26 @@ async def _values(
     return dict(zip(keys, found, strict=True))
 
 
-async def _loaded(org: str, spec: IndexSpec, ch: _CHClient | None) -> dict[str, int]:
+async def _loaded(org: str, spec: IndexSpec) -> dict[str, int]:
     """The loaded bytes each namespace's graphs record as its own, of one index."""
-    found = await index_state.org_build_states(spec, org, ch=ch)
+    found = await index_state.org_build_states(spec, org)
     return {s.namespace: b for s in found if (b := s.loaded_bytes()) is not None}
 
 
 async def _loaded_by(
-    keys: Collection[tuple[str, IndexSpec]], ch: _CHClient | None
+    keys: Collection[tuple[str, IndexSpec]],
 ) -> dict[tuple[str, IndexSpec], dict[str, int]]:
     """`_loaded` of each (org, index), read `_STATE_READS` at a time."""
     ordered = sorted(keys, key=lambda k: (k[0], k[1].state_table))
-    found = await bounded_gather(_STATE_READS, [_loaded(org, spec, ch) for org, spec in ordered])
+    found = await bounded_gather(_STATE_READS, [_loaded(org, spec) for org, spec in ordered])
     return dict(zip(ordered, found, strict=True))
 
 
-async def _routes(ch: _CHClient | None) -> dict[tuple[str, str], tuple[int, int]]:
+async def _routes() -> dict[tuple[str, str], tuple[int, int]]:
     """The clusters of each documents namespace's serving `ivf` generation and the probes
     its reads take, the larger of the settings' and its build's recall check's, from its
     `generation` row."""
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], ch=ch)
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT])
     probes = settings.vector_ivf_probes
     return {
         (str(r["org"]), str(r["namespace"])): (
@@ -320,12 +324,10 @@ async def _routes(ch: _CHClient | None) -> dict[tuple[str, str], tuple[int, int]
     }
 
 
-async def _widths(ch: _CHClient | None) -> dict[IndexSpec, int]:
+async def _widths() -> dict[IndexSpec, int]:
     """The vector width of each index that holds a class's graph: the declared one, else
     the embedder's."""
-    found = await asyncio.gather(
-        *(index_state.declared_width(spec, ch=ch) for spec in store.STATE_SPECS)
-    )
+    found = await asyncio.gather(*(index_state.declared_width(spec) for spec in store.STATE_SPECS))
     return {
         spec: width or settings.embedding_dim
         for spec, width in zip(store.STATE_SPECS, found, strict=True)
@@ -451,36 +453,36 @@ class _Judged(NamedTuple):
     width: int
 
 
-async def run_once(*, ch: _CHClient | None = None) -> dict[str, int]:
+async def run_once() -> dict[str, int]:
     """One pass under the watch's lease; {} when another process holds it."""
-    async with leases.holding(LEASE, ttl_s=LEASE_TTL_S, ch=ch) as held:
+    async with leases.holding(LEASE, ttl_s=LEASE_TTL_S) as held:
         if not held:
             thresholds.record_levels(None)
             return {}
-        return await _pass(ch)
+        return await _pass()
 
 
-async def _pass(ch: _CHClient | None) -> dict[str, int]:
-    t = _thresholds(await _graph_memory(ch))
+async def _pass() -> dict[str, int]:
+    t = _thresholds(await _graph_memory())
     refused = await org_registry.work_refused()
-    sizes = list(org_registry.taken(await store.scope_rows(ch=ch), refused, lambda s: s.org))
+    sizes = list(org_registry.taken(await store.scope_rows(), refused, lambda s: s.org))
     keys = [(s.org, s.namespace) for s in sizes if naming.is_mirror_name(s.namespace)]
-    owners = await mirrors.owners_of(keys, live_only=True, ch=ch)
+    owners = await mirrors.owners_of(keys, live_only=True)
     scopes = _scopes(sizes, owners)
-    graphs = await store.graph_rows(ch=ch)
+    graphs = await store.graph_rows()
     namespace_graphs = _namespace_graph_rows(graphs)
-    reads = _reads(await store.ledger_legs(window_s=WINDOW_S, ch=ch), owners)
-    conflicts = await store.conflict_p95(window_s=WINDOW_S, ch=ch)
+    reads = _reads(await store.ledger_legs(window_s=WINDOW_S), owners)
+    conflicts = await store.conflict_p95(window_s=WINDOW_S)
     slots: dict[tuple[str, str], dict[str, store.SlotRow]] = defaultdict(dict)
-    for r in await store.report_slots(ch=ch):
+    for r in await store.report_slots():
         slots[r.org, r.namespace][r.slot] = r
     values = await _values({s.org for s in scopes})
-    no_graph = await _refused_graphs(ch or get_client())
-    widths = await _widths(ch)
+    no_graph = await _refused_graphs()
+    widths = await _widths()
     served = _served(scopes, values, graphs)
     graphed = {(v.scope.org, state_spec(v.scope.cls)) for v in served if v.graph is not None}
-    loaded = await _loaded_by(graphed, ch)
-    routes = await _routes(ch) if any(v.serving == "ivf" for v in served) else {}
+    loaded = await _loaded_by(graphed)
+    routes = await _routes() if any(v.serving == "ivf" for v in served) else {}
     judged: list[_Judged] = []
     now = utc_now()
     for v in served:
@@ -531,7 +533,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         )
         prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope, now)
         judged.append(_Judged(s, f, prev, report.judge(f, t, prev), est, width))
-    judged = await _withhold_refused(judged, t, widths, ch)
+    judged = await _withhold_refused(judged, t, widths)
     shares = report.scan_cpu_shares(
         {
             i: j.judgement.cpu_ms_per_search * report.reads_per_hour(j.facts, WINDOW_S)
@@ -540,7 +542,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
     )
     writes = _writes(judged, shares, slots, now)
     if writes:
-        await store.write_slots(writes, ch=ch)
+        await store.write_slots(writes)
     thresholds.record_levels(_levels(judged))
     return {
         "scopes": len(judged),
@@ -614,12 +616,11 @@ async def _withhold_refused(
     judged: list[_Judged],
     t: report.Thresholds,
     widths: Mapping[IndexSpec, int],
-    ch: _CHClient | None,
 ) -> list[_Judged]:
     """`judged`, with each scope told `hnsw` judged again where its graph's own size is
     refused (`_namespace_refusals`): the graph is withheld and the refusal named."""
     told = {k for j in judged if (k := _told_graph(j)) is not None}
-    refusals = await _namespace_refusals(told, widths, ch)
+    refusals = await _namespace_refusals(told, widths)
     out: list[_Judged] = []
     for j in judged:
         key = _told_graph(j)

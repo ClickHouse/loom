@@ -753,6 +753,38 @@ def test_a_class_scope_reads_its_method_from_its_own_index(world: World) -> None
     assert row.detail["recommended"] == []
 
 
+def test_a_class_graph_is_judged_by_its_own_table_and_counts_its_agents_reads(
+    world: World,
+) -> None:
+    """A conversations namespace whose graph serves is judged on the rows and parts of its
+    class's graph table: 2,450 parts of a 2,500-part budget is past the report share. One
+    build fills every agent's partition, so the reads of an agent's scope count as the
+    namespace's: 80 of its 100 reads were filtered, and the graph is not helping."""
+    chat = state_spec("conversations").state_table
+    world.class_values[chat] = SlotValues({("chat", "method"): "hnsw", ("chat", "build"): "ready"})
+    world.sizes = [store.Sized("conversations", "acme", "chat", "", 400_000, graphed=True)]
+    world.graphs = {("conversations", "acme", "chat", ""): store.Graph(300_000, 2_450)}
+    world.legs = [
+        (
+            "acme",
+            leg("chat", "conversations", "agent:a", "codes_first", "filtered", "filtered"),
+            80,
+        ),
+        ("acme", leg("chat", "conversations", "agent:b", "hnsw"), 20),
+    ]
+    run(world)
+    row = written(world)["chat", "threshold/conversations/"]
+    assert (row.value, row.detail["serving"], row.detail["binding"]) == (
+        "report",
+        "hnsw",
+        "graph_parts",
+    )
+    assert (row.detail["share"], row.detail["scope_vectors"]) == (0.98, 300_000)
+    assert (row.detail["reads"], row.detail["filtered_share"]) == (100, 0.8)
+    assert written(world, store.NOT_HELPING)["chat", "not_helping/conversations/"].value == "open"
+    assert world.class_read == []  # a scope its graph serves is told no new graph
+
+
 def test_the_gauge_levels_lapse_once_no_pass_completes(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

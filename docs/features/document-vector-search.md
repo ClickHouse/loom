@@ -555,8 +555,11 @@ rows are below the minimum or half that share of its reads are filtered. A read 
 serves under its filters is not counted as filtered, nor is one the scan answered for
 another reason, such as a failed graph read. On a scope a scan serves, every read under a
 filter, a past record time or label removals the caller does not hold counts as
-filtered. A namespace configured `hnsw` that never built its graph is never reported as
-not helping: it serves the scan, as it should. Its searches can still be mostly filtered,
+filtered. A read of the code, conversations, entities, tracker or other class counts as
+filtered when its own terms narrow it or it spans scopes, and a conversation read under
+one agent counts for its namespace, whose graph one build fills for every agent. A
+namespace configured `hnsw` that never built its graph is never reported as not helping:
+it serves the scan, as it should. Its searches can still be mostly filtered,
 and a dry run of `hnsw` then warns `rarely_served`: a graph would serve few of them. A
 scope the watch no longer measures (its rows are gone, or its org takes no work), or that
 it finds clear, its graph helping and its searches not mostly filtered, leaves the list,
