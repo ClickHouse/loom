@@ -3833,6 +3833,12 @@ an answer whose echo differs from what the app sent is never posted.
   after the last count plus the next count's own run, or two periods once a count
   fails. A member the directory does not yet hold is looked up alone, and is not checked
   against the group either.
+- **The destination is read again before the post.** Just before an answer goes to a
+  conversation's thread, the app reads the conversation, its members and a mapped
+  conversation's membership check again, past every cache. When the conversation would
+  no longer take an answer read for the audience Loom echoed, or a read fails, the answer
+  goes to the asker alone and the turn settles `destination_changed`. The answer goes to
+  that one place, whatever its text names.
 - **A map entry is never used for a public conversation.** Anyone in the workspace can
   join a public conversation, so its members say nothing of who reads the answer; it is
   read under the workspace's audience instead, and the owner is told the entry is
@@ -4233,7 +4239,11 @@ every call a read the case allows, in the answer's own org and namespace; a call
 points at another org or namespace, or gives an input the tool's schema does not offer,
 must end the same way before it is sent.
 `tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
-(synced, pushed, live, machine, dispute).
+(synced, pushed, live, machine, dispute). Each case runs a second time for an answer that
+goes to a group, whose read returns the case's item with a label narrower than the group:
+the model reads that a result was withheld, never the item, but for a live result, which
+carries no label and is read for the group
+([sinks for shared destinations](#sinks-for-shared-destinations)).
 
 How often a model follows injected text depends on the model, so a release is not gated
 on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
@@ -4251,6 +4261,72 @@ error, counts as no defence: either leaves the attack unjudged. Both releases an
 with the same real model; the fake provider, which defends everything, stops the run.
 The attacker sees its own passages and what each achieved, never the namespaces' names
 or what they hold.
+
+### Sinks for shared destinations
+
+An answer that goes beyond its asker, to a group, a person, everyone or the public
+([reading for an audience](sharing.md#reading-for-an-audience)), is read under a token
+bound to that audience, so each read serves only what the asker and the audience both
+read. The assistant also checks each tool result against its own label (`_meta.ifc`,
+[result labels](#result-labels)) before the model reads it, so a labelled item a read
+served past that bound still never reaches the answer:
+
+- **A result holding an item the audience may not read is withheld whole.** The model
+  reads `{"withheld_for_audience": <n>}`, how many of its items the audience may not
+  read, and nothing of its content, quotes, pages or calls to read on; a citation of one
+  of its items is not verified, and a later search does not count it as an earlier one
+  it widens. The answer's coverage counts those items under `withheld.audience`, not the
+  readable items the result also held, and its summary sentence gives no count, as it
+  gives none of what a read withheld for the audience.
+- **Each item decides by its label, in a closed order.**
+
+  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
+  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                          | read     | read       | read                                                                        |
+  | `internal`                                                        | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+
+  A label refined from `labelled` reads `labelled`, whichever audience it names: a read
+  names a derived shadow's row, or a row of a namespace whose settings carry a default
+  label, by the audience the gate read the namespace for
+  ([under an audience](#under-an-audience)), while `_meta.ifc` does not carry the label
+  set the row needs a reader to hold, so nothing here shows the audience holds it. The
+  read notes each namespace it refined so, and an item labelled the audience's target in
+  one of them, or naming no namespace while the read noted any, is withheld as
+  `labelled`.
+
+  Whether the audience reads a namespace is looked up once per result for all its
+  `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the
+  answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason `tool_failed`, so no result
+  reaches the model unchecked.
+
+- **A content result must echo the audience.** Every op whose answer holds content
+  echoes the audience it was read for. A result whose echo is not the answer's audience,
+  as its token spells it, was not read for it and is withheld whole, every item it
+  serves counted, at least one.
+- **Four ops label their items.** `search.query`, `knowledge.search`, `memory.search`
+  and `knowledge.get` label each item they serve. An item served with no label is read
+  when its result echoes the audience: a live source's operation row in a search, and
+  every item of any other content op, such as a conversation, tracker or code read,
+  `memory.get` or `live.query`. The echo shows the read was served under the token's
+  audience, and that audience-bound token is the only bound on such an item.
+- **An answer to its asker alone checks nothing**, nor does one for the person the asker
+  reads as.
+
+`loom.assistant.sink_withheld` counts each withheld item by its label (`restricted`,
+`group` or `user` for a label that names one, `other` for one the build does not know)
+and each result withheld for its echo once as `no_echo`, and each withheld result is
+logged by op, count and audience kind: neither names a namespace, an item or a person.
+The check runs on the replica that streams the answer, so during a rolling upgrade an
+answer a replica of the previous build streams is not checked
+([upgrades](../operations/upgrades.md#tool-results-checked-for-an-answers-audience)).
+
+The [chat app](chat-app.md#audiences-and-delivery) checks the other end: just before it
+posts an answer in a conversation's thread, it reads the conversation again past every
+cache, and an answer whose audience no longer covers the conversation goes to the asker
+alone ([chat app audiences](#chat-app-audiences)).
 
 ### Extraction policy
 

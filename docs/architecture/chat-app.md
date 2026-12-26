@@ -253,11 +253,10 @@ among the members, a member with no verified email, one outside the group, a
 conversation found public, or a check Loom did not answer sends the conversation to the
 next rule; a check the platform did not answer, or answered with no reader
 (`no_readers`; the asker is one), refuses the turn, as a failed read of the members
-does, and a failed check is never kept. Before it posts an answer read under the group,
-the answering pass checks the members again (as kept), and settles `failed` with the
-reason `audience_changed` when they no longer hold. A map entry for a public
-conversation is never used: anyone may join it. The turn counts `audience_map_fallback`
-when a listed conversation is answered under another rule.
+does, and a failed check is never kept. The check is made again, past what is kept,
+just before the answer is posted ([before the post](#before-the-post)). A map entry for a
+public conversation is never used: anyone may join it. The turn counts
+`audience_map_fallback` when a listed conversation is answered under another rule.
 
 **Groups.** A group `audience.workspace` or `audience.private` names should hold every
 full member of the workspace. Every `audience.group_check_s`, one replica, the holder of
@@ -360,6 +359,34 @@ back after it left every config alerts again.
 A group's `owner_audience_group_incomplete` claim stands while the group is unchecked:
 only a count that finds no one outside clears it. A post that fails, or is cancelled as
 the loop stops, drops its claim, so the next pass tries again.
+
+### Before the post
+
+Just before an answer goes to a conversation's thread, after its echo was checked, the
+answering pass reads the conversation again past every cache: the conversation, its
+members and a mapped conversation's membership check, each kept in place of what was
+(`Runner._destination_holds`). The membership check takes the conversation's kind from
+that lookup instead of looking it up again. The answer is posted in the thread only when the
+conversation still takes its answers there and the audience Loom echoed covers the one
+it now resolves to (`audience.covers`): an answer read for `public` goes anywhere, one
+read for `everyone` to a conversation read under a group, and any other only where the
+same audience reads. Otherwise, or when a read fails or admission now refuses the
+conversation, the answer goes to the asker
+([delivery to the asker](#audiences-and-delivery)), the turn records that delivery and
+settles `posted` with the reason `destination_changed`, and
+`loom.chat_app.destination_changed` counts it. An automation's turn settles `skipped`
+with the reason `automation_restricted` and no post instead: a bot cannot be sent a
+direct message. A direct conversation is not read again, and the answer goes to that one
+resolved place, whatever its text names. Loom applies the same bound on its side: a tool
+result holding an item the answer's audience may not read never reaches its model
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
+
+Each answer posted in a thread pays for the check in platform calls: one conversation
+lookup and, where the conversation's rules read its members (`audience.reads_members`),
+one listing of them, paged for a large conversation, with a lookup of each member the
+directory does not hold. A public conversation read for its guests is listed on every
+answer. These calls spend the same platform budget as the turns' own lookups, and a call
+the platform refuses for its rate sends the answer to the asker as any failed read does.
 
 ## Order
 
@@ -1244,6 +1271,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.audience_map_fallback`                 | counter   | answered turns in a conversation `audience.map` lists, answered under another rule                |
 | `loom.chat_app.audience_mismatch`                     | counter   | answers not posted because Loom did not echo the audience or read outside the set                 |
 | `loom.chat_app.withheld_notes`                        | counter   | notes telling the asker the audience left out sources they may read                               |
+| `loom.chat_app.destination_changed`                   | counter   | answers sent to the asker alone, or not posted, as their conversation changed before the post     |
 | `loom.chat_app.first_signal{surface}`                 | histogram | seconds from intake to the question's start mark, by `im_top`, `im_thread`, `public` or `private` |
 | `loom.chat_app.stops{source,result}`                  | counter   | Stops by source (`button`, `platform`) and result (`stopped`, `refused`, `ended`)                 |
 | `loom.chat_app.progress_updates_dropped`              | counter   | progress updates the platform refused or asked the app to wait for                                |

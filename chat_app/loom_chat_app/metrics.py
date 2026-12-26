@@ -123,6 +123,9 @@ AUDIENCE_MAP_FALLBACK = counter("loom.chat_app.audience_map_fallback")
 AUDIENCE_MISMATCH = counter("loom.chat_app.audience_mismatch")
 # Notes telling the asker that sources they may read were left out for the audience.
 WITHHELD_NOTES = counter("loom.chat_app.withheld_notes")
+# Answers whose conversation, read again just before the post, no longer took an answer
+# read for their audience: sent to the asker alone, or not posted for an automation.
+DESTINATION_CHANGED = counter("loom.chat_app.destination_changed")
 # Seconds from a question's intake until its start mark is placed, by where it was asked:
 # im_thread, im_top, public or private.
 FIRST_SIGNAL = histogram(

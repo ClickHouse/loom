@@ -170,6 +170,10 @@ address argument, one naming an org or namespace other than the answer's own, or
 with an input the tool's schema does not offer, ends the answer with
 `tool_outside_plan`, and nothing is sent for it
 ([injected instructions](security.md#injected-instructions-and-the-red-team-gate)).
+An answer that goes beyond its asker hands its model no result holding an item its
+audience may not read: such a result is withheld whole and counted in the answer's
+coverage under `withheld.audience`
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
 
 ### Support
 
