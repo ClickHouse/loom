@@ -7,6 +7,7 @@ import io
 import re
 import sys
 import tokenize
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -97,9 +98,12 @@ class _Question:
     labels: set[str]
     calls: set[str]
     actions: set[str]
+    prose: bool
+    compact: bool
+    repeated: set[str]
 
 
-def _question(query: str) -> _Question:
+def _question(query: str, *, compact: bool) -> _Question:
     if type(query) is not str or len(query) > 4096 or not query.strip():
         raise ValueError("Expected a nonempty question of at most 4096 characters")
     query = query.replace("::", ".")
@@ -113,13 +117,17 @@ def _question(query: str) -> _Question:
     names.update(part for pair in qualified for part in pair)
     prose = not qualified and not invoked and all("_" not in name for name in names)
     counts = Counter(re.findall(r"(?<!\S)[a-z]+(?=\s|[.,!?]|$)", query.lower()))
+    repeated: set[str] = set()
+    if compact:
+        frequency = Counter(word for name in re.findall(r"\w+", query) for word in _tokens(name))
+        repeated = {word for word, count in frequency.items() if count > 1}
     labels = {
         label
         for label in re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+\b", query.lower())
-        if prose and _tokens(label)
+        if _tokens(label)
     }
     # A compound like "hex-encoded" can name a call to hexencode.
-    calls = {label.replace("-", "") for label in labels}
+    calls = {label.replace("-", "") for label in labels} if prose else set()
     for word in tuple(calls):
         if word.endswith("ed"):
             calls.update((word[:-1], word[:-2]))
@@ -132,6 +140,9 @@ def _question(query: str) -> _Question:
         phrases=_phrases(query) if prose else set(),
         labels=labels,
         calls=calls,
+        prose=prose,
+        compact=compact,
+        repeated=repeated,
         actions={word for word, count in counts.items() if count > 1} if prose else set(),
     )
 
@@ -239,16 +250,28 @@ class _Method:
         return f"{self.owner}.{self.fn.name}" if self.owner else self.fn.name
 
     @property
+    def text(self) -> str:
+        return "\n".join(self.file.lines[n] for n in self.signature + self.body)
+
+    @property
+    def line_count(self) -> int:
+        return len(self.signature) + len(self.body)
+
+    @property
     def protocol(self) -> bool:
         return self.fn.name.startswith("__") and self.fn.name.endswith("__")
 
     @property
     def short_protocol(self) -> bool:
-        return self.protocol and len(self.signature) + len(self.body) <= 6
+        return self.protocol and self.line_count <= 6
 
 
 def _mentioned(method: _Method, query: _Question) -> bool:
     """Look for a code name in a question that names no declaration."""
+    # A label can protect a source line alongside an explicit call, but
+    # only a prose query uses it to pick the method.
+    if not query.prose:
+        return False
     action = method.fn.name.strip("_").lower()
     repeated = (
         action in query.actions
@@ -288,7 +311,7 @@ def _mentioned(method: _Method, query: _Question) -> bool:
 
 def _score(method: _Method, query: _Question) -> float:
     fn, owner, file = method.fn, method.owner, method.file
-    body = "\n".join(file.lines[n] for n in method.signature + method.body)
+    body = method.text
     terms = query.words & _tokens(fn.name)
     specific = query.specific.intersection(re.findall(rf"\b{_NAME}\b", body))
     exact = method.qualified or fn.name in query.explicit or fn.name in query.specific
@@ -402,18 +425,69 @@ def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
     return list(dict.fromkeys(functions + order))[:2]
 
 
+def _terms(method: _Method, query: _Question) -> set[str]:
+    return _tokens(method.text) & query.words
+
+
+def _identified(method: _Method, query: _Question) -> bool:
+    return (
+        method.qualified
+        or method.fn.name in query.explicit | query.specific
+        or (method.type_query and method.fn.name in query.names)
+        or bool(
+            query.specific and query.specific.intersection(re.findall(rf"\b{_NAME}\b", method.text))
+        )
+        or _mentioned(method, query)
+    )
+
+
+def _calls_method(first: _Method, other: _Method) -> bool:
+    return (other.owner, other.fn.name) in first.calls and (
+        not other.owner or first.file is other.file
+    )
+
+
+def _keep_alternative(first: _Method, other: _Method, query: _Question) -> bool:
+    # Keep both candidates when they fit. A weak alternative can otherwise
+    # crowd out the implementation of the named method.
+    if first.line_count + other.line_count <= _PER_FILE:
+        return True
+    if _identified(other, query) or _calls_method(first, other) or _calls_method(other, first):
+        return True
+    if other.type_query:
+        return True
+    if _identified(first, query):
+        return False
+    main, extra = _terms(first, query), _terms(other, query)
+    return bool(extra - main) and len(extra) >= len(main)
+
+
+def _keep_helper(first: _Method, method: _Method, query: _Question) -> bool:
+    if _identified(method, query) or method.fn.name in query.names:
+        return True
+    end = method.fn.end_lineno or method.fn.lineno
+    if any(min(method.declarations) <= n <= end for _, n in method.file.hits):
+        return True
+    if method.line_count <= 6 or len(first.body) == 1:
+        return True
+    # A short wrapper can delegate the entire check to a helper whose
+    # name says little about the error.
+    if len(first.body) <= 5 and _terms(method, query) - _terms(first, query):
+        return True
+    known = _tokens(first.owner) | _tokens(first.fn.name)
+    return bool((_tokens(method.fn.name) & query.words) - known)
+
+
 def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     selected = _seeds(ranked, query)
     if not selected:
         return []
     first = selected[0]
+    if query.compact and len(selected) == 2 and not _keep_alternative(first, selected[1], query):
+        selected.pop()
     for method in ranked:
-        if (
-            method is not first
-            and (method.owner, method.fn.name) in first.calls
-            and (not method.owner or method.file is first.file)
-        ):
-            if method not in selected:
+        if method is not first and _calls_method(first, method):
+            if method not in selected and (not query.compact or _keep_helper(first, method, query)):
                 selected.append(method)
             break
     # Short data model methods on a named type often need to agree.
@@ -463,7 +537,7 @@ def _allocate(
             if method in sites or current >= cap:
                 continue
             path = method.file.path
-            target = min(cap, len(method.signature) + len(method.body))
+            target = min(cap, method.line_count)
             added = min(remaining, _PER_FILE - used[path], target - current)
             widths[method] += added
             used[path] += added
@@ -523,6 +597,78 @@ def _window(method: _Method, width: int, words: set[str]) -> list[int]:
     return method.body[start : start + width]
 
 
+def _statement_span(
+    method: _Method, width: int, ranges: list[tuple[int, int]], lo: int, hi: int
+) -> list[int]:
+    """Choose an enclosing guard and complete the final statement where possible."""
+
+    def size(first: int, last: int) -> int:
+        return bisect_right(method.body, last) - bisect_left(method.body, first)
+
+    begin = min((a for a, b in ranges if a <= lo <= b and size(a, hi) <= width), default=lo)
+    # Close a nested branch before extending to the rest of a large compound.
+    ends = [b for a, b in ranges if begin < a <= hi <= b and size(begin, b) <= width]
+    end = max(ends, default=hi)
+    if end == hi:
+        end = min((b for a, b in ranges if a <= hi <= b and size(begin, b) <= width), default=hi)
+    return [n for n in method.body if begin <= n <= end]
+
+
+def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, int]) -> list[int]:
+    window = _window(method, width, query.words)
+    # A repeated name in code gives a more precise location than a word
+    # in a diagnostic string. Complete bodies need no second pass.
+    budget = _PER_FILE // 2
+    if not query.repeated or len(window) <= budget or len(window) == len(method.body):
+        return window
+    hits: Counter[int] = Counter()
+    ranges: list[tuple[int, int]] = []
+    keep = {hit for _, hit in method.file.hits}
+    for node in _nodes(method.fn):
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            identifier = node.id if isinstance(node, ast.Name) else node.attr
+            if _tokens(identifier) & query.repeated:
+                hits[node.lineno] += 1
+        if isinstance(node, ast.stmt) and node.end_lineno:
+            ranges.append((node.lineno, node.end_lineno))
+            if isinstance(node, ast.If) and node.orelse:
+                ranges.append((node.lineno, node.body[-1].end_lineno or node.lineno))
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.lower() in query.labels
+        ):
+            keep.add(node.lineno)
+    if not hits:
+        return window
+    terms = {n: _tokens(method.file.lines[n]) & query.words for n in window}
+
+    def evidence(part: list[int]) -> tuple[int, int, int]:
+        return (
+            sum(hits[n] for n in part),
+            len(set().union(*(terms[n] for n in part))),
+            -min(abs(part[budget // 2] - n) for _, n in method.file.hits),
+        )
+
+    focus = max((window[i : i + budget] for i in range(len(window) - budget + 1)), key=evidence)
+    active = [n for n in focus if hits[n]]
+    if len(active) < 2:
+        return window
+    focused = _statement_span(method, width, ranges, active[0], active[-1])
+    # Two mentions of a variable can sit far from the check the question names.
+    covered = {word for n in focused for word in terms.get(n, ())}
+    if any(len(words) > len(covered) for words in terms.values()):
+        return window
+    for helper in shown:
+        if _calls_method(method, helper):
+            keep.update(c.lineno for c in method.calls[helper.owner, helper.fn.name])
+    exact = query.specific | query.explicit
+    keep.update(
+        n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
+    )
+    return focused if keep.intersection(window).issubset(focused) else window
+
+
 def _editable(text: str) -> bool:
     return not text.lstrip().startswith(
         ("@", "def ", "async def ", "class ", "from ", "import ", "#")
@@ -555,7 +701,7 @@ def _render(selected: list[_Method], query: _Question, compress: bool) -> Python
             body = (
                 [sites[method]]
                 if method in sites
-                else _window(method, widths[method] - len(method.signature), query.words)
+                else _focus(method, widths[method] - len(method.signature), query, widths)
             )
             for n in method.signature + body:
                 if previous + 1 != n:
@@ -600,6 +746,7 @@ def python_edit_excerpt(
     sources: dict[str, str],
     *,
     compress_callers: bool = True,
+    compact: bool = False,
 ) -> PythonExcerpt:
     """Select at most 42 original lines (32 per file) from supplied Python sources.
 
@@ -608,9 +755,14 @@ def python_edit_excerpt(
     revision. A unique call to a named helper hit can shorten a caller to
     its signature and call site. Names alone cannot establish a call edge.
 
+    With compact=True, omit weak alternatives and narrow long bodies around
+    identifiers that repeat words in the question. This can omit useful context.
+
     Invalid inputs raise ValueError. No eligible body gives an empty excerpt.
     """
-    question = _question(query)
+    if type(compact) is not bool:
+        raise ValueError("Expected a boolean for compact")
+    question = _question(query, compact=compact)
     anchors = _anchors(hits)
     if type(compress_callers) is not bool:
         raise ValueError("Expected a boolean for compress_callers")
