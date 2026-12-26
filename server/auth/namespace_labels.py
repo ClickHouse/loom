@@ -1462,12 +1462,15 @@ async def _load_item_sets(
         log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
         return {}
     memo.loaded += charge
-    # A set that loads short lost an item to an erasure of its mirror; one holding the
-    # retired marker lost one to a whole purge of its document, and is never read again.
-    return {
-        i: loaded[i] if len(loaded[i]) == count else (*loaded[i], label_scope.RETIRED_ITEM)
-        for i, count in taken.items()
-    }
+    return {i: as_counted(loaded[i], count) for i, count in taken.items()}
+
+
+def as_counted(items: tuple[ItemRef, ...], count: int) -> tuple[ItemRef, ...]:
+    """An item set's items as its label set counts them (`item_count`): a set that loads
+    short lost an item to an erasure of its mirror, and carries the retired marker too, so
+    no list admits it; one holding the marker already lost one to a whole purge of its
+    document. Neither is read again."""
+    return items if len(items) == count else (*items, label_scope.RETIRED_ITEM)
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
@@ -1571,10 +1574,11 @@ async def _admission(
     show, not a namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
     namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
-    person), the context also says whom the request reads as, its bot and its audience
-    (`_person_context`). Beside it, whether the gate could not verify one of `names`, in
-    this call or earlier in the request."""
-    from server.auth import authz
+    person), the context also says whom the request reads as, its bot, its audience
+    (`_person_context`) and its writer identity (`reader_identity.writer_identity`).
+    Beside it, whether the gate could not verify one of `names`, in this call or earlier
+    in the request."""
+    from server.auth import authz, reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
     from server.core.background import bounded_gather
@@ -1604,6 +1608,7 @@ async def _admission(
         reader=reader,
         bot=bot,
         audience=audience,
+        writer=reader_identity.writer_identity(auth, bot_family=bot) if needs_persons else "",
     )
     return admit, any(known[(org, n, bound)] is None for n in names)
 
