@@ -888,11 +888,11 @@ async def _defer_held(
     org: str, namespace: str, group: list[Removal], pass_id: str, deferrals: list[int]
 ) -> tuple[list[Removal], int]:
     """The records of `group` no active hold covers, and the addresses deferred: a record
-    a hold covers (by every source tag of its head, read as a decision statement, the
-    record's source, or its address) is written `deferred` with the holds' numbers and
-    its `knowledge.document.deferred` audit row. Each hold's count also goes to
-    `deferrals` once its records are written, before the next hold's and the audit row.
-    HoldsUnreadable when the holds cannot be read."""
+    a hold covers (by its address, by the record's source, or by every source tag of its
+    head, which is read as a decision statement) is written `deferred` with the holds'
+    numbers and its `knowledge.document.deferred` audit row. Each hold's count also goes
+    to `deferrals` once its records are written, before the next hold's and the audit
+    row. HoldsUnreadable when the holds cannot be read."""
     held = await legal_holds.held_set(org, namespace)
     if held.empty() or not group:
         return group, 0
