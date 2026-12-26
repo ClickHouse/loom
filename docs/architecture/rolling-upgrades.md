@@ -20594,12 +20594,15 @@ in ClickHouse as before.
      `backfill_days` and the upload's `moved_from` are additive. A worker that does not
      know the floor fetches every item and the put keeps it out; it sends no
      `moved_from` either, so it reports gone the listed copy of a document it finds
-     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
-     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
-     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
-     writes no `backfill_days` and so clears the window; none happens once the gate
-     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
-     fails on the unreadable controls and stores nothing, and N-1 refuses
+     moved before the window, whose upload answers `unchanged`. That copy is removed,
+     and the window keeps the document out from then on, so the source workers are
+     upgraded before a window is set on a source whose reader follows moves
+     ([upgrades](../operations/upgrades.md#a-first-run-window-on-a-workers-source)). N-1
+     keeps nothing out by a window, names `moved_from` in a put's `ignored_args` and
+     ignores it in a `put_batch` entry. An N-1 write of the source's controls row (its
+     secret policy) writes no `backfill_days` and so clears the window; none happens
+     once the gate passes. Rolled back to N-1 with retention set on such a source, N-1's
+     put of it fails on the unreadable controls and stores nothing, and N-1 refuses
      `set_retention` on it (`not_governable`), so a namespace admin turns the retention
      off on N before the rollback; a window alone is ignored.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
@@ -21734,6 +21737,31 @@ in ClickHouse as before.
      Reads tab sends `run` only while its Run filter is set. A rollback needs no step.
      `tests/unit/test_audit_reads.py` checks N's side; the mixed-version gate does not
      check this rule.
+
+893. **A `grants.create` row leaves out every argument its input does not declare** (no
+     migration, no statement; the stored form is the `args` map of a `grants.create` row
+     of `loom.agent_events`, its `_sha256`): N marks `preview_sha256` `LEDGER_HIDDEN`, as
+     rule 712 marks its fields, so N builds the map of a `grants.create` call and its
+     digest without every argument the input does not declare, except a key the
+     transports read and the mark of a restricted namespace (`event_args.read_args`); the
+     row of a `policy.check` call reads the `grants.create` call it judges the same way.
+     N-1 keeps them. Both builds leave `preview_sha256` itself out, as an argument named
+     for a SHA-256. The hash is an unkeyed SHA-256 over the collection's live grants, its
+     label settings and the removal entries the grant lapses, which the dry run's
+     `grants.public_preview` row and the call's audit row hold only keyed
+     (`public_previews.keyed`); sent under another name, such as `previewSha256`, which
+     the call refuses 422, it lands in N-1's digest, against which a reader tests a
+     guessed preview. For a call that sends only declared arguments both builds store the
+     same map and digest. Each build writes its own rows and no build rewrites one, so a
+     row N-1 wrote keeps its digest for the window of rule 712. One reader compares these
+     digests: a history rule whose leaf names `_sha256` in `args_equal`, on the gate and
+     in `policy.check`. On N two `grants.create` calls that differ only in undeclared
+     arguments are one call to such a leaf; for a call that sends an undeclared argument,
+     such a leaf matches only the rows of the build that judges the call, until every
+     replica runs N and the leaf's window has passed. Rolled back, N-1 reads the rows N
+     wrote for such a call as rows of another call, and keeps the undeclared arguments in
+     the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

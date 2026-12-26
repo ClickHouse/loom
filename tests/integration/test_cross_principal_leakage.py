@@ -2861,6 +2861,32 @@ def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_miss
     assert (status, answer) == shown(nobody)
 
 
+def test_a_composite_read_of_namespace_a_answers_as_an_operation_nobody_declared(
+    control_plane_url, seed, tokens
+) -> None:
+    """A reader of namespace B, and a principal of another org, call namespace A's approved
+    composite read through `live.query`: each gets the entry a composite nobody declared
+    gets, with no part run and no canary, so the call confirms nothing of A."""
+    nobody = f"never_declared_{uuid.uuid4().hex[:6]}"
+
+    def entry(bearer: str, name: str) -> dict[str, Any]:
+        """The call's entry, with the address it names, which its text repeats, as `<op>`."""
+        op = f"{seed.ns_a}/composite/{name}"
+        call = {"op": op, "params": {"topic": "rollout"}}
+        body = {"org": seed.org, "namespace": seed.ns_b, "calls": [call]}
+        r = _post(control_plane_url, bearer, "live.query", body)
+        assert r.status_code in _OK_STATUSES, f"{r.status_code} {r.text[:200]}"
+        assert not any(n in r.text for n in seed.nonces), r.text[:300]
+        [answered] = r.json().get("calls") or [{}]
+        named: dict[str, Any] = json.loads(json.dumps(answered).replace(op, "<op>"))
+        return named
+
+    for bearer in (tokens["b_viewer"], tokens["other_org"]):
+        held = entry(bearer, "blocker_fixes")
+        assert held == entry(bearer, nobody)
+        assert "composite" not in held and "parts" not in held
+
+
 def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
     control_plane_url, seed, tokens
 ) -> None:

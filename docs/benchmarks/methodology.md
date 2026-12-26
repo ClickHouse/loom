@@ -119,7 +119,11 @@ server's online answer judge: its prompt, its rubric sections, its user-message 
 with the bounds on the question and the excerpts, its scoring table with the rule that
 reads a reply, its model and its two budgets (`answer_judge_max_input_tokens` and the
 `answer_judge` entry of the output budgets). That judge's model is a setting, so its pin
-holds the placeholder model `-` and the catalogue's default budgets.
+holds the placeholder model `-` and the catalogue's default budgets. A judge configured by
+a spec file each run names, such as the [claim verifier](#claim-verifier), takes its
+models, prompt and rubric files and budgets from the spec, and its `SPEC_JUDGES` entry
+names its code and constants as a registered judge's entry does; its pin is the example
+spec's.
 `bench/fixtures/judge_fingerprints.json` pins every fingerprint, and
 `tests/unit/test_judge_fingerprints.py` fails when an input changes without a new pin:
 
@@ -208,6 +212,86 @@ grade BEAM: `stage-check` skips BEAM when the gate's upper bound is below its ma
 both is not clearly best, and its line says it read an advisory gate's statistics and
 why the gate is advisory; `decide` reads the same skip, so a row that needs a BEAM
 record names `BEAM skipped` and asks for none. Neither reading is a verdict.
+
+### Claim verifier
+
+`bench/claim_verifier.py` judges an answer claim by claim, and backs every decision with an
+excerpt of a Loom result the judge read. A judge that reads only the answer and a gold
+sentence grades how the answer sounds; this one checks each claim against the documents.
+
+An extraction model splits the answer into **operative** claims, the ones that answer the
+question, and **supporting** claims, each with the words of the answer that make it. A
+claim whose words are not in the answer is dropped and counted (`dropped_quotes`); claims
+past the spec's `claims.operative_max` and `claims.supporting_max` are cut, in answer
+order, and counted (`cut_claims`). A claim is an assertion, or an absence: that something
+does not exist, did not happen or is not recorded.
+
+A verifier model then decides each claim. It reads the item's question and the claim,
+never the answer, its arm or its id, so it cannot favour an arm, and an equal claim of two
+arms is decided once per repeat by one run. It reads with `loom_search`, `loom_fetch` and
+`loom_query` from the `?toolset=context` listing, and nothing else: a call to another tool,
+to an op that is not read-only, or with SQL text in its arguments is refused before
+anything is sent, and counted by kind (`refused`: `tool`, `write`, `sql`). The run's token
+must be a viewer token whose reach is exactly the spec's `reach`: what it claims and every
+namespace the server lets it read (`namespace.list_accessible`), its subject's grants
+included, at viewer in each. A repository the org lets every member read stays readable
+under any token of the org, so the reach does not leave it out.
+
+Each decision is checked against the text of the tool results the run read, after the
+result cut. An excerpt counts when, with each run of whitespace made one space, it is in a
+result, as written or with its JSON string escapes decoded. An error result counts as
+unread. A result may echo what its call sent, as `loom_query` answers each call's `op` as it
+was sent, so an excerpt that the call's own arguments hold is not read from its result. A
+search's words are the exception: a search looks for them and does not write them back, so
+a passage that holds them was read, and only a string of the result that is the search's
+words whole is taken for their echo. The rubric tells the verifier so.
+
+| Decision       | Reason                     | When                                                                                                 |
+| -------------- | -------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `verified`     | `supported`                | every excerpt it cites was read; an absence also needs a complete search                             |
+| `refuted`      | `contradicted`             | every excerpt it cites was read, and one holds the `corrected_value`                                 |
+| `unverifiable` | `no_evidence`              | the verifier found nothing either way                                                                |
+| `unverifiable` | `citation_missing`         | a verification cites no excerpt                                                                      |
+| `unverifiable` | `citation_not_read`        | an excerpt is in no result the run read                                                              |
+| `unverifiable` | `refutation_without_value` | a refutation names no `corrected_value`                                                              |
+| `unverifiable` | `refutation_unsupported`   | no cited excerpt holds the `corrected_value`                                                         |
+| `unverifiable` | `absence_not_exhaustive`   | an absence with no `loom_search` of the run whose coverage reads `complete`                          |
+| `error`        | `judge_failure`            | a model request failed, the run read nothing and a call failed in Loom, or a reply could not be read |
+| `error`        | `budget_cut`               | the run's tool calls or turns ran out before a decision, or the item or run budget did               |
+
+An answer is `ERROR` when any decision errored, `CORRECT` when every operative claim is
+verified, and `WRONG` otherwise; supporting claims never move the label, and refuted ones
+are counted (`supporting_refuted`). An answer that declines to answer is `CORRECT` on an
+item whose gold has `no_answer` and `WRONG` on any other. Repeats combine by the
+[majority label](#repeats-and-the-majority-label), and the gate counts an `ERROR` answer as
+a broken run of its arm ([run health](#run-health)), never as wrong.
+
+The judge spec (`bench/fixtures/judge_trust/judge_spec.json` is the example) holds both
+models, the budgets and the digest of the three tools' definitions. Each claim's run has
+`tool_calls_per_claim`, `model_turns`, `max_tokens` and `result_chars`; each answer and
+repeat reserves `cost_micro_usd_per_item` of the run's `--max-spend-usd` before it starts.
+A run past its tool calls or turns is made to answer, and a reply with no decision is a
+`budget_cut` (`loop_limit`); an answer past its budget sends no more claims
+(`item_budget`); an answer the cap cannot reserve is not judged (`spend_cap`). A model
+request is sent again after a 429, a 5xx or a transport error, as the tool loop's are; one
+that still fails, or that the API refuses, is a `judge_failure` of its claim alone, and
+the turns paid before it count against the cap. A run whose every call failed or was
+refused, one of them with a transport, HTTP or JSON-RPC error, is a `judge_failure`
+(`loom_unavailable`), never an unverifiable claim.
+
+The fingerprint covers the two models, the prompt files under `bench/rubrics/claim_verifier/`,
+the rubric, every budget, the scoring file with the reply schemas, and the tools' digest.
+It also covers the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
+`bench/judge_configs.py` names: every function from filling the prompts and sending the
+requests (`bench/judges.py`'s request and the tool loop's) to reading the replies and
+labelling the answer, the result cut that makes the text an excerpt is checked against
+included, with the effort, the retry counts, the refusal rules and the patterns they read.
+The spec's `reach` and where the files sit do not count.
+`bench/fixtures/judge_fingerprints.json` pins the example spec's fingerprint as
+`claim_verifier`; a run writes its own on every row.
+
+The gate prints each arm's mean answer length and cost, the judge's spend, its errors by
+reason and the verifier's refusals beside the verdict. None of them is scored.
 
 ## Metrics
 
@@ -1329,6 +1413,96 @@ after the cutover against the stored baseline report. Each saved count prints th
 its window covers. Live legs per question divide the legs of one window by the
 decomposition's questions, so they print only when the two windows cover the same UTC
 days, and otherwise read not measured with both windows.
+
+## Decision strata
+
+The decision strata measure decision mining per origin (`meeting`, `chat`, `email`,
+`issue`, `document`): whether it finds the decisions an item states, names who made them
+and who carries them out, reads their due dates, and joins the items that state one
+decision. The public stratum is a committed set of synthetic items with gold decisions,
+scored by `bench/decision_strata.py` ([commands](./running.md#decision-strata)); its last
+gated result is the [results page](./decision-strata.md). A run uploads the meeting and
+document items; the server mines a chat, email or issue thread under its origin only when a
+source of that kind reads it from its upstream, so those origins read `not_run`.
+`gate --write` writes the origins that passed into `server/core/decision_origins.py` as the
+released default origins, and a unit test keeps that list equal to the committed result.
+
+**Gold holds references only.** A gold decision names its item and up to eight support
+spans, where the item states or confirms the decision. A span counts in the item's own
+turns: a 1-based turn and characters `[start, end)` of that turn's text, the whole turn, or
+characters of the whole text for an item with no turns. The decision maker and the owner
+are spans that name the person (a whole turn means its speaker), the due date is a calendar
+date, and `same_as` points at a span of another item of the same set that states the same
+decision. The names are read from the item when a report is computed, so no label holds an
+item's words. Each row carries its provenance: `unverified`, `person_written` or
+`person_verified`, with a pseudonymous `by` key for the last two.
+
+**Matching by quote position.** A mined decision matches a gold decision when one of its
+quotes lies in one of the gold decision's support spans. The run places each served quote
+by its text in the bench's copy of its item, with whitespace collapsed on both sides, and
+never by the served turn number: the server joins consecutive turns of one speaker into
+one, so its turn numbers shift. The copy is laid out as the server lays out the file the
+run uploads: a meeting's transcript labels each run of one speaker once and joins its turns
+with one space, and a document is its text as it is. A quote lands in the turn that holds
+its first character, its end clipped to that turn. A quote found nowhere is dropped and
+counted as unplaced. Gold decisions that `same_as` joins, which share a set, are one
+decision for matching. A mined decision's best candidate is one holding person-verified
+gold before one holding only unverified gold, then the one its quotes overlap most, then
+the one with the lowest gold reference; best candidates are paired in that order, then by
+mined id, and a mined decision whose best candidate another one already holds is a split,
+which pairs with nothing else and counts as wrong.
+
+**Only person-verified gold counts.** Gold that no person verified is evidence neither way:
+it counts in no recall figure, attribution reads only verified gold, a mined decision whose
+quotes state only unverified gold counts in no precision or lineage figure, and an item
+whose quotes state only unverified gold joins no item pair. It still joins its `same_as`
+group, so a verified decision linked through it keeps its link.
+
+| Figure                   | Hits over n                                                                           | Origin it counts under |
+| ------------------------ | ------------------------------------------------------------------------------------- | ---------------------- |
+| decision precision       | paired mined decisions over all mined decisions                                       | the mined decision's   |
+| decision recall          | paired gold decisions over all gold decisions                                         | the gold item's        |
+| decision-maker precision | pairs whose stated maker is the gold maker over pairs with a stated maker             | the mined decision's   |
+| owner precision          | the same for the owner                                                                | the mined decision's   |
+| owner recall             | pairs whose owner is the gold owner over pairs whose gold names an owner              | the gold item's        |
+| due precision            | pairs whose due date is the gold due date over pairs with a due date                  | the mined decision's   |
+| lineage precision        | item pairs a mined decision joins that state one gold decision over item pairs joined | each item's            |
+| lineage recall           | gold same-decision item pairs one mined decision joins over all such pairs            | each item's            |
+
+A people field or due date whose basis is `self` (the writer named itself) or `asserted`
+(stated with no evidence) reads as not stated. Names compare after Unicode normalization,
+case folding and dropping punctuation other than `@` and `.`, or by the local part when
+exactly one side is an email address.
+
+**The gate.** Each figure prints its 95% Wilson interval. Decision precision passes when
+the interval's lower bound is at least 0.85; every other figure compares its point
+estimate: decision recall 0.60, decision-maker precision 0.90, owner precision 0.90, owner
+recall 0.60, due precision 0.90, lineage precision 0.90 and lineage recall 0.70. An
+attribution or lineage precision over no items is not measured (the miner stated no such
+value or joined no items). Decision precision over no mined decision fails, since nothing
+then shows the miner works on that origin, and so does a recall figure over no gold.
+`check --minimum N` checks the dataset's coverage: per origin, all five included, N gold
+decisions of any provenance, at least 30 of them naming an owner, and 30 same-decision item
+pairs, so both recall figures can be measured on every origin. `check --scored` counts what
+a run scores: on each origin a run loads (meeting and document), 100 `person_verified` gold
+decisions, 30 of them naming an owner, and 30 same-decision item pairs between items a run
+loads, held by verified gold. Gold on an item a run does not load counts in no figure and
+still joins its `same_as` group, so a meeting and a document that each restate an issue's
+decision are one decision. An origin passes only with at least 100 `person_verified` gold
+decisions and every figure passing or not measured; with fewer it reads `unverified`. A run
+cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken` and
+scores nothing, so a cut never reads as low recall; a review queue that lists no decision by
+the timeout reads `broken` the same way. However a run ends, it turns upload mining off. The
+run reads the namespace's spend after each upload and every 30 seconds while it waits, so it
+can pass the cap by what mining spends between two reads. A run whose server serves a
+decision under an origin it did not load, or under another origin than that of the item the
+decision was mined from, is `broken` too: precision counts under the served origin, so such
+a run would score one origin's decisions under another.
+
+**Why no model grades.** Quote positions answer the question exactly, so a judge would add
+cost and its own error without adding information, and would need its own fingerprint and
+trust checks ([judge trust](#judge-trust)). Each result records the miner's model; results
+of two miner models never compare.
 
 ## When two numbers compare
 

@@ -435,7 +435,9 @@ and three measurements: `out_calls`, the number of call results; `out_upstream_c
 the statements or requests the calls sent upstream, which counts no cached answer, page
 of a stored result or refused call; and `out_format`, the formats of the calls that
 returned rows (`csv`, `objects` or `table`, sorted and joined by `,`, empty when none
-did).
+did). A row whose answer holds composite calls adds `out_composite_parts`, each part's
+`<status>:<milliseconds>` in call order (at most 32), and `out_composite_part_states`,
+`<status>=<count>` over every part; neither names a part or a composite.
 
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
