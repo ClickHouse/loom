@@ -601,6 +601,12 @@ class Runner:
                 left_out=used.left_out,
                 cut=used.cut,
             )
+        if entry := audience.screen_withheld_entry(answer):
+            # Nothing is posted for the conversation's audience: the asker alone is told.
+            await self._note(turn, entry, {}, kind=ctx.kind, run_id=answer.run_id)
+            outcome = answer.outcome or "no_answer"
+            await self.finish(turn, "failed", outcome, "screen_withheld", run_id=answer.run_id)
+            return
         if not audience.echo_ok(answer, res, self.cfg.loom):
             vars = {"request_id": turn.request_id}
             await self._note(turn, "unavailable", vars, kind=ctx.kind, run_id=answer.run_id)

@@ -2507,10 +2507,14 @@ async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse
     text = {"source_uri": late, "title": late, "content": "A text written before it."}
     refused = api.call("knowledge.upsert", **text)
     assert refused.status_code == 409, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "head_unpublished" and repr(late) in detail["message"], detail
     assert await d.unchanged()
     for named in (0, int(d.written["revision"])):
         guarded = api.ok("knowledge.upsert", **text, expected_revision=named)
         assert guarded["outcome"] == "conflict" and not guarded["written"], guarded
+        if named == 0:  # the revision a read serves: its note says a fresh read changes nothing
+            assert guarded["note"].startswith(f"Not written: {late} has a newer version"), guarded
         assert await d.unchanged()
 
     rc = await _reconcile_clickhouse(d.point, stores, d.org)
@@ -2545,6 +2549,7 @@ async def test_a_delete_before_the_reconcile_is_refused_and_leaves_the_head_a_re
 
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
@@ -2586,6 +2591,7 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert api.live(late) == (row == "live")
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))
@@ -2806,6 +2812,7 @@ async def test_a_list_delete_before_the_reconcile_retires_no_chunk_beside_a_head
     assert await live_chunks() == stored
     refused = api.call("knowledge.bulk_delete", source_uris=[late, bare])
     assert refused.status_code == 409, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     recorded = _outbox_rows(ch_client, refused.headers["X-Request-Id"])
     assert (await live_chunks(), recorded) == (stored, [])
     assert await d.unchanged()

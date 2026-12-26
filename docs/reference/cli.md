@@ -986,7 +986,7 @@ python scripts/codegen/docs_reference.py
 | `loom runs show` | one run: its state, code, checks, decisions, grade, the memories it used and those that misled it, and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
 | `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
 | `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
-| `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |
+| `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, list, add, remove and sweep the patterns a namespace never saves, and keep outbound screen terms (`loom guardrails --help`). |  |
 | `loom guardrails rules` | show, set and clear the extraction rules |  |
 | `loom guardrails rules show` | the rules an org or a namespace runs under | `--json`, `--org`, `--server`, `--profile`, `--namespace` |
 | `loom guardrails rules set` | replace a scope's rules with the text of a file | `--json`, `--org`, `--server`, `--profile`, `--scope`, `--namespace`, `--from`, `--apply`, `--dry-run` |
@@ -996,6 +996,12 @@ python scripts/codegen/docs_reference.py
 | `loom guardrails never-save add` | refuse the writes whose value matches a pattern | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<PATTERN>`, `--type`, `--reason`, `--scope` |
 | `loom guardrails never-save remove` | remove a pattern | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
 | `loom guardrails never-save sweep` | delete the stored memories a pattern matches | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
+| `loom guardrails screen-terms` | list and set the outbound screen's terms and detector actions |  |
+| `loom guardrails screen-terms list` | the org's terms, every page, and the detectors | `--json`, `--org`, `--server`, `--profile`, `--contains`, `--file-format` |
+| `loom guardrails screen-terms set` | make the live list equal a file | `--json`, `--org`, `--server`, `--profile`, `--file`, `--action`, `--dry-run` |
+| `loom guardrails screen-terms add` | add a term, or the terms of a file | `--json`, `--org`, `--server`, `--profile`, `<TERM>`, `--file`, `--action` |
+| `loom guardrails screen-terms remove` | remove a term | `--json`, `--org`, `--server`, `--profile`, `<TERM_OR_ID>` |
+| `loom guardrails screen-terms detectors` | set or print each detector's action | `--json`, `--org`, `--server`, `--profile`, `--email`, `--phone`, `--card` |
 | `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). | `<PATH:L1[-L2]>`, `--repo`, `--at`, `--limit-prs`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom pr` | Preview and apply the Loom decisions block of a pull request's description through gh (`loom pr decisions --help`). |  |
 | `loom pr decisions` | preview or apply the Loom decisions block of a PR | `<number>`, `--repo`, `--apply`, `--expect`, `--overwrite`, `--raw`, `--run`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |

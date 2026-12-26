@@ -699,6 +699,16 @@ def test_the_completion_rides_the_answer_and_its_event_yields_nothing() -> None:
     assert (answer.prompt_tokens, answer.completion_tokens) == (9, 4)
 
 
+@pytest.mark.parametrize(
+    ("withheld", "read"), [("block", "block"), ("unavailable", "unavailable"), (None, ""), (1, "")]
+)
+def test_the_answer_carries_why_the_outbound_screen_withheld_it(withheld: Any, read: str) -> None:
+    done = DONE if withheld is None else {**DONE, "screen_withheld": withheld}
+    stream = _sse(_chunk("Seven."), done)
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1]
+    assert isinstance(answer, AssistantAnswer) and answer.screen_withheld == read
+
+
 def test_an_older_servers_stream_has_no_completion_and_the_same_counts() -> None:
     stream = _sse(
         _chunk("Seven."),

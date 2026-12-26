@@ -995,6 +995,42 @@ class ConsolidationsOps:
         )
 
 
+class ContentOps:
+    """The `content.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def screen(
+        self, body: _ops.ContentScreenBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenOutput:
+        """`content.screen`."""
+        return cast(
+            "_ops.ContentScreenOutput", await self._agent.call("content.screen", body, **options)
+        )
+
+    async def screen_terms_list(
+        self, body: _ops.ContentScreenTermsListBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenTermsListOutput:
+        """`content.screen_terms.list`."""
+        return cast(
+            "_ops.ContentScreenTermsListOutput",
+            await self._agent.call("content.screen_terms.list", body, **options),
+        )
+
+    async def screen_terms_set(
+        self, body: _ops.ContentScreenTermsSetBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenTermsSetOutput:
+        """`content.screen_terms.set`."""
+        return cast(
+            "_ops.ContentScreenTermsSetOutput",
+            await self._agent.call("content.screen_terms.set", body, **options),
+        )
+
+
 class ContextOps:
     """The `context.*` operations."""
 
@@ -5842,6 +5878,7 @@ _GROUPS: dict[str, Any] = {
     "conflicts": ConflictsOps,
     "connection": ConnectionOps,
     "consolidations": ConsolidationsOps,
+    "content": ContentOps,
     "context": ContextOps,
     "conversation": ConversationOps,
     "cost": CostOps,
@@ -5909,6 +5946,7 @@ class OpsClient:
     conflicts: ConflictsOps
     connection: ConnectionOps
     consolidations: ConsolidationsOps
+    content: ContentOps
     context: ContextOps
     conversation: ConversationOps
     cost: CostOps

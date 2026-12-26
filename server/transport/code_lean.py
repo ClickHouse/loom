@@ -98,11 +98,17 @@ _HIT_LISTS: tuple[str, ...] = ("results", "definitions", "entries", "edges", "ma
 
 
 def _compact_as_of(a: Any) -> Any:
-    """`{branch, commit[:9], status}` for a fresh index; every stale / lag /
-    fetch field kept when the index is not fresh."""
+    """A fresh head can still serve an older ranking or have a failing tier."""
     if not isinstance(a, dict):
         return a
-    fresh = a.get("status") == "fresh" and not a.get("stale") and not a.get("lag_commits")
+    fresh = (
+        a.get("status") == "fresh"
+        and not a.get("stale")
+        and not a.get("lag_commits")
+        and not any(
+            a.get(k) for k in ("memo_stale", "page_stale", "page_fallback", "failing_tiers")
+        )
+    )
     out = {k: a[k] for k in ("branch", "status") if a.get(k)}
     if a.get("commit"):
         out["commit"] = str(a["commit"])[:9]
@@ -647,7 +653,7 @@ _IDENTIFIER_PART = re.compile(r"[^\W_]+")
 _CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
 # A leg that proposes a unit neither content leg ranked.
 _VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
-# What `_compact_as_of` keeps of a fresh index.
+# What `_compact_as_of` keeps of a fresh index with no warnings.
 _FRESH_AS_OF = {"branch", "status", "commit"}
 
 
@@ -755,8 +761,8 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
     """The reply as places within the budget. Matching lines leave the last places first,
     then the last places do and `has_more` says so. A call that pages keeps its cursor and
     every place, because the cursor continues after the op's page. The lessons take what the
-    places leave of a budget the call names (`_lessons_within`). A fresh index is named by
-    its commit alone."""
+    places leave of a budget the call names (`_lessons_within`). A fresh index with no
+    warnings is named by its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:

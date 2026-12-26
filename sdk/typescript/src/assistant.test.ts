@@ -149,6 +149,7 @@ describe("loom.assistant.stream", () => {
         live: null,
         charts: [],
         chartsDropped: [],
+        screenWithheld: "",
       },
     });
     expect(out).toHaveLength(3);
@@ -459,6 +460,19 @@ describe("loom.assistant.stream", () => {
       outcome: "ok",
     });
     expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
+  });
+
+  it("carries why the outbound screen withheld the answer, '' when it did not", async () => {
+    const withheld = async (fields: Record<string, unknown> = {}) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { steps: 1 }, ...fields };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.screenWithheld : undefined;
+    };
+    expect(await withheld({ screen_withheld: "block" })).toBe("block");
+    expect(await withheld({ screen_withheld: "unavailable" })).toBe("unavailable");
+    expect(await withheld()).toBe("");
+    expect(await withheld({ screen_withheld: 1 })).toBe("");
   });
 
   it("reads an unknown cost, or a status it does not know, as null and unknown, never 0", async () => {

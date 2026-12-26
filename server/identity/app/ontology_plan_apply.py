@@ -109,9 +109,11 @@ PARSE_WAIT_S: Final = 2.0
 # A JSON document nested past `DEPTH_MAX`, in the words yaml_shape refuses a YAML one.
 _TOO_DEEP: Final = f"the document holds nesting deeper than {ontology_doc.DEPTH_MAX} levels"
 # Code refs of a file resolved at once: each reads its repository's index.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _RESOLVE_CONCURRENCY: Final = 4
 # Written terms whose code-ref rows are rewritten at once, after an apply: each reads the
 # term's live ref rows and writes the ones that changed.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _REF_ROWS_CONCURRENCY: Final = 4
 _EVENT: Final = "namespace.apply_ontology"
 # What an apply's record of its file version moves past the stored one.

@@ -114,6 +114,7 @@ KEEP_EMPTY: frozenset[str] = frozenset(
     {
         "results",
         "definitions",
+        "declarations",
         "candidates",
         "hits",
         "matches",

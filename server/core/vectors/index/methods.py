@@ -4,11 +4,12 @@ it from the state rows.
 A method is `exact` (a full-precision scan), `codes_first` (a scan of the Quantized
 codes, rescored at full precision), `hnsw` (a graph index) or `ivf` (clustered codes).
 A scope with no `method` row takes its class's default, a platform setting; a scope
-with a row takes the row's method. The namespace-wide scope of documents and of memory
-keeps the bare slot names the state tables already hold (`method`, `build`, ...); every
-other (class, scope) is `<kind>/<class>/<scope>`, and the per-class kinds are
-`<kind>/<class>`. A scope can hold `/` (a branch name), so a reader looks a slot name
-up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
+with a row takes the row's method. Each class's state table holds no other class's
+slots (`classes.CLASS_TABLES`), so the namespace-wide scope of every class keeps the
+bare slot names the build reads and writes (`method`, `build`, ...); every other scope
+is `<kind>/<class>/<scope>`, and the per-class kinds are `<kind>/<class>`. A scope can
+hold `/` (a branch name), so a reader looks a slot name up whole; `scopes_of` alone cuts
+one, after its kind and class, which hold none.
 
 `method_for` reads every value a newer build may store and serves what this build can:
 
@@ -27,7 +28,8 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
   unless the build keeps the graph it replaces serving until it moves its own parts
   in (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
   partitions of one graph table that one build of the namespace fills, so both read
-  the namespace-wide `build` row;
+  the namespace-wide `build` row; so do a conversation's agent scopes
+  (`agent:<agent>`), whose partitions one build of the namespace fills too;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
@@ -116,20 +118,16 @@ METHOD_SLOTS_MIGRATION: Final = 271
 # What this build serves per class. A configured method outside it reads as the scan.
 SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
     {
+        **{c: frozenset({"exact", "codes_first", "hnsw"}) for c in VECTOR_CLASSES},
         "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
-        "memory": frozenset({"exact", "codes_first", "hnsw"}),
-        **{
-            c: frozenset({"exact", "codes_first"})
-            for c in VECTOR_CLASSES
-            if c not in ("documents", "memory")
-        },
     }
 )
 # The memory scopes whose rows one graph table holds, a partition each: one build of the
 # namespace fills both, under the namespace-wide `build` row.
 _MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
-# The classes whose namespace-wide scope keeps the bare slot names of its state table.
-_BARE: Final = frozenset({"documents", "memory"})
+# The prefix of a conversation's agent scope, whose partition one build of the namespace
+# fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
+AGENT_SCOPE: Final = "agent:"
 # The kinds a class holds one of, with no scope.
 _CLASS_KINDS: Final = frozenset({"table", "copy", "upgrade"})
 # The slot kinds a scope of its own holds rows of.
@@ -183,13 +181,13 @@ _IVF_PHASES: Final[Mapping[str, MethodPhase]] = MappingProxyType(
 
 
 def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
-    """The slot name of (kind, class, scope). The namespace-wide scope of documents and
-    of memory keeps the bare names (`method`, `build`, `reset`, ...); every other scope
-    and class is `<kind>/<class>/<scope>`; `table`, `copy` and `upgrade` are
+    """The slot name of (kind, class, scope). The namespace-wide scope keeps the bare
+    names (`method`, `build`, `reset`, ...), in the class's own state table; every other
+    scope is `<kind>/<class>/<scope>`; `table`, `copy` and `upgrade` are
     `<kind>/<class>`."""
     if kind in _CLASS_KINDS:
         return f"{kind}/{cls}"
-    if not scope and cls in _BARE:
+    if not scope:
         return kind
     return scope_prefix(kind, cls) + scope
 
@@ -260,9 +258,14 @@ def class_default(cls: VectorClass) -> Method:
 
 def _build_scope(cls: VectorClass, scope: str) -> str:
     """The scope whose `build` row says whether a scope's graph is ready: the
-    namespace-wide one for a memory scope, since one build fills both scopes'
-    partitions; the scope's own for any other."""
-    return "" if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES else scope
+    namespace-wide one for a memory scope and for a conversation's agent scope, since
+    one build of the namespace fills every such scope's partition; the scope's own for
+    any other."""
+    if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES:
+        return ""
+    if cls == "conversations" and scope.startswith(AGENT_SCOPE):
+        return ""
+    return scope
 
 
 def _known(word: str) -> TypeGuard[Method]:

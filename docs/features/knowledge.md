@@ -5822,8 +5822,11 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   check's result, a quota the window passes as a warning.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
-recording files, and with `include_turns: true` a page of 200 turns and a
-`next_turns_cursor` to read the next. In the Python SDK it is
+recording files, and with `include_turns: true` a page of at most 200 turns and a
+`next_turns_cursor` to read the next. Each turn's `char_start` and `char_end` count the
+whole text the read serves (the answer's `content` when the reply budget does not cut
+it), so the slice between them is the turn's text as served, without the
+[hidden passages](#hidden-text) the read leaves out. In the Python SDK it is
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Documents page's preview lists the
 turns above the extracted text.
@@ -6782,8 +6785,10 @@ Drive) or the time of the chat's last message, and it is the date the date filte
 
 `knowledge.synthesize`'s `cited_chunks` and `knowledge.citations.check`'s `found`
 answers carry the same field (with `include_turns` on both); their ranges count the
-document's text. `context.pack` lists it per line in `discussion`, and agent text prints
-it in each line's bracket after `date=`:
+document's stored text, the `content` of a `knowledge.get` that leaves no hidden passage
+out before them, and a quote check places no quote in a document with one left out.
+`context.pack` lists it per line in `discussion`, and agent text prints it in each
+line's bracket after `date=`:
 
 ```text
 - [knowledge:team/https://api.zoom.us/v2/meetings/abc/recordings#00:00–05:12 source=knowledge date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/xyz] Ben: Drop the Redis session cache…
@@ -8663,7 +8668,9 @@ they say. Agents never read a marked passage:
 - `knowledge.get` serves the text without it, as if the paragraphs around it were
   written next to each other, and says so: `hidden_omitted` counts the passages left out
   and `hidden_note` is the sentence to show. A whole-text write built on that read
-  removes them. `lines` and `knowledge.grep` number the lines of that text.
+  removes them. `lines` and `knowledge.grep` number the lines of that text, and a
+  meeting's or chat's turn ranges (`include_turns`) count it: a turn the passage holds
+  whole is not listed.
 - `knowledge.outline` and `knowledge.synthesize` leave its chunks out and count them in
   `hidden_omitted`; a quote check compares against the text without it, and a list
   preview stops before it.

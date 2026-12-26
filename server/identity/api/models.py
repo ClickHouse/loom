@@ -234,9 +234,9 @@ class NamespaceRegisterInput(BaseModel):
     # them whole and `[]` clears them. The `auto-registered` marker stays the row's.
     tags: list[str] | None = Field(default=None, fail_fast=True)
     # "restricted" makes this registered namespace restricted: a read or write then needs a
-    # token that names it and a live direct grant of the caller's own. Only a person who
-    # would pass those checks at admin may send it. Narrowing only: no value returns a
-    # namespace to standard.
+    # live direct grant of the caller's own, and a token that names it or the caller's own
+    # sign-in. Only a person who would pass those checks at admin may send it. Narrowing
+    # only: no value returns a namespace to standard.
     classification: Literal["restricted"] | None = None
     # The class requests into this namespace run as when the
     # token carries no `traffic_class` claim. Stored on the row as the tag

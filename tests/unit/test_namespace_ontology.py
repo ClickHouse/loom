@@ -866,8 +866,10 @@ async def test_reads_of_many_registries_warn_of_entries_they_cannot_read_once_a_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when every uncached read warns once per namespace: a relation check over a
-    fan-out runs on every request, while the rows a later release wrote stay."""
-    monkeypatch.setattr(onto, "_UNREAD_OF", LogEvery(60.0))
+    fan-out runs on every request, while the rows a later release wrote stay. Fails too
+    when the line once the minute is over leaves out the reads held back since the last."""
+    every = LogEvery(60.0)
+    monkeypatch.setattr(onto, "_UNREAD_OF", every)
     colour = json.dumps([{"name": "sev", "type": "colour"}])
     rows = [
         _stored("rates", attributes=colour),
@@ -877,9 +879,16 @@ async def test_reads_of_many_registries_warn_of_entries_they_cannot_read_once_a_
     with caplog.at_level(logging.WARNING, logger=onto.log.name):
         for _ in range(3):
             many = await onto.load_relations_of("acme", ["eng", "ops"])
-    assert [r.getMessage() for r in caplog.records if "cannot be read" in r.msg] == [
+        assert every.logged_at is not None
+        every.logged_at -= 61.0
+        await onto.load_relations_of("acme", ["eng", "ops"])
+    line = (
         "2 relation entries cannot be read and are left out, links under them are refused "
-        "(first: rates)"
+        "(first: rates; {} read(s) met such entries since the last line)"
+    )
+    assert [r.getMessage() for r in caplog.records if "cannot be read" in r.msg] == [
+        line.format(1),
+        line.format(3),
     ]
     assert "rates" not in many["eng"].spellings and "rates" not in many["ops"].spellings
 

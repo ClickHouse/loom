@@ -528,7 +528,10 @@ queries, each an `AssistantChart` (`title`, `mark`, `x`, `y`, `color`, `receipt`
 `points`, `lower_bound` and `spec`, a Vega-Lite v5 spec whose inline values are the rows
 it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `title` and
 `reason` ([charts](../architecture/assistant.md#charts); `()` from an older server);
-`charts=False`, sent in the `loom` object, offers the answer no chart. A
+`charts=False`, sent in the `loom` object, offers the answer no chart. `screen_withheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `""` when it did not, and from an older server. A
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).

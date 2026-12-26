@@ -2094,6 +2094,29 @@ def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> N
     }
 
 
+@pytest.mark.parametrize("people", [False, True], ids=["before", "after"])
+@pytest.mark.parametrize("sent", ["", "loom-decisions"], ids=["none", "its-own"])
+def test_a_decision_under_the_extractors_name_stores_no_maker(
+    env, monkeypatch, people: bool, sent: str
+) -> None:
+    """Fails when `decision.record` under the extractor's own name, as a body the extractor
+    printed is sent, stores the extractor as the decision maker, before the people mark or
+    after it, so the maker backfill would have it to empty again."""
+    _, calls, h = env
+    _marks(monkeypatch, h, people=people)
+    out = asyncio.run(
+        h.handle_decision_record(record_input(agent="loom-decisions", decision_maker=sent))
+    )
+    fields = calls["record"][-1].fields
+    assert not _value(fields, "decision_maker")
+    for name in ("decision_maker_basis", "decision_maker_ref"):
+        assert _value(fields, name) is None
+    assert not out.people.decision_maker and out.people.decision_maker_basis is None
+    # Another agent sending the extractor's name stores it as sent, and reads as no one.
+    asyncio.run(h.handle_decision_record(record_input(decision_maker="loom-decisions")))
+    assert _value(calls["record"][-1].fields, "decision_maker") == "loom-decisions"
+
+
 def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
     _, calls, h = env
     _marks(monkeypatch, h)

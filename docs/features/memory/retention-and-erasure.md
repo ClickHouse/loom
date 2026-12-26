@@ -69,6 +69,11 @@ kind names, counts, severities and rule versions, and no key, value, user, agent
 sample, so no erasure removes it: the rows of a deleted or erased namespace stay until
 they are 400 days old.
 
+`loom.stored_advice` holds each namespace's health summary, which `context.pack` renders:
+finding codes, counts, shares and the audit's remedy texts, and no key, value, user or
+sample, so no erasure removes it either: the row of a deleted or erased namespace stays
+until it is 7 days old.
+
 A code search trace row (`loom.code_search_trace`) holds the first 2,000 characters of the
 query a code read op was sent, the ids and paths it returned, the session, client and
 caller that made the call, and the `user_id` the request named (`-` when it named none),
@@ -914,12 +919,17 @@ flowchart TD
   does not match the row, the mentor counts no large set and no tracker-tagged set for a
   rewritten row, and the skill fetch counts leave it out.
 - **Mentor profiles.** Each server process keeps an agent's
-  [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
+  [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
+  `LOOM_MENTOR_TTL_SECONDS`, built from its read of the agent or, under a plain label
+  scope, from the deployment's read in `loom.stored_advice`, which expires 7 days after it
+  was computed.
   Beside it the process keeps, under the claims of each token that asked and the host its
   request came in on, the profile as that token is told it (its repository count and its
   `code.*` call counts), for the same time at most.
-  A profile holds counts, hint codes and names from the server's configuration, never a
-  memory key or a value, so no step clears it, and its counts stay until it is read again.
+  A profile holds counts, hint codes and names from the server's configuration, and the
+  stored read holds counts, flags and the server's own operation and fact names; neither
+  holds a memory key or a value, so no step clears them, and their counts stay until the
+  agent is read again.
   `mentor.brief` names a key or a key prefix only from the request ledger, read at each
   brief, and only while a live row holds it; a user erasure scrubs the user's rows there
   to `<erased>`, and the mentor names no scrubbed key and does not count scrubbed keys as
