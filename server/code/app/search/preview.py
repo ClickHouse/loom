@@ -75,7 +75,7 @@ async def _verify(
     org: str,
     ns: str,
     spans: list[CodeReadRange],
-    indexed_ends: dict[str, int],
+    indexed_extents: dict[str, tuple[int, str | None]],
     budget: Budget | None,
 ) -> bool:
     seconds = _MAX_SECONDS
@@ -88,7 +88,12 @@ async def _verify(
         with ch.stops_when_cut(), ch.statement_timeout(seconds):
             async with asyncio.timeout(seconds):
                 await read.fill_verified_ranges(
-                    repo, org, ns, spans, max_source_bytes=_MAX_BYTES, indexed_ends=indexed_ends
+                    repo,
+                    org,
+                    ns,
+                    spans,
+                    max_source_bytes=_MAX_BYTES,
+                    indexed_extents=indexed_extents,
                 )
         return True
     except Exception as exc:
@@ -150,7 +155,10 @@ async def serve_preview(
         )
         for u in res.units
     ]
-    if not await _verify(repo, org, ns, spans, {u.path: u.end_line for u in res.units}, res.budget):
+    extents = {
+        u.path: (u.end_line, res.preview_revisions.get((u.unit_id, u.pointer))) for u in res.units
+    }
+    if not await _verify(repo, org, ns, spans, extents, res.budget):
         return
     # Give each file one line before spending any remaining tokens on its neighbours.
     windows = [_lines(span) for span in spans]
@@ -171,3 +179,6 @@ async def serve_preview(
             if not token_budget or res.tokens_returned + delta <= token_budget:
                 res.units[pos] = candidate
                 res.tokens_returned += delta
+            else:
+                # A cheaper later line cannot replace the start of this hit.
+                windows[pos] = []

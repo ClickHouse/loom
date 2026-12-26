@@ -922,7 +922,9 @@ The reply takes the first hit per file from the ranked page in order, up to
 three files. It keeps each hit's original `path`, `start_line` and `end_line`.
 Use those fields with `code.read` for the full span. The `next` hint names
 the file's `expected_commit` when a preview was verified. An unchanged file
-can have an older revision than the index head in `as_of`.
+can have an older revision than the index head in `as_of`. For an exact
+symbol match, the definition's revision must match the file's revision
+before Loom quotes source.
 
 Each `body` shows up to three lines from the start of the hit. A one-based
 file line number and a tab precede the original text. Loom skips lines
@@ -930,7 +932,8 @@ longer than 144 characters. It checks the indexed blob in the local Git
 mirror and starts no clone. The checks share a two-million-byte limit and
 take at most half a second within the search deadline. If source cannot
 be verified or fit, the location remains with `elided: true`. The token
-budget pays for locations first, then one line per file at a time.
+budget pays for locations first, then one line per file at a time. A
+file's preview stops when the next line exceeds the remaining budget.
 
 Previews omit risk annotations, the history section and the shared reply
 cache. Pass `include_lessons: true` to request related lessons. A preview

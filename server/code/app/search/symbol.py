@@ -63,9 +63,25 @@ async def _symbol_shaped_route(
     False to run them as before."""
     result.route = "symbol_exact"
     limit = top_k + len(exclude_unit_ids or ())
-    found, matched = await _exact_units(
-        repo, org, ns, model, query.strip(), path_prefix, limit, work
-    )
+    rows, matched = await _exact_rows(repo, org, ns, model, query.strip(), path_prefix, limit, work)
+    if bodies == "preview" and path_prefix and rows:
+        rows = [row for row in rows if row["path"].startswith(path_prefix)]
+        if not rows:
+            result.abstain = True
+            result.abstain_code = "no_match"
+            result.abstain_reason = "No exact match under the requested path prefix."
+            result.retrieval_risk = "abstain"
+            result.retrieval_confidence = 0.0
+            return None
+    found = [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in rows]
+    if bodies == "preview":
+        from server.code.app.symbol.edit_reads import _revision
+
+        result.preview_revisions = {
+            (unit.unit_id, unit.pointer): _revision(row)
+            for unit, row in zip(found, rows, strict=True)
+            if "symbol_id" in row or "indexed_commit" in row
+        }
     units = _exclude(found, exclude_unit_ids, work) if exclude_unit_ids else found
     if units:
         for u in units:
@@ -136,7 +152,7 @@ async def _symbol_shaped_route(
     return False
 
 
-async def _exact_units(
+async def _exact_rows(
     repo: CodeRepo,
     org: str,
     ns: str,
@@ -145,23 +161,22 @@ async def _exact_units(
     path_prefix: str,
     limit: int,
     work: dict[str, Any],
-) -> tuple[list[CodeUnit], str]:
-    """(the units `token` names, how it names them): by its spelling in the symbol table,
+) -> tuple[list[dict[str, Any]], str]:
+    """(the rows `token` names, how it names them): by its spelling in the symbol table,
     by that in upper case, then by a path in the file table, which can name a file with
     nothing to serve (`_FILE_MATCH` and no unit). A heading or a test's statement spelled
     like a file (`## values.yaml`) answers only when no file has the name."""
     file = parse_file(token)
-    mentions: list[CodeUnit] = []
+    mentions: list[dict[str, Any]] = []
     if names_symbol(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg") as sp:
             rows = await _symbol_rows(repo, org, ns, token)
             span_attrs(sp, results=len(rows))
-        units = [unit_from_symbol(r) for r in rows]
         if file and all(r["kind"] in AFTER_DEFINITIONS for r in rows):
-            mentions = units
-        elif units:
-            return units, "exact symbol-table match"
+            mentions = rows
+        elif rows:
+            return rows, "exact symbol-table match"
     # An all-lower-case identifier is the way a person types a constant
     # (`logical_error` for `LOGICAL_ERROR`); one more keyed symbol read on the
     # upper-case spelling serves the definition exactly instead of scoping the
@@ -172,8 +187,7 @@ async def _exact_units(
             rows = await _symbol_rows(repo, org, ns, folded)
             span_attrs(sp, results=len(rows))
         if rows:
-            units = [unit_from_symbol(r) for r in rows]
-            return units, f"exact symbol-table match on the upper-case spelling {folded!r}"
+            return rows, f"exact symbol-table match on the upper-case spelling {folded!r}"
     if file:
         work["path_queries"] = 1
         with code_span("search.path_leg") as sp:
@@ -193,7 +207,7 @@ async def _path_route(
     line: int,
     path_prefix: str,
     limit: int,
-) -> list[CodeUnit] | None:
+) -> list[dict[str, Any]] | None:
     """At most `limit` units of the live files `path` names under `path_prefix`; None when
     it names none. With a `line`, each file that reaches it serves the innermost definition
     around it, a container the outline leaves out (an interface, an enum) included, or the
@@ -234,7 +248,7 @@ async def _path_route(
     if not found:
         turns = zip_longest(*(outline(defined[p]) or texts[p] for p in files))
         found = [r for turn in turns for r in turn if r]
-    return [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in found[:limit]]
+    return found[:limit]
 
 
 async def _fill_symbol_bodies(

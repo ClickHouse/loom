@@ -101,6 +101,7 @@ async def search(
     # namespace) — a disjoint ORDER BY range, so neither arm reads the other's granules.
     model = embedding_model or _model_name(embedder)
     result = CodeSearchResult(
+        path_prefix=path_prefix,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
     # A request-named second vector model. Its embedder is resolved here (allow-listed

@@ -232,6 +232,9 @@ async def test_preview_exact_search_uses_one_file_and_no_source_chunk_lookups(mo
 
     repo = SourceRepo("make_url", "def make_url():\n    return 'link'\n")
     raw = b"\n" * 9 + repo.text.encode()
+    rows = await repo.symbols_by_name("org", "code-repo", repo.name)
+    rows[0]["indexed_commit"] = COMMIT
+    monkeypatch.setattr(repo, "symbols_by_name", AsyncMock(return_value=rows))
 
     async def files(org, ns, paths):
         assert (org, ns, paths) == ("org", "code-repo", [repo.path])
@@ -301,3 +304,112 @@ async def test_read_expands_the_same_location_at_the_preview_revision(ranked, mo
     with pytest.raises(ValidationError, match="revision"):
         await read.handle_code_read(request)
     assert ranked.fetched == [hit.path, hit.path]
+
+
+@pytest.mark.parametrize("case", ["prefix", "revision", "extent", "missing", "same", "mixed"])
+async def test_exact_preview_respects_request_scope_and_the_ranked_extent(monkeypatch, case):
+    from server.code.app.search import preview as preview_module
+    from tests.unit.test_code_search_symbol_bodies import SourceRepo, lookup
+
+    repo = SourceRepo("make_url", "def make_url():\n    return 42\n", path="src/internal/data.py")
+    rows = await repo.symbols_by_name("org", "code-repo", repo.name)
+    if case != "missing":
+        rows[0]["indexed_commit"] = "a" * 40 if case == "revision" else COMMIT
+    if case == "mixed":
+        rows.insert(0, dict(rows[0], path="src/private/data.py", symbol_id="excluded"))
+    if case == "extent":
+        rows[0]["extent_commit"] = "a" * 40
+    monkeypatch.setattr(repo, "symbols_by_name", AsyncMock(return_value=rows))
+    name = repo.name if case in ("prefix", "same", "mixed") else "unrelated"
+    raw = b"\n" * 9 + f"def {name}():\n    return 42\n".encode()
+    info = dict(
+        indexed_commit=COMMIT,
+        blob_sha=blob_sha(raw),
+        index_error="",
+        lang="python",
+        chunk_count=1,
+        loc=11,
+    )
+    files = AsyncMock(return_value={repo.path: info})
+    monkeypatch.setattr(repo, "file_rows_for_paths", files, raising=False)
+    for module in (read, preview_module):
+        monkeypatch.setattr(
+            module, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=("src/",))
+        )
+    monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
+    show = AsyncMock(return_value=raw)
+    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    prefix = "src/public/" if case == "prefix" else "src/internal/"
+    result = await lookup(repo, bodies="preview", path_prefix=prefix, top_k=1)
+    if case == "prefix":
+        assert not result.units and result.abstain
+        files.assert_not_awaited()
+    else:
+        (unit,) = result.units
+        if case in ("same", "mixed"):
+            assert unit.path == repo.path
+            assert unit.body.startswith("10\tdef make_url():")
+            assert COMMIT in unit.next
+            return
+        assert unit.elided and not unit.body and COMMIT not in unit.next
+    show.assert_not_awaited()
+
+
+@pytest.mark.parametrize("anchor_only", [True, False])
+async def test_preview_omits_history_section_charges(ranked, anchor_only):
+    from server.code.app.history import HistoryIntent
+    from server.code.app.search import history, serve
+    from server.code.app.search.state import _SearchState
+
+    result = search.CodeSearchResult()
+    state = _SearchState(
+        result=result,
+        work=result.retrieval_work,
+        model="m",
+        scope=None,
+        constrained=False,
+        shape="hybrid",
+        legs_mode="hybrid",
+        run_lexical=True,
+        run_vector=False,
+        intent=HistoryIntent(kind="number", numbers=[123]),
+        history_section={"tokens": 120, "prs": [{"number": 123}], "intent": "number"},
+        history_units=ranked.units[:1],
+    )
+    fields = dict(top_k=1, token_budget=500, bodies="preview")
+    if anchor_only:
+        await history._serve_history_anchors(handler.CodeRepo(), "org", "ns", state, **fields)
+        assert "history section" not in result.calibration_explanation
+        assert "tokens=0" in result.score_explanation
+    else:
+        assert (
+            await serve._serve_page(
+                handler.CodeRepo(),
+                "org",
+                "ns",
+                state,
+                ranked.units,
+                track_path="",
+                embedder=None,
+                **fields,
+            )
+            == 0
+        )
+    assert not result.history
+    (unit,) = result.units
+    assert unit.body and result.tokens_returned == estimate_unit_tokens(unit)
+
+
+@pytest.mark.parametrize("skip", [0, 1])
+async def test_preview_stops_at_the_first_line_that_exceeds_budget(ranked, skip):
+    path = "src/a.py"
+    raw = b"# header\n" + b"1\n" * skip + b"x" * 144 + b"\n2\n3\n"
+    ranked.blobs[path] = raw
+    ranked.index[path].update(blob_sha=blob_sha(raw), loc=4 + skip)
+    ranked.units[0].end_line = 4
+    (full,) = (await preview(top_k=1)).results
+    expected = "2\t1\n" if skip else ""
+    budget = estimate_unit_tokens(full.model_copy(update={"body": expected + "3\t2\n4\t3\n"}))
+    (unit,) = (await preview(top_k=1, token_budget=budget)).results
+    assert unit.body == expected
+    assert unit.elided == (not expected)

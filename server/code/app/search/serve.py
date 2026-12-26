@@ -103,9 +103,10 @@ async def _serve_page(
         if history_section.get("prs") or history_section.get("items"):
             suffix = result.route[len("hybrid") :] if result.route.startswith("hybrid") else ""
             result.route = f"history_{intent.kind}" + suffix
-        history_section = code_history.fit_section_budget(history_section, token_budget)
-        section_tokens = int(history_section.get("tokens", 0))
-        result.history = history_section
+        if bodies != "preview":
+            history_section = code_history.fit_section_budget(history_section, token_budget)
+            section_tokens = int(history_section.get("tokens", 0))
+            result.history = history_section
     with code_span("search.bodies", route=result.route):
         await fill_page(
             repo,

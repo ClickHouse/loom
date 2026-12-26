@@ -34,6 +34,8 @@ async def fill_page(
     if bodies == "preview":
         from server.code.app.search.preview import serve_preview
 
+        if result.path_prefix:
+            ranked = [unit for unit in ranked if unit.path.startswith(result.path_prefix)]
         await serve_preview(repo, org, ns, result, ranked[:top_k], token_budget)
         return
     result.units, result.tokens_returned = budget_units(
