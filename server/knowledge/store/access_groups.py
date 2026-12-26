@@ -1,0 +1,341 @@
+"""The statements and rows of a content shard's access groups (`access_groups`,
+`access_members`; docs/architecture/content-shards.md#access-groups), and the head check's
+access and withholding terms.
+
+Every statement runs on the shard's client (`ch.ContentShardClient`), which sends each with
+the condition cache off, since each decides what a reader is served or what a pass deletes,
+and under sequential consistency, so a read sees every acknowledged insert. Each statement's
+text starts with its `/* content:<name> */` marker.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable
+from datetime import datetime, timedelta
+from typing import Any, Final
+from uuid import UUID
+
+from server.core import ch, ch_params
+from server.knowledge.domain.access_groups import AccessScope, Interned, StoredList
+from server.knowledge.domain.assigned_source import COPY_ADDRESSES, copy_source_sql
+from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
+
+# The `pass_sets` kind of the groups a compaction pass found unreferenced: the record its
+# next run reads (`unreferenced`).
+RECORD_KIND: Final = "access_group"
+# not a setting: design §6.4's day between the two passes that must both find a group
+# unreferenced, which covers a batch that interned it and has not yet inserted its heads
+PASSES_APART: Final = timedelta(days=1)
+
+_LARGEST = (
+    "/* content:access_largest_index */ SELECT max(group_index) AS largest, count() AS n "
+    "FROM access_groups WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND bucket = {bucket:UInt16}"
+)
+
+
+def _indexes(groups: str) -> str:
+    return (
+        "/* content:access_group_indexes */ SELECT hex(access_group) AS group_hex, "
+        "min(group_index) AS group_index "
+        "FROM access_groups WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        f"AND {groups} AND bucket = {{bucket:UInt16}} GROUP BY access_group"
+    )
+
+
+def _lists(groups: str) -> str:
+    # A group's list is the same in every bucket's row: one row per group.
+    return (
+        "/* content:access_group_lists */ SELECT hex(access_group) AS group_hex, "
+        "any(source_id) AS source_id, "
+        "any(access_json) AS access_json, max(namespace_wide) AS namespace_wide "
+        "FROM access_groups WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        f"AND {groups} GROUP BY access_group"
+    )
+
+
+# Any head row stored, of any state, keeps its group: a live or retained version's, and one
+# a merge has yet to replace, which only keeps a group longer.
+_UNREFERENCED_NOW = (
+    "/* content:access_unreferenced_now */ SELECT hex(access_group) AS group_hex FROM ("
+    "SELECT access_group, 0 AS headed FROM access_groups "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "UNION ALL SELECT access_group, 1 AS headed FROM heads "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}) "
+    "GROUP BY access_group HAVING max(headed) = 0 ORDER BY access_group LIMIT {limit:UInt32}"
+)
+_RECORDED = (
+    "SELECT doc_key FROM pass_sets WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND run = {run:UInt64} AND kind = {kind:String}"
+)
+_UNREFERENCED = (
+    "/* content:access_unreferenced */ SELECT DISTINCT hex(doc_key) AS group_hex FROM pass_sets "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND run = {run:UInt64} "
+    "AND kind = {kind:String} AND ins_time <= {before:DateTime64(3)} "
+    "AND doc_key NOT IN (SELECT access_group FROM heads WHERE org_id = {org_id:UInt64} "
+    f"AND ns_id = {{ns_id:UInt64}} AND access_group IN ({_RECORDED})) "
+    "AND doc_key IN (SELECT access_group FROM access_groups WHERE org_id = {org_id:UInt64} "
+    f"AND ns_id = {{ns_id:UInt64}} AND access_group IN ({_RECORDED})) "
+    "ORDER BY group_hex LIMIT {limit:UInt32}"
+)
+
+
+def _key(org_id: int, ns_id: int) -> dict[str, Any]:
+    return {"org_id": org_id, "ns_id": ns_id}
+
+
+def _one_of(params: dict[str, Any], groups: Collection[bytes]) -> str:
+    """`access_group` is one of `groups`: a batch or a page of candidates may hold more
+    groups than one form field carries, so they take as many parameters as they need."""
+    term, bound = ch_params.one_of(
+        "access_group", sorted(set(groups)), "groups", of="FixedString(16)"
+    )
+    params.update(bound)
+    return term
+
+
+def _group(row: dict[str, Any]) -> bytes:
+    """A group id as a statement reads it: hex, which every client hands back alike."""
+    return bytes.fromhex(str(row["group_hex"]))
+
+
+async def largest_index(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, bucket: int
+) -> int | None:
+    """The largest index writer bucket `bucket` issued in namespace `ns_id` on this shard,
+    None for none: what a writer reads when it takes the bucket's lease, and interns above,
+    so a restart or a take never issues an index twice. One read of the namespace's
+    `access_groups` rows."""
+    rows = await client.query_all(
+        _LARGEST,
+        {**_key(org_id, ns_id), "bucket": bucket},
+    )
+    return int(rows[0]["largest"]) if rows and int(rows[0]["n"]) else None
+
+
+async def stored_indexes(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, bucket: int, groups: Collection[bytes]
+) -> dict[bytes, int]:
+    """Of `groups`, those writer bucket `bucket` already interned, with its index for each,
+    which interning keeps."""
+    if not groups:
+        return {}
+    params = {**_key(org_id, ns_id), "bucket": bucket}
+    rows = await client.query_all(
+        _indexes(_one_of(params, groups)),
+        params,
+    )
+    return {_group(r): int(r["group_index"]) for r in rows}
+
+
+async def lists(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
+) -> dict[bytes, StoredList]:
+    """The stored list of each of `groups` the namespace holds; a group it does not hold is
+    left out, and admits nobody."""
+    if not groups:
+        return {}
+    params = _key(org_id, ns_id)
+    rows = await client.query_all(
+        _lists(_one_of(params, groups)),
+        params,
+    )
+    return {
+        _group(r): StoredList(
+            UUID(str(r["source_id"])), str(r["access_json"]), bool(r["namespace_wide"])
+        )
+        for r in rows
+    }
+
+
+async def unreferenced_now(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, *, limit: int
+) -> list[bytes]:
+    """Up to `limit` of the namespace's groups that no head row references now: what a
+    compaction pass records (`record_rows`) for its next run to check again."""
+    rows = await client.query_all(
+        _UNREFERENCED_NOW,
+        {**_key(org_id, ns_id), "limit": limit},
+    )
+    return [_group(r) for r in rows]
+
+
+def record_rows(
+    org_id: int, ns_id: int, run: int, groups: Iterable[bytes], *, org: str, namespace: str
+) -> list[dict[str, Any]]:
+    """The `pass_sets` rows that record `groups` as unreferenced by compaction run `run`,
+    each group in `doc_key`."""
+    return [
+        {
+            **_key(org_id, ns_id),
+            "run": run,
+            "kind": RECORD_KIND,
+            "doc_key": group,
+            "content_version": 0,
+            "org": org,
+            "namespace": namespace,
+        }
+        for group in groups
+    ]
+
+
+async def unreferenced(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    *,
+    record: int,
+    now: datetime,
+    limit: int,
+) -> list[bytes]:
+    """Up to `limit` groups the compaction pass may delete with their members: those the
+    run `record` found unreferenced at least `PASSES_APART` before `now` that the namespace
+    still holds and no head row references now. A group a head referenced at either pass
+    stays."""
+    rows = await client.query_all(
+        _UNREFERENCED,
+        {
+            **_key(org_id, ns_id),
+            "run": record,
+            "kind": RECORD_KIND,
+            "before": now - PASSES_APART,
+            "limit": limit,
+        },
+    )
+    return [_group(r) for r in rows]
+
+
+def group_rows(
+    org_id: int, ns_id: int, bucket: int, interned: Interned, *, org: str, namespace: str
+) -> list[dict[str, Any]]:
+    """The `access_groups` row of writer bucket `bucket` for every group a batch references,
+    stored or not: the writer inserts them all, so a batch that lands after a group's
+    deletion restores it, and ReplacingMergeTree keeps one."""
+    return [
+        {
+            **_key(org_id, ns_id),
+            "access_group": g.id,
+            "bucket": bucket,
+            "group_index": interned.indexes[g.id],
+            "source_id": g.source_id,
+            "access_json": g.access_json,
+            "namespace_wide": int(g.namespace_wide),
+            "org": org,
+            "namespace": namespace,
+        }
+        for g in interned.groups
+    ]
+
+
+def member_rows(
+    org_id: int, ns_id: int, interned: Interned, *, org: str, namespace: str
+) -> list[dict[str, Any]]:
+    """The `access_members` rows of every group a batch references, stored or not."""
+    return [
+        {
+            **_key(org_id, ns_id),
+            "access_group": g.id,
+            "principal": m.principal,
+            "source_id": g.source_id,
+            "fetch_only": int(m.fetch_only),
+            "org": org,
+            "namespace": namespace,
+        }
+        for g in interned.groups
+        for m in g.members
+    ]
+
+
+def access_sql(
+    params: dict[str, Any],
+    scope: AccessScope,
+    *,
+    org_id: int,
+    groups: str,
+    heads: str = "h",
+    fetch: bool = False,
+    shown: Collection[UUID] = (),
+) -> str:
+    """The head check's access term over the heads row `heads`: its access group names one
+    of the caller's principals, or is a namespace-wide group of an ordinary namespace of
+    `scope`. `groups` is the statement's subquery of its candidates' groups, so the term
+    reads only their `access_members` rows. A fetch-only row counts for a fetch by address
+    (`fetch`), and for search and listing only in the groups of `shown`, the sources that
+    set `discover_org_wide` now (`ReadPlan.opted_in`), whatever they set when the group was
+    interned. The term only narrows: for a mirrored copy main's check over the copy's list
+    decides (`access_scope.mirror_admitted`). Values bound in `params`."""
+    params.update(ag_org=org_id, ag_ns=sorted(scope.terms))
+    # A reader in thousands of groups has more principals than one form field holds.
+    principal, bound = ch_params.one_of(
+        "principal", sorted(scope.principals), "ag_principals", of="FixedString(16)"
+    )
+    params.update(bound)
+    counted = ""
+    if not fetch and shown:
+        params["ag_shown"] = sorted(shown)
+        counted = " AND (fetch_only = 0 OR source_id IN {ag_shown:Array(UUID)})"
+    elif not fetch:
+        counted = " AND fetch_only = 0"
+    named = (
+        f"({heads}.ns_id, {heads}.access_group) IN (SELECT ns_id, access_group "
+        "FROM access_members WHERE org_id = {ag_org:UInt64} AND ns_id IN {ag_ns:Array(UInt64)} "
+        f"AND access_group IN ({groups}) "
+        f"AND {principal}{counted})"
+    )
+    wide = sorted(scope.ordinary & scope.terms.keys())
+    if not wide:
+        return f"{heads}.org_id = {{ag_org:UInt64}} AND {named}"
+    params["ag_wide"] = wide
+    namespace_wide = (
+        f"({heads}.ns_id, {heads}.access_group) IN (SELECT ns_id, access_group "
+        "FROM access_groups WHERE org_id = {ag_org:UInt64} AND ns_id IN {ag_wide:Array(UInt64)} "
+        f"AND access_group IN ({groups}) AND namespace_wide = 1)"
+    )
+    return f"{heads}.org_id = {{ag_org:UInt64}} AND ({named} OR {namespace_wide})"
+
+
+def withheld_sql(params: dict[str, Any], scope: AccessScope, *, heads: str = "h") -> str:
+    """The head check's withholding term over the heads row `heads`, main's predicates on
+    its own address and tags (`copy_freshness.Withheld.hides_address`): a copy address of
+    a withheld source, or of a namespace whose stamps were not read; any other address
+    carrying a withheld `source:<name>` tag, or any `source:` tag where the withhold cards
+    were not read. '' when nothing is withheld. Values bound in `params`, the withheld
+    pairs and tags in as many parameters as a form field's size needs, as main's are."""
+    terms = scope.terms
+    pairs = sorted((ns, s) for ns, t in terms.items() for s in t.copy_sources)
+    unread = sorted(ns for ns, t in terms.items() if t.copies)
+    tagged = sorted((ns, tag) for ns, t in terms.items() for tag in t.tags)
+    unread_native = sorted(ns for ns, t in terms.items() if t.any_source_tag)
+    copy, native = [], []
+    if pairs:
+        source = copy_source_sql(params, start="wh_start", column=f"{heads}.source_uri")
+        term, bound = ch_params.one_of(
+            f"({heads}.ns_id, {source})", pairs, "wh_pairs", of="Tuple(UInt64, String)"
+        )
+        params.update(bound)
+        copy.append(term)
+    if unread:
+        params["wh_unread"] = unread
+        copy.append(f"{heads}.ns_id IN {{wh_unread:Array(UInt64)}}")
+    if tagged:
+        term, bound = ch_params.one_of(
+            f"({heads}.ns_id, t)", tagged, "wh_tagged", of="Tuple(UInt64, String)"
+        )
+        params.update(bound)
+        native.append(f"arrayExists(t -> {term}, {heads}.tags)")
+    if unread_native:
+        params.update(wh_unread_native=unread_native, wh_source=SOURCE_TAG_PREFIX)
+        native.append(
+            f"{heads}.ns_id IN {{wh_unread_native:Array(UInt64)}} "
+            f"AND arrayExists(t -> startsWith(t, {{wh_source:String}}), {heads}.tags)"
+        )
+    if not copy and not native:
+        return ""
+    params["wh_copies"] = COPY_ADDRESSES
+    is_copy = f"startsWith({heads}.source_uri, {{wh_copies:String}})"
+    held = []
+    if copy:
+        held.append(f"{is_copy} AND ({' OR '.join(copy)})")
+    if native:
+        held.append(f"NOT {is_copy} AND ({' OR '.join(native)})")
+    return "NOT (" + " OR ".join(f"({h})" for h in held) + ")"

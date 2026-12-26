@@ -169,6 +169,8 @@ def test_heads() -> None:
     )
     assert cols["key_no"].startswith("UInt16")
     assert cols["source_id"].startswith("UUID")
+    # The time a copy's access list was read, which its access group leaves out.
+    assert cols["access_checked_at"] == "String DEFAULT ''"
     assert cols["hidden_checked"].startswith("UInt8")
     assert cols["hidden_visible"].startswith("Array(UInt64)")
     assert cols["hidden_reviewed"].startswith("Array(UInt64)")
@@ -244,8 +246,10 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert _key("term_df") == ("org_id", "ns_id", "term", "bucket")
     assert _key("access_groups") == ("org_id", "ns_id", "access_group", "bucket")
     assert "group_index" in TABLES["access_groups"].columns
+    assert TABLES["access_groups"].columns["namespace_wide"] == "UInt8 DEFAULT 0"
     assert _key("access_members") == ("org_id", "ns_id", "access_group", "principal")
     assert "source_id" in TABLES["access_members"].columns
+    assert TABLES["access_members"].columns["fetch_only"] == "UInt8 DEFAULT 0"
     for name in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert "model" in _key(name), name
 

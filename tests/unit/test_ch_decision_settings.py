@@ -2276,6 +2276,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         bound=10,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The upstream groups a reader's principals carry for a content shard's head check.
+    "reader's upstream groups": lambda c: identity_groups.groups_naming(
+        "acme",
+        ["ana@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "withheld sources": _withheld_sources,
     # The tags that say whether an address a read holds is a withheld source's document.

@@ -306,7 +306,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `knowledge_catalog_index` | `ReplacingMergeTree(version)` | `(org, namespace, card_type, card_key)` |  |  |  |
 | `knowledge_composites` | `ReplacingMergeTree(version)` | `(org, namespace, name, digest)` |  |  |  |
 | `knowledge_gaps` | `MergeTree` | `(org, namespace, build, gap_id)` |  | `built_at + toIntervalDay(7)` |  |
-| `knowledge_group_members` | `ReplacingMergeTree(version)` | `(org, namespace, source_id, group)` |  |  |  |
+| `knowledge_group_members` | `ReplacingMergeTree(version)` | `(org, namespace, source_id, group)` |  |  | 1 skip index (bloom_filter) |
 | `knowledge_held_items` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, match_hmac)` |  |  |  |
 | `knowledge_hold_key` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `knowledge_ingest_cancels` | `MergeTree` | `(org, namespace, ingestion_id)` |  | `toDateTime(requested_at) + toIntervalDay(30)` |  |

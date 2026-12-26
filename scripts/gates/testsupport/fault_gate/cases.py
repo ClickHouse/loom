@@ -192,6 +192,14 @@ def _directory(name: str, shows: str, targets: tuple[str, ...]) -> Case:
     return Case(name, "content-directory", shows, targets, phase, tables=("placement",))
 
 
+def _access(name: str, shows: str, targets: tuple[str, ...]) -> Case:
+    """An access groups case: one step that runs it in a child (access_cases.py)."""
+    phase = Phase(name, 2, (Step("access_case", args={"case": name}),))
+    return Case(
+        name, "access-groups", shows, targets, phase, tables=("access_groups", "access_members")
+    )
+
+
 # The registered cases, which each owner adds with its mechanism.
 CASES: Mapping[str, Case] = registry(
     (
@@ -216,6 +224,14 @@ CASES: Mapping[str, Case] = registry(
             "rewound-sequence",
             "place refuses the ids a rewound sequence issues again",
             ("postgres",),
+        ),
+        _access(
+            "stale-principals-cache",
+            "principals kept from before a revocation admit nothing: the head check refuses a"
+            " narrowed list, and main's check, reading its group evidence each time, a revoked"
+            " membership",
+            # principals kept stale in the process, with no fault on a store
+            ("process",),
         ),
     )
 )

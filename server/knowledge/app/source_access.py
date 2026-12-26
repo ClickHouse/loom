@@ -402,14 +402,17 @@ class ReadPlan:
                 return []
         return await self.confirm(admitted) if live else admitted
 
-    async def admits(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
+    async def admits(
+        self, sets: Sequence[AccessSet], *, shown: bool = True
+    ) -> frozenset[AccessSet]:
         """The access sets whose list admits the plan's reader now: a set of a source the
         plan binds with a current listing, its list's owner as their canonical subject and
         its groups read fresh for the reader, judged as `current_evidence` judges a copy,
-        and that search and listing would show the reader (`discoverable`), so no count
-        moves with a copy they leave out. Every copy a set stands for carries its one list
-        from its one source, so admission to the set, and its class, is each copy's. A
-        failed read fails the whole plan and admits nothing, as one of `check` does."""
+        and, when `shown` (search and listing, not a fetch by address), that they would
+        show the reader (`discoverable`), so no count moves with a copy they leave out. Every
+        copy a set stands for carries its one list from its one source, so admission to
+        the set, and its class, is each copy's. A failed read fails the whole plan and
+        admits nothing, as one of `check` does."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
@@ -422,12 +425,14 @@ class ReadPlan:
                     decision_reads(),
                 ):
                     await self._refresh_scope()
-                    return await self._admitted_sets(sets)
+                    return await self._admitted_sets(sets, shown=shown)
             except Exception:  # noqa: BLE001 — a failed evidence read must disclose no partial answer
                 self.failed = True
                 return frozenset()
 
-    async def _admitted_sets(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
+    async def _admitted_sets(
+        self, sets: Sequence[AccessSet], *, shown: bool = True
+    ) -> frozenset[AccessSet]:
         reader = self.reader
         bound = [s for s in dict.fromkeys(sets) if (s[0], s[1]) in self.sources]
         lists = {s: from_json(s[2]) for s in bound}
@@ -444,7 +449,9 @@ class ReadPlan:
                 tuple(groups.get((ns, sid), {}).items()),
                 reader.emails if reader else frozenset(),
             )
-            if self.current_evidence(evidence) and self._discoverable(evidence, at=now()):
+            if self.current_evidence(evidence) and (
+                not shown or self._discoverable(evidence, at=now())
+            ):
                 out.add((ns, sid, raw))
         return frozenset(out)
 

@@ -167,6 +167,11 @@ def from_json(text: str) -> AccessList:
 _TRIM = "".join(map(chr, (9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))
 
 
+def key_spelling(entry: str) -> str:
+    """An email, domain or group as a stored key spells it: `_TRIM` trimmed, lower-cased."""
+    return entry.strip(_TRIM).lower()
+
+
 def access_keys(access: AccessList) -> list[str]:
     """The keys `loom.documents.access_keys` holds for a row stored with `to_json(access)`,
     in the order its MATERIALIZED expression gives them and each once: `e:<email>`,
@@ -174,8 +179,8 @@ def access_keys(access: AccessList) -> list[str]:
     an unread list, which is stored empty."""
     if access.unread:
         return []
-    keys = [f"e:{e.strip(_TRIM).lower()}" for e in access.emails]
-    keys += [f"d:{d.strip(_TRIM).lower()}" for d in access.domains]
+    keys = [f"e:{key_spelling(e)}" for e in access.emails]
+    keys += [f"d:{key_spelling(d)}" for d in access.domains]
     keys += ["owner"] * bool(access.owner) + ["group"] * bool(access.groups)
     keys += ["anyone"] * access.anyone
     keys += ["email_unicode"] * any(not e.isascii() for e in access.emails)
@@ -335,6 +340,7 @@ __all__ = [
     "fresh",
     "from_drive_permissions",
     "from_json",
+    "key_spelling",
     "named_only",
     "owned_by",
     "to_json",
