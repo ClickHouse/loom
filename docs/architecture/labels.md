@@ -858,27 +858,27 @@ again is re-opened, and once a day per target the entries its rows carry and the
 lacks are added with their counts; each is counted in `loom.labels.summary_repaired`. An
 added entry moves the org's removal watermark, as a write's new entry does, since no
 process holds it yet; a pass's clears move it once per org, after its last target of the
-org, since a clear decides no read. A process writes no summary entry for a row
-that carries an entry its summary holds live, so a row written while a count ran is not
-counted and its write does not re-open the entry. Once every process reads the clear, a
-write that carries the entry re-opens it; a row written before that lands within a
-write's time, and the rechecks within `RECHECK_SECONDS` find it and re-open the entry. A
-recheck that finds no row writes nothing, so a write's re-open stands; a cleared entry is
-written again at its daily count. A count that fails or times out, or a read of what a
-target's rows carry that meets `CARRIED_MAX` (10,000) entries, leaves the target's
-entries as they were, and an org whose due entries cannot be read is left for the next
-pass; the pass goes on with the next target or org. Before it writes, the recount asks
-the erasure ledger for an erasure unfinished since it read the entries that may reach the
-target, and leaves such a target as it was: the erasure deletes its entries, and the
-write would bring them back. A target left as it was rests for an hour in the worker's
-process: the due read leaves its entries out, so they take no other entry's place and no
-pass time. A pass starts at the org the last one did not finish (the pass's resume
-cursor), so an org whose counts outlast a pass keeps no later org from its count. The
-recount moves `counted_at` at every count it writes, so an erasure replay does not date
-the summary's writes by it: each entry is written with the rows that carry it, which date
-the write. `label_upkeep.rebuild_target` recounts every entry of one target and every one
-its rows carry; a read at its bound, the summary's or the rows', refuses rather than
-recount a part.
+org, since a clear decides no read, unless an added entry's move already followed them. A
+process writes no summary entry for a row that carries an entry its summary holds live, so
+a row written while a count ran is not counted and its write does not re-open the entry.
+Once every process reads the clear, a write that carries the entry re-opens it; a row
+written before that lands within a write's time, and the rechecks within `RECHECK_SECONDS`
+find it and re-open the entry. A recheck that finds no row writes nothing, so a write's
+re-open stands; a cleared entry is written again at its daily count. A count that fails or
+times out, or a read of what a target's rows carry that meets `CARRIED_MAX` (10,000)
+entries, leaves the target's entries as they were, and an org whose due entries cannot be
+read is left for the next pass; the pass goes on with the next target or org. Before it
+writes, the recount asks the erasure ledger for an erasure unfinished since it read the
+entries that may reach the target, and leaves such a target as it was: the erasure deletes
+its entries, and the write would bring them back. A target left as it was rests for an
+hour in the worker's process: the due read leaves its entries out, so they take no other
+entry's place and no pass time. A pass starts at the org the last one did not finish (the
+pass's resume cursor), so an org whose counts outlast a pass keeps no later org from its
+count. The recount moves `counted_at` at every count it writes, so an erasure replay does
+not date the summary's writes by it: each entry is written with the rows that carry it,
+which date the write. `label_upkeep.rebuild_target` recounts every entry of one target and
+every one its rows carry; a read at its bound, the summary's or the rows', refuses rather
+than recount a part.
 
 ## Computing a write's label
 
@@ -1072,15 +1072,14 @@ declaration: each entry sends its own.
 - **Written apart.** In `memory.bulk_set` and `memory.import`, an entry whose label names
   no namespace and drops none, over a key with no version in the shadow and none hidden
   from the writer, is written with the rest by the batch path, which reads a key's
-  versions with no label scope. In `knowledge.bulk_add` the label alone decides: such an
-  entry is written by the batch path whatever its address holds under the shadow, and a
-  document there stays live beside the one written: a reader admitted to both is served
-  the newer.
-  Any other entry, and every entry of its key, is written alone, as a single write stores
-  a labelled one:
-  its label stored first, then the row in the target's shadow (or the target, for a label
-  that only drops namespaces), over the one current version of its key, with the same
-  checks. The batch path has no shadow, so this keeps one way of storing a labelled row.
+  versions with no label scope. In `knowledge.bulk_add` the label alone decides, so such
+  an entry is written by the batch path whatever its address holds under the shadow. A
+  document there stays live beside the one written, and a reader admitted to both is
+  served the newer. Any other entry, and every entry of its key, is written alone, as a
+  single write stores a labelled one: its label stored first, then the row in the
+  target's shadow (or the target, for a label that only drops namespaces), over the one
+  current version of its key, with the same checks. The batch path has no shadow, so this
+  keeps one way of storing a labelled row.
   The entries of one key are written one after another in request order, and four keys
   at once (`labels.ALONE_AT_ONCE`), once the batch has stored its entries: an entry's
   checks see what the batch stored and what the call's writes alone of other keys stored

@@ -12,11 +12,10 @@ whole: cleared at no row, live with its count otherwise. A pass's clears move th
 removal watermark once, after its last target of the org, so a write that carries the
 entry re-opens it rather than take it as live, and is counted again at the passes within
 `RECHECK_SECONDS`: a row whose write took the entry as live before it read the clear may
-land after the count that cleared it. Such a
-recheck that still finds no row writes nothing, so a write's re-open stands. A cleared
-entry that rows carry again is re-opened. Once a day per target, the entries its rows
-carry and the summary lacks are added with their counts. Each re-opened or added entry is
-counted in `loom.labels.summary_repaired`.
+land after the count that cleared it. Such a recheck that still finds no row writes
+nothing, so a write's re-open stands. A cleared entry that rows carry again is re-opened.
+Once a day per target, the entries its rows carry and the summary lacks are added with
+their counts. Each re-opened or added entry is counted in `loom.labels.summary_repaired`.
 
 A count that fails or runs past its time leaves the target's entries as they were and
 the pass goes on with the next target, and an org whose due entries cannot be read is
@@ -27,7 +26,8 @@ failed, rests for an hour in this process: the due read leaves its entries out, 
 takes no other entry's place and no pass time. A pass starts no target once too little
 of its time is left; what is left is due at the next pass, which starts at the org the
 last one did not finish (the pass's resume cursor). An added entry moves the org's
-removal watermark too, so every process reads the summary again.
+removal watermark at its target, so every process reads the summary again; that move
+also covers the clears written before it.
 """
 
 from __future__ import annotations
@@ -127,9 +127,10 @@ def _from(orgs: list[str], cursor: str) -> list[str]:
 async def recount_pass(org: str) -> Counter[str]:
     """Count and write back the org's entries due a count, target by target, but those of
     a resting target: `entries` written, `cleared` newly cleared, `repaired` re-opened or
-    added, `stopped` the targets whose count failed (1 when the org's due entries could
-    not be read), `erasing` the targets an unfinished erasure may reach, `left` 1 when more
-    entries are due than one pass counts. A target stopped or erasing rests."""
+    added, `added` the added ones alone, `stopped` the targets whose count failed (1 when
+    the org's due entries could not be read), `erasing` the targets an unfinished erasure
+    may reach, `left` 1 when more entries are due than one pass counts. A target stopped
+    or erasing rests."""
     set_query_tag("label_upkeep.recount")
     out: Counter[str] = Counter()
     began = int(time.time())
@@ -148,47 +149,50 @@ async def recount_pass(org: str) -> Counter[str]:
     by_target: dict[str, list[SummaryEntry]] = defaultdict(list)
     for entry in due:
         by_target[entry.target].append(entry)
-    try:
-        await _recount_targets(org, by_target, began, out)
-    finally:
-        # Once for the org's clears in this pass, also when the pass stops in it.
-        try:
-            await _announce_clears(org, out)
-        except Exception as e:  # noqa: BLE001 — one org's move must not stop the others' counts
-            log.warning(
-                "label summary clears of org %s not announced: %s",
-                log_value(org),
-                error_summary(e),
-            )
+    await _recount_targets(org, by_target, began, out)
     return out
 
 
 async def _recount_targets(
     org: str, by_target: dict[str, list[SummaryEntry]], began: int, out: Counter[str]
 ) -> None:
-    """`recount_pass`'s count of each target's due entries, in name order, into `out`."""
+    """`recount_pass`'s count of each target's due entries, in name order, into `out`,
+    then one move of the org's removal watermark for the clears no added entry's move
+    covered (`_unannounced`), also when the pass stops in it."""
     day_ago = naive_utc_now() - _DAY
-    for target, entries in sorted(by_target.items()):
-        pass_context.check_stop()
-        if pass_context.time_left() < _TARGET_ROOM_SECONDS:
-            out["left"] = 1
-            break
+    unannounced = 0
+    try:
+        for target, entries in sorted(by_target.items()):
+            pass_context.check_stop()
+            if pass_context.time_left() < _TARGET_ROOM_SECONDS:
+                out["left"] = 1
+                break
+            try:
+                # A target with an entry a day old is due its daily check for missing ones.
+                held = None
+                if any(r.counted_at is None or r.counted_at < day_ago for r in entries):
+                    held = await namespace_labels.entries_of(org, [target])
+                done = await _recount(org, target, entries, held=held, since=began)
+            except Exception as e:  # noqa: BLE001 — one target's count must not stop the others'
+                done = Counter(stopped=1)
+                log.warning(
+                    "label summary recount of %s stopped; entries left as they were: %s",
+                    log_value(target),
+                    error_summary(e),
+                )
+            if done["stopped"] or done["erasing"]:
+                _resting.put((org, target), True)
+            out.update(done)
+            unannounced = _unannounced(unannounced, done)
+    finally:
         try:
-            # A target with an entry a day old is due its daily check for missing ones.
-            held = None
-            if any(r.counted_at is None or r.counted_at < day_ago for r in entries):
-                held = await namespace_labels.entries_of(org, [target])
-            done = await _recount(org, target, entries, held=held, since=began)
-        except Exception as e:  # noqa: BLE001 — one target's count must not stop the others'
-            done = Counter(stopped=1)
+            await _announce_clears(org, unannounced)
+        except Exception as e:  # noqa: BLE001 — one org's move must not stop the others' counts
             log.warning(
-                "label summary recount of %s stopped; entries left as they were: %s",
-                log_value(target),
+                "label summary clears of org %s not announced: %s",
+                log_value(org),
                 error_summary(e),
             )
-        if done["stopped"] or done["erasing"]:
-            _resting.put((org, target), True)
-        out.update(done)
 
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:
@@ -200,16 +204,22 @@ async def rebuild_target(org: str, target: str) -> Counter[str]:
     began = int(time.time())
     held = await namespace_labels.entries_of(org, [target])
     done = await _recount(org, target, held, held=held, since=began)
-    await _announce_clears(org, done)
+    await _announce_clears(org, _unannounced(0, done))
     return done
 
 
-async def _announce_clears(org: str, counted: Counter[str]) -> None:
-    """Move the org's removal watermark when `counted` cleared an entry. A process that
-    still holds a cleared entry live writes no summary entry for a row that carries it;
-    once it reads the clear, such a write re-opens the entry. A clear decides no read, so
-    one move covers every clear of a pass."""
-    if counted["cleared"]:
+def _unannounced(before: int, done: Counter[str]) -> int:
+    """The clears no watermark move covers after a target's count `done`: `before` and its
+    own, or none when it added an entry, whose move followed its write."""
+    return 0 if done["added"] else before + done["cleared"]
+
+
+async def _announce_clears(org: str, cleared: int) -> None:
+    """Move the org's removal watermark for `cleared` clears no move covers yet. A process
+    that still holds a cleared entry live writes no summary entry for a row that carries
+    it; once it reads the clear, such a write re-opens the entry. A clear decides no read,
+    so one move covers every clear before it."""
+    if cleared:
         await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
 
 
@@ -226,8 +236,9 @@ async def _recount(
     back, unless an erasure unfinished at `since` (seconds), when they were read, may
     reach the target. A cleared entry a count again finds no row carrying is written only
     at its daily count: a recheck of a fresh clear leaves it as it is, so a write that
-    re-opened it meanwhile stands. An added entry moves the org's removal watermark; the
-    caller announces the clears (`_announce_clears`)."""
+    re-opened it meanwhile stands. An added entry, counted in `added`, moves the org's
+    removal watermark after the write, which covers its clears; the caller announces the
+    others (`_announce_clears`)."""
     missing: list[SummaryEntry] = []
     if held is not None:
         known = {e.entry for e in held} | {e.entry for e in entries}
@@ -252,6 +263,7 @@ async def _recount(
         out["repaired"] += int(n > 0 and e.cleared)
     added = [store.counted(e, counts[e.entry], now=now) for e in missing if counts.get(e.entry)]
     written += added
+    out["added"] = len(added)
     out["repaired"] += len(added)
     await store.write_entries(org, written)
     out["entries"] += len(written)

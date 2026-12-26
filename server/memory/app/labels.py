@@ -94,6 +94,7 @@ if TYPE_CHECKING:
 
     from server.auth.jwt import AuthInfo
     from server.identity.domain.read_scope import ReadFilters
+    from server.memory.api.models_crud import MemorySetInput
     from server.memory.api.models_labels import LabelFields
     from server.memory.store import Identity, MemoryRow
     from server.memory.store.records import ActiveRecord
@@ -570,7 +571,7 @@ async def item_evidence(
     )
 
 
-async def file_under_person(ctx: WriteContext, label: LabelSet, body: Any) -> None:
+async def file_under_person(ctx: WriteContext, label: LabelSet, body: MemorySetInput) -> None:
     """Make the row `body` writes the person's whose entry `label` holds: its `user_id` that
     person's login handle (`person_user`), left as it is for a label that holds none.
     Raises as `person_user` does."""

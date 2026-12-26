@@ -199,6 +199,35 @@ async def test_clears_in_many_targets_of_an_org_move_its_watermark_once(
     assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("rebuild", [True, False], ids=["a-rebuild", "a-daily-count"])
+async def test_a_count_that_adds_an_entry_and_clears_one_moves_the_watermark_once(
+    monkeypatch: pytest.MonkeyPatch, rebuild: bool
+) -> None:
+    """Fails when a target's count that adds one entry and clears another moves the org's
+    removal watermark twice: the added entry's move follows the write, so it covers the
+    clear too."""
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(est_rows=4, counted_at=old), carried=0)
+
+    def carried(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        n = {"m#3:public": 2}
+        if "loom.memory FINAL" not in sql:
+            return []
+        return [{"entry": e, "heads": n[e], "carried": n[e]} for e in params["entries"] if e in n]
+
+    route = type(ch._routes[0])
+    ch._routes[:0] = [
+        route("SELECT DISTINCT entry", lambda sql, _: [{"entry": "m#3:public"}], None),
+        route("SELECT entry, count() AS n", carried, None),
+    ]
+    if rebuild:
+        out = await label_upkeep.rebuild_target(ORG, "t")
+    else:
+        out = await label_upkeep.recount_pass(ORG)
+    assert (out["cleared"], out["added"]) == (1, 1)
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
 async def test_a_recheck_of_a_fresh_clear_that_finds_no_row_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

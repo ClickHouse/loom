@@ -3466,12 +3466,11 @@ async def write_copy(
     `unchanged` or `over_cap` reads no run record. Its label's removal entries are stored
     once the write is judged and prepared (`before_store`), so one whose write is then
     refused (`over_budget`, a required suite) leaves none. A stored copy counts its
-    declaration (`labels.count_stored`; a mirror's
-    count is private work, which the mirror's scope drops) and leaves one audit row with
-    its label's fields, the implicit declaration's included, and its address only by its
-    hash. A required suite's refusal is recorded in the turn's record, then raised;
-    ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent for its
-    endpoint) go on.
+    declaration (`labels.count_stored`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash. A required suite's refusal
+    is recorded in the turn's record, then raised; ModelCallDeferred and
+    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
