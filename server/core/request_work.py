@@ -288,6 +288,12 @@ class RequestWork:
         self.stage_ms[name] = round(float(self.stage_ms.get(name, 0.0)) + ms, 1)
         return ms
 
+    def provider_wait_ms_at(self, now: float) -> float:
+        """The time waited on model providers up to the `perf_counter()` reading `now`, a
+        wait still in flight included. Read without a lock: a torn read is one sample."""
+        in_flight = now - self.provider_since if self.provider_calls > 0 else 0.0
+        return self.provider_wait_ms + in_flight * 1000.0
+
     def partition(self) -> dict[str, float]:
         """The stages marked so far plus `total` (wall since the bag was
         bound); empty when nothing was marked."""
@@ -355,6 +361,12 @@ def restart_request_clock() -> None:
     so far. Outside an HTTP request there is nothing to restart."""
     if _request_began.get() is not None:
         _request_began.set(time.perf_counter())
+
+
+def http_owner_bag() -> RequestWork | None:
+    """The bag of the HTTP request this context runs in (`http_owner`), which a mark on any
+    of its logical calls marks too; None outside an HTTP request."""
+    return _http_owner.get()
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
@@ -467,10 +479,7 @@ def provider_wait_ms() -> int:
     """The time this request has waited on model providers, a wait still in flight up to
     now included; 0 outside a request."""
     bag = _current.get()
-    if bag is None:
-        return 0
-    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
-    return int(bag.provider_wait_ms + in_flight * 1000.0)
+    return int(bag.provider_wait_ms_at(time.perf_counter())) if bag is not None else 0
 
 
 def admitted_scope() -> tuple[str, str] | None:

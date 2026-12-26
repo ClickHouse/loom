@@ -368,6 +368,10 @@
               "body",
               "options"
             ],
+            "feedback_close": [
+              "body",
+              "options"
+            ],
             "feedback_list": [
               "body",
               "options"

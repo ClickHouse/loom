@@ -268,6 +268,10 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // Its Answers view lists the namespace's labelled answers, and an admin who reads the
+  // note closes a waiting one.
+  "assistant.feedback.list": "admin",
+  "assistant.feedback.close": "admin",
   // Ask to remove… on a meeting, a thread or a decision from one: any reader of the item
   // asks its namespace's admins.
   "knowledge.reports.request_removal": "viewer",
