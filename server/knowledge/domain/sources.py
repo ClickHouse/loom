@@ -231,7 +231,7 @@ NOTION_UNSHARE_MIGRATION = 384
 # The migration whose build first reads a github repository item's `boards` and the
 # kind's `board_rules` option. Either is written only once every live process runs it: an
 # older build refuses the item field on an update and keeps no proposal or board link.
-GITHUB_BOARDS_MIGRATION = 435
+GITHUB_BOARDS_MIGRATION = 438
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract

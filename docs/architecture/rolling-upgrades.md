@@ -21301,8 +21301,8 @@ in ClickHouse as before.
      that each build answers an entity address no record answers as `found: false`
      (`entity_address_across`).
 
-873. **A github source reads boards once every process runs the build that does**
-     (`435_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
+877. **A github source reads boards once every process runs the build that does**
+     (`438_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
      reads a repository item's `boards` and the kind option `board_rules`, lists the
      selected boards in the source's sync turn, writes `member_of` links as the source's
      asserter of each board, `board:<source>/<owner>/<number>`, and keeps the boards'

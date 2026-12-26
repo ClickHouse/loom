@@ -538,7 +538,7 @@ def test_the_journal_files() -> None:
         "435_run_read_items.sql",
         "436_deployment_moves.sql",
         "437_person_address_history.sql",
-        "435_github_boards_gate.sql",
+        "438_github_boards_gate.sql",
     ]
 
 
