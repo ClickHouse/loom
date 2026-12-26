@@ -22417,7 +22417,22 @@ in ClickHouse as before.
      and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
      does not check this rule.
 
-921. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+921. **A failed entry of a put batch answers the class of its error** (no migration; two
+     answer fields added). N answers `category` and `retryable` on a `failed` entry of
+     `knowledge.source.worker.put_batch`: the class the body of a call refused with that
+     error carries over HTTP, and `dependency`, to be sent again, for a dependency's
+     failure; a `BATCH_SPLIT` entry carries neither. N-1 answers neither. The SDKs of N
+     give a push session's error the class its entry names, a lost claim excepted, which
+     reads `dependency` however it arrives, and class the error themselves when the entry
+     names none, as an entry N-1 answered does. During the upgrade one failure can so read
+     as the server's class from a replica on N and as the SDK's from one on N-1, and a
+     replayed answer carries what the build that stored it answered: neither field from
+     N-1, both from N. A client built against N-1 ignores the two fields and classes every
+     such error by its wait and code. No stored row changes, so a rollback needs no step.
+     `tests/unit/test_put_batch_failure_class.py` and
+     `tests/unit/test_sdk_push_session.py` hold the classes.
+
+922. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

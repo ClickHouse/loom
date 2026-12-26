@@ -217,7 +217,8 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
     mint_test_token: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    org, other_org = unique_org("ivf-clustered"), unique_org("ivf-clustered-other")
+    # Neither org id holds a word a refusal must not: a refusal quotes its org.
+    org, other_org = unique_org("clustered"), unique_org("clustered-other")
     writer = mint_test_token(org=org, namespaces=[NS], roles=["admin", "writer"], subject="ada")
     erin = mint_test_token(org=org, namespaces=[NS], read_user_id=ERASED_USER, subject="erin")
     org_admin = mint_test_token(
