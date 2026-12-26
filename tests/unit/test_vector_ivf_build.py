@@ -920,6 +920,86 @@ async def test_a_queued_clusters_build_takes_its_place_by_when_it_was_queued(
     assert ivf_build._turn_order(w.state(build=vi.CLUSTERING)) < ivf_build._turn_order(clusters)
 
 
+async def test_a_graph_namespaces_clusters_build_trains_on_whatever_its_copy_holds(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A graph namespace's clusters build begins by its copy's count, the one that holds
+    its graph until a generation serves (`methods.clustered_enough`): it trains on the
+    rows the copy holds when it begins, though deletes since that count left fewer than
+    the threshold, which read an `ivf` copy as one cluster, and serves a generation. A
+    copy that holds no row is read as one cluster, and trains once it holds one."""
+
+    def graph(vectors: dict[str, np.ndarray]) -> Any:
+        """The world of a namespace whose method is `hnsw`."""
+        w = world(vectors)
+
+        async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> Any:
+            return w.state(method=vi.HNSW)
+
+        monkeypatch.setattr(index_state, "build_state", build_state)
+        return w
+
+    async def clusters_turns(most: int = 10) -> list[str]:
+        out: list[str] = []
+        while out[-1:] not in ([vi.READY], [vi.FAILED]) and len(out) < most:
+            env = w.env()
+            state = ivf_build._clusters_state(env.slots, w.state(method=vi.HNSW))
+            out.append(await ivf_build.turn(state, env, methods.CLUSTERS_SLOT))
+        return out
+
+    w = graph({u: v for u, v in list(_vectors().items())[:150]})
+    assert len(w.chunks) < settings.vector_method_threshold_documents
+
+    assert (await clusters_turns())[-1] == vi.READY
+    [(value, began), *_] = w.written(methods.CLUSTERS_SLOT)
+    assert (value, began["phase"], began["rows"]) == (vi.CLUSTERING, vi.PHASE_TRAIN, 150)
+    assert w.written("build") == [] and len(w.generations_named()) == 1
+
+    w = graph({})
+    assert await clusters_turns() == [vi.READY]
+    assert w.slots[methods.CLUSTERS_SLOT]["detail"]["reason"] == ivf_build.ONE_CLUSTER
+    assert w.written(GEN) == []
+    w.chunks = dict(list(_vectors().items())[:150])
+    await w.fill_copy(w.chunks)
+    aged = vi.AUDIT_SECONDS * 1000
+    env = w.env()
+    state = ivf_build._clusters_state(env.slots, w.state(method=vi.HNSW))
+    await ivf_build.turn(state._replace(build_age_ms=aged), env, methods.CLUSTERS_SLOT)
+    assert w.slots[methods.CLUSTERS_SLOT]["detail"]["phase"] != vi.PHASE_FILL
+
+
+async def test_a_pass_reads_no_clusters_row_the_graph_turns_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `clusters` rows the `hnsw` turns' flight count read reach the clusters builds
+    with the pass (`build.AfterPass.clusters`): the pass reads its own rows alone, and a
+    namespace's clusters build goes on from its row as read there. With no graph
+    namespace to take, it reads no `clusters` row at all."""
+    w = world()
+    w.slots[GEN] = {"value": methods.generation_value(2, "a1b2"), "detail": {}}
+    current = {"method": vi.IVF, "reset": w.reset, "model": MODEL}
+    clusters = {"org": ORG, "namespace": NS, "slot": methods.CLUSTERS_SLOT, "age_ms": 0}
+
+    async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, False
+
+    monkeypatch.setattr(instances, "read_below", read_below)
+    monkeypatch.setattr(ivf_build, "get_client", lambda: None)
+    monkeypatch.setattr(
+        ivf_build, "get_embedder", lambda: SimpleNamespace(model_name=MODEL, dim=DIM)
+    )
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    read = [{**clusters, "value": vi.READY, "detail": current}]
+    after = dataclasses.replace(_after([w.state(method=vi.HNSW)]), clusters=read)
+
+    assert await ivf_build.run_once(after) == {"ivf.ready": 1}
+    assert w.slot_reads == [(ivf_build._OWN_SLOTS, None)] and w.writes == []
+
+    w.slot_reads.clear()
+    await ivf_build.run_once(_after([w.state()]))
+    assert w.slot_reads[0] == (ivf_build._OWN_SLOTS, None)
+
+
 @pytest.mark.parametrize("value", [vi.QUEUED, vi.VERIFYING, vi.FAILED, vi.READY])
 async def test_no_turn_for_a_move_to_ivf_until_the_graph_build_turned_it_off(
     world: Any, value: str
@@ -1390,7 +1470,7 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
 
     read: list[list[str] | None] = []
 
-    async def pass_flights(plane: Any, states: Any, others: Any, refused: Any) -> Any:
+    async def pass_flights(plane: Any, states: Any, others: Any, refused: Any, _: Any) -> Any:
         read.append(refused)
         return budget.Flights()
 
@@ -1405,7 +1485,7 @@ async def test_the_queued_builds_of_every_method_reach_the_gauge(
     assert await build.run_once(plane) == {"ivf.queued": 2}
 
     [after] = handed
-    assert after.refused == ["globex"]
+    assert after.refused == ["globex"] and after.clusters is None
     # no turn ran, so no build in flight was read: the first call reads them, once
     assert read == []
     flights = await after.flights()
@@ -1419,8 +1499,10 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     """A namespace whose method is `hnsw` builds its clusters in its `clusters` row, which
     no build row holds: while it clusters or is checked, it holds a build slot of its org
     beside the build rows (`build.pass_flights`); a ready one, one of a namespace whose
-    method is another and one of an org that takes no work hold none."""
+    method is another and one of an org that takes no work hold none. The plane's rows are
+    read once, by its caller, and another index's by the count."""
     from server.knowledge.app import vector_index_build
+    from server.memory.app import vector_index_build as memory_build
 
     def state(org: str, namespace: str, method: str, value: str = vi.READY) -> IndexState:
         return IndexState(org, namespace, method, 0, 0, False, value, 0, {}, {})
@@ -1451,14 +1533,23 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     plane = vector_index_build.DOCUMENTS
 
-    flights = await build.pass_flights(plane, states, {}, ["globex"])
+    clusters = await build.clusters_rows(plane.spec, states)
+    flights = await build.pass_flights(plane, states, {}, ["globex"], clusters)
 
     assert read == [[methods.CLUSTERS_SLOT]]
     # acme's clustering graph and initech's graph build, then initech's clusters check
     assert flights == budget.Flights(3, Counter({ORG: 1, "initech": 2}))
+    # The memory plane's pass reads the documents' rows itself, as another index's.
+    read.clear()
+    others = {plane.spec: states}
+    flights = await build.pass_flights(memory_build.MEMORY, [], others, ["globex"], [])
+    assert read == [[methods.CLUSTERS_SLOT]]
+    assert flights == budget.Flights(3, Counter({ORG: 1, "initech": 2}))
     # with no namespace whose method is `hnsw`, nothing is read
     read.clear()
-    flights = await build.pass_flights(plane, [state(ORG, "c", vi.IVF)], {}, [])
+    ivf_only = [state(ORG, "c", vi.IVF)]
+    assert await build.clusters_rows(plane.spec, ivf_only) == []
+    flights = await build.pass_flights(plane, ivf_only, {}, [], [])
     assert read == [] and flights == budget.Flights()
 
 

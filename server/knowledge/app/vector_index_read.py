@@ -577,12 +577,17 @@ async def plan(
     # The namespaces whose `method` row says `hnsw`: what each reads where its graph
     # does not serve the request is its fallback (`_fallen`).
     graphs: dict[str, methods.MethodState] = {}
+    # Those of them whose fallback may read their clusters: where one does, the scope and
+    # the withheld sources below are read for it too, and its scan reads no copy.
+    fallen: set[str] = set()
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         full = state.serving == "exact" or class_exact
         if state.configured == "hnsw" and state.source != "default":
             graphs[ns] = state
             full = full or state.fallback == "exact"
+            if _through_clusters(q, state):
+                fallen.add(ns)
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
         elif state.serving == "ivf" and state.source != "default":
@@ -597,7 +602,7 @@ async def plan(
             exact_scan[ns] = full
         elif state.serving != "hnsw":
             legs[ns] = LegPlan(ns, scan, state.graph_skip())
-            if not _through_clusters(q, state):
+            if ns not in fallen:
                 exact_scan[ns] = full
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)
@@ -609,9 +614,6 @@ async def plan(
         if copies and exact_scan and values and not _copy_refused(q)
         else {}
     )
-    # The namespaces whose fallback may read their clusters: where one does, the scope
-    # and the withheld sources below are read for them too.
-    fallen = [ns for ns, state in graphs.items() if _through_clusters(q, state)]
     held: frozenset[str] = frozenset()
     out: AbstractSet[str] = frozenset()
     if graph or clusters or copied or fallen:
@@ -632,7 +634,7 @@ async def _read_legs(
     legs: dict[str, LegPlan],
     graph: list[str],
     clusters: list[str],
-    fallen: list[str],
+    fallen: AbstractSet[str],
     *,
     removals: bool,
     scan: Method,

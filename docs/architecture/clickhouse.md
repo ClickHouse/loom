@@ -1961,7 +1961,7 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | both statements returned a whole page                                                    | the index | none                   | no         |
 
 "The scan" in the table is the namespace's fallback (`methods.fallback_of`: its
-`fallback/documents` row, else `LOOM_VECTOR_GRAPH_FALLBACK`). Under `copy`, the default,
+`fallback` row, else `LOOM_VECTOR_GRAPH_FALLBACK`). Under `copy`, the default,
 it is the class's scan of the coded copy, or the clusters nearest the query once a
 generation of them passed its recall check and the request reads clusters (no filter,
 no withheld source, no rows the caller's label condition leaves out, a page within the
@@ -2439,11 +2439,12 @@ generation of those clusters passed its recall check (`methods.clustered_enough`
 phase `clustering`, reason `copy_not_clustered`), and a search its graph cannot serve
 reads them under the `copy` fallback. The build starts at the count that holds the graph,
 so a graph that grows past the threshold is served by the scan until its clusters are
-verified. The threshold is the size up to which a scan of the copy meets the search
-latency bar (`server/core/vectors/index/thresholds.py`), so that scan costs about the bar
-while the copy is just past it. A start below the threshold would cluster copies the
-threshold reads whole, giving them the clusters' recall floor and upkeep, and would add a
-second count to the build's training and hourly re-check decisions.
+verified, and it trains on whatever rows the copy holds when it begins: deletes since the
+count cannot leave it ready as one cluster while that count still holds the graph. The
+threshold is the size up to which a scan of the copy meets the search latency bar
+(`server/core/vectors/index/thresholds.py`), so that scan costs about the bar while the
+copy is just past it. A start below the threshold would cluster copies the threshold
+reads whole, giving them the clusters' recall floor and upkeep.
 
 **Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,

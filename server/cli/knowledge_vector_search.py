@@ -284,10 +284,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def figure(n: float) -> str:
     """A cost figure as the dashboard prints it: a whole number with separators from
-    1,000 up, else three significant digits, never in exponent form."""
-    if n >= 1000:
+    1,000 up, else three significant digits, never in exponent form. The branch is taken
+    on the rounded figure, so 999.6 prints as 1,000."""
+    rounded = Decimal(f"{n:.3g}")
+    if rounded >= 1000:
         return f"{n:,.0f}"
-    return format(Decimal(f"{n:.3g}"), "f")
+    return format(rounded, "f")
 
 
 def fallback_cost_line(fallback: str, cost: dict[str, Any] | None) -> str:

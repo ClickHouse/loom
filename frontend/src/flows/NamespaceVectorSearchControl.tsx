@@ -239,8 +239,9 @@ function CopyLine({ docs }: { docs: VectorClassStatus }) {
 
 const _smallFigure = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3, useGrouping: false });
 /** A cost figure as the command line prints it: a whole number with separators from 1,000
- *  up, else three significant digits, never in exponent form. */
-export const figure = (n: number) => (n >= 1000 ? fmtInt(n) : _smallFigure.format(n));
+ *  up, else three significant digits, never in exponent form. The branch is taken on the
+ *  rounded figure, so 999.6 prints as 1,000. */
+export const figure = (n: number) => (Number(n.toPrecision(3)) >= 1000 ? fmtInt(n) : _smallFigure.format(n));
 
 /** What the searches a graph cannot serve cost through `fallback`, as the command line
  *  prints it, or with no `cost`, the searches of the last day not read, that it could not

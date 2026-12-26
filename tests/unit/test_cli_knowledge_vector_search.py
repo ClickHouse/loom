@@ -687,11 +687,12 @@ def test_a_cost_figure_prints_whole_from_a_thousand_and_never_in_exponent_form()
         "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, "
         "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured)."
     )
-    assert [cli.figure(n) for n in (0, 0.5, 12.34, 999.4, 1_000, 1_234_567.8)] == [
+    assert [cli.figure(n) for n in (0, 0.5, 12.34, 999.4, 999.6, 1_000, 1_234_567.8)] == [
         "0",
         "0.5",
         "12.3",
         "999",
+        "1,000",
         "1,000",
         "1,234,568",
     ]

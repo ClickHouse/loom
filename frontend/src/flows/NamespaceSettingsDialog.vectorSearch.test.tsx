@@ -680,11 +680,12 @@ describe("NamespaceSettingsDialog document vector search", () => {
       "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, " +
         "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured).",
     );
-    expect([0, 0.5, 12.34, 999.4, 1000, 1234567.8].map(figure)).toEqual([
+    expect([0, 0.5, 12.34, 999.4, 999.6, 1000, 1234567.8].map(figure)).toEqual([
       "0",
       "0.5",
       "12.3",
       "999",
+      "1,000",
       "1,000",
       "1,234,568",
     ]);

@@ -328,8 +328,10 @@ recall check, so a search its graph cannot serve reads the nearest clusters and 
 every row. The index build clusters the copy beside the graph, as it clusters a
 namespace set to `ivf` ([below](#namespaces-read-through-clusters)), in the same build
 slots: it begins once the copy's daily count reaches the threshold, the same count that
-holds the graph, so every namespace held gets its clusters build. Queued clusters builds
-take freed slots oldest first, beside the `ivf` builds. Until the clusters are verified
+holds the graph, so every namespace held gets its clusters build, and it trains on the
+rows the copy holds when it begins, however few the deletes since that count left, so
+the graph it holds serves once they are verified. Queued clusters builds take freed
+slots oldest first, beside the `ivf` builds. Until the clusters are verified
 the scan serves, the status answers phase `clustering` and reason `copy_not_clustered`,
 a search names the namespace in `vector_index_skipped` with reason `building`, and the
 fallback reads the whole copy. A namespace below the threshold serves its graph

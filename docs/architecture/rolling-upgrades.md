@@ -22326,6 +22326,7 @@ in ClickHouse as before.
      `tests/unit/test_authz_restricted_namespace.py` and
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.
+
 915. **`knowledge.get` serves turn ranges in the text it serves** (no migration, nothing
      stored): N's read with `include_turns` serves each turn's `char_start` and
      `char_end`, and each low-confidence span's, in the `content` it answers, which leaves

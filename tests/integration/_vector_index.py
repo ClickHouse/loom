@@ -11,8 +11,11 @@ needs it. `audit_due` makes the ready index's hourly audit due at its next turn,
 `ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
 cluster below the scan threshold, past it once its clusters pass their recall check.
 `ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours
-old, so an erasure waits out none. `copy_counted` writes a namespace's `copy/documents`
-row as the daily count does. `delete_user_copies` deletes a user's copy rows as the user
+old, so an erasure waits out none. `ivf_pass` runs one pass of the `ivf` builds over the
+namespaces it names, as the worker runs it after the `hnsw` turns, and
+`clusters_until_ready` its passes until a namespace set to `hnsw` has its copy clustered
+and checked. `copy_counted` writes a namespace's `copy/documents` row as the daily count
+does. `delete_user_copies` deletes a user's copy rows as the user
 step does, without the re-centre around the deletes.
 """
 
@@ -21,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -218,6 +221,34 @@ async def ivf_turn(org: str, namespace: str) -> str:
 
     env = await vector_ivf_build.read_pass(engine.AfterPass([state], time.monotonic(), [], held))
     return await vector_ivf_build.turn(state, env)
+
+
+async def ivf_pass(*scopes: tuple[str, str]) -> dict[str, int]:
+    """One pass of the `ivf` builds over the (org, namespace) `scopes`, as the worker runs
+    it after the `hnsw` turns (`vector_ivf_build.run_once`): the clusters of an `ivf`
+    namespace, and of one set to `hnsw` whose copy's count reaches the scan threshold.
+    No other org's build holds a slot of the builds in flight."""
+    states = [await index_state.build_state(DOCUMENT_INDEX, o, n) for o, n in scopes]
+    flights = budget.Flights()
+
+    async def held() -> budget.Flights:
+        return flights
+
+    return await vector_ivf_build.run_once(engine.AfterPass(states, time.monotonic(), [], held))
+
+
+async def clusters_until_ready(
+    org: str, namespace: str, *, also: Sequence[tuple[str, str]] = (), passes: int = 8
+) -> int:
+    """The `ivf` passes over a namespace set to `hnsw`, and the namespaces `also` names,
+    until its clusters build is `ready`: how many passes that took. Each first waits for
+    ClickHouse to apply the deletes of the rows the build's rewrite moved, as
+    `ivf_until_ready` does."""
+    for done in range(1, passes + 1):
+        await _rewrites_applied(org, namespace)
+        if await ivf_pass((org, namespace), *also) == {"ivf.ready": 1}:
+            return done
+    raise AssertionError(f"the clusters build is not ready after {passes} passes")
 
 
 async def fills_aged(org: str, namespace: str) -> None:

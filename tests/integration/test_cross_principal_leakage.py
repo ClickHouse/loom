@@ -13787,6 +13787,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     reader of the namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
     from server.core.vectors.index import state as index_state
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
@@ -13887,16 +13888,10 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert [s["scope"] for s in talks["scopes"]] == ["", "agent#1", "agent#2"], talks
 
     # Positive control: the namespace's admin sets what its graph reads while it cannot
-    # serve, and reads it back.
+    # serve, and the answer, the status after the set, reads it back.
     chose = _post(control_plane_url, owner, change, {**at, "fallback": "exact"})
     assert chose.status_code == 200 and chose.json()["changed"] is True, chose.text[:300]
-
-    def fallback() -> str:
-        mine = _post(control_plane_url, owner, status, at)
-        assert mine.status_code == 200, mine.text[:300]
-        return str(whole_scope(mine.json())["fallback"])
-
-    assert fallback() == "exact"
+    assert whole_scope(chose.json())["fallback"] == "exact", chose.text[:300]
 
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["admin"], subject="bob")
@@ -13949,11 +13944,11 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
 
-    # None of the refused calls wrote a method row. A server process answers the status
-    # from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be older than
-    # a refused call, so the rows are read from their store too. Each refused call names
-    # the documents class's whole namespace, whose row is the `method` slot: the owner's
-    # is the only one of either org.
+    # None of the refused calls wrote a method or a fallback row. A server process answers
+    # the status from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be
+    # older than a refused call, so the rows are read from their store too. Each refused
+    # call names the documents class's whole namespace, whose rows are the `method` and
+    # `fallback` slots: the owner's are the only ones of either org.
     assert held() == ("hnsw", "override", 1)
     stored = {
         o: [
@@ -13964,7 +13959,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         for o in (org, other_org)
     }
     assert stored == {org: [(ns, vi.HNSW)], other_org: []}, stored
-    assert fallback() == "exact"  # nor a fallback row
+    chosen = {
+        o: [
+            (r["namespace"], r["value"])
+            for r in _in_process.run(
+                lambda o=o: index_state.read_slots(DOCUMENT_INDEX, [methods.FALLBACK_SLOT], org=o)
+            )
+        ]
+        for o in (org, other_org)
+    }
+    assert chosen == {org: [(ns, "exact")], other_org: []}, chosen
 
 
 def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
