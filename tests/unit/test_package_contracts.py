@@ -87,6 +87,7 @@ CORE_IO = (
     "server.core.vectors.index.methods",
     "server.core.audit_keys",
     "server.core.pg_audit_keys",
+    "server.core.vectors.index.staging",
 )
 
 

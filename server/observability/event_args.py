@@ -1254,14 +1254,15 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
-    the writer rule and kind of the label a write computed; `reply_chars` and `cut`, the
-    reply budget and its cut (`_reply_columns`); each of an assistant answer's facts as
-    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
-    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
-    stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
+    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
+    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
+    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
+    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
+    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
+    marked stages of its own and the result carries no `retrieval_work` partition
+    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
+    odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1309,6 +1310,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(sections, list) and sections:
             # bounded where it is noted: three entries, each URI cut at 160 characters
             out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        out.update(_trail_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
@@ -1337,6 +1339,15 @@ def _writer_columns(work: Any) -> dict[str, str]:
     """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
     names = ("writer_rule", "writer_kind")
     return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
+
+
+def _trail_columns(work: Any) -> dict[str, str]:
+    """An assistant answer's quality trail (`request_work.note_answer_trail`), bounded where
+    it is noted: eight `out_*` keys, each value 32 characters."""
+    trail = getattr(work, "answer_trail", None)
+    if not isinstance(trail, dict):
+        return {}
+    return {str(k): str(v) for k, v in trail.items()}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:
@@ -1811,6 +1822,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "applied": _APPLIED,
         "ignored_args": _IGNORED,
     },
+    "live.query": {"applied": _APPLIED, "ignored_args": _IGNORED},
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
@@ -1900,6 +1912,10 @@ def _positive(value: Any) -> bool:
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A live call is a find when it answered rows; a refused or empty one is not.
+    ("live.query", "calls"): lambda row: (
+        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+    ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
 # by (op, path); every other row of a counted list is one.

@@ -57,7 +57,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
         deployment_scoped=True,
-        maturity="experimental",
+        contract=1,
         idempotent=True,
         audit=True,
         audit_subject=h.consent_link_audit_subject,
@@ -91,7 +91,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.VIEWER,
         skip_namespace_authz=True,
         row_scoped=True,
-        maturity="experimental",
+        contract=1,
         idempotent=True,
     ),
     # The handler decides who may revoke: the consent's person, an org admin whose view

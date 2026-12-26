@@ -133,6 +133,8 @@ if errors.As(err, &e) && e.Code == loom.CodeNotApplied {
 }
 ```
 
+`Reason` holds the refusal's `detail.reason`. `Class` is `loom.ClassDelegationRequired` for an `AUTH_INVALID` whose reason is `delegation_required`, with `ConsentLink` the page to show the person the call acts for and no one else (`Error()` never prints it, and the client neither renews the session nor resends the call), and `loom.ClassLabelRefused` for a `VALIDATION_FAILED` refused for its label, with `Namespaces()` naming what the write read ([refusal reasons](errors.md#refusal-reasons)).
+
 `Detail` returns the `detail` object of a refusal as `json.RawMessage`, for the fields a code adds beside those `*loom.Error` holds. It is `nil` for a redirect and for an answer whose `detail` is missing or is not an object. The object can repeat text of the request, so keep it out of logs; `Error()` does not print it.
 
 An agent refused on a pinned (`PINNED_CONFLICT`) or protected (`LOCKED`) memory gets a `next` there: the `memory.suggest_change` call that [asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change). A text over 16,000 characters is left out of `next`: set it as `Value` before you send. A change a person already rejected has `rejected_on` and no `next`. Show `next` to a person, or send `next.op` with `next.arguments`:

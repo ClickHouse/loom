@@ -1480,8 +1480,8 @@ def test_a_search_lists_the_live_items_it_serves_after_its_documents(
 
 
 def test_a_hit_that_carries_no_label_is_listed_unknown() -> None:
-    """A hit of an answer a build that does not label stored has no `_meta`: the result
-    label lists it `unknown`, never a default audience."""
+    """A hit of an answer stored by a build that does not label documents has no `_meta`:
+    the result label lists it `unknown`, never a default audience."""
     from server.transport import result_labels
 
     hit = _document_hit()

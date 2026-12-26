@@ -16746,7 +16746,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"namespaces", "namespaces_read"}, {"audience", "audience"}},
+	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -17116,4 +17116,14 @@ var appliedFieldOperations = map[string][]appliedField{
 	"tracker.test_signal":                    {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.get":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.render":                  {{"reply_offset", ""}, {"audience", "audience"}},
+}
+
+// Each refusal reason with an error class of its own, by the class's name: an
+// answer whose code is the class's code and whose reason is listed sets Error.Class.
+var reasonClasses = map[string]string{
+	"delegation_required": "DelegationRequired",
+	"derivation_required": "LabelRefused",
+	"derivation_unknown":  "LabelRefused",
+	"derived_from_mirror": "LabelRefused",
+	"label_too_wide":      "LabelRefused",
 }

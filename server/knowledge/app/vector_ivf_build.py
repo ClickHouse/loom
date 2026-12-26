@@ -946,11 +946,14 @@ def _kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_r
 def _widens(cents: ivf.Centroids, probes: int) -> bool:
     """Whether twice the probes are more clusters that the clamp would not cut: the
     fresh tier and the largest clusters of that many stay within the scan threshold.
-    Probes that cover every cluster already widen nothing."""
-    wider = min(len(cents.ids), probes * 2)
-    if wider == min(len(cents.ids), probes):
+    Probes that cover every cluster a route takes already widen nothing: an emptied one
+    is read whatever the probes (`ivf.probe_ids`)."""
+    empty = set(cents.empty)
+    routed = [int(c) for c in cents.ids if int(c) not in empty]
+    wider = min(len(routed), probes * 2)
+    if wider == min(len(routed), probes):
         return False
-    largest = sorted((cents.sizes.get(int(c), 0) for c in cents.ids), reverse=True)[:wider]
+    largest = sorted((cents.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
     return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
 
 
@@ -1141,10 +1144,9 @@ async def read_pass(after: build.AfterPass) -> Pass:
     table rows with the bands they hold. Its builds in flight are the pass's
     (`build.AfterPass.flights`): the budget and the slots are shared with the `hnsw`
     turns and every later build."""
-    with own_write_reads():
-        rows = await index_state.read_slots(
-            DOCUMENT_INDEX, [methods.GENERATION_SLOT, methods.TABLE_SLOT]
-        )
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT, methods.TABLE_SLOT]
+    )
     slots = {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
     bands = {int(r["detail"].get("band") or 0) for r in rows if r["slot"] == methods.TABLE_SLOT} - {
         0

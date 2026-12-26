@@ -157,6 +157,14 @@ ORDER BY posted_at, turn_id
 LIMIT 1
 """
 
+_TURN_BY_DM = """
+SELECT * FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace
+  AND dm_conversation = :dm_conversation AND dm_message_key = :dm_message_key
+  AND dm_message_key <> ''
+LIMIT 1
+"""
+
 _OTHER_SESSION_OWNER = """
 SELECT 1 FROM chat_turns
 WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
@@ -707,6 +715,18 @@ class EmbeddedStore:
 
     async def stops_for(self, holder: str) -> list[str]:
         return [row[0] for row in await self._rows(_STOPS_FOR, {"holder": holder})]
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        args = {
+            "platform": platform,
+            "workspace": workspace,
+            "dm_conversation": dm_conversation,
+            "dm_message_key": dm_message_key,
+        }
+        rows = await self._rows(_TURN_BY_DM, args)
+        return _turn(rows[0]) if rows else None
 
     async def open_in_session(
         self, platform: str, workspace: str, conversation: str, thread: str, requester: str

@@ -14,16 +14,20 @@ import pytest
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
+from server.core import audit_label
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
 from server.memory.app import after_write, embed_queue, learnings, set_after_answer
 from server.memory.app import conflicts as cf
+from server.memory.app import verify as verify_mod
 from server.memory.app import write as write_mod
 from server.memory.domain import review_policy
 from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import MemoryRow, review_gate
+from server.memory.store.rows import build_memory_version_row, identity_key
 from server.observability import cost_accumulator
 from server.settings import settings
 from tests.unit.test_memory_set_verdict import (
@@ -36,7 +40,9 @@ from tests.unit.test_memory_set_verdict import (
     _wire,
 )
 
-_CHECK = cf.check_on_commit  # `_wire` replaces it with a fixed verdict
+# `_wire` replaces each: the check with a fixed verdict, the mark with a record of its call.
+_CHECK = cf.check_on_commit
+_MARK_PEERS = cf.mark_peers_conflicted
 
 
 def _new(**kw: Any):
@@ -52,8 +58,9 @@ async def _steps_ran() -> None:
 
 
 def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
-    """`get_by_id`, which reads a duplicate's canonical row, finds the rows the fake stored
-    and the rows `stored` before the test."""
+    """`get_by_id`, which reads a duplicate's canonical row, and `heads_by_ids_for_write`,
+    which reads the peers a verdict's audit row names, find the rows the fake stored and the
+    rows `stored` before the test."""
 
     async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
         rows = [row for row in ch.heads.values() if row["memory_id"] == memory_id]
@@ -64,15 +71,21 @@ def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
         kept = {k: v for k, v in rows[-1].items() if v is not None or fields[k].is_required()}
         return MemoryRow.model_validate(kept)
 
+    async def by_ids(_org: str, _ns: str, ids: list[str], **_: Any) -> dict[str, MemoryRow]:
+        return {mid: row for mid in ids if (row := await by_id(mid)) is not None}
+
     monkeypatch.setattr("server.memory.store.get_by_id", by_id)
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", by_ids)
 
 
-def _judged(monkeypatch) -> list[dict[str, Any]]:
+def _judged(monkeypatch, *, landed: bool = True) -> list[dict[str, Any]]:
+    """The marks the step sends; each lands unless the row no longer holds the content
+    judged (`landed`)."""
     marks: list[dict[str, Any]] = []
 
     async def mark(**kw: Any) -> bool:
         marks.append(kw)
-        return True
+        return landed
 
     monkeypatch.setattr(cf, "mark_judged_write", mark)
     return marks
@@ -98,6 +111,35 @@ def _drops(monkeypatch) -> list[tuple[Any, ...]]:
     drops: list[tuple[Any, ...]] = []
     monkeypatch.setattr(set_after_answer, "record_drop", lambda *a, **_: drops.append(a))
     return drops
+
+
+def _verdict_rows(calls: Any) -> list[dict[str, Any]]:
+    return [row for row in calls.audit if row["event_type"] == set_after_answer.VERDICT_EVENT]
+
+
+def _assert_verdict_row(
+    calls: Any,
+    out: Any,
+    verdict: str,
+    status: str,
+    peers: list[str] | None = None,
+    labels: list[dict[str, Any]] | None = None,
+) -> None:
+    """The one audit row of a verdict the step landed: the receipt's scope and actor, and a
+    subject of ids and hashes, no value, with the `labels` of the rows it names."""
+    [receipt] = [row for row in calls.audit if row["event_type"] == "memory.set"]
+    [row] = _verdict_rows(calls)
+    assert (row["org"], row["namespace"]) == ("test", "personal")
+    assert row["actor"] == receipt["actor"]
+    assert row["subject"] == {
+        "memory_id": out.memory_id,
+        "memory_key": "release_day",
+        "content_sha256": out.content_sha256,
+        "verdict": verdict,
+        "status": status,
+        "peers": [_PEER_ID] if peers is None else peers,
+        audit_label.FIELD: labels or [],
+    }
 
 
 def _refines(monkeypatch) -> list[dict[str, Any]]:
@@ -201,26 +243,46 @@ async def test_a_new_key_stores_its_label_state_before_its_row(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_conflict_found_after_the_answer_flags_the_row_and_its_peers(monkeypatch) -> None:
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "row_changed"])
+async def test_a_conflict_found_after_the_answer_flags_the_row_and_its_peers(
+    monkeypatch, landed: bool
+) -> None:
+    """The flag and its audit row land while the row holds the content judged; a row that
+    changed since keeps its status and gets no audit row."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
+    _heads(monkeypatch, ch, _existing_row())
     outcomes = _counted(monkeypatch)
+
+    async def mark(**kw: Any) -> str:
+        calls.marked.append(kw)
+        return "conflict" if landed else "moved"
+
+    monkeypatch.setattr(cf, "mark_peers_conflicted", mark)
     out = await write_mod.handle_memory_set(_new())
     assert out.conflict_verdict == "pending" and calls.marked == []
     await _steps_ran()
-    [mark] = calls.marked
-    assert mark["new_memory_id"] == out.memory_id and mark["peer_ids"] == [_PEER_ID]
-    assert mark["expected_sha256"] == out.content_sha256
-    assert outcomes == ["conflicted"]
+    [mark_kw] = calls.marked
+    assert mark_kw["new_memory_id"] == out.memory_id and mark_kw["peer_ids"] == [_PEER_ID]
+    assert mark_kw["expected_sha256"] == out.content_sha256
+    if landed:
+        assert outcomes == ["conflicted"]
+        _assert_verdict_row(calls, out, "conflict", "conflicted")
+    else:
+        assert outcomes == ["created"] and _verdict_rows(calls) == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verdict", ["duplicate", "merge"])
-async def test_a_duplicate_found_after_the_answer_marks_the_row(monkeypatch, verdict: str) -> None:
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "row_changed"])
+async def test_a_duplicate_found_after_the_answer_marks_the_row(
+    monkeypatch, verdict: str, landed: bool
+) -> None:
     """The row is marked a duplicate of its canonical, which a merge also reinforces; either
-    counts as a duplicate and drops nothing, since the row is stored."""
-    ch, _ = _wire(monkeypatch, _duplicate(verdict))
+    counts as a duplicate and drops nothing, since the row is stored. A row that changed
+    since the check keeps its status, reinforces nothing and gets no audit row."""
+    ch, calls = _wire(monkeypatch, _duplicate(verdict))
     _heads(monkeypatch, ch, _existing_row())
-    marks = _judged(monkeypatch)
+    marks = _judged(monkeypatch, landed=landed)
     reinforced = _reinforced(monkeypatch)
     outcomes = _counted(monkeypatch)
     drops = _drops(monkeypatch)
@@ -229,9 +291,37 @@ async def test_a_duplicate_found_after_the_answer_marks_the_row(monkeypatch, ver
     [mark] = marks
     assert mark["memory_id"] == out.memory_id and mark["expected_sha256"] == out.content_sha256
     assert mark["update"](NS()) == {"status": "duplicate", "duplicate_of": _PEER_ID}
-    assert reinforced == ([_PEER_ID] if verdict == "merge" else [])
     assert drops == []
-    assert outcomes == ["duplicate"]
+    if landed:
+        assert reinforced == ([_PEER_ID] if verdict == "merge" else [])
+        assert outcomes == ["duplicate"]
+        _assert_verdict_row(calls, out, verdict, "duplicate")
+    else:
+        assert reinforced == [] and outcomes == ["created"] and _verdict_rows(calls) == []
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_row_keeps_no_hash_of_a_row_tagged_high(monkeypatch) -> None:
+    """A row tagged `sensitivity:high` answers before its verdict (its column is not
+    `high`), and its verdict's audit row keeps no content hash, as its receipt keeps
+    none."""
+    ch, calls = _wire(monkeypatch, _duplicate("duplicate"))
+    _heads(monkeypatch, ch, _existing_row())
+    _judged(monkeypatch)
+    out = await write_mod.handle_memory_set(_new(tags=["sensitivity:high"]))
+    assert out.conflict_verdict == "pending"
+    await _steps_ran()
+    [receipt] = [row for row in calls.audit if row["event_type"] == "memory.set"]
+    [row] = _verdict_rows(calls)
+    assert "content_sha256" not in receipt["subject"]
+    assert row["subject"] == {
+        "memory_id": out.memory_id,
+        "memory_key": "release_day",
+        "verdict": "duplicate",
+        "status": "duplicate",
+        "peers": [_PEER_ID],
+        audit_label.FIELD: [],
+    }
 
 
 @pytest.mark.asyncio
@@ -241,7 +331,7 @@ async def test_a_refinement_found_after_the_answer_retires_its_peers(
 ) -> None:
     """A refinement retires the rows it refines while the row holds the content judged; a
     peer that outranks the row flags it conflicted instead."""
-    ch, _ = _wire(
+    ch, calls = _wire(
         monkeypatch, ConflictResult(verdict="refines", peers=[_peer()], refined_peers=[_peer()])
     )
     outcomes = _counted(monkeypatch)
@@ -261,6 +351,7 @@ async def test_a_refinement_found_after_the_answer_retires_its_peers(
     assert (kw["new_memory_id"], kw["expected_sha256"]) == (out.memory_id, out.content_sha256)
     assert [p.memory_id for p in kw["refined_peers"]] == [_PEER_ID]
     assert outcomes == ["conflicted" if outranked else "created"]
+    assert _verdict_rows(calls) == [], "`memory.auto_supersede` records a refinement"
 
 
 @pytest.mark.asyncio
@@ -409,6 +500,26 @@ async def test_a_late_merge_reinforces_no_row_the_writer_cannot_read(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_late_merge_reinforces_nothing_for_a_caller_that_asked_for_none(
+    monkeypatch,
+) -> None:
+    """A write whose merge may reinforce nothing (`_reinforce`) marks its row a duplicate
+    after the answer and leaves the canonical row unreinforced, as the write that waits
+    does."""
+    ch, calls = _wire(monkeypatch, _duplicate("merge"))
+    _heads(monkeypatch, ch, _existing_row())
+    marks = _judged(monkeypatch)
+    reinforced = _reinforced(monkeypatch)
+    write = _new()
+    write._reinforce = False
+    out = await write_mod.handle_memory_set(write)
+    assert out.conflict_verdict == "pending"
+    await _steps_ran()
+    assert len(marks) == 1 and reinforced == []
+    _assert_verdict_row(calls, out, "merge", "duplicate")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "canonical",
     [
@@ -425,14 +536,14 @@ async def test_a_merge_into_no_decided_row_leaves_the_row_as_it_is(
     """A canonical gone, retired or past its end since the check, or an idea nobody decided
     (the write that waits answers `still_undecided` and stores nothing): the decided save
     stays served."""
-    ch, _ = _wire(monkeypatch, _duplicate("merge"))
+    ch, calls = _wire(monkeypatch, _duplicate("merge"))
     _heads(monkeypatch, ch, *([canonical] if canonical else []))
     marks = _judged(monkeypatch)
     reinforced = _reinforced(monkeypatch)
     outcomes = _counted(monkeypatch)
     await write_mod.handle_memory_set(_new())
     await _steps_ran()
-    assert marks == [] and reinforced == []
+    assert marks == [] and reinforced == [] and _verdict_rows(calls) == []
     assert outcomes == ["created"]
     [(_, [document])] = [i for i in ch.inserts if i[0] == "loom.memory_embeddings"]
     assert document["status"] == "active"
@@ -446,7 +557,7 @@ async def test_a_canonical_marked_a_duplicate_gives_way_to_the_row_it_duplicates
     """Of three near copies saved together, the third's check can pick the second before that
     one is marked a duplicate of the first: the third duplicates the first, so one copy is
     served. A canonical marked a duplicate of the row itself leaves the row served."""
-    ch, _ = _wire(monkeypatch, _duplicate("duplicate"))
+    ch, calls = _wire(monkeypatch, _duplicate("duplicate"))
     marks = _judged(monkeypatch)
     outcomes = _counted(monkeypatch)
     out = await write_mod.handle_memory_set(_new())
@@ -457,6 +568,10 @@ async def test_a_canonical_marked_a_duplicate_gives_way_to_the_row_it_duplicates
     await _steps_ran()
     assert [m["update"](NS())["duplicate_of"] for m in marks] == (["m-first"] if another else [])
     assert outcomes == ["duplicate" if another else "created"]
+    if another:
+        _assert_verdict_row(calls, out, "duplicate", "duplicate", peers=["m-first"])
+    else:
+        assert _verdict_rows(calls) == []
 
 
 @pytest.mark.asyncio
@@ -517,15 +632,18 @@ async def test_a_reviewed_candidate_close_to_a_pinned_row_is_refused(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named", [True, False], ids=["a_peer", "no_peer"])
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "row_changed"])
 async def test_a_close_pinned_row_found_after_the_answer_flags_the_row_conflicted(
-    monkeypatch, named: bool
+    monkeypatch, named: bool, landed: bool
 ) -> None:
     """Whether the writer may read the pinned row or not: the write that waits is refused
-    either way."""
+    either way. A row that changed since the check keeps its status and gets no audit
+    row."""
     peers = [_peer(pinned=True)] if named else []
     verdict = ConflictResult(verdict="rejected", peers=peers, pinned_blocker_id=_PEER_ID)
-    ch, _ = _wire(monkeypatch, verdict)
-    marks = _judged(monkeypatch)
+    ch, calls = _wire(monkeypatch, verdict)
+    _heads(monkeypatch, ch, _existing_row())
+    marks = _judged(monkeypatch, landed=landed)
     outcomes = _counted(monkeypatch)
     monkeypatch.setattr(set_after_answer, "_peer_in_read_scope", lambda _row: named)
     out = await write_mod.handle_memory_set(_new())
@@ -534,7 +652,99 @@ async def test_a_close_pinned_row_found_after_the_answer_flags_the_row_conflicte
     [mark] = marks
     held = NS(conflict_with=["other"])
     assert mark["update"](held) == {"status": "conflicted", "conflict_with": ["other", _PEER_ID]}
+    if landed:
+        assert outcomes == ["conflicted"]
+        _assert_verdict_row(calls, out, "rejected", "conflicted")
+    else:
+        assert outcomes == ["created"] and _verdict_rows(calls) == []
+
+
+def _landing(monkeypatch, verdict: str) -> tuple[Any, Any]:
+    """The step lands `verdict` against the one peer `_PEER_ID`: a conflict, a duplicate or
+    a close pinned row."""
+    if verdict == "conflict":
+        result = ConflictResult(verdict="conflict", peers=[_peer()])
+    elif verdict == "rejected":
+        pinned = [_peer(pinned=True)]
+        result = ConflictResult(verdict="rejected", peers=pinned, pinned_blocker_id=_PEER_ID)
+    else:
+        result = _duplicate(verdict)
+    ch, calls = _wire(monkeypatch, result)
+    _judged(monkeypatch)
+    return ch, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verdict", "status"),
+    [("conflict", "conflicted"), ("duplicate", "duplicate"), ("rejected", "conflicted")],
+)
+async def test_a_verdict_row_carries_the_label_of_each_row_it_names(
+    monkeypatch, verdict: str, status: str
+) -> None:
+    """A peer the writer reads through a removal it holds is named by its id, so the row
+    carries the peer's label: a reader the removal keeps from the peer is kept from it."""
+    ch, calls = _landing(monkeypatch, verdict)
+    removed = _existing_row().model_copy(update={"reach_removed": ["personal:removal"]})
+    _heads(monkeypatch, ch, removed)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    _assert_verdict_row(calls, out, verdict, status, labels=[audit_label.label_of(removed)])
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_writes_verdict_row_carries_its_own_label(monkeypatch) -> None:
+    """A write whose label has removal entries only stays in the target and answers before
+    its verdict; its verdict row carries its label as its receipt does, so a reader the
+    removal keeps from the row is kept from both."""
+    ch, calls = _landing(monkeypatch, "conflict")
+    _heads(monkeypatch, ch, _existing_row())
+
+    async def write_label(*_: Any) -> LabelSet:
+        return LabelSet((), ("org#1:bot",), "bot", "registered_bot")
+
+    async def record_write(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(write_mod, "_write_label", write_label)
+    monkeypatch.setattr(write_mod.labels, "record_write", record_write)
+    out = await write_mod.handle_memory_set(_new(), labelled=True)
+    await _steps_ran()
+    [receipt] = [row for row in calls.audit if row["event_type"] == "memory.set"]
+    labels = receipt["subject"][audit_label.FIELD]
+    assert labels, "the receipt carries the row's label"
+    _assert_verdict_row(calls, out, "conflict", "conflicted", labels=labels)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["peer_gone", "read_fails"])
+async def test_a_verdict_row_names_no_peer_whose_label_it_cannot_read(
+    monkeypatch, read: str
+) -> None:
+    """A peer deleted since the verdict is left out of the row, which cannot read its label.
+    A read of the peers that fails drops the row, counted, and leaves the landed verdict as
+    it is."""
+    ch, calls = _landing(monkeypatch, "conflict")
+    outcomes = _counted(monkeypatch)
+    dropped: list[tuple[str, int]] = []
+    monkeypatch.setattr(set_after_answer.audit, "count_dropped", lambda *a: dropped.append(a))
+    if read == "read_fails":
+
+        async def fails(*_: Any, **__: Any) -> dict[str, MemoryRow]:
+            raise RuntimeError("the store is unreachable")
+
+        monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", fails)
+    else:
+        _heads(monkeypatch, ch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
     assert outcomes == ["conflicted"]
+    if read == "peer_gone":
+        _assert_verdict_row(calls, out, "conflict", "conflicted", peers=[])
+        assert dropped == []
+    else:
+        assert _verdict_rows(calls) == []
+        assert dropped == [(set_after_answer.VERDICT_EVENT, 1)]
 
 
 def _documents(ch: Any) -> list[dict[str, Any]]:
@@ -705,16 +915,22 @@ async def test_a_graph_walk_waits_for_the_verdict_no_longer_than_its_bound(
 
 
 @pytest.mark.parametrize(
-    ("status", "sha", "lands"),
-    [("active", "judged", True), ("active", "revised", False), ("superseded", "judged", False)],
+    ("change", "lands"),
+    [
+        ({}, True),
+        ({"content_sha256": "revised"}, False),
+        ({"status": "superseded"}, False),
+        ({"redacted_at": _NOW}, False),
+    ],
+    ids=["as_judged", "revised", "retired", "redacted"],
 )
 @pytest.mark.asyncio
 async def test_a_late_verdict_lands_only_on_the_live_content_it_judged(
-    monkeypatch, status: str, sha: str, lands: bool
+    monkeypatch, change: dict[str, Any], lands: bool
 ) -> None:
-    """A revision or a retirement landed between the answer and the verdict keeps the
-    verdict off the row; a verdict that lands is the read version + 1."""
-    row = NS(status=status, content_sha256=sha, version=7)
+    """A revision, a retirement or a redaction landed between the answer and the verdict
+    keeps the verdict off the row; a verdict that lands is the read version + 1."""
+    row = _existing_row().model_copy(update={"content_sha256": "judged", "version": 7} | change)
     written: list[dict[str, Any]] = []
 
     async def write_versions_by_ids(_org, _ids, update, *, skip, judged, **_: Any) -> int:
@@ -733,6 +949,163 @@ async def test_a_late_verdict_lands_only_on_the_live_content_it_judged(
     )
     assert landed is lands
     assert written == ([{"status": "duplicate", "version": 8}] if lands else [])
+
+
+def _rendered(text: str) -> str:
+    """An object's text as the JSON column renders it: a whole float as an integer."""
+    return json.dumps(
+        json.loads(text, parse_float=lambda n: int(float(n)) if float(n).is_integer() else float(n))
+    )
+
+
+def _stored_beside_a_peer(monkeypatch, ch: Any) -> Any:
+    """`ch` answers what a landing verdict reads: the ids' keys, each head with its value as
+    the JSON column renders it, and the live documents. Returns the current head of an id."""
+    peer = build_memory_version_row(_existing_row())
+    ch.heads[identity_key(peer)] = peer
+    others = ch.query_all
+
+    def head(memory_id: str) -> dict[str, Any]:
+        [row] = [row for row in ch.heads.values() if row["memory_id"] == memory_id]
+        return row
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
+            return [row for row in ch.heads.values() if row["memory_id"] in params["ids"]]
+        if "FROM loom.memory_embeddings FINAL" in sql:
+            newest = {identity_key(d): d for d in sorted(_documents(ch), key=_version)}
+            return [d for d in newest.values() if d["memory_key"] in params["k"]]
+        rows = await others(sql, params, **kw)
+        if "FROM loom.memory FINAL" not in sql:
+            return rows
+        served = [_rendered(r["value"]) if r["value"].startswith("{") else "" for r in rows]
+        return [
+            {**r, "value": text or r["value"], "value_text": r["value"], "value_json": text or "{}"}
+            for r, text in zip(rows, served, strict=True)
+        ]
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+    monkeypatch.setattr(verify_mod, "get_client", lambda: ch)
+    monkeypatch.setattr(cf, "mark_peers_conflicted", _MARK_PEERS)
+    return head
+
+
+def _version(row: dict[str, Any]) -> int:
+    return int(row["version"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verdict", "between", "status"),
+    [
+        ("conflict", "verified", "conflicted"),
+        ("rejected", "verified", "conflicted"),
+        ("duplicate", "verified", "duplicate"),
+        ("conflict", "pinned", "conflicted"),
+        ("conflict", "edited", "active"),
+        ("conflict", "redacted", "active"),
+    ],
+)
+async def test_a_verdict_lands_on_the_row_as_changed_while_its_check_ran(
+    monkeypatch, verdict: str, between: str, status: str
+) -> None:
+    """memory.verify stores the hash of the value as served, `{"limit": 5}` for the text
+    `{"limit": 5.0}`: the same content, which takes the verdict on its row and on its search
+    document, and stays verified. An edited or a redacted row takes none, and its peer stays
+    as it is."""
+    results = {
+        "conflict": ConflictResult(verdict="conflict", peers=[_peer()]),
+        "rejected": ConflictResult(
+            verdict="rejected", peers=[_peer(pinned=True)], pinned_blocker_id=_PEER_ID
+        ),
+        "duplicate": _duplicate("duplicate"),
+    }
+    ch, calls = _wire(monkeypatch, results[verdict], existing_by_id=_existing_row())
+    head = _stored_beside_a_peer(monkeypatch, ch)
+    check = cf.check_on_commit
+    at_verdict: list[dict[str, Any]] = []
+
+    async def changed_meanwhile(**kw: Any) -> ConflictResult:
+        [row] = [r for r in ch.heads.values() if r["memory_id"] != _PEER_ID]
+        memory_id = row["memory_id"]
+        if between == "verified":
+            read = await memory_repo.heads_by_ids_for_write("test", "personal", [memory_id])
+            sha = verify_mod.current_content_sha256(read[memory_id])
+            assert sha != row["content_sha256"]
+            await verify_mod.write_attestation(
+                read[memory_id], actor="human:ann", verified_at=_NOW, sha=sha, via=""
+            )
+        elif between == "redacted":  # a mutation: no version, and the stored hash stays
+            row.update(value=REDACTED_VALUE, redacted_at=_NOW)
+        else:
+            value = {"limit": 6}
+            changed = {"value": json.dumps(value), "content_sha256": sha256_value(value)}
+            row.update(
+                {"pinned": 1} if between == "pinned" else changed, version=row["version"] + 10
+            )
+        at_verdict.append(dict(head(memory_id)))
+        return await check(**kw)
+
+    monkeypatch.setattr(cf, "check_on_commit", changed_meanwhile)
+    out = await write_mod.handle_memory_set(_new(value={"limit": 5.0}))
+    await _steps_ran()
+    [before], row = at_verdict, head(out.memory_id)
+    lands = status != "active"
+    assert (row["status"], row["version"]) == (status, before["version"] + lands)
+    kept = ("value", "content_sha256", "verified_by", "verified_sha256", "pinned")
+    assert {c: row[c] for c in kept} == {c: before[c] for c in kept}
+    assert max(_documents(ch), key=_version)["status"] == status
+    assert len(_verdict_rows(calls)) == lands
+    assert head(_PEER_ID)["status"] == (
+        "conflicted" if lands and verdict == "conflict" else "active"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "retires"),
+    [
+        ({"content_sha256": sha256_value({"limit": 5})}, True),
+        ({"value": {"limit": 6}, "value_text": '{"limit": 6}', "content_sha256": "new"}, False),
+        ({"value": "[REDACTED]", "value_text": REDACTED_VALUE, "redacted_at": _NOW}, False),
+    ],
+    ids=["verified", "edited", "redacted"],
+)
+async def test_a_late_refinement_retires_its_peers_while_the_row_holds_the_content_judged(
+    monkeypatch, change: dict[str, Any], retires: bool
+) -> None:
+    row = _existing_row().model_copy(
+        update={
+            "memory_id": "m-later",
+            "value": {"limit": 5},
+            "value_text": '{"limit": 5.0}',
+            "content_sha256": sha256_value({"limit": 5.0}),
+        }
+        | change
+    )
+    retired: list[str] = []
+
+    async def by_id(*_: Any, **__: Any) -> MemoryRow:
+        return row
+
+    async def supersede(_org: str, victims: list[dict[str, Any]], **_: Any) -> int:
+        retired.extend(v["memory_id"] for v in victims)
+        return len(victims)
+
+    monkeypatch.setattr("server.memory.store.get_by_id", by_id)
+    monkeypatch.setattr("server.memory.store.supersede_duplicates", supersede)
+    await cf.apply_refines(
+        org="test",
+        namespace="personal",
+        new_memory_id=row.memory_id,
+        new_memory_key=row.memory_key,
+        refined_peers=[_peer()],
+        expected_sha256=sha256_value({"limit": 5.0}),
+        record_into={},
+        by_decision=True,
+        ch=object(),
+    )
+    assert retired == ([_PEER_ID] if retires else [])
 
 
 def _queued(monkeypatch) -> list[list[str]]:

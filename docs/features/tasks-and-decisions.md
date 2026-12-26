@@ -1930,7 +1930,9 @@ repository the call names. A repository the caller cannot read answers as an unk
 namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
 the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read. A `knowledge.get` of several documents (`items`) is judged by the rules of
+handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its handler by the rules of the
+answer's home namespace, once the handler has admitted the caller to label the run and found they read that namespace
+as a viewer, before the label is stored. A `knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
 as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
@@ -1983,7 +1985,9 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 `code.repo_group.set`, `code.repo_group.list` and `code.repo_group.delete`, `collection.create` (its handler checks the
 `parent` it adds to, whose rules do not judge the call), `grants.accept_invite`, and `namespace.join`, `namespace.leave`,
 `namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
-the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
+the handler admits on the org, the first `namespace.register` of a name, which needs no role on it, or an
+`assistant.feedback.submit` label by the run's asker or a member of its audience who does not read the answer's home
+namespace.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
 namespace that holds the decision.
@@ -1992,8 +1996,8 @@ namespace that holds the decision.
 gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
 `judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
 it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
-(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
-parsed first, so one that does not parse is refused whatever the operation.
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`, `assistant.feedback.submit`)
+included. Candidate `rules` are parsed first, so one that does not parse is refused whatever the operation.
 
 The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
 their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives

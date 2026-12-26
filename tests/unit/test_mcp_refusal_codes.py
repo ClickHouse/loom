@@ -5,19 +5,30 @@ the code has to be there for a client to tell a wrong argument from a missing
 grant or a missing row. Each case sends one request to both transports: HTTP
 answers `detail.code`, MCP answers `structuredContent.code`; an unavailable
 backend (503) answers over MCP as a JSON-RPC error whose `data.code` is HTTP's.
+A refusal reason's text names the reason and its next step.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
 
 import server.transport.mcp_call as mcp_call
-from server.core.errors import NotFoundError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    NotFoundError,
+    RunLabelUnavailableError,
+)
+from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
+from server.transport.mcp_refusals import classify_tool_errors
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
+
+CONSENT_LINK = "https://loom.example/consent/abc"
 
 
 @pytest.fixture
@@ -136,3 +147,96 @@ def test_a_registry_read_between_gate_and_handler_never_defaults_the_namespace(
     # A JSON-RPC error, as for any unavailable backend, with the code HTTP answers.
     assert r.json()["detail"]["code"] == out["error"]["data"]["code"] == "BACKEND_UNAVAILABLE"
     assert reached == ["handler", "handler"] and defaulted == []
+
+
+def _refusal(row: Refusal) -> LoomServerError:
+    """The error a handler raises for `row`: its code, status and reason, and a value for
+    each key the row carries. The code and status are set on the instance: a subclass made
+    here would stay among `LoomServerError.__subclasses__()`, which other tests walk."""
+    carried = {k: "x" for k in row.carries if k != "next_step"}
+    if "consent_link" in row.carries:
+        carried["consent_link"] = CONSENT_LINK
+    raised = LoomServerError("refused", reason=row.reason, **carried)
+    raised.code, raised.status_code = row.code, row.status
+    return raised
+
+
+def _mcp_answer(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict[str, Any]:
+    async def _raise(_inp: Any) -> Any:
+        raise error
+
+    probe = serve_probe(monkeypatch, handler=_raise)
+    params = {"name": TOOL, "arguments": {"org": "acme", "namespace": "team"}}
+    # Classified as the transport answers a call (`server.transport.mcp`).
+    called = asyncio.run(mcp_call._call_tool(1, params, auth=probe["tokens"]["alice"]))
+    return classify_tool_errors(called)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [r for r in REFUSALS if 400 <= r.status < 500 and r.status != 401],
+    ids=lambda r: r.reason,
+)
+def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
+    monkeypatch: pytest.MonkeyPatch, row: Refusal
+) -> None:
+    res = _mcp_answer(monkeypatch, _refusal(row))["result"]
+    text = res["content"][0]["text"]
+    assert res["isError"] is True
+    assert text.startswith(f"{row.code} ({row.reason}): refused")
+    if row.next_step:
+        assert f"Next: {row.next_step}" in text
+        assert res["structuredContent"]["next_step"] == row.next_step
+    else:
+        assert "Next:" not in text and "next_step" not in res["structuredContent"]
+
+
+def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = REFUSALS_BY_REASON["delegation_required"]
+    out = _mcp_answer(monkeypatch, _refusal(row))
+    assert "result" not in out
+    assert f"({row.reason})" in out["error"]["message"]
+    assert CONSENT_LINK not in json.dumps(out["error"])
+    assert out["error"]["data"]["next_step"] == row.next_step
+
+
+def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = REFUSALS_BY_REASON["run_label_unavailable"]
+    # Raised before any write, so it says itself that a resend can pass.
+    error = RunLabelUnavailableError("not recorded", cause="store_unavailable")
+    error.extra["retryable"] = True
+    out = _mcp_answer(monkeypatch, error)
+    data = out["error"]["data"]
+    step = "Retry after 5 seconds."
+    assert (data["code"], data["reason"], data["next_step"]) == (row.code, row.reason, step)
+    assert f"Next: {step}" in out["error"]["message"]
+    assert "(retry after" not in out["error"]["message"]
+    # A 5xx of a handler that may have written names no retry.
+    out = _mcp_answer(monkeypatch, _refusal(row))
+    assert out["error"]["data"]["retryable"] is False
+    assert "next_step" not in out["error"]["data"]
+
+
+@pytest.mark.parametrize(
+    ("said", "suffix"),
+    [
+        ({}, True),
+        ({"next_step": "Send it again."}, False),
+        ({"reason": "rate_limiter_unavailable"}, False),
+    ],
+    ids=["no step", "its own step", "its reason's step"],
+)
+def test_a_gate_failure_adds_the_wait_only_where_no_step_says_it(
+    said: dict[str, str], suffix: bool
+) -> None:
+    """Fails when a gate's 503 that names its step, its own or its reason's row, also adds
+    the retry hint after it, or when one that names none leaves the wait out."""
+    error = BackendUnavailableError("not read", retry_after_s=5)
+    error.extra.update(said)
+    message = mcp_call.gate_unavailable(1, "memory.set", error)["error"]["message"]
+    assert message.endswith(" (retry after 5 s)") is suffix
+    assert ("Next:" in message) is not suffix

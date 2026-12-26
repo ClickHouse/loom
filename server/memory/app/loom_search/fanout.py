@@ -441,21 +441,21 @@ async def _filtered_knowledge(
     # The facet counts are the first search's: a wider one counts none.
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
     return _Knowledge(
-        section,
-        lexical,
-        notes,
-        tuple(applied),
-        archived,
-        literal,
-        uncreated,
-        rerank,
-        documents,
-        tier,
-        served._unreached,
-        served._repo_dropped,
-        first._facet_leg,
-        first._facet_mirrors_unread,
-        tuple(served._vector),
+        section=section,
+        lexical=lexical,
+        notes=notes,
+        applied=tuple(applied),
+        archived=archived,
+        literal=literal,
+        no_created_at=uncreated,
+        rerank=rerank,
+        documents_folded=documents,
+        tier=tier,
+        unreached=served._unreached,
+        repo_dropped=served._repo_dropped,
+        facet_leg=first._facet_leg,
+        facet_mirrors_unread=first._facet_mirrors_unread,
+        vector=tuple(served._vector),
     )
 
 
@@ -883,49 +883,34 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    (
-        section,
-        lexical,
-        notes,
-        applied,
-        archived,
-        literal,
-        uncreated,
-        rerank,
-        documents,
-        tier,
-        unreached,
-        repo_dropped,
-        facet_leg,
-        mirrors_unread,
-        vector,
-    ) = knowledge
+    section = knowledge.section
     leg = knowledge_leg(
-        lexical,
+        knowledge.lexical,
         section.get("namespaces_skipped") or [],
         # A mirror check the facet counts lost drops the hits' mirrored copies too.
-        sources_unread=isinstance(sources, coverage_sources.SourcesUnread) or mirrors_unread,
-        tier=tier,
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread)
+        or knowledge.facet_mirrors_unread,
+        tier=knowledge.tier,
     )
-    leg.rerank = rerank
-    leg.vector = list(vector) or None
+    leg.rerank = knowledge.rerank
+    leg.vector = list(knowledge.vector) or None
     result = SectionResult(
         "knowledge",
         section,
         leg,
-        applied=list(applied),
-        literal=literal,
-        documents_folded=documents,
-        looked=Looked(unreached, repo_dropped=repo_dropped),
+        applied=list(knowledge.applied),
+        literal=knowledge.literal,
+        documents_folded=knowledge.documents_folded,
+        looked=Looked(knowledge.unreached, repo_dropped=knowledge.repo_dropped),
     )
-    if facet_leg is not None:
-        result.legs.append(facet_leg)
-    result.notes.add(notes)
+    if knowledge.facet_leg is not None:
+        result.legs.append(knowledge.facet_leg)
+    result.notes.add(knowledge.notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
-    if archived:
-        result.trimmed["archived"] = archived
-    if uncreated:
-        result.trimmed["no_created_at"] = uncreated
+    if knowledge.archived:
+        result.trimmed["archived"] = knowledge.archived
+    if knowledge.no_created_at:
+        result.trimmed["no_created_at"] = knowledge.no_created_at
     if not isinstance(sources, coverage_sources.SourcesUnread):
         result.sources = list(sources)
     return result

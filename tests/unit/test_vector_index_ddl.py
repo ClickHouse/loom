@@ -71,6 +71,23 @@ def test_the_index_takes_the_stored_width(width: int) -> None:
     assert vid.rewrite_statement(sql, 3072) == _create()
 
 
+def test_each_staging_table_takes_the_stored_width() -> None:
+    """A build moves a staging partition into its index table with `REPLACE PARTITION`,
+    which ClickHouse refuses unless both tables declare the same index: the runner
+    renders each staging table's index at the deployment's width and its quantization,
+    as it renders the index table's."""
+    (path,) = MIGRATIONS.glob("*_vector_staging_tables.sql")
+    creates = split_statements(path.read_text())
+    assert len(creates) == 2 and all(vid.declares_index(stmt) for stmt in creates)
+    for stmt in creates:
+        assert _declared(vid.rewrite_statement(stmt, 1024)) == vid.index_type(1024)
+    ch = _Recorder()
+    migrate._apply_file(ch, path, dry=False, coded=True, codec_dim=1024)  # type: ignore[arg-type]
+    sent = [sql for sql, _ in ch.sent]
+    assert [_declared(sql) for sql in sent] == [vid.index_type(1024)] * 2
+    assert all("'cosineDistance', 1024, 'i8'," in sql for sql in sent)
+
+
 def test_a_plain_deployment_takes_the_configured_width(monkeypatch: pytest.MonkeyPatch) -> None:
     """With plain vector tables the runner resolves no codec width: the index takes
     LOOM_EMBEDDING_DIM, the width such a deployment's vectors have."""

@@ -188,25 +188,31 @@ class FakePg:
                 {
                     "namespace": ns,
                     "slot": slot,
-                    "value": self.rows[(o, ns, slot)]["value"],
-                    "reason": self.rows[(o, ns, slot)]["detail"].get("reason"),
-                    "model": self.rows[(o, ns, slot)]["detail"].get("model"),
-                    "total": self.rows[(o, ns, slot)]["detail"].get("total"),
+                    "value": row["value"],
+                    "reason": row["detail"].get("reason"),
+                    "model": row["detail"].get("model"),
+                    "total": row["detail"].get("total"),
+                    "keeps_old_graph": slot == vi.BUILD
+                    and vi.serving_graph(row["value"], row["detail"]) is not None,
                 }
                 for o, ns, slot in keys
                 if o == args[0]
+                for row in [self.rows[(o, ns, slot)]]
             ]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
             return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
         if sql == s.GRAPH_BYTES_HELD:
-            held = [
-                (o, ns, vi.graph_bytes(row["detail"].get(vi.GRAPH_BYTES)))
-                for (o, ns, slot), row in self.rows.items()
-                if slot == vi.BUILD
-                and (row["value"] == vi.READY or vi.READY_AT in row["detail"])
-                and self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
-            ]
+            # A ready graph, one catching up, and a graph a build keeps serving, at the
+            # figure that graph's build recorded.
+            held: list[tuple[str, str, int]] = []
+            for (o, ns, slot), row in self.rows.items():
+                graph = vi.serving_graph(row["value"], row["detail"])
+                indexed = self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
+                ready = row["value"] == vi.READY or vi.READY_AT in row["detail"]
+                if slot == vi.BUILD and indexed and (ready or graph is not None):
+                    facts = row["detail"] if graph is None else graph
+                    held.append((o, ns, vi.graph_bytes(facts.get(vi.GRAPH_BYTES))))
             return [
                 {
                     "deployment": sum(n for _, _, n in held),

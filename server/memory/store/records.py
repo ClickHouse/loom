@@ -894,7 +894,8 @@ async def first_versions(
 # (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
 # Each version is a row of its own, read under the request's label condition.
 _WRITER_VERSIONS = """
-SELECT memory_key, version, toStringCutToZero(content_sha256) AS sha
+SELECT agent, user_id, session_id, memory_key, version,
+  toStringCutToZero(content_sha256) AS sha
 FROM loom.memory_versions
 WHERE org = {org:String}
   AND /*label*/
@@ -909,19 +910,20 @@ async def writer_versions(
     writers: Iterable[tuple[str, str, str, str]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, list[Version]]:
-    """Key -> every version of it its writer holds, with its content hash, in no order, for
-    each `(agent, user_id, session_id, memory_key)` of `writers`, bound a slice at a time;
-    a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
+) -> dict[tuple[str, str, str, str], list[Version]]:
+    """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
+    key that writer holds, with its content hash, in no order, bound a slice at a time; a
+    slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
     listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
     sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )
-    out: dict[str, list[Version]] = {}
+    out: dict[tuple[str, str, str, str], list[Version]] = {}
     for r in rows:
-        out.setdefault(str(r["memory_key"]), []).append(Version(int(r["version"]), str(r["sha"])))
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        out.setdefault(writer, []).append(Version(int(r["version"]), str(r["sha"])))
     return out
 
 
@@ -1299,6 +1301,19 @@ async def _in_scope(
     }
     sql = sql.replace("/*scope*/", scope_and(scope, params))
     return await label_scope.filled(sql, params, org=org, targets=[namespace]), params
+
+
+async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The namespaces of `org` holding a decision record of any status or writer, but the
+    mirrors and code stores, in name order: where an org-wide person erasure looks for the
+    decisions naming the person by key, whoever confirmed it."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT namespace FROM loom.memory_records WHERE org = {org:String}"
+        f" AND schema_name = {{schema:String}} AND {naming.not_reserved_sql()}"
+        " ORDER BY namespace",
+        params={"org": org, "schema": SCHEMA_NAME},
+    )
+    return [str(r["namespace"]) for r in rows]
 
 
 async def namespaces_holding(

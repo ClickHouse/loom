@@ -13,6 +13,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -225,30 +226,92 @@ async def test_a_record_made_active_on_a_key_with_no_head_becomes_its_head(
     assert stores.clickhouse == [R1] and not governance_journal.bypasses()
 
 
+_PKEYS = ("pk-ana",)
+
+
 @pytest.mark.parametrize(
-    ("scrub", "dropped"), [(False, ()), (True, ("conflicts", "conflict_classes", "priors"))]
+    ("scrub", "conflict_keys", "dropped", "held_dropped"),
+    [
+        (False, None, (), []),
+        (True, None, ("conflicts", "conflict_classes", "priors"), []),
+        (True, _PKEYS, (), [(["owner_ref", "decision_maker_ref"], list(_PKEYS))]),
+    ],
 )
 async def test_a_job_entry_rewritten_takes_its_rows_and_their_classes_together(
-    stores: _Stores, monkeypatch: pytest.MonkeyPatch, scrub: bool, dropped: tuple[str, ...]
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    scrub: bool,
+    conflict_keys: Any,
+    dropped: tuple[str, ...],
+    held_dropped: list[tuple[list[str], list[str]]],
 ) -> None:
     """Fails when a rewrite of an open job's entry sets its record rows without the class
-    list beside them, which would pair the new rows with the classes of the old, or when
-    a scrubbing rewrite drops the conflict rows and leaves their classes."""
+    list beside them, which would pair the new rows with the classes of the old, when a
+    scrubbing rewrite drops the conflict rows and leaves their classes, or when one asked
+    to delete the conflicts holding some person keys alone drops every conflict the job
+    carries."""
     from server.core import jobs
     from server.memory.store import pg_records
 
     rewrites: list[tuple[str, dict[str, Any], tuple[str, ...]]] = []
+    filtered: list[tuple[list[str], list[str]]] = []
 
     async def rewrite(*args: Any, drop: tuple[str, ...] = (), **_k: Any) -> list[float]:
         rewrites.append((str(args[4]), dict(args[5]), tuple(drop)))
         return []
 
+    async def execute(self: _Conn, sql: str, *args: Any) -> str:
+        if sql == pg_records._DROP_HELD_CONFLICTS:
+            assert (args[:3], args[3]) == (("acme", "team", UUID(R1)), pg_records.KIND)
+            filtered.append((list(args[4]), list(args[5])))
+        return "OK"
+
     monkeypatch.setattr(jobs, "rewrite_memory", rewrite)
+    monkeypatch.setattr(_Conn, "execute", execute)
     stores.pending = {R1: 2}
     await pg_records.restamp_heads(
-        "acme", "team", "decision", KEY, [_row(R1, 3)], {}, {R1: 2}, scrub=scrub, whole=False
+        "acme",
+        "team",
+        "decision",
+        KEY,
+        [_row(R1, 3)],
+        {},
+        {R1: 2},
+        scrub=scrub,
+        whole=False,
+        conflict_keys=conflict_keys,
     )
     [(rid, entry, drop)] = rewrites
     assert rid == R1 and drop == dropped
+    assert filtered == held_dropped
     assert entry["record_classes"] == ["asserted"]
     assert len(entry["records"]) == 1 and "source_class" not in entry["records"][0]
+
+
+@pytest.mark.parametrize("conflict_keys", [None, _PKEYS])
+async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_asked(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch, conflict_keys: Any
+) -> None:
+    """Fails when a rewrite asked to delete the conflict rows holding some person keys
+    alone deletes every conflict row naming the record, in ClickHouse or in an open job
+    that carries the record, or the reverse."""
+    deleted: list[Any] = []
+
+    async def delete_below(*_a: Any, conflict_keys: Any = None, **_k: Any) -> None:
+        deleted.append(conflict_keys)
+
+    async def no_wait(_leases: Any) -> None:
+        return None
+
+    monkeypatch.setattr(record_rewrites, "delete_below", delete_below)
+    monkeypatch.setattr(pg, "wait_out", no_wait)
+    changes = {R1: _change()}
+    assert (
+        await record_app.restamp_records(
+            "acme", "team", "decision", KEY, changes, scrub=True, conflict_keys=conflict_keys
+        )
+        == 1
+    )
+    assert deleted == [conflict_keys]
+    filtered = [sql for sql in stores.log if sql.startswith("UPDATE loom.jobs j SET payload")]
+    assert len(filtered) == (conflict_keys is not None)

@@ -2823,7 +2823,9 @@ class KnowledgeSourceUnresolved(BaseModel):
     truncated: bool = False
     # When the check worker last ended a lap of looking up again the namespace's links no
     # namespace held; the same for every source of the namespace. Null for a source with no
-    # checked link, or before the worker's first recheck lap of the namespace ends.
+    # checked link, or before the worker's first turn of the namespace. That turn ends a
+    # lap before it checks any link, so until the next lap ends this predates the checks
+    # the counts hold.
     checked_at: AwareDatetime | None = None
     # False while the check worker's first walk of the namespace's links runs: links not
     # checked yet are in no count, so an empty report does not mean every link resolves.
@@ -4502,7 +4504,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # The source's live documents a read serves the caller, most recently ingested first,
-    # at most 200.
+    # at most 200: of a source every reader of the namespace reads, the 200 the sync most
+    # recently wrote, less those a read leaves out for the caller.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None

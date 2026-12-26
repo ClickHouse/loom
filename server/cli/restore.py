@@ -946,11 +946,11 @@ async def _reconcile(
     from server.core import pg
     from server.memory.app import restore_reconcile
 
-    # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
-    # before the point and commit after it, and running either again changes nothing
-    # else. Erasures from the point alone: every step of one ran before its completion,
-    # so one completed before the point is in the restored store, and running it again
-    # would delete what the user wrote after it.
+    # Revisions and redactions from `pg.write_margin()` before the point: one could draw
+    # its time before the point and commit after it, and running either again changes
+    # nothing else. Erasures from the point alone: every step of one ran before its
+    # completion, so one completed before the point is in the restored store, and running
+    # it again would delete what the user wrote after it.
     after = point - pg.write_margin()
     erasures, still_open, redactions, indexes = await _listed(store, point, after, steps)
     if store == "clickhouse":

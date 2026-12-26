@@ -1044,7 +1044,9 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
     from server.memory.app.conflicts import mark_peers_conflicted
 
     rows = {
-        "n1": SimpleNamespace(status=status, conflict_with=[], content_sha256=sha),
+        "n1": SimpleNamespace(
+            status=status, conflict_with=[], content_sha256=sha, redacted_at=None
+        ),
         "q": SimpleNamespace(status="superseded", conflict_with=[], content_sha256="q"),
     }
 

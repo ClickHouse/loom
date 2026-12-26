@@ -537,7 +537,7 @@ class _Fit:
             min_reply_chars=size + MIN_MARGIN_CHARS,
             bound_by=self.bound_by,
             chars=self.chars,
-            narrow=self.shape.narrow,
+            narrow=self.shape.narrow_for(self.payload),
             hints=NARROW_HINTS,
         )
 

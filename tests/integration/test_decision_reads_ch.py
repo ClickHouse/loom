@@ -186,7 +186,7 @@ async def test_a_single_version_decision_reads_as_one_current_version_with_its_e
     )
     assert head is not None
 
-    (version,) = (await versions(org, NS, [key]))[key]
+    (version,) = (await versions(org, NS, [key]))[(NS, AGENT, "-", "-", key)]
     assert (version.version_id, version.status, version.current) == (rid, "active", True)
     assert version.texts["outcome"] == "Blue-green"
     assert [(e.source_uri, e.record_ids) for e in version.edges] == [(URI, ())]
@@ -272,7 +272,7 @@ async def test_a_closed_record_joins_the_key_and_leaves_its_active_one(org: str)
     assert {str(f["field_name"]): str(f["value_string"]) for f in fields}["outcome"] == (
         "One queue a tenant"
     )
-    read = (await versions(org, NS, [key]))[key]
+    read = (await versions(org, NS, [key]))[(NS, AGENT, "-", "-", key)]
     assert [(v.version_id, v.status, v.current) for v in read] == [
         (closed, "superseded", False),
         (rid, "active", True),
@@ -280,7 +280,7 @@ async def test_a_closed_record_joins_the_key_and_leaves_its_active_one(org: str)
     # A closed record said after the active one's write stays behind it: the active
     # record is current, as the record history answers it.
     later = await _closed(org, key, record, said=utc_now() + timedelta(days=1))
-    read = (await versions(org, NS, [key]))[key]
+    read = (await versions(org, NS, [key]))[(NS, AGENT, "-", "-", key)]
     assert [(v.version_id, v.current) for v in read] == [
         (closed, False),
         (rid, True),
