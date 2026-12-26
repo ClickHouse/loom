@@ -6,6 +6,7 @@ against main's `Withheld.hides_address` and `kept`."""
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -545,7 +546,7 @@ async def test_group_evidence_is_read_on_every_check_and_no_admission_is_kept(
 
 
 async def test_a_workers_copies_share_a_group_and_are_each_judged_by_their_own_read(
-    evidence: Evidence,
+    evidence: Evidence, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plan, traits = _plan("worker-assigned", "ana")
     fresh, old = (
@@ -557,14 +558,26 @@ async def test_a_workers_copies_share_a_group_and_are_each_judged_by_their_own_r
     stored = {group.id: StoredList(SRC, group.access_json, False)}
     copies = {
         b"fresh": MirroredCopy(group.id, fresh.checked_at),
+        b"read with it": MirroredCopy(group.id, fresh.checked_at),
         b"old": MirroredCopy(group.id, old.checked_at),  # read past the source's bound
         b"no time": MirroredCopy(group.id),
         b"bad time": MirroredCopy(group.id, "yesterday"),
     }
+    built: list[str] = []
+    real = groups.copy_list
+
+    def counted(form: str, checked_at: str) -> str:
+        built.append(checked_at)
+        return real(form, checked_at)
+
+    monkeypatch.setattr(groups, "copy_list", counted)
     for shown in (False, True):
         assert await access_scope.mirror_admitted(plan, MIRROR, copies, stored, shown=shown) == {
-            b"fresh"
+            b"fresh",
+            b"read with it",
         }
+    # One list for each distinct (group, time), not one for each copy.
+    assert len(built) == 2 * 4
 
 
 async def test_a_switch_of_group_evidence_after_interning_keeps_the_admitted_reader_joined(
@@ -735,18 +748,24 @@ async def test_the_upstream_groups_read_on_clickhouse_local() -> None:
 async def test_the_upstream_groups_read_skips_the_rows_that_name_no_reader(
     tmp_path: Path,
 ) -> None:
-    sent: list[tuple[str, dict[str, Any]]] = []
+    sent: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     class Sent:
-        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> Any:
-            sent.append((sql, params))
+        async def query_all(
+            self, sql: str, params: dict[str, Any], *, settings: dict[str, Any], **_: Any
+        ) -> Any:
+            sent.append((sql, params, settings))
             return []
 
+    # The table as it stood before the migration, which adds the index.
+    table = clickhouse_local.ddl("knowledge_group_members")
+    before = re.sub(r",\n    INDEX members_spelled_bloom [^\n]*", "", table)
+    assert before != table
     # An org of 200,000 groups, one of which names the reader, in one part of 25 granules.
     clickhouse_local.run(
         [
-            clickhouse_local.ddl("knowledge_group_members"),
-            *clickhouse_local.migration("430_group_members_by_member.sql"),
+            before,
+            *clickhouse_local.migration("435_group_members_by_member.sql"),
             "INSERT INTO loom.knowledge_group_members SELECT 'acme', 'ns', 's', "
             "leftPad(toString(number), 6, '0'), '', "
             "[concat('u', toString(number), '@example.com'), 'x@other.org'], "
@@ -759,8 +778,8 @@ async def test_the_upstream_groups_read_skips_the_rows_that_name_no_reader(
         path=tmp_path,
     )
     await group_members.groups_naming("acme", ["ana@example.com"], ch=cast(Any, Sent()))
-    ((sql, params),) = sent
-    rows, read = clickhouse_local.rows_read(sql, params, path=tmp_path)
+    ((sql, params, settings),) = sent
+    rows, read = clickhouse_local.rows_read(sql, params, path=tmp_path, settings=settings)
     assert rows == [{"source_id": "s", "group": "100000"}]
     # The granule the index keeps and the neighbours FINAL reads it with, for a newer
     # version in another part (`use_skip_indexes_if_final_exact_mode`).

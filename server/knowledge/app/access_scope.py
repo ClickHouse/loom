@@ -4,8 +4,9 @@ check over the copy's list (docs/architecture/content-shards.md#access-groups).
 
 A request carries principals, never groups: a reader of a namespace of per-file shares may
 read tens of millions of groups, and the statement joins `access_members` on its candidates'
-groups instead. A person's principals are their verified addresses and the upstream groups
-whose current membership row names one of them, every one, uncapped; they are kept per
+groups instead. A person's principals (`groups_domain.principals`) are their verified
+addresses, the owner keys of their handle and of each address, and the upstream groups whose
+current membership row names one of the addresses, every one, uncapped. They are kept per
 reader for the narrowing only, under the grant fence (`grant_cache.fresh`, an org's grant
 and group marks), so a lagging copy only costs that reader recall until it is read again.
 A bot reads as the principals its sources map it to, and a caller with no person as
@@ -223,12 +224,14 @@ async def mirror_admitted(
     The check is main's `check` less its `confirm`: a copy of a source with a recheck age
     whose listing is past it is still to be asked of its source, and withheld where it
     cannot be asked, before it is served (`ReadPlan.confirm`)."""
-    sets: dict[bytes, tuple[str, str, str]] = {}
-    for key, (group, checked_at) in copies.items():
-        stored = lists.get(group)
+    # Copies read together share a group and a time, so each distinct one is built once.
+    forms: dict[MirroredCopy, tuple[str, str, str]] = {}
+    for copy in set(copies.values()):
+        stored = lists.get(copy.group)
         if stored is not None and not stored.namespace_wide:
-            form = groups_domain.copy_list(stored.access_json, checked_at)
-            sets[key] = (mirror, str(stored.source_id), form)
+            form = groups_domain.copy_list(stored.access_json, copy.checked_at)
+            forms[copy] = (mirror, str(stored.source_id), form)
+    sets = {key: forms[copy] for key, copy in copies.items() if copy in forms}
     if not sets:
         return frozenset()
     admitted = await plan.admits(sorted(set(sets.values())), shown=shown)
