@@ -1685,7 +1685,7 @@ Raised in `server/knowledge/app/writes.py`.
 
 #### `SOURCE_NOT_FOUND`
 
-Raised in `server/knowledge/app/catalog_admin.py`, `server/knowledge/domain/sources.py`.
+Raised in `server/knowledge/domain/sources.py`.
 
 #### `SOURCE_NOT_SERVED`
 
