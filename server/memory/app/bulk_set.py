@@ -139,7 +139,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, IdentityKey, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow, json_column
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -310,10 +310,8 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     rows = []
     for entry in input.entries:
         value = json.dumps(entry.value)
-        value_json = value if isinstance(entry.value, dict) else "{}"
-        rows.append(
-            {**scope, "memory_key": entry.memory_key, "value": value, "value_json": value_json}
-        )
+        column = json_column(entry.value, value)
+        rows.append({**scope, "memory_key": entry.memory_key, "value": value, "value_json": column})
     # A head the caller's label scope leaves out counts as none: an entry that passed for
     # saying what it says would tell the caller its text.
     label = await label_scope.scope(input.org, [input.namespace])
@@ -1652,8 +1650,9 @@ def _mark_stated_facts(input: MemoryBulkSetInput, state: _BulkWriteState) -> Non
     answers its notes and `_write_types` types its row. That is a row whose triples the
     batch writes (`_projected`; a proposal's, which count once it is accepted), or the
     stored row an entry that sent `entity_types` restated unchanged, as memory.set types the
-    live row it restates. `state.types_resolved` counts their resolved pairs before any insert, so a
-    failed insert keeps the count and is noted instead."""
+    live row it restates. Called once the memory rows are inserted, it counts their
+    resolved pairs in `state.types_resolved` before `_write_types` inserts their type rows,
+    so a failed type insert keeps the count and is noted instead."""
     _, projected = _projected(input, state)
     for result in projected:
         result._states_facts = True

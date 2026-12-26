@@ -3377,6 +3377,7 @@ type CodeFilesInput struct {
 	PathPrefix          *string          `json:"path_prefix,omitempty"`
 	Limit               *int64           `json:"limit,omitempty"`
 	IncludeDeclarations *bool            `json:"include_declarations,omitempty"`
+	IncludeLinks        *bool            `json:"include_links,omitempty"`
 	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 

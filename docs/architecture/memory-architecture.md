@@ -2497,7 +2497,12 @@ same check on the head they read, with or without `if_match_sha256`, and under P
 their commit makes it: a revision carries every column it does not set from that head,
 so over another head it would sit below a later version or overwrite what that head
 changed. A refused revision writes no version row and no search document, and its
-caller reads the row again to decide whether the edit still applies.
+caller reads the row again to decide whether the edit still applies. Any other live copy
+of a row (a touch, an unpin, a status) is refused there when the row was deleted since it
+was read, so none of them brings a deleted memory back, and, as every write, when a head
+with a capture timer moved ([storage authority](storage-authority.md)). A
+`namespace.rollback` refused so reads the deletion and writes the version it reinstates over
+it, unless the deletion refuses that text.
 `memory.verify` first compares `if_match_sha256`, when
 sent, with the hash of the head it read and answers 409 `PRECONDITION_FAILED` on
 another; the fence covers a head that moves after that comparison. All value inserts
