@@ -22458,32 +22458,33 @@ in ClickHouse as before.
 923. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
      `knowledge.source.inspect`: `imported` for a mirrored source's document, and for any
-     other source's document the class the document stores, `imported` for one that
-     stores none or a class N does not know (`provenance.fenced_class`). N names it on
-     the row a correction plan's item revises too (`plan[].existing`, on every answer
-     that serves a correction's plan), the class of the memory row or procedure, read the
-     same way. N-1 serves neither field, which a client reads as its default `""`, and an
-     N-1 client ignores the one N serves. So over MCP N fences a copied or unclassed
-     document's `title` and such a row's `value`, `graph` and `steps`; N-1 serves them as
-     written. A decision whose record has no writer's row names the copied class its
-     record stores on N, `imported` for a record that stores none or a class N does not
-     know, and `""` on N-1, so N fences its text wherever a decision row is served. A
-     `memory.search` hit served the passage its memory was drawn from
-     (`bodies: "source"`) names the stricter class of its own and of the evidence row
-     that holds the passage on N, and its own class on N-1, so N fences a copied passage
-     under a fact written in Loom. `context.pack`'s `rendered`, the `reader_block` of
-     `memory.search`, `loom_search`'s text and the search results the assistant sends a
-     provider read a hit that names a class N does not know as copied on N, and
-     `context.pack` and `loom_search` read a knowledge passage that names none the same
-     way; N-1 reads only `imported` and `external` as copied there. Each process fences
-     its own answers, so while both builds serve, the same call reads that text fenced
-     from N and as written from N-1. Over HTTP both serve the text as stored. While
-     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N's `memory.ask` holds a hit
-     served an `external` passage out of its answer whatever attestation the hit's row
-     has; N-1 holds it only when that row is an `external` one nobody attested, so the
-     same question can be answered with that passage by N-1 and without it by N. Under
-     the same setting N serves a stored answer that read a typed record before retrieval
-     only when a live record is found at each such key and none of them stores
+     other source's document the class the document stores, `imported` for one that stores
+     none or a class N does not know (`provenance.fenced_class`). N names it on the row a
+     correction plan's item revises too (`plan[].existing`, on every answer that serves a
+     correction's plan), the class of the memory row or procedure, read the same way. N-1
+     serves neither field, which a client reads as its default `""`, and an N-1 client
+     ignores the one N serves. So over MCP N fences a copied or unclassed document's
+     `title` and such a row's `value`, `graph` and `steps`; N-1 serves them as written. A
+     decision whose record has no writer's row names the copied class its record stores on
+     N, `imported` for a record that stores none or a class N does not know, and `""` on
+     N-1, so N fences its text wherever a decision row is served. A `memory.search` hit
+     served the passage its memory was drawn from (`bodies: "source"`) names the stricter
+     class of its own and of the evidence row that holds the passage on N, with no
+     attestation (`verified` false), and its own class and its row's attestation on N-1,
+     so N fences a copied passage under a fact written in Loom. `context.pack`'s
+     `rendered`, the `reader_block` of `memory.search`, `loom_search`'s text and the
+     search results the assistant sends a provider read a hit that names a class N does
+     not know as copied on N, and `context.pack` and `loom_search` read a knowledge
+     passage that names none the same way; N-1 reads only `imported` and `external` as
+     copied there. Each process fences its own answers, so while both builds serve, the
+     same call reads that text fenced from N and as written from N-1. Over HTTP both serve
+     the text as stored. While `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N's
+     `memory.ask` holds a hit served its passage by the passage's row as well as by the
+     hit's own, and answers an ask that shows source passages through retrieval, never
+     from an answer stored before it; N-1 decides by the hit's row alone and serves such a
+     stored answer, so the two builds can answer the same question from different hits.
+     Under the same setting N serves a stored answer that read a typed record before
+     retrieval only when a live record is found at each such key and none of them stores
      `external`; N-1 reads no record's class there, so the same question can be answered
      from the store by N-1 and through retrieval by N. Both builds read and write stored
      answers in one shape. N's statements select `source_class` from `loom.documents`,

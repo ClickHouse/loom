@@ -38,7 +38,7 @@ from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.probation import is_probationary
-from server.memory.domain.provenance import strictest_of
+from server.memory.domain.provenance import SOURCE_CLASSES, strictest_of
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -798,8 +798,10 @@ async def _expand_source_bodies(
     evidence read carries the request's run. Fail-open. A pass merged into its parent
     reads none, as `_expand_unit_bodies`. A hit served its passage names the stricter of
     its own class and the class the evidence row stores (`strictest_of`): the text it
-    now shows is that row's. Probation holds it (`is_probationary`) when it held the hit
-    before, or when the evidence row stores `external`: no attestation binds a passage.
+    now shows is that row's. No attestation binds a passage, so the hit names none
+    (`verified`), and probation holds it (`is_probationary`) when it held the hit before,
+    when the evidence row stores `external`, or when that row stores no class Loom knows
+    under an `external` fact.
     Returns (passages_served, hits_linked_but_over_budget)."""
     if (
         (getattr(input, "bodies", "full") or "full") != "source"
@@ -856,13 +858,17 @@ async def _expand_source_bodies(
             n_over += 1
             continue
         h.content_excerpt = text
-        # Probation reads the hit before its class changes, since `imported` over its own
-        # `external` would admit it; no attestation binds an `external` passage.
-        if is_probationary(h) or passage.source_class == "external":
-            h._repeats_unattested_external = True
-        h.source_class = strictest_of(
-            str(getattr(h, "source_class", "") or ""), passage.source_class
+        # The hold is read before the class changes. No attestation binds a passage, so
+        # the hit names none, and it is held too when the passage's row stores `external`,
+        # or no class Loom knows under an `external` fact.
+        own = str(getattr(h, "source_class", "") or "")
+        h._repeats_unattested_external = (
+            is_probationary(h)
+            or passage.source_class == "external"
+            or (own == "external" and passage.source_class not in SOURCE_CLASSES)
         )
+        h.verified = False
+        h.source_class = strictest_of(own, passage.source_class)
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}

@@ -298,9 +298,14 @@ async def test_a_hit_served_its_passage_names_the_stricter_of_its_class_and_the_
         ("asserted", True, None, "external", True),
         ("asserted", False, None, "external", True),
         ("imported", False, False, "external", True),
+        # Under an `external` fact a passage that stores no class Loom knows is held: the
+        # fact's attestation binds the fact's text alone.
+        ("external", True, None, "", True),
+        ("external", True, None, "mirrored", True),
         # Neither the hit's own row nor the passage is an `external` row nobody attested.
         ("external", True, None, "asserted", False),
-        ("external", True, None, "", False),
+        ("external", True, None, "imported", False),
+        ("asserted", True, None, "", False),
         ("asserted", False, None, "imported", False),
         ("asserted", False, None, "", False),
         ("imported", False, False, "asserted", False),
@@ -311,9 +316,11 @@ async def test_probation_holds_a_hit_served_the_passage_of_an_external_row_nobod
 ):
     """`memory.ask` holds a hit out of its answer by the text the hit shows
     (`is_probationary`). A hit served its passage shows the evidence row's text, which no
-    attestation binds: probation holds it when that row stores `external`, and goes on
+    attestation binds, so the hit names none: probation holds it when that row stores
+    `external`, or stores no class Loom knows under an `external` fact, and goes on
     holding a hit it held before the passage gave it another class. Fails when the class
-    a hit takes from its passage, or the attestation of its own row, admits such a hit."""
+    a hit takes from its passage, or the attestation of its own row, admits such a hit,
+    or when a hit served its passage still names its row's attestation."""
     links = [_link("a", "e1"), _link("b", "e2")]
     ch = _FakeCH(links, [{"eid": "e1", "body": "Call the desk.", "source_class": evidence}])
     monkeypatch.setattr(h, "get_client", lambda: ch)
@@ -324,9 +331,10 @@ async def test_probation_holds_a_hit_served_the_passage_of_an_external_row_nobod
     before = is_probationary(kept)
     assert await h._expand_source_bodies([served, kept], _inp()) == (1, 0)
     assert served.content_excerpt == "Call the desk."
-    assert is_probationary(served) is held
+    assert (is_probationary(served), served.verified) == (held, False)
     # A hit that keeps its fact text is read as it was.
     assert (kept._repeats_unattested_external, is_probationary(kept)) == (repeats, before)
+    assert kept.verified is verified
 
 
 @pytest.mark.asyncio

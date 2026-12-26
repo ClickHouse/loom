@@ -3,10 +3,9 @@ through `provenance.copied_of`, never by comparing the class the hit names with 
 copied classes: the reader block, the plain lines of `loom_search`'s text, `context.pack`
 and the assistant's document blocks.
 
-A memory hit, a decision hit and a stack entry name a class only for copied text, and
-none for Loom's own, so their readers ask `provenance.names_copied`: a class this build
-does not know says nothing of who wrote the text and is read as copied, as the transport's
-fence reads it. A knowledge passage names the class its document is read by whenever it
+A memory hit, a decision hit and a stack entry that name `''` show text of Loom's own,
+so their readers ask `provenance.names_copied`: a class this build does not know says
+nothing of who wrote the text and is read as copied, as the transport's fence reads it. A knowledge passage names the class its document is read by whenever it
 carries a row's text, so a passage that names none is read as copied too."""
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def _knowledge_hit(named: Any) -> dict[str, Any]:
     ("named", "copied"), [*_NAMED, ("", False), (None, False), (UNKNOWN, False), (7, False)]
 )
 def test_a_named_class_is_read_as_the_fence_reads_it(named: Any, copied: bool) -> None:
-    """`names_copied` answers for an item that names a class only for copied text: none,
+    """`names_copied` answers for an item whose `''` names text of Loom's own: none,
     `unknown` or a value that is no string names none, and any other string is read as a
     read names it, so the reader and the transport's fence agree on every hit. The fence
     reads an item that names none by the record that holds it, through the same rule."""
@@ -121,9 +120,8 @@ def test_a_knowledge_line_and_its_note_fence_a_passage_that_names_no_known_class
 def test_the_pack_reads_a_hit_or_a_stack_entry_by_the_class_it_names(
     named: Any, copied: bool
 ) -> None:
-    """A stack entry and a decision or memory hit name a class only for copied text, so
-    one that names none is Loom's own and one of a class this build does not know is
-    copied."""
+    """A stack entry and a decision or memory hit that name `''` show text of Loom's own,
+    and one of a class this build does not know is copied."""
     assert context_pack._copied(NS(source_class=named)) is copied
 
 

@@ -977,6 +977,26 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
     assert out.route_reason.startswith("precedent:unmoved")
 
 
+@pytest.mark.asyncio
+async def test_an_ask_that_shows_source_passages_is_a_fast_miss_under_the_hold(
+    fast_env, settings_override
+) -> None:
+    """While probation is on, an ask that shows source passages (`bodies: "source"`) is not
+    served before retrieval: probation holds a passage by its evidence row, which no
+    stored window names, so a build or a run that held fewer passages may have written
+    the stored answer from one. The retrieving check, which compares the window this ask
+    read, still serves it; with probation off, whose precedents are keyed apart, the fast
+    path does. Fails when the fast path serves such an ask under the hold."""
+    await _ask(bodies="source")
+    second = await _ask(bodies="source")
+    assert fast_env.searches == 2, "the fast path served an ask that shows passages"
+    assert second.route_reason == "precedent:reused=1"
+    settings_override(memory_ask_exclude_unverified_external=False)
+    await _ask(bodies="source")
+    out = await _ask(bodies="source")
+    assert fast_env.searches == 3 and out.route_reason.startswith("precedent:unmoved")
+
+
 def _record_hit(key: str = "ticket/7") -> Any:
     """A typed record's hit, as the record leg serves one its pool keeps."""
     from tests.unit.test_memory_ask import _hit

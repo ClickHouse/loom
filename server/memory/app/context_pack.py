@@ -2062,9 +2062,8 @@ def _record_tail(rec: dict[str, Any]) -> str:
 
 def _copied(item: Any) -> bool:
     """Whether a search hit or a stack entry names a class of text copied from outside
-    Loom or read live (`provenance.names_copied`): each names a class only for copied
-    text, so one that names none is Loom's own, and one of a class this build does not
-    know is copied."""
+    Loom or read live (`provenance.names_copied`): one that names `''` shows text of
+    Loom's own, and one of a class this build does not know is copied."""
     return names_copied(getattr(item, "source_class", None))
 
 

@@ -111,6 +111,7 @@ async def fast_reuse(
     max_age_hours: int = 1,
     targets: Iterable[str] = (),
     held_out: bool = False,
+    passages: bool = False,
 ) -> Precedent | None:
     """The stored precedent for `key`, served BEFORE retrieval, when the row is
     eligible, no plane any of its namespaces reads (`targets`, the ones the key read,
@@ -120,6 +121,8 @@ async def fast_reuse(
     rows probation holds is a miss too: a build or a run that held out fewer rows may have
     written that answer from a row this ask's synthesis may not read. So is a typed record
     of the window that probation holds or that can no longer be classed (`_records_held`).
+    An ask that shows source passages (`passages`, `bodies: "source"`) is a miss while
+    `held_out`: probation holds a passage by its evidence row, which no stored window names.
     None on any miss or any error; the caller then retrieves and takes the
     post-retrieval precedent path, which may still serve the same row.
     Always None under the Postgres authority: the marks and the evidence are ClickHouse's,
@@ -130,7 +133,7 @@ async def fast_reuse(
     from server.core import pg
     from server.memory.store import ask_precedents as repo
 
-    if pg.enabled():
+    if pg.enabled() or (held_out and passages):
         return None
     try:
         prec = await repo.lookup(org, namespace, key)

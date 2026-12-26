@@ -298,8 +298,9 @@ class CorrectionPlanExisting(BaseModel):
     source_class: str = Field(
         default="",
         description="The class the row's text is read by: the class the row stores, or"
-        " `imported` for a row that stores none. Over MCP the value, graph and steps of a"
-        " row copied from outside Loom (`imported` or `external`) are fenced as data.",
+        " `imported` for a row that stores none or a class Loom does not know. Over MCP the"
+        " value, graph and steps of a row copied from outside Loom (`imported` or"
+        " `external`) are fenced as data.",
     )
     graph: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="procedure: the graph the procedure serves now."

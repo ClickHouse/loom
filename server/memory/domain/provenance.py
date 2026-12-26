@@ -74,10 +74,10 @@ def names_class(named: Any) -> bool:
 def names_copied(named: Any, *, unnamed: bool = False) -> bool:
     """Whether a served item that names the class `named` is read as text copied from
     outside Loom. One that names none (`names_class`) is answered by `unnamed`: False for
-    a reader of an item that names a class only for copied text (a memory hit, a stack
-    entry, a decision row), its text being Loom's own, and for the prompt fence whether
-    the record that holds the item is copied. Any other string is read as a read names it
-    (`copied_of`), so a class this build does not know is copied."""
+    a reader of an item whose `''` names text of Loom's own (a memory hit, a stack entry,
+    a decision row), and for the prompt fence whether the record that holds the item is
+    copied. Any other string is read as a read names it (`copied_of`), so a class this
+    build does not know is copied."""
     if not names_class(named):
         return unnamed
     return bool(copied_of(named))

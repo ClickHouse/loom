@@ -1046,8 +1046,9 @@ class _MemorySearchHit(
     # text. Under shared scope a set chunk made its row's hit names the chunk's class
     # read as a row's (`provenance.fenced_class`), `imported` for Loom's own text, and a
     # fact hit that shows a copied set chunk's passage names the stricter of its own
-    # class and the chunk's. '' on another hit of no memory row (a record, the computed
-    # date interval).
+    # class and the chunk's. A record hit names the class its typed record is read by
+    # (`provenance.fenced_class`). '' on another hit of no memory row (the computed date
+    # interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
@@ -1057,7 +1058,8 @@ class _MemorySearchHit(
     audience_label: str = UNKNOWN
 
     # Provenance: how the content entered memory and whether
-    # an attestation is live — so a caller can filter on trust post-hoc.
+    # an attestation is live — so a caller can filter on trust post-hoc. False on a hit
+    # served its source passage (`bodies: "source"`): no attestation binds that text.
     verified: bool = False
     # Use guidance for maintained memory, derived from evidence for the served revision.
     use_guidance: UseGuidance | None = None

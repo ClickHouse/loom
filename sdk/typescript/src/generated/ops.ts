@@ -10448,7 +10448,7 @@ export interface CorrectionPlanExisting {
   version?: number;
   version_text?: string;
   content_sha256?: string;
-  /** The class the row's text is read by: the class the row stores, or `imported` for a row that stores none. Over MCP the value, graph and steps of a row copied fro */
+  /** The class the row's text is read by: the class the row stores, or `imported` for a row that stores none or a class Loom does not know. Over MCP the value, graph */
   source_class?: string;
   /** procedure: the graph the procedure serves now. */
   graph?: Record<string, unknown> | null;

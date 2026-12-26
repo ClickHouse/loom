@@ -878,8 +878,8 @@ def _existing_as_mcp(current: dict[str, Any] | None) -> dict[str, Any]:
     """An item's `existing` as the MCP transport serves it: its wire model dumped inside
     the plan's item, then fenced."""
     dumped = CorrectionPlanExisting.model_validate(current).model_dump(mode="json")
-    answer = {"plan": {"items": [{"item": "price", "existing": dumped}]}}
-    served: dict[str, Any] = fence_untrusted(answer, NONCE)[0]["plan"]["items"][0]["existing"]
+    answer = {"plan": [{"item": "price", "existing": dumped}]}
+    served: dict[str, Any] = fence_untrusted(answer, NONCE)[0]["plan"][0]["existing"]
     return served
 
 

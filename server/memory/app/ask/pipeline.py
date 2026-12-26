@@ -130,6 +130,7 @@ async def _fast_precedent(
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
             targets=sorted(run.precedent_scopes or ()),
             held_out=bool(_settings.memory_ask_exclude_unverified_external),
+            passages=getattr(search_input, "bodies", "") == "source",
         )
         if _prior is not None:
             return MemoryAskResult(
