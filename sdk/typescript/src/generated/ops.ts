@@ -465,6 +465,7 @@ export interface AssistantFeedbackListInput {
   limit?: number;
   /** next_cursor of the previous page; empty for the first. */
   cursor?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface AnswerFeedbackItem {

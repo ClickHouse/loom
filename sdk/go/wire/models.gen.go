@@ -712,17 +712,18 @@ type AssistantCompletion struct {
 
 // AssistantFeedbackListInput is the request to assistant.feedback.list.
 type AssistantFeedbackListInput struct {
-	Audience     Optional[string] `json:"audience,omitempty"`
-	Org          string           `json:"org"`
-	Namespace    string           `json:"namespace"`
-	Since        Optional[string] `json:"since,omitempty"`
-	Until        Optional[string] `json:"until,omitempty"`
-	Labels       *[]string        `json:"labels,omitempty"`
-	LabelerKind  Optional[string] `json:"labeler_kind,omitempty"`
-	RunID        *string          `json:"run_id,omitempty"`
-	IncludeNotes *bool            `json:"include_notes,omitempty"`
-	Limit        *int64           `json:"limit,omitempty"`
-	Cursor       *string          `json:"cursor,omitempty"`
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Labels         *[]string        `json:"labels,omitempty"`
+	LabelerKind    Optional[string] `json:"labeler_kind,omitempty"`
+	RunID          *string          `json:"run_id,omitempty"`
+	IncludeNotes   *bool            `json:"include_notes,omitempty"`
+	Limit          *int64           `json:"limit,omitempty"`
+	Cursor         *string          `json:"cursor,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // AssistantFeedbackListOutput is the response from assistant.feedback.list.
