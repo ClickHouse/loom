@@ -1,0 +1,166 @@
+"""Use observed links to find both files requested in a question about a call."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from loom.file_selection import _WHERE, _ordered_anchors, _parts, _root
+from loom.pointers import implementation_path
+
+if TYPE_CHECKING:
+    from loom.file_catalog import _Declaration
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    caller: _Declaration
+    target: _Declaration
+    kind: str
+
+
+def _index(position: Any, rows: Sequence[Any]) -> bool:
+    return type(position) is int and 0 <= position < len(rows)
+
+
+def read_links(
+    files: list[Mapping[str, Any]], declarations: list[list[_Declaration]]
+) -> tuple[Link, ...]:
+    """A missing or inconsistent link section leaves the ordinary catalog intact."""
+    result: list[Link] = []
+    remaining = 4096
+    for i, file in enumerate(files):
+        rows = file.get("links")
+        if not isinstance(rows, list) or len(rows) > remaining:
+            return ()
+        remaining -= len(rows)
+        seen: set[tuple[int, int, int, str]] = set()
+        for row in rows:
+            if not isinstance(row, list) or len(row) != 4:
+                return ()
+            a, j, b, kind = row
+            if (
+                not _index(j, files)
+                or j == i
+                or not _index(a, declarations[i])
+                or not _index(b, declarations[j])
+                or kind not in ("calls", "inherits")
+                or files[i]["declarations"][a]["tier"] != "treesitter"
+                or files[j]["declarations"][b]["tier"] != "treesitter"
+                or (a, j, b, kind) in seen
+            ):
+                return ()
+            seen.add((a, j, b, kind))
+            caller, target = declarations[i][a], declarations[j][b]
+            if any(not d.qualified.endswith("::" + d.name) for d in (caller, target)):
+                return ()
+            if kind == "calls" and caller.kind not in ("method", "function", "fixture"):
+                return ()
+            if kind == "inherits" and caller.kind not in ("class", "struct", "interface"):
+                return ()
+            if implementation_path(caller.path) and implementation_path(target.path):
+                result.append(Link(caller, target, kind))
+    return tuple(result)
+
+
+_OTHER_INTENT = re.compile(
+    r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
+    re.I,
+)
+_TYPE = re.compile(r"\b(?:inherits?|inheritance|extends?|base (?:class|type)|subclass)\b", re.I)
+_MULTIPLE = re.compile(r"\b(?:trace|both|between|handoff|which (?:source )?files)\b", re.I)
+_COMMON = frozenset(
+    "where when does from with that what which this into these both "
+    "will calls called implementation implemented".split()
+)
+
+
+def _terms(text: str) -> set[str]:
+    # One spelling per source word. A single past tense like "released" is one clue.
+    return {
+        word[:-2] if len(word) >= 6 and word.endswith("ed") else _root(word)
+        for word in re.findall(r"\b[A-Za-z]{4,}\b", text.lower())
+        if word not in _COMMON
+    }
+
+
+def _supports(row: _Declaration, words: set[str], required: set[str]) -> bool:
+    # Two separate words must point to the same owner or function.
+    for name in row.qualified.split("::")[1:]:
+        hit = {w for w in _parts(name) & words if len(w) >= 4}
+        if len(hit) >= 2 and hit & required:
+            return True
+    return False
+
+
+def _matches(row: _Declaration, anchor: str) -> bool:
+    return row.name == anchor.rsplit(".", 1)[-1] and (
+        "." + row.qualified.replace("::", ".")
+    ).endswith("." + anchor)
+
+
+def _evidence(query: str, clauses: list[str], name: str) -> tuple[set[str], set[str]]:
+    words = _terms(query)
+    if len(clauses) != 3:
+        return words, words
+    # For two locations, terms solely on the named side cannot explain the other.
+    sides = [name in _ordered_anchors(c) for c in clauses[1:]]
+    if sides.count(True) != 1:
+        return set(), set()
+    opposite = clauses[1 + sides.index(False)]
+    if re.match(r"\s+it\s+(?:implemented|defined|declared|located)\b", opposite, re.I):
+        return words, words
+    return words, _terms(opposite)
+
+
+def connected(
+    query: str,
+    anchors: tuple[str, ...],
+    owners: Mapping[str, tuple[_Declaration, ...]],
+    links: tuple[Link, ...],
+) -> tuple[str, ...]:
+    """Require a named endpoint, independent support and one file pair."""
+    if not links or len(anchors) > 3 or _OTHER_INTENT.search(query):
+        return ()
+    clauses = _WHERE.split(query)
+    if len(clauses) > 3 or len(clauses) < 3 and not _MULTIPLE.search(query):
+        return ()
+    if not anchors:
+        if len(clauses) != 3:
+            return ()
+        # "Where does persist ... and where are the locks released?"
+        bare = re.match(r"\s+([A-Za-z]{4,})\b", clauses[1])
+        if not bare or bare[1].lower() in _COMMON:
+            return ()
+        anchors = (bare[1],)
+        second = _terms(clauses[2])
+        clues = {bare[1]: (second, second)}
+    else:
+        clues = {name: _evidence(query, clauses, name) for name in anchors}
+    candidates = {
+        name: {d.path for d in owners.get(name.rsplit(".", 1)[-1], ()) if _matches(d, name)}
+        for name in anchors
+    }
+    if not all(candidates.values()):
+        return ()
+    fixed = {name for name, paths in candidates.items() if len(paths) == 1}
+    if not fixed:
+        return ()
+    kind = "inherits" if _TYPE.search(query) else "calls"
+    pairs: set[tuple[str, str]] = set()
+    for link in links:
+        source, target = link.caller, link.target
+        if link.kind != kind:
+            continue
+        paths = {source.path, target.path}
+        if not all(paths & choices for choices in candidates.values()):
+            continue
+        for named, other in ((source, target), (target, source)):
+            if not any(_matches(named, name) and _supports(other, *clues[name]) for name in fixed):
+                continue
+            if len({d.path for d in owners.get(other.name, ())}) != 1:
+                return ()
+            pairs.add((source.path, target.path))
+    return next(iter(pairs)) if len(pairs) == 1 else ()

@@ -417,6 +417,8 @@ class CodeFilesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     limit: int = Field(default=50, ge=1, le=500)
     # Include indexed callable and type declarations only for a complete, fresh listing.
     include_declarations: bool = False
+    # Include observed calls and inheritance between files with include_declarations.
+    include_links: bool = False
 
 
 class CodeFilesOutput(AudienceEcho):

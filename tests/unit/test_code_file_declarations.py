@@ -324,7 +324,9 @@ async def test_resumed_files_stay_plain_when_the_budget_increases(connected, mcp
             )
             return fitted.payload
 
-    args = dict(org=SCOPE[0], namespace=SCOPE[1], glob="**", include_declarations=True)
+    args = dict(
+        org=SCOPE[0], namespace=SCOPE[1], glob="**", include_declarations=True, include_links=True
+    )
     whole = await page(args, None)
     assert whole["files"][0]["links"] == [[0, 1, 0, "calls"]]
     first = await page(args, 1100)
@@ -468,7 +470,7 @@ async def test_file_links_use_only_positions_in_the_returned_declarations(connec
             {**edge, "to_symbol_id": "external", "to_qualified_name": "private::run"},
         ]
     )
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert [r["links"] for r in out.files] == [[[0, 1, 0, "calls"]], []]
     assert "private" not in out.model_dump_json() and "symbol_id" not in out.model_dump_json()
     call = repo.edges_for_symbols.await_args
@@ -493,7 +495,7 @@ async def test_file_links_follow_file_order_and_collapsed_declarations(connected
             0, {**first, "qualified_name": f"{path}::other", "symbol_id": path, "name": "other"}
         )
     edge.update(edge_kind="inherits", line=1)
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert [r["links"] for r in out.files] == [[], [[1, 0, 1, "inherits"]]]
 
 
@@ -510,7 +512,7 @@ async def test_file_links_follow_file_order_and_collapsed_declarations(connected
 async def test_file_links_exclude_unrelated_or_weak_edges(connected, change):
     _, edge = connected
     edge.update(change)
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert [r["links"] for r in out.files] == [[], []]
 
 
@@ -527,18 +529,18 @@ async def test_file_links_exclude_unrelated_or_weak_edges(connected, change):
 async def test_one_inconsistent_site_withholds_all_links_and_keeps_declarations(connected, change):
     repo, edge = connected
     repo.edges_for_symbols.return_value.append({**edge, **change})
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
 
 
 async def test_a_scoped_target_with_another_owner_outside_the_listing_is_not_unique(connected):
     repo, _ = connected
     same = repo.symbol_spans_by_ids.return_value[0]
-    out = await _call(include_declarations=True, glob="**/*.py")
+    out = await _call(include_declarations=True, include_links=True, glob="**/*.py")
     assert out.files[0]["links"] == [[0, 1, 0, "calls"]]
     repo.symbol_spans_by_ids.assert_awaited_once_with(*SCOPE, ["run"], source_only=True)
     repo.symbol_spans_by_ids.return_value.append({**same, "path": "outside/run.h"})
-    out = await _call(include_declarations=True, glob="**/*.py")
+    out = await _call(include_declarations=True, include_links=True, glob="**/*.py")
     assert all("links" not in r and r["declarations"] for r in out.files)
     assert "outside" not in out.model_dump_json()
 
@@ -546,19 +548,19 @@ async def test_a_scoped_target_with_another_owner_outside_the_listing_is_not_uni
 async def test_a_failed_edge_read_keeps_verified_declarations(connected):
     repo, _ = connected
     repo.edges_for_symbols.side_effect = TimeoutError
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
 
 
 async def test_a_file_reply_too_small_for_links_still_fits_its_declarations(connected):
     from server.core.read_envelope import ReplyBudget, bind_budget
 
-    full = await _call(include_declarations=True)
+    full = await _call(include_declarations=True, include_links=True)
     payload = full.model_dump(mode="json")
     for row in payload["files"]:
         del row["links"]
     with bind_budget(ReplyBudget(chars=reply_chars(payload))):
-        out = await _call(include_declarations=True)
+        out = await _call(include_declarations=True, include_links=True)
     assert out.files == payload["files"]
 
 
@@ -569,7 +571,7 @@ async def test_a_later_batch_that_exceeds_the_shared_site_limit_drops_all_links(
     monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
     monkeypatch.setattr(file_links, "_MAX_SITES", 1)
     repo.edges_for_symbols.side_effect = [[edge], [edge]]
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
     batches = repo.edges_for_symbols.await_args_list
     assert [c.args[2] for c in batches] == [["start"], ["run"]]
@@ -579,7 +581,7 @@ async def test_a_later_batch_that_exceeds_the_shared_site_limit_drops_all_links(
 async def test_too_many_declarations_skip_the_graph_read(connected, monkeypatch):
     repo, _ = connected
     monkeypatch.setattr(file_links, "_MAX_SYMBOLS", 1)
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
     repo.edges_for_symbols.assert_not_awaited()
 
@@ -596,7 +598,7 @@ async def test_graph_reads_end_before_the_publication_check(connected, repair):
         return [edge]
 
     repo.edges_for_symbols.side_effect = moved
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert out.files == repo.list_files.return_value[0]
 
 
@@ -604,7 +606,7 @@ async def test_a_refused_edge_read_is_not_a_missing_graph(connected):
     repo, _ = connected
     repo.edges_for_symbols.side_effect = PermissionError
     with pytest.raises(PermissionError):
-        await _call(include_declarations=True)
+        await _call(include_declarations=True, include_links=True)
 
 
 async def test_a_compiler_row_cannot_hide_a_second_owner_of_a_parser_id(connected):
@@ -612,7 +614,7 @@ async def test_a_compiler_row_cannot_hide_a_second_owner_of_a_parser_id(connecte
     rows, _ = repo.outline_rows_for_paths.return_value
     duplicate = {**rows[MODULE][0], "path": ROOT, "indexed_commit": HEAD}
     rows[ROOT].extend([duplicate, {**duplicate, "tier": "scip"}])
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert out.files[0]["declarations"][1]["tier"] == "scip"
     assert all("links" not in r for r in out.files)
     repo.edges_for_symbols.assert_not_awaited()
@@ -632,7 +634,7 @@ async def test_an_incomplete_edge_read_cannot_supply_links_or_spoil_the_listing(
 
     repo.edges_for_symbols.side_effect = incomplete
     with degradations.scoped():
-        out = await _call(include_declarations=True)
+        out = await _call(include_declarations=True, include_links=True)
         assert degradations.keepable()
     assert all("links" not in r and r["declarations"] for r in out.files)
     assert observed["max_execution_time"] == 0.1
@@ -657,7 +659,7 @@ async def test_a_class_initializer_call_cannot_discard_a_function_link(connected
     repo.edges_for_symbols.return_value.append(
         {**edge, "from_symbol_id": "factory", "from_qualified_name": "entry::Factory"}
     )
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert [r["links"] for r in out.files] == [[[0, 1, 0, "calls"]], []]
 
 
@@ -674,7 +676,7 @@ async def test_test_declarations_are_visible_but_do_not_spend_the_link_budget(
         {**rows[ROOT][0], "path": path, "qualified_name": "tests::start", "symbol_id": "case"}
     ]
     monkeypatch.setattr(file_links, "_MAX_SYMBOLS", 2)
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert out.files[2]["declarations"][0]["qualified_name"] == "tests::start"
     assert [r["links"] for r in out.files] == [[[0, 1, 0, "calls"]], [], []]
     assert repo.edges_for_symbols.await_args.args[2] == ["start", "run"]
@@ -714,6 +716,21 @@ async def test_a_site_outside_a_span_excludes_that_owner_in_both_directions(conn
             {**edge, "line": line},
         ]
     )
-    out = await _call(include_declarations=True)
+    out = await _call(include_declarations=True, include_links=True)
     assert [r["links"] for r in out.files] == [[[1, 1, 0, "calls"]], []]
     assert out.files[0]["declarations"][0]["name"] == "start"
+
+
+async def test_declarations_alone_skip_the_graph_read(connected):
+    repo, _ = connected
+    out = await _call(include_declarations=True)
+    assert all("links" not in f and "declarations" in f for f in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+
+
+async def test_links_without_declarations_cannot_expand_a_plain_listing(connected):
+    repo, _ = connected
+    out = await _call(include_links=True)
+    assert all("links" not in f and "declarations" not in f for f in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+    repo.outline_rows_for_paths.assert_not_awaited()

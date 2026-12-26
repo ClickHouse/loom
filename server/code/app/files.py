@@ -100,7 +100,9 @@ async def handle_code_files(input: Any) -> Any:
     enriched = None
     if before and files and len(files) == total:
         filtered = input.glob != "**" or bool(input.path_prefix or input.stem)
-        enriched = await file_declarations.listing(repo, org, ns, files, before, filtered=filtered)
+        enriched = await file_declarations.listing(
+            repo, org, ns, files, before, include_links=input.include_links, filtered=filtered
+        )
     trace_run_id = new_trace_run_id()
     out = CodeFilesOutput(
         files=files,

@@ -1,0 +1,239 @@
+"""A catalog can use a witnessed link to corroborate the other requested endpoint."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+
+_HEAD = "f" * 40
+_QUESTION = "Where does send_batch use the packet encoder and where is it implemented?"
+
+
+def _entry(path: str, name: str, *links: list[Any], kind: str = "function") -> dict[str, Any]:
+    return {
+        "path": path,
+        "loc": 6,
+        "indexed_commit": _HEAD,
+        "declarations": [
+            {
+                "name": name,
+                "qualified_name": path.rsplit(".", 1)[0].replace("/", ".") + "::" + name,
+                "kind": kind,
+                "start_line": 2,
+                "end_line": 4,
+                "tier": "treesitter",
+            }
+        ],
+        "links": list(links),
+    }
+
+
+def _catalog(*files: dict[str, Any]) -> FileCatalog:
+    result = from_files(
+        "org",
+        "code-lib",
+        {
+            "files": list(files),
+            "total": len(files),
+            "truncated": False,
+            "as_of": {"commit": _HEAD, "status": "fresh", "stale": False},
+        },
+        include_links=True,
+    )
+    assert result is not None
+    return result
+
+
+def _entries() -> tuple[dict[str, Any], dict[str, Any]]:
+    return (
+        _entry("lib/send.py", "send_batch", [0, 1, 0, "calls"]),
+        _entry("lib/frame.py", "packet_encoder"),
+    )
+
+
+def test_one_named_endpoint_and_a_second_topic_can_identify_a_pair():
+    first, second = _entries()
+    catalog = _catalog(first, second)
+    first["links"][0][1] = -1
+    second["declarations"][0]["name"] = "mutated"
+    assert catalog.shortlist(_QUESTION, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+    assert not catalog.shortlist(_QUESTION, expected_commit="a" * 40)
+    assert catalog.shortlist("send_batch", expected_commit=_HEAD) == ("lib/send.py",)
+
+
+def test_two_questions_can_identify_a_named_caller_and_callee_without_underscores():
+    catalog = _catalog(
+        _entry("src/batch.ts", "persist", [0, 1, 0, "calls"]),
+        _entry("src/queue.ts", "releaseLocks"),
+    )
+    query = "Where does persist handle an exception and where are the locks released?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("src/batch.ts", "src/queue.ts")
+    assert not catalog.shortlist(
+        "Where does persist run and where are locks?", expected_commit=_HEAD
+    )
+    assert not catalog.shortlist(
+        "Where does persist release locks and where are logs?", expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Why does send_batch need a packet encoder?",
+        "Trace send_batch to an encoder",
+        "Trace unknown_task to a packet encoder",
+        "Trace send_batch to a packet encoder via missing_step",
+        "Find tests for both send_batch and the packet encoder",
+        _QUESTION + " Where do errors go?",
+    ],
+)
+def test_weak_unrelated_or_incomplete_support_abstains(query: str):
+    assert not _catalog(*_entries()).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        None,
+        "0:1:0",
+        [0, 1, 0],
+        [0, 1, 0, "reads"],
+        [0, 1, 0, "calls", 1],
+        [-1, 1, 0, "calls"],
+        [0, -1, 0, "calls"],
+        [0, 1, -1, "calls"],
+        [0, 0, 0, "calls"],
+        [1, 1, 0, "calls"],
+        [0, 2, 0, "calls"],
+        [False, 1, 0, "calls"],
+        [0, True, 0, "calls"],
+        [0, 1, 0.0, "calls"],
+        [0, 1, 1, "calls"],
+        [0, 1, 0, ["calls"]],
+        [0, 1, 0, "inherits"],
+    ],
+)
+def test_a_malformed_or_duplicate_link_discards_only_link_suggestions(link: Any):
+    first, second = _entries()
+    first["links"].append(link)
+    catalog = _catalog(first, second)
+    assert not catalog.shortlist(_QUESTION, expected_commit=_HEAD)
+    assert catalog.shortlist("send_batch", expected_commit=_HEAD) == ("lib/send.py",)
+
+
+@pytest.mark.parametrize("issue", ["one", "both", "tier", "kind", "duplicate", "many"])
+def test_optional_evidence_needs_a_complete_bounded_graph(issue: str):
+    first, second = _entries()
+    if issue == "one":
+        del second["links"]
+    elif issue == "both":
+        del first["links"]
+        del second["links"]
+    elif issue == "tier":
+        second["declarations"][0]["tier"] = "scip"
+    elif issue == "kind":
+        first["declarations"][0]["kind"] = "class"
+    elif issue == "many":
+        first["links"] *= 4097
+    else:
+        first["links"] *= 2
+    catalog = _catalog(first, second)
+    assert not catalog.shortlist(_QUESTION, expected_commit=_HEAD)
+    assert catalog.shortlist("send_batch", expected_commit=_HEAD) == ("lib/send.py",)
+
+
+def test_ambiguous_named_owner_or_other_endpoint_needs_a_live_lookup():
+    first, second = _entries()
+    for name in ("send_batch", "packet_encoder"):
+        other = _entry("lib/other.py", name)
+        assert not _catalog(first, second, other).shortlist(_QUESTION, expected_commit=_HEAD)
+    other = _entry("lib/other.py", "PacketEncoder", kind="class")
+    first["links"].append([0, 2, 0, "calls"])
+    assert not _catalog(first, second, other).shortlist(_QUESTION, expected_commit=_HEAD)
+
+
+def test_a_test_file_cannot_supply_the_other_endpoint():
+    first, _ = _entries()
+    other = _entry("tests/test_send.py", "packet_encoder")
+    assert not _catalog(first, other).shortlist(_QUESTION, expected_commit=_HEAD)
+
+
+def test_a_link_uses_original_positions_across_ignored_files_and_test_rows():
+    first, second = _entries()
+    first["links"][0][1] = 2
+    catalog = _catalog(first, _entry("tests/test_send.py", "test_send"), second)
+    assert catalog.shortlist(_QUESTION, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does send_batch use the packet encoder and where do logs go?",
+        "Where is the queue and where does send_batch use the packet encoder?",
+        "Trace both send_batch and the packet encoder in the tutorials",
+    ],
+)
+def test_clues_on_only_one_side_do_not_settle_an_unrelated_request(query: str):
+    assert not _catalog(*_entries()).shortlist(query, expected_commit=_HEAD)
+
+
+def test_conflicting_declaration_identity_cannot_supply_a_second_endpoint():
+    first, second = _entries()
+    second["declarations"][0]["name"] = "plain"
+    assert not _catalog(first, second).shortlist(_QUESTION, expected_commit=_HEAD)
+
+
+def test_a_type_relationship_needs_an_inheritance_question():
+    first = _entry("pkg/export.py", "CsvExport", [0, 1, 0, "inherits"], kind="class")
+    second = _entry("pkg/base.py", "RecordWriter", kind="class")
+    catalog = _catalog(first, second)
+    query = "Trace CsvExport to its record writer base class"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/export.py", "pkg/base.py")
+    assert not catalog.shortlist(
+        "Trace CsvExport to the record writer it calls", expected_commit=_HEAD
+    )
+
+
+def test_a_call_does_not_establish_inheritance():
+    assert not _catalog(*_entries()).shortlist(
+        "Trace send_batch to its packet encoder base class", expected_commit=_HEAD
+    )
+
+
+def test_one_inflected_word_cannot_prove_both_parts_of_an_identifier():
+    first, _ = _entries()
+    second = _entry("lib/clean.py", "released_release")
+    query = "Where does send_batch run and where are records released?"
+    assert not _catalog(first, second).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.asyncio
+async def test_only_an_explicit_request_uses_links():
+    from unittest.mock import AsyncMock, Mock, call
+
+    from loom.code import CodeClient
+
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(
+        return_value={
+            "files": list(_entries()),
+            "total": 2,
+            "truncated": False,
+            "as_of": {"commit": _HEAD, "status": "fresh", "stale": False},
+        }
+    )
+    client = CodeClient(agent)
+    plain = await client.file_catalog(namespace="code-lib")
+    assert plain and not plain.shortlist(_QUESTION, expected_commit=_HEAD)
+    linked = await client.file_catalog(namespace="code-lib", include_links=True)
+    assert linked and linked.shortlist(_QUESTION, expected_commit=_HEAD) == (
+        "lib/send.py",
+        "lib/frame.py",
+    )
+    request = dict(org="org", namespace="code-lib", glob="**", limit=500, include_declarations=True)
+    assert agent.transport.post.await_args_list == [
+        call("/v1/code.files", request),
+        call("/v1/code.files", {**request, "include_links": True}),
+    ]

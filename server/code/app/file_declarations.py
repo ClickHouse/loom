@@ -78,7 +78,14 @@ def _declarations(file: Row, rows: list[Row]) -> list[Row] | None:
 
 
 async def _listing(
-    repo: CodeRepo, org: str, ns: str, files: list[Row], before: int, *, filtered: bool
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    files: list[Row],
+    before: int,
+    *,
+    include_links: bool,
+    filtered: bool,
 ) -> tuple[list[Row], str] | None:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
@@ -111,7 +118,8 @@ async def _listing(
         if declarations is None:
             return None
         result.append({**file, "declarations": declarations})
-    await file_links.attach(repo, org, ns, result, rows, filtered=filtered)
+    if include_links:
+        await file_links.attach(repo, org, ns, result, rows, filtered=filtered)
     head, gap = await repair_state(repo, org, ns, with_head=True)
     if gap or not _COMMIT.fullmatch(head) or before != await repo.state_generation(org, ns):
         return None
@@ -119,12 +127,21 @@ async def _listing(
 
 
 async def listing(
-    repo: CodeRepo, org: str, ns: str, files: list[Row], before: int, *, filtered: bool
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    files: list[Row],
+    before: int,
+    *,
+    include_links: bool,
+    filtered: bool,
 ) -> tuple[list[Row], str] | None:
     try:
         # A failed reference lookup does not affect the declaration reads.
         with degradations.unit():
-            result = await _listing(repo, org, ns, files, before, filtered=filtered)
+            result = await _listing(
+                repo, org, ns, files, before, include_links=include_links, filtered=filtered
+            )
             return result if degradations.keepable() else None
     except (PermissionError, HTTPException):
         raise
