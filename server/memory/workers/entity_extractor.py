@@ -27,10 +27,10 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.core import org_registry
-from server.core.background import gather_or_cancel
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import LLMDisabledError
 from server.identity.app.vocabulary import extraction_offer
 from server.identity.domain.ontology_layers import OntologySnapshot
@@ -163,6 +163,9 @@ class EntityExtractorResult:
     # Values due a call of their own: a batched answer left them out or gave them in another
     # shape, or the provider rejected their batched call for what it carries.
     fallback_calls: int = 0
+    # Values sent alone whose typed answer did not parse, each asked again for its names
+    # alone: a second call for the value.
+    typed_unparsed: int = 0
     # Rows that exhausted `memory_entity_extract_parse_fail_max` and were stamped `_parse_failed_`.
     parse_poisoned: int = 0
     # Rows whose value reads as high, whatever their label: never sent to the model, stamped
@@ -269,7 +272,8 @@ def _item(v: Any) -> tuple[str, str] | None:
 def _parse_batch(text: str, count: int) -> list[Named | None]:
     """Each value's entities from a batched reply, in the order sent (ids "1" to `count`):
     None for a value the reply left out or gave as something other than an array of
-    names, and for every value when the reply holds no JSON object."""
+    names or `{name, type}` objects, and for every value when the reply holds no JSON
+    object."""
     start, end = text.find("{"), text.rfind("}")
     try:
         answer = json.loads(text[start : end + 1]) if 0 <= start < end else None
@@ -537,16 +541,23 @@ def _scope(r: Mapping[str, Any]) -> tuple[str, str]:
     return (str(r["org"]), str(r["namespace"]))
 
 
+# not a setting: the per-namespace reads one pass awaits at once; the ClickHouse pool bounds
+# the total
+_READS_AT_ONCE: Final = 8
+
+
 async def _snapshots(
     groups: list[tuple[customer.Attribution, list[dict[str, Any]]]],
 ) -> dict[tuple[str, str], OntologySnapshot]:
     """The ontology snapshot of each namespace the calls are for that accepts an entity
-    type: its calls offer the types and ask for one per entity. One whose vocabulary cannot
-    be read is extracted untyped (`snapshot_or_none` logs it)."""
+    type: its calls offer the types and ask for one per entity. Each namespace's snapshot
+    is read to find out, from the process cache while it is fresh (`load_snapshot`), up to
+    `_READS_AT_ONCE` at once. One whose vocabulary cannot be read is extracted untyped
+    (`snapshot_or_none` logs it)."""
     from server.identity.app.namespace_ontology import snapshot_or_none
 
     scopes = sorted({_scope(rows[0]) for _, rows in groups})
-    snaps = await asyncio.gather(*(snapshot_or_none(org, ns) for org, ns in scopes))
+    snaps = await bounded_gather(_READS_AT_ONCE, (snapshot_or_none(org, ns) for org, ns in scopes))
     return {
         scope: snap
         for scope, snap in zip(scopes, snaps, strict=True)
@@ -559,11 +570,12 @@ async def _offered(
 ) -> Sequence[OfferedType]:
     """The types one call for the values of `rows` offers: none for a namespace that
     accepts none (`snap` None), else all of them while they fit the offer, or the ones these
-    values name first (`extraction_offer`), so a value sent alone is offered its own."""
+    values name first, in batch order (`extraction_offer`), so a value sent alone is offered
+    its own. Each value's sent text is read on its own, whole: joined, a full batch of long
+    values would pass the length one text is read to (`MATCH_TEXT_CHARS`)."""
     if snap is None:
         return ()
-    text = "\n".join(_sent(r["value"]) for r in rows)
-    return (await extraction_offer(snap, text)).types
+    return (await extraction_offer(snap, *(_sent(r["value"]) for r in rows))).types
 
 
 async def _type_rows(
@@ -574,8 +586,8 @@ async def _type_rows(
     as the row's identity and value, stamped `_EXTRACTED_AT` so a writer's typing of the
     entity in the row always takes the vote. An entity that already has a type in the
     row's value is left out: a row equal to a writer's but for `typed_at` would collapse
-    it to the extractor's stamp. One read of those types per namespace typed, concurrently;
-    a failed one types nothing there, as a type only labels."""
+    it to the extractor's stamp. One read of those types per namespace typed, up to
+    `_READS_AT_ONCE` at once; a failed one types nothing there, as a type only labels."""
     from server.core.ch import get_client
     from server.memory.store import entity_type_rows
 
@@ -615,7 +627,9 @@ async def _type_rows(
             rows += entity_type_rows.type_rows(u, kept, typed_at=_EXTRACTED_AT)
         return rows
 
-    each = await asyncio.gather(*(rows_of(org, ns, items) for (org, ns), items in typed.items()))
+    each = await bounded_gather(
+        _READS_AT_ONCE, (rows_of(org, ns, items) for (org, ns), items in typed.items())
+    )
     return [row for rows in each for row in rows]
 
 
@@ -667,6 +681,8 @@ async def _extract_one(
             named: Named | None = None
             if types:
                 [named] = await _extract_batch([r["value"]], types)
+                if named is None:
+                    result.typed_unparsed += 1
             if named is None:  # an untyped namespace, or a typed answer that did not parse
                 named = await _extract(r["value"])
     except customer.HOLDS:
@@ -987,6 +1003,7 @@ async def run_pass(
             "skipped_over_budget": result.skipped_over_budget,
             "parse_failures": result.parse_failures,
             "fallback_calls": result.fallback_calls,
+            "typed_unparsed": result.typed_unparsed,
             "parse_poisoned": result.parse_poisoned,
             "skipped_sensitive": result.skipped_sensitive,
             "failed": len(result.failures),
@@ -1001,12 +1018,13 @@ async def run_pass(
     if result.extracted or result.failures or result.parse_failures or result.fallback_calls:
         log.info(
             "entity_extractor: extracted=%d skipped=%d parse_failed=%d parse_poisoned=%d "
-            "fallback=%d failed=%d",
+            "fallback=%d typed_unparsed=%d failed=%d",
             len(result.extracted),
             result.skipped_no_value,
             result.parse_failures,
             result.parse_poisoned,
             result.fallback_calls,
+            result.typed_unparsed,
             len(result.failures),
         )
     return result

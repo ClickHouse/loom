@@ -363,17 +363,18 @@ async def find_matches(v: CompiledVocabulary, text: str) -> list[Match]:
     return list(scan.found)
 
 
-async def extraction_offer(snap: OntologySnapshot, text: str) -> ontology_offer.Offer:
-    """What memory extraction offers an input of `text` (`ontology_offer.offer`). An offer
-    that reads the text does so in a thread when the text is longer than the plugins send,
-    as `find_matches` does, or when the vocabulary is one a compile builds in a thread,
-    since a snapshot's first such offer folds every spelling into its matchers."""
+async def extraction_offer(snap: OntologySnapshot, *texts: str) -> ontology_offer.Offer:
+    """What memory extraction offers an input of `texts` (`ontology_offer.offer`). An offer
+    that reads the texts does so in a thread when they are longer together than the plugins
+    send, as `find_matches` does, or when the vocabulary is one a compile builds in a
+    thread, since a snapshot's first such offer folds every spelling into its matchers."""
     able = snap.offerable
     if able.per_input() and (
-        len(text) > _MATCH_INLINE_CHARS or len(able.types) + len(able.verbs) > _OFF_LOOP_ENTRIES
+        sum(map(len, texts)) > _MATCH_INLINE_CHARS
+        or len(able.types) + len(able.verbs) > _OFF_LOOP_ENTRIES
     ):
-        return await asyncio.to_thread(ontology_offer.offer, snap, text)
-    return ontology_offer.offer(snap, text)
+        return await asyncio.to_thread(ontology_offer.offer, snap, *texts)
+    return ontology_offer.offer(snap, *texts)
 
 
 @dataclass(frozen=True, slots=True)

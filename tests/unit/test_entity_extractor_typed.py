@@ -22,6 +22,7 @@ from server.memory import store as memory_repo
 from server.memory.store import entity_type_rows
 from server.memory.workers import entity_extractor as ee
 from server.settings.budgets import llm_max_tokens
+from server.workers.status import get_registry
 from tests.unit.test_ontology_layers import _row as _term
 from tests.unit.test_workers_poll_the_work import _CH, _item, _mem_row, sha256_value
 
@@ -287,11 +288,11 @@ async def test_a_value_sent_alone_in_a_typed_namespace_is_asked_for_types(
     value = "web-01 is up."
     wired["rows"] = [_row(1, value)]
     model = _model(monkeypatch, {value: [{"name": "web-01", "type": "database"}]})
-    await ee.run_pass()
+    result = await ee.run_pass()
     [(system, user)] = model.calls
     assert ee._BATCH_PROMPT_TYPED in system and json.loads(user) == {"1": value}
     assert model.max_tokens == [llm_max_tokens("entity_extract_typed")]
-    assert _typed(wired) == [("k1", "web-01", "database")]
+    assert _typed(wired) == [("k1", "web-01", "database")] and result.typed_unparsed == 0
 
 
 @pytest.mark.asyncio
@@ -311,6 +312,10 @@ async def test_a_typed_answer_that_does_not_parse_is_asked_again_for_names_alone
     # the entities stand, untyped, and no parse failure counts toward the row's poisoning
     assert wired["applied"][0]["entities"] == ["alice", "web-01"]
     assert wired["type_rows"] == [] and result.parse_failures == 0
+    # the second call is counted, in the pass's outcome too
+    assert result.typed_unparsed == 1
+    outcome = get_registry().snapshot()["entity_extractor"]["last_outcome"]
+    assert outcome["typed_unparsed"] == 1
 
 
 @pytest.mark.asyncio
@@ -331,6 +336,20 @@ async def test_a_value_sent_alone_is_offered_the_types_it_names(
         "k1": [ee._NONE_SENTINEL],
         "k2": ["ledger"],
     }
+
+
+@pytest.mark.asyncio
+async def test_a_full_batch_of_long_values_is_offered_the_type_only_its_last_value_names(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    wired["vocabulary"][TYPED] = [_type(f"type_{i:02}") for i in range(25)]
+    # 20 values of about 2000 characters each: longer together than one text is read
+    values = [f"{i} " + "x " * 999 for i in range(19)] + ["x " * 990 + "type_24 is down."]
+    wired["rows"] = [_row(i, v) for i, v in enumerate(values, 1)]
+    model = _model(monkeypatch, dict.fromkeys(values, []))
+    await ee.run_pass()
+    [(system, user)] = model.calls
+    assert len(json.loads(user)) == 20 and _listed(system)[0] == "type_24"
 
 
 @pytest.mark.asyncio

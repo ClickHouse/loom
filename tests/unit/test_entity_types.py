@@ -114,13 +114,15 @@ async def test_a_session_capture_reads_no_ontology(
 ) -> None:
     import server.memory.app.extract as mx
     from server.identity.app import namespace_ontology
+    from server.identity.domain import ontology_layers
     from server.llm.client import LLMResult
 
     asked: list[str] = []
+    noted: list[str] = []
 
     async def load(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
         asked.append(namespace)
-        return namespace_ontology.OntologySnapshot()
+        return ontology_layers.derive(ontology_layers.build_base(), [])
 
     async def extract(*_a: Any, **_k: Any) -> Any:
         return mx.ExtractionResult(
@@ -130,12 +132,17 @@ async def test_a_session_capture_reads_no_ontology(
 
     monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
     monkeypatch.setattr(mx, "extract_from_messages", extract)
+    monkeypatch.setattr(
+        pipeline.degradations, "partial", lambda _op, reason, *_a: noted.append(reason)
+    )
     state = WorkflowState(
         org="o", namespace="n", agent="a", messages=[{"role": "user", "content": "x"}]
     )
     state.extra_tags = tags
     await pipeline._step_llm_extract(state, {})
     assert asked == ["n"] * reads
+    # the read succeeded: a failed one would note `entity_types_unread`
+    assert noted == [] and (state.ontology is not None) == bool(reads)
 
 
 def test_a_namespace_without_types_keeps_its_prompt() -> None:

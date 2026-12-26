@@ -6,7 +6,8 @@ While every type and every verb fits, each input is offered all of them in name 
 the extraction's system prompt is the same for every input of the namespace and the
 provider keeps its prefix cached. Past the cap the offer is the input's own: the types
 whose name or alias the input names, in the order it names them, then the parent types of
-those, then the rest by name; the verbs the same way, without the parent step. A name is
+those, then the rest by name; the verbs the same way, without the parent step. An input is
+one text or several, such as the values one call carries, each read on its own. A name is
 found as delivery finds one (`vocabulary_match.Matcher` over `vocabulary_fold`), but
 without the common-word guard: the guard keeps a common word from delivering a term's
 notes, while here a match only moves a term up the list. Types and verbs are matched apart:
@@ -121,17 +122,24 @@ def build(
     )
 
 
-def offer(snap: OntologySnapshot, text: str, cap: int = OFFERED_ONTOLOGY_NAMES) -> Offer:
-    """What an input of `text` is offered: every type and verb in name order while both
+def offer(snap: OntologySnapshot, *texts: str, cap: int = OFFERED_ONTOLOGY_NAMES) -> Offer:
+    """What an input of `texts` is offered: every type and verb in name order while both
     fit `cap`, else the input's own offer (the module's docstring), `cap` of each. Nothing
-    without an accepted type: the prompt takes no block without one. O(len(text)) past the
-    cap, reading the text up to `MATCH_TEXT_CHARS`."""
+    without an accepted type: the prompt takes no block without one. Past the cap each text
+    is read on its own up to `MATCH_TEXT_CHARS`, so a long text never hides the names of
+    the texts after it, and the names found keep text order, text after text: O(total
+    length)."""
     able = snap.offerable
     if not able.per_input(cap):
         return Offer(able.types, able.verbs) if able.types else NO_OFFER
-    ws = words(match_text(text))  # folded once for both matchers; matches in text order
-    named_types = [able.types[m.entry].name for m in able.type_matcher.scan_words(ws).found]
-    named_verbs = [able.verbs[m.entry] for m in able.verb_matcher.scan_words(ws).found]
+    named_types: list[str] = []
+    named_verbs: list[str] = []
+    for text in texts:
+        ws = words(match_text(text))  # folded once for both matchers; matches in text order
+        named_types += (able.types[m.entry].name for m in able.type_matcher.scan_words(ws).found)
+        named_verbs += (able.verbs[m.entry] for m in able.verb_matcher.scan_words(ws).found)
+    # A name two texts give keeps its first place.
+    named_types, named_verbs = list(dict.fromkeys(named_types)), list(dict.fromkeys(named_verbs))
     # The named types' parent types follow them, each type's nearest first.
     above = [p for name in named_types for p in snap.types.chain(name)[1:]]
     first = list(dict.fromkeys([*named_types, *above]))[:cap]

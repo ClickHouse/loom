@@ -158,15 +158,32 @@ def test_the_input_is_read_up_to_the_match_limit() -> None:
     assert _names(got.types)[0] == "type_00"
 
 
+def test_each_text_of_an_input_is_read_on_its_own_in_order() -> None:
+    snap = _snap(*_types(25), _row("verb_a", "accepted"), _row("verb_b", "accepted"))
+    # 20 texts of 2000 characters pass the match limit together; only the last names a term
+    batch = ["x " * 1_000] * 19 + ["x " * 990 + "type_24 verb_b"]
+    got = offer(snap, *batch)
+    assert _names(got.types)[0] == "type_24" and got.verbs == ("verb_b", "verb_a")
+    # the names keep text order, and a name two texts give is offered once
+    got = offer(snap, "type_23 verb_b", "type_22 type_23 verb_b")
+    assert _names(got.types)[:3] == ["type_23", "type_22", "type_00"]
+    assert len(set(got.types)) == len(got.types) == 20
+    assert got.verbs == ("verb_b", "verb_a")
+    # a name never spans two texts
+    aliased = _snap(*_types(25, type_24={"aliases": ["billing account"]}))
+    assert _names(offer(aliased, "the billing account").types)[0] == "type_24"
+    assert _names(offer(aliased, "the billing", "account").types)[0] == "type_00"
+
+
 @pytest.mark.asyncio
 async def test_an_offer_reads_a_long_text_or_a_large_vocabulary_in_a_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    threaded: list[str] = []
+    threaded: list[tuple[str, ...]] = []
 
-    async def to_thread(fn: Any, snap: layers.OntologySnapshot, text: str) -> Any:
-        threaded.append(text)
-        return fn(snap, text)
+    async def to_thread(fn: Any, snap: layers.OntologySnapshot, *texts: str) -> Any:
+        threaded.append(texts)
+        return fn(snap, *texts)
 
     monkeypatch.setattr(asyncio, "to_thread", to_thread)
     fits, past = _snap(*_types(3)), _snap(*_types(25))
@@ -176,9 +193,12 @@ async def test_an_offer_reads_a_long_text_or_a_large_vocabulary_in_a_thread(
     assert await extraction_offer(past, "type_24") == offer(past, "type_24")
     assert threaded == []
     assert await extraction_offer(past, long) == offer(past, long)
+    # Texts as long together as one long text are read in a thread too.
+    halves = ("x " * 600, "x " * 600 + "type_24")
+    assert await extraction_offer(past, *halves) == offer(past, *halves)
     # A large vocabulary's first offer builds its matchers.
     await extraction_offer(_snap(*_types(501)), "type_24")
-    assert threaded == [long, "type_24"]
+    assert threaded == [(long,), halves, ("type_24",)]
 
 
 def test_past_the_cap_the_block_ends_the_user_prompt_and_the_system_prompt_is_shared() -> None:
