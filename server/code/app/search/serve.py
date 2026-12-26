@@ -45,7 +45,7 @@ async def _serve_unfused(
     if intent is not None and history_section:
         # nothing ranked, but the question was about a change: say what
         # the ledger knows even while abstaining on the code
-        if bodies != "preview":
+        if bodies not in ("preview", "paths"):
             history_section = code_history.fit_section_budget(history_section, token_budget)
             result.tokens_returned = int(history_section.get("tokens", 0))
             result.history = history_section
@@ -112,7 +112,7 @@ async def _serve_page(
         if history_section.get("prs") or history_section.get("items"):
             suffix = result.route[len("hybrid") :] if result.route.startswith("hybrid") else ""
             result.route = f"history_{intent.kind}" + suffix
-        if bodies != "preview":
+        if bodies not in ("preview", "paths"):
             history_section = code_history.fit_section_budget(history_section, token_budget)
             section_tokens = int(history_section.get("tokens", 0))
             result.history = history_section

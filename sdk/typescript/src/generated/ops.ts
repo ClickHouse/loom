@@ -3936,8 +3936,8 @@ export interface CodeSearchInput {
   rerank?: string;
   expand?: boolean;
   annotate?: boolean;
-  /** preview shows 3 files of 3 lines. auto gives source, none pointers. MCP defaults to places. */
-  bodies?: "auto" | "none" | "preview" | null;
+  /** paths or preview lines. auto gives source, none cards. MCP defaults to places. */
+  bodies?: "auto" | "none" | "preview" | "paths" | null;
   kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
   embedding_model?: string;

@@ -1,6 +1,7 @@
 """Heads read by id in one batch (`reads.heads_by_ids`): the two statements a batch of
 ids costs on ClickHouse, the heads it answers, and the write paths that read through it
-(`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`)."""
+(`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`,
+`conflicts.mark_judged_write`)."""
 
 from __future__ import annotations
 
@@ -11,8 +12,10 @@ from typing import Any
 import pytest
 
 from server.core.ch_params import chunks
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import conflicts
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import lifecycle, pg_memory, reads
 from server.settings import settings
 from tests.unit.memory_store import heads_from, sort_key
@@ -314,6 +317,63 @@ async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(
     ]
     assert written[0]["conflict_with"] == peers
     assert all(r["conflict_with"] == [new] for r in written[1:])
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("change", "lands"),
+    [
+        ({"verified_by": "human:ann"}, True),
+        ({"pinned": True}, True),
+        ({"value": '{"limit": 6}', "value_json": '{"limit": 6}', "content_sha256": "new"}, False),
+        ({"value": REDACTED_VALUE, "value_json": "{}", "redacted_at": datetime(2026, 1, 2)}, False),
+    ],
+    ids=["verified", "pinned", "edited", "redacted"],
+)
+async def test_a_later_verdict_lands_while_the_head_holds_the_content_judged(
+    monkeypatch: pytest.MonkeyPatch, authority: str, change: dict[str, Any], lands: bool
+) -> None:
+    """On either authority. The JSON column of ClickHouse renders a whole float as an
+    integer, so a verification there stores another hash of the same value; a Postgres head
+    is served as its text, whose hash a verification keeps."""
+    (mid,) = _ids(1)
+    judged = sha256_value({"limit": 5.0})
+    text, rendered = '{"limit": 5.0}', '{"limit": 5}'
+    verified = "verified_by" in change and authority == "clickhouse"
+    head = _row(mid, "k", 7) | {
+        "value": text,
+        "value_json": rendered if authority == "clickhouse" else text,
+        "content_sha256": sha256_value({"limit": 5}) if verified else judged,
+        **change,
+    }
+    written: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: Any, **_: Any) -> int:
+        written.extend(rows)
+        return len(rows)
+
+    async def mirrored(*_: Any, **__: Any) -> None:
+        return None
+
+    async def postgres_heads(_org: str, _ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        return {i: head for i in ids}
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg_memory, "heads_by_ids", postgres_heads)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: _Memory([head]))
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(lifecycle, "_mirror_statuses", mirrored)
+    landed = await conflicts.mark_judged_write(
+        org="o",
+        namespace="n",
+        memory_id=mid,
+        expected_sha256=judged,
+        update=lambda _row: {"status": "conflicted"},
+    )
+    assert landed is lands
+    assert [(r["status"], r["version"], r["value"]) for r in written] == (
+        [("conflicted", 8, text)] if lands else []
+    )
 
 
 async def test_an_id_given_in_two_spellings_is_written_once(

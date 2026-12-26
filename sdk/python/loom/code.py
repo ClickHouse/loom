@@ -83,6 +83,7 @@ class CodeClient:
         `trace_run_id` and call `outcome(...)`. `token_budget` / `bodies`
         unset take the deployment's budget and bodies settings;
         `bodies="none"` returns spans and signatures only.
+        `bodies="paths"` selects up to five distinct files without source.
         `bodies="preview"` selects up to three files in one namespace with
         up to three verified numbered lines each. For the full span use
         `code.read` with the hit's path and line bounds.
