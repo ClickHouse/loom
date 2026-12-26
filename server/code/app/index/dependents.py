@@ -806,6 +806,9 @@ class DrainResult:
     errors: int = 0
     remaining: int = 0
     scans: int = 0
+    # the staged page gave no path and every lookup stays saved, as when a target's own
+    # edges pass the read ceiling
+    held: bool = False
 
 
 async def _stage_scan(
@@ -865,8 +868,10 @@ async def drain_pending(
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
+        before = out.scans
         paths, detail = await _stage_scan(repo, org, ns, head, detail)
         out.scans = len(detail["scans"])
+        out.held = not paths and out.scans >= before
     if not paths:
         return out
     denylist = await load_rules() if load_rules is not None else None
@@ -931,11 +936,13 @@ async def drain_staged(
     rounds: int | None = None,
 ) -> int:
     """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
-    drains ran, again only while a drain emptied the path queue and lookups remain. Every
+    drains ran, again only while a drain emptied the path queue and lookups remain, and
+    until as many drains as lookups remain were held (a page with no path, every lookup
+    still saved), so a target past the read ceiling costs one read, not the budget. Every
     path a drain tried spends the budget, skipped or failed too, and a drain that tried
     none, such as one whose page held no paths, spends one. Returns the paths
     re-extracted."""
-    drained = done = 0
+    drained = done = held = 0
     while budget > 0 and (rounds is None or done < rounds):
         if stop_after is not None and time.monotonic() >= stop_after:
             break
@@ -955,6 +962,7 @@ async def drain_staged(
         drained += result.files
         budget -= max(1, result.files + result.skipped + result.errors)
         done += 1
-        if result.remaining or not result.scans:
+        held += result.held
+        if result.remaining or not result.scans or held >= result.scans:
             break
     return drained

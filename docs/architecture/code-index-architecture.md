@@ -669,7 +669,10 @@ paths. For the rest, `dependents_scans` holds the lookup keys and the last path 
 drain with an empty queue stores one page of paths before advancing its cursor, staging one
 path at a time with the queue limit at zero. Within an entry's share, the leg drains again
 while a drain empties the queue and lookups remain, so a pass can take several pages, and a
-page with no paths costs a read, not a pass. A restart can repeat a page. The drain reads
+page with no paths that ends its lookup costs a read, not a pass. The leg stops once as many
+of its drains as lookups remain gave no path and left every lookup saved, as a target past
+the read limit does, so such a target costs one refused read per pass. A restart can repeat
+a page. The drain reads
 the page outside the queue's claim and stores it only if the queue is still empty and the
 same lookup is still first. The drain puts failed paths behind outstanding lookups so a
 broken file cannot block other callers. Files the deadline left unstarted stay at the front

@@ -655,6 +655,28 @@ def test_the_drain_reads_a_saved_lookup_past_the_ceiling_in_halves() -> None:
     assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "0"
 
 
+def test_a_staged_drain_reads_a_lookup_past_the_ceiling_once() -> None:
+    """A target whose own edges pass the ceiling gives a page with no paths and stays saved:
+    the leg reads it once rather than refusing the same read until its budget is spent."""
+    repo = _CeilingRepo(4, edges_to={"hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)]})
+    _saved_scan(repo, "retired", ["hot"])
+    _, show_file, ingest_file = _fakes()
+    drained = d.drain_staged(
+        repo,
+        "o",
+        "n",
+        head=SHA,
+        git_dir="/g",
+        budget=200,
+        show_file=show_file,
+        ingest_file=ingest_file,
+        embedding_model="m",
+    )
+    assert asyncio.run(drained) == 0
+    assert repo.reads == [1], "one refused read"
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "1"
+
+
 def test_the_drain_publishes_no_page_once_another_writer_moved_the_queue() -> None:
     """The drain reads its page before it takes the queue's claim. A writer that queued
     paths meanwhile keeps them, and the lookup stays saved at its cursor."""
@@ -1514,7 +1536,7 @@ async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
     assert healed_paths == [f"src/{i}.cpp" for i in range(5)], "the heal gets all 5"
-    assert result.dependents_drained == 0
+    assert result.dependents_drained == 0 and result.errors == []
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert "dependents_drained" not in detail and "dependents_pending" not in detail
     assert (await d.read_pending(repo, "o", "n"))[0] == ["src/queued.cpp"]
@@ -1543,9 +1565,10 @@ async def test_reconcile_retries_an_owed_record_and_leaves_the_queue_to_the_drai
         raise AssertionError("the owed branch drains nothing")
 
     monkeypatch.setattr(w, "_retry_owed", retry)
+    result = ingest_budget.CodeIngestResult()
     with patch("server.code.app.index.dependents.drain_pending", new=drain):
-        await w._maybe_reconcile(repo, cfg, "b" * 40, ingest_budget.CodeIngestResult())
-    assert retried == [(SHA, ["src/a.cpp"])]
+        await w._maybe_reconcile(repo, cfg, "b" * 40, result)
+    assert retried == [(SHA, ["src/a.cpp"])] and result.errors == []
     assert "reconcile" not in repo.state, "the run is not stamped: the next pass retries"
 
 
