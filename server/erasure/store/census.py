@@ -1792,6 +1792,15 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "(`org_identity_members.rewrite`), which keeps them out of every later directory "
         "turn; deleted with the org."
     ),
+    "loom.person_address_history": (
+        "org-scoped: each address a provisioning write dropped from a user row, and the "
+        "address of each alias row a user erasure deleted (its alias step, "
+        "`pg_person_aliases.delete` or `person_aliases.delete`), only as its org-salted "
+        "hash, with when it was first and last seen. A refusal record that outlives the "
+        "person on purpose: a user erasure leaves it, as it leaves the keep-out entries, so "
+        "a mail source's personal-mailbox guard still refuses a mailbox at an address that "
+        "was the person's; deleted with the org."
+    ),
     "loom.org_identity_groups": (
         "org-scoped: the org identity source's directory groups, their ids, display names, "
         "addresses and the ids of the groups they hold; no person. Deleted with the org."

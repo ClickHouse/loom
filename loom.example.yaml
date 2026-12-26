@@ -4274,6 +4274,10 @@ settings:
   # document that names the one before it. [live]
   # knowledge_mail_messages_per_thread_max: 1000
 
+  # Mailboxes one mail source names at most; the personal-mailbox guard reads every form
+  # of each address in one statement per person store. [live]
+  # knowledge_mail_mailboxes_per_source_max: 50
+
   # --- timeouts, budgets and caches ---
 
   # Seconds the repository-docs read for a brief may take. [live]

@@ -3796,6 +3796,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_mail_messages_per_thread_max: Annotated[int, LIVE] = Field(
         default=1_000, ge=10, le=10_000
     )
+    # Mailboxes one mail source names at most; the personal-mailbox guard reads every form of
+    # each address in one statement per person store.
+    knowledge_mail_mailboxes_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
 
     # ---- timeouts, budgets and caches ----
     # Seconds the repository-docs read for a brief may take.

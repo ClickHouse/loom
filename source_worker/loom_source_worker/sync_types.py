@@ -416,6 +416,16 @@ class RemovalNeedsProof(Protocol):
 
 
 @runtime_checkable
+class ReadsMailboxes(Protocol):
+    """A reader that reports the evidence of the mailboxes its mapping names: each one's
+    `address`, `type`, `converted_from` and `credential_scope`, '' when unreported, or
+    `failed` when its read failed. The server decides from it which mailboxes the
+    source may read."""
+
+    async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
 class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document

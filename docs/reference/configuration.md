@@ -1273,6 +1273,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
+| `LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX` | `int` | `50` | live | Mailboxes one mail source names at most; the personal-mailbox guard reads every form of each address in one statement per person store. |
 
 ### Timeouts, budgets and caches
 

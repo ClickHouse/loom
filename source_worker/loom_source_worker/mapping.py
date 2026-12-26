@@ -39,7 +39,7 @@ PLACEHOLDER = "$value"
 # A live operation's parameter, `{"$param": name}`.
 PARAM = "$param"
 Placeholder = Literal[
-    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size"
+    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size", "mailbox"
 ]
 DateFormat = Literal["iso8601", "epoch_s", "epoch_ms"]
 MediaType = Literal["text/plain", "text/markdown", "text/html"]
@@ -592,8 +592,8 @@ class Listing(_Bound):
     @model_validator(mode="after")
     def _coherent(self) -> Listing:
         named = self._call_placeholders()
-        if named & {"document_id", "parent"}:
-            raise ValueError("a listing names no document")
+        if named & {"document_id", "parent", "mailbox"}:
+            raise ValueError("a listing names no document and no mailbox")
         _paged(
             named,
             self.items_path,
@@ -622,6 +622,51 @@ class Removed(_Model):
         return self
 
 
+MailboxType = Literal["shared", "group", "list", "resource", "user"]
+CredentialScope = Literal["mailboxes", "wider", "unscoped"]
+_Address = Annotated[
+    str, StringConstraints(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+]
+
+
+class Mailboxes(_Model):
+    """A mail source's mailboxes and how the worker reads each one's evidence: one call a
+    mailbox, its `mailbox` placeholder the address, its result read as `result` says. The
+    type, whether it was converted from a user mailbox and what the credential reaches are
+    read through their paths and named through their tables. A type or scope no table
+    names, or whose path the mapping leaves out, reads as unreported: the server then reads
+    the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
+    Without `converted_path`, or at a value `converted_from_user` does not name, the
+    mailbox reads as not converted."""
+
+    addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
+    call: ToolCall
+    result: Literal["structured", "json_text"] = "structured"
+    type_path: PathSpec | None = None
+    types: dict[_Word, MailboxType] = Field(default_factory=dict, max_length=64)
+    converted_path: PathSpec | None = None
+    # The values at `converted_path` that say the mailbox was a user mailbox.
+    converted_from_user: tuple[_Word, ...] = Field((), max_length=16)
+    scope_path: PathSpec | None = None
+    scopes: dict[_Word, CredentialScope] = Field(default_factory=dict, max_length=16)
+
+    @model_validator(mode="after")
+    def _coherent(self) -> Mailboxes:
+        if any(a != a.lower() for a in self.addresses) or len(set(self.addresses)) != len(
+            self.addresses
+        ):
+            raise ValueError("mailboxes: each address is written lower-cased, once")
+        names = named(self.call)
+        if "mailbox" not in names or not names <= {"mailbox", "scope"}:
+            raise ValueError("mailboxes: the call names the mailbox placeholder, and scope at most")
+        for path, table in (("type_path", self.types), ("scope_path", self.scopes)):
+            if (getattr(self, path) is None) != (not table):
+                raise ValueError(f"mailboxes: {path} goes with its table of values")
+        if (self.converted_path is None) != (not self.converted_from_user):
+            raise ValueError("mailboxes: converted_path goes with converted_from_user")
+        return self
+
+
 class Mapping(_Model):
     version: Literal[1, 2]
     link_origins: Annotated[tuple[str, ...], Field(max_length=32)]
@@ -641,6 +686,8 @@ class Mapping(_Model):
     # read through before any path of the fetch is.
     fields: FieldsSpec | None = None
     api_version: ApiVersion | None = None
+    # A mail source's mailboxes, whose evidence each turn reads and reports.
+    mailboxes: Mailboxes | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mapping:
@@ -702,13 +749,15 @@ class Mapping(_Model):
 
     def calls(self) -> Iterator[Call]:
         """Every call the mapping makes: the fetch and its follow-ups, the listing and
-        its levels, and the live operations."""
+        its levels, the live operations, and the mailboxes' evidence call."""
         yield self.fetch.call()
         yield from (follow_up.call for follow_up in self.fetch.follow_ups)
         if self.listing is not None:
             yield self.listing.call()
             yield from (level.call for level in self.listing.levels)
         yield from (op.call for op in self.live_ops)
+        if self.mailboxes is not None:
+            yield self.mailboxes.call
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:
@@ -791,6 +840,7 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "conformance": None,
         "fields": None,
         "api_version": None,
+        "mailboxes": None,
     }
 )
 # The version 1 fetch keys a mapping is hashed without when it does not name them, so a
