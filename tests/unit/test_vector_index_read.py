@@ -17,10 +17,9 @@ once; two lists merged out of distance order; an answer that does not name the m
 or the reason; a fallback counted against a provider; a distance that differs between
 the two tables; an index that lost rows since its build counted them served as a whole
 page; a rescoring bound checked for fewer candidates than the read asks for, or raised
-by removals that were not read; a fleet read for every org; a coded copy emptied since
-the cached state said it was complete served as a short page by a clustered read, or
-read again one statement a namespace, or skipped as failed; and a copy read before
-every replica runs the back-fill's gate migration.
+by removals that were not read; a fleet read for every org; and a graph read before
+every replica has loaded it, a slow graph read named anything but `cold`, or a graph
+the request could not read when warm named `cold`.
 """
 
 from __future__ import annotations
@@ -37,12 +36,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.auth import machines
-from server.core import label_scope, leg_work, naming
+from server.core import label_scope, leg_work, naming, request_work
 from server.core.ch import class_timeout_s, sequential_reads_var
+from server.core.errors import BackendTimeoutError
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index import methods, warm
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import coverage_tally, search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
@@ -51,13 +50,12 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.live_chunks import live_copy_at_sql
-from server.knowledge.domain.vector_copy import COPY_BACKFILL_MIGRATION
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import source_candidates
 from server.knowledge.store.vector_copy import KEYED_ROWS
 from server.observability import degradations, provider_health
 from server.settings import settings as live
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 ORG, MODEL, WIDTH = "acme", "m", 8
@@ -65,12 +63,23 @@ S = index_state.sql(DOCUMENT_INDEX)
 NOTE = "knowledge: vector_index_fallback ({})"
 # The path a namespace whose graph does not serve a read takes.
 SCAN = methods.class_scan("documents")
+# The scan of a namespace the copy holds: its copy ranks, and the keyed read takes the
+# chunks of the page.
+SCANNED = ["ranked", "keyed"]
+# The same under a filter: the count of the keys it ranks first.
+KEYED_SCAN = ["counted", *SCANNED]
+# The cluster's one replica, started at its clock's 100 s, and the build's warm-up of a
+# graph on it at 200 s.
+REPLICA = warm.ReplicaStart("ch-1", 100.0)
+WARMED = {"ch-1": {"at": 200.0, "cold": False}}
 
 
 def _state(namespace: str = "docs", *, detail: dict[str, Any] | None = None, **over: Any):
     """A namespace's state as the search reads it: `hnsw`, with a `ready` row of the
-    newest reset, the model and the width, written twenty seconds ago."""
-    held = {"reset": 7, "model": MODEL, "width": WIDTH, "estimate": 2560, **(detail or {})}
+    newest reset, the model and the width, written twenty seconds ago, whose graphs the
+    one replica has loaded."""
+    held = {"reset": 7, "model": MODEL, "width": WIDTH, "estimate": 2560, vi.WARM: WARMED}
+    held |= detail or {}
     row = {
         "org": ORG,
         "namespace": namespace,
@@ -88,8 +97,8 @@ def _state(namespace: str = "docs", *, detail: dict[str, Any] | None = None, **o
 
 class _CH:
     """Answers the filter count, the candidate statement, the keyed read and the scan,
-    and records each with its parameters and settings. The scan's ranking over a complete
-    copy (`vector_copy.ranked`, `ranked`) returns the rows the scan of the chunks would,
+    and records each with its parameters and settings. The scan's ranking over the copy
+    (`vector_copy.ranked`, `ranked`) returns the rows the scan of the chunks would,
     those of a run's addresses for a run of a keyed ranking, and the count of the keys a
     keyed ranking would hold (`counted`) the rows the scope holds, or one past
     `KEYED_ROWS` with `keys_overflow`. The end of a run of a keyed ranking (`run_end`) is
@@ -241,8 +250,21 @@ def _q(**over: Any) -> HybridSearchQuery:
     return HybridSearchQuery(**{**base, **over})
 
 
+@pytest.fixture
+def replicas(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The replicas `warm.replicas` answers: the one replica, or what a test puts here
+    (`None`: the read failed)."""
+    held: list[Any] = [(REPLICA,)]
+
+    async def read(*, ch: Any = None) -> Any:
+        return held[0]
+
+    monkeypatch.setattr(warm, "replicas", read)
+    return held
+
+
 @pytest.fixture(autouse=True)
-def _clean() -> Any:
+def _clean(replicas: list[Any]) -> Any:
     index_state.reset_cache()
     vector_index_read.reset_skips()
     degradations.begin()
@@ -298,19 +320,6 @@ def state_now(monkeypatch: pytest.MonkeyPatch) -> _StateNow:
     now = _StateNow()
     monkeypatch.setattr(index_state, "read_slots", now.read_slots)
     return now
-
-
-@pytest.fixture(autouse=True)
-def copy_gate(monkeypatch: pytest.MonkeyPatch) -> dict[int, bool]:
-    """Whether every live replica runs each migration a copy read asks of the fleet: the
-    back-fill's gate, until a test shuts it."""
-    fleet = {COPY_BACKFILL_MIGRATION: True}
-
-    async def fleet_at_cached(migration: int) -> bool:
-        return fleet[migration]
-
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
-    return fleet
 
 
 @pytest.fixture
@@ -384,7 +393,8 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": 256,
         "max_limit_for_vector_search_queries": 80,
-        "max_execution_time": 1,
+        "max_execution_time": 1.0,
+        "timeout_overflow_mode": "throw",
     }
     sql, params, _ = ch.of("keyed")
     assert "FROM loom.chunks WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
@@ -409,7 +419,7 @@ async def test_an_unread_state_takes_the_scan_and_says_brute_force() -> None:
 
     hits, report = await _search(_q(), ch)
 
-    assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://a"]
+    assert ch.kinds() == SCANNED and [h.source_uri for h in hits] == ["doc://a"]
     assert report.vector_methods() == ["brute_force"] and report.vector_index_skipped() == []
 
 
@@ -440,8 +450,8 @@ async def test_the_report_names_the_vector_reads_tier(
     _, report = await _search(_q(), ch)
 
     [work] = report.legs
-    assert (work.leg, work.statements, work.read_bytes) == ("knowledge_vector", 1, 4096)
-    assert ch.comments == [f"leg:knowledge_vector:{work.search}"]
+    assert (work.leg, work.statements, work.read_bytes) == ("knowledge_vector", 2, 8192)
+    assert ch.comments == [f"leg:knowledge_vector:{work.search}"] * 2
     assert report.tier() == tier
     assert vector_index_read.Report().tier() is None
 
@@ -458,7 +468,22 @@ async def test_a_search_that_records_no_ranking_still_names_the_tier(settings_ov
 
     [work] = report.legs
     assert report.tier() == "cold" and report.vector_methods() == []
-    assert ch.comments == [f"leg:knowledge_vector:{work.search}"]
+    assert ch.comments == [f"leg:knowledge_vector:{work.search}"] * 2
+
+
+async def test_the_literal_leg_names_the_tier_too(settings_override) -> None:
+    """Fails when the literal leg, whose scan ranks rows by distance and whose matches can
+    lead the answer, leaves its run out of the report's tier: a cold literal read would
+    answer warm."""
+    settings_override(vector_cold_read_ms=150)
+    ch = _Timed(150.0, scan=[_scanned("doc://a", 0.4)])
+
+    with vector_index_read.reporting() as report:
+        await search.literal_scan(_q(literals=("parseconfig",)), ch=ch)
+
+    [work] = report.legs
+    assert work.leg == "knowledge_literal" and work.statements
+    assert report.tier() == "cold" and report.vector_methods() == []
 
 
 @pytest.mark.parametrize("codes", [True, False])
@@ -470,7 +495,7 @@ async def test_the_scan_is_named_as_it_reads(monkeypatch: pytest.MonkeyPatch, co
 
     _hits, report = await _search(_q(), ch)
 
-    sql, _params, _settings = ch.of("scan")
+    sql, _params, _settings = ch.of("ranked")
     method = SCAN if codes else "exact"
     assert ("vector_search_use_quantized_codes" in sql) == (method == "codes_first")
     assert report.ranked == {"docs": method}
@@ -485,7 +510,7 @@ async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: Man
 
     _hits, report = await _search(_q(), ch)
 
-    assert ch.kinds() == ["scan"] and report.ranked == {"docs": SCAN}
+    assert ch.kinds() == SCANNED and report.ranked == {"docs": SCAN}
     assert report.vector_index_skipped() == []
 
 
@@ -520,7 +545,7 @@ async def test_an_index_no_row_vouches_for_is_not_read(
 
     hits, report = await _search(_q(), ch)
 
-    assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://a"]
+    assert ch.kinds() == SCANNED and [h.source_uri for h in hits] == ["doc://a"]
     assert report.vector_methods() == ["brute_force"]
     assert report.vector_index_skipped() == [("docs", reason)]
     noted = [NOTE.format(reason)] if reason == "unverified" else []
@@ -547,7 +572,7 @@ async def test_an_unreadable_fleet_is_a_scan_that_says_unverified(
 
     _hits, report = await _search(_q(), ch)
 
-    assert ch.kinds() == ["scan"] and report.vector_index_skipped() == [("docs", "unverified")]
+    assert ch.kinds() == SCANNED and report.vector_index_skipped() == [("docs", "unverified")]
     assert degradations.current() == [NOTE.format("unverified")]
 
 
@@ -687,7 +712,7 @@ async def test_a_request_the_index_cannot_answer_is_scanned(
 
     _hits, report = await _search(_q(**over), ch)
 
-    assert ch.kinds() == ["scan"]
+    assert ch.kinds() in (SCANNED, KEYED_SCAN)
     assert report.ranked == {"docs": method} and report.vector_methods() == ["brute_force"]
     assert report.vector_index_skipped() == [("docs", reason)]
     assert degradations.current() == []
@@ -708,10 +733,10 @@ async def test_a_read_that_counts_for_an_audience_keeps_the_index_of_its_page(
     with coverage_tally.collect() as tally:
         hits, report = await _search(_q(top_k=3, audience_withheld=("cut",)), ch)
 
-    assert sorted(ch.kinds()) == ["candidates", "keyed", "scan"]
+    assert sorted(ch.kinds()) == ["candidates", "keyed", "keyed", "ranked"]
     assert [h.source_uri for h in hits] == ["doc://a", "doc://b", "doc://c"]
     assert report.ranked == {"docs": vi.HNSW} and report.skipped == {}
-    _sql, params, _settings = ch.of("scan")
+    _sql, params, _settings = ch.of("ranked")
     assert params["nss"] == ["cut"]
     assert tally.withheld == {"audience": {("cut", "doc://s1"), ("cut", "doc://s2")}}
 
@@ -818,7 +843,7 @@ async def test_a_filter_that_keeps_too_few_rows_is_scanned(
 
     _hits, report = await _search(_q(**{name: value}), ch)
 
-    assert ch.kinds() == ["count", "scan"]
+    assert ch.kinds() in (["count", *SCANNED], ["count", *KEYED_SCAN])
     sql, params, settings = ch.of("count")
     assert "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}" in sql
     assert "hidden = 0" in sql and (params["org"], params["ns"]) == (ORG, "docs")
@@ -840,17 +865,18 @@ async def test_a_filter_count_is_kept_for_the_searches_that_send_the_same_filter
         await _search(_q(tags=tags), _CH(scan=[_scanned("doc://a", 0.4)], matches=10))
     ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=10)
     await _search(_q(tags=["draft"]), ch)
-    assert ch.kinds() == ["scan"]
+    assert ch.kinds() == KEYED_SCAN
     ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=10)
     await _search(_q(tags=["other"]), ch)
-    assert ch.kinds() == ["count", "scan"]
+    assert ch.kinds() == ["count", *KEYED_SCAN]
 
 
 def _filtered_index(live: int) -> _CH:
     """A namespace of 1,000 index rows whose filter keeps half of them, of which the
-    `live` nearest pass the keyed read."""
+    `live` nearest pass the keyed read, and the scan's one row, which no graph read
+    returns."""
     near = [_candidate(f"doc://{n:04d}", n / 10_000) for n in range(1000)]
-    keep = [("docs", f"doc://{n:04d}", 0, 1) for n in range(live)]
+    keep = [("docs", f"doc://{n:04d}", 0, 1) for n in range(live)] + [("docs", "doc://s", 0, 1)]
     return _CH(candidates=near, live=keep, scan=[_scanned("doc://s", 0.5)], matches=500)
 
 
@@ -910,7 +936,7 @@ async def test_a_short_filtered_page_is_refilled_once_then_scanned(clock: Manual
         800,
         1000,
     ]
-    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert ch.kinds()[-2:] == SCANNED and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "filtered")
     ]
@@ -962,7 +988,7 @@ async def test_a_page_label_removals_leave_short_is_scanned_as_permission(
         asked,
         1000,
     ]
-    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert ch.kinds()[-2:] == SCANNED and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "permission")
     ]
@@ -978,7 +1004,7 @@ async def test_a_refill_that_fills_the_page_serves_it(clock: ManualClock) -> Non
 
     hits, report = await _search(_q(tags=["policy"]), ch)
 
-    assert ch.kinds().count("candidates") == 2 and "scan" not in ch.kinds()
+    assert ch.kinds().count("candidates") == 2 and "ranked" not in ch.kinds()
     assert [h.source_uri for h in hits] == [f"doc://{n:04d}" for n in range(900, 910)]
     assert report.ranked == {"docs": "hnsw"} and report.vector_index_skipped() == []
     # The refill reads only the 200 keys the first read did not.
@@ -1011,7 +1037,7 @@ async def test_a_refill_reads_every_key_it_adds_before_it_serves_the_page(
 
     hits, report = await _search(_q(tags=["policy"]), ch)
 
-    assert ch.kinds().count("candidates") == 2 and "scan" not in ch.kinds()
+    assert ch.kinds().count("candidates") == 2 and "ranked" not in ch.kinds()
     assert [h.source_uri for h in hits] == [
         *(f"doc://new{n}" for n in range(5)),
         "doc://late",
@@ -1033,7 +1059,7 @@ async def test_a_refill_past_the_rescoring_bound_falls_to_the_scan_at_once(
     hits, report = await _search(_q(tags=["policy"]), ch)
 
     assert [params["c"] for kind, _sql, params, _s in ch.calls if kind == "candidates"] == [800]
-    assert ch.kinds()[-1] == "scan" and [h.source_uri for h in hits] == ["doc://s"]
+    assert ch.kinds()[-2:] == SCANNED and [h.source_uri for h in hits] == ["doc://s"]
     assert report.ranked == {"docs": SCAN} and report.vector_index_skipped() == [
         ("docs", "filtered")
     ]
@@ -1089,13 +1115,14 @@ async def test_indexes_that_rescore_too_many_rows_are_scanned(clock: ManualClock
 
     ch = _CH(scan=scan)
     _hits, report = await _search(_q(namespaces=("docs", "notes")), ch)
-    assert ch.kinds() == ["scan"]
+    assert ch.kinds() == SCANNED
     assert report.vector_index_skipped() == [("docs", "merging"), ("notes", "merging")]
     assert degradations.current() == []
 
     ch = _CH(scan=scan)
     _hits, report = await _search(_q(namespaces=("wiki",)), ch)
-    assert ch.kinds() == ["scan"] and report.vector_index_skipped() == [("wiki", "merging")]
+    # The copy holds no row of the namespace: its ranking returns no key to read.
+    assert ch.kinds() == ["ranked"] and report.vector_index_skipped() == [("wiki", "merging")]
 
     ch = _CH(candidates=[_candidate("doc://a", 0.1)])
     _hits, report = await _search(_q(namespaces=("docs",)), ch)
@@ -1124,7 +1151,7 @@ async def test_the_rescoring_bound_is_checked_for_the_reads_own_candidates(
 
     _hits, report = await _search(_q(top_k=top_k), ch)
 
-    assert ch.kinds() == (["candidates", "keyed"] if read else ["scan"])
+    assert ch.kinds() == (["candidates", "keyed"] if read else SCANNED)
     assert report.vector_index_skipped() == ([] if read else [("docs", "merging")])
     assert degradations.current() == []
 
@@ -1189,14 +1216,14 @@ async def test_a_short_page_runs_the_scan_and_says_failed(clock: ManualClock) ->
     near = [_candidate(f"doc://{n:02d}", n / 100) for n in range(60)]
     ch = _CH(
         candidates=near,
-        live=[("docs", "doc://00", 0, 1), ("docs", "doc://59", 0, 1)],
+        live=[("docs", "doc://00", 0, 1), ("docs", "doc://59", 0, 1), ("docs", "doc://x", 0, 1)],
         scan=[_scanned("doc://00", 0.0), _scanned("doc://59", 0.59), _scanned("doc://x", 0.6)],
     )
 
     hits, report = await _search(_q(top_k=3), ch)
 
-    assert ch.kinds() == ["candidates", "keyed", "scan"]
-    assert ch.of("scan")[1]["nss"] == ["docs"]
+    assert ch.kinds() == ["candidates", "keyed", *SCANNED]
+    assert ch.of("ranked")[1]["nss"] == ["docs"]
     assert [h.source_uri for h in hits] == ["doc://00", "doc://59", "doc://x"]
     assert report.vector_methods() == ["brute_force"]
     assert report.vector_index_skipped() == [("docs", "failed")]
@@ -1233,7 +1260,7 @@ async def test_an_index_that_lost_rows_runs_the_scan_and_says_failed(
     ch = _CH(candidates=near, scan=scan)
     hits, report = await _search(_q(top_k=3), ch)
 
-    assert ch.kinds() == ["candidates", "scan"]
+    assert ch.kinds() == ["candidates", *SCANNED]
     assert [h.source_uri for h in hits] == ["doc://00", "doc://x"]
     assert report.vector_methods() == ["brute_force"]
     assert report.vector_index_skipped() == [("docs", "failed")]
@@ -1245,51 +1272,266 @@ async def test_an_index_that_lost_rows_runs_the_scan_and_says_failed(
     _hold(_state(detail={"rows": 40}), _state("notes", detail={"rows": 30}))
     ch = _CH(candidates=[_candidate("doc://n", 0.1, namespace="notes")] * 30 + near[:29], scan=scan)
     _hits, report = await _search(_q(top_k=3, namespaces=("docs", "notes")), ch)
-    assert ch.kinds() == ["candidates", "scan"]
+    assert ch.kinds() == ["candidates", *SCANNED]
     assert report.vector_index_skipped() == [("docs", "failed"), ("notes", "failed")]
 
 
-async def test_a_time_limit_runs_the_scan_and_skips_the_index_for_30_s(
-    clock: ManualClock,
+@pytest.mark.parametrize(
+    "error",
+    [BackendTimeoutError("read past its deadline"), RuntimeError("Code: 159. TIMEOUT_EXCEEDED")],
+)
+async def test_a_time_limit_runs_the_scan_names_it_cold_and_skips_the_index_for_30_s(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    """A candidate statement that passes its limit is answered by the scan; the process
-    then leaves the namespace's index alone for 30 s and reads it again after."""
+    """A candidate statement that passes `vector_index_read_timeout_ms`, in ClickHouse or
+    in this process, is answered by the scan in the same request and named `cold`: no
+    `degraded` note, the leg's tier and the request's ledger say it. The process then
+    leaves the namespace's index alone for 30 s, as `cold`, and reads it again after."""
+    monkeypatch.setattr(live, "vector_index_read_timeout_ms", 250)
     _hold(_state())
-    slow = _CH(candidate_error=TimeoutError("1 s"), scan=[_scanned("doc://a", 0.4)])
+    slow = _CH(candidate_error=error, scan=[_scanned("doc://a", 0.4)])
 
-    hits, report = await _search(_q(), slow)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        hits, report = await _search(_q(), slow)
 
-    assert slow.kinds() == ["candidates", "scan"] and [h.source_uri for h in hits] == ["doc://a"]
-    assert report.vector_index_skipped() == [("docs", "failed")]
-    assert degradations.current() == [NOTE.format("failed")]
+    assert slow.kinds() == ["candidates", *SCANNED] and [h.source_uri for h in hits] == ["doc://a"]
+    # The read's limit is the setting's, in ClickHouse, which throws past it.
+    _sql, _params, sent = slow.of("candidates")
+    assert sent is not None and sent["max_execution_time"] == 0.25
+    assert sent["timeout_overflow_mode"] == "throw"
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_COLD)]
+    assert degradations.current() == []
+    assert work.vector_fallback == [vi.SKIP_COLD]
+    assert report.tier() == "cold"
+    assert warm.read_timeouts()[DOCUMENT_INDEX.index_name] >= 1
 
     clock.advance(vi.INDEX_SKIP_SECONDS - 1)
     _hold(_state())
     ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.4)])
     _hits, report = await _search(_q(), ch)
-    assert ch.kinds() == ["scan"] and report.vector_index_skipped() == [("docs", "failed")]
+    assert ch.kinds() == SCANNED and report.vector_index_skipped() == [("docs", vi.SKIP_COLD)]
 
     clock.advance(1)
     _hold(_state())
     _hits, report = await _search(_q(), ch)
-    assert ch.kinds() == ["scan", "candidates", "keyed"]
+    assert ch.kinds() == [*SCANNED, "candidates", "keyed"]
     assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
 
 
-async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock) -> None:
+async def test_a_failed_read_is_named_failed_and_noted(clock: ManualClock) -> None:
+    """A read that fails for any reason but its time limit is `failed`, with the note."""
+    _hold(_state())
+    broken = _CH(candidate_error=RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED"))
+    broken.scan = [_scanned("doc://a", 0.4)]
+
+    _hits, report = await _search(_q(), broken)
+
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+    assert degradations.current() == [NOTE.format("failed")]
+    assert report.tier() is None
+
+
+@pytest.mark.parametrize(
+    ("entries", "reps"),
+    [
+        # never warmed on the replica
+        ({}, (REPLICA,)),
+        # warmed before the replica's last start: it restarted since
+        ({"ch-1": {"at": 50.0, "cold": False}}, (REPLICA,)),
+        # warmed, then its searches missed the cache
+        ({"ch-1": {"at": 200.0, "cold": True}}, (REPLICA,)),
+        # warm on one replica of two
+        (WARMED, (REPLICA, warm.ReplicaStart("ch-2", 100.0))),
+        # the replicas could not be read, or none answered
+        (WARMED, None),
+    ],
+)
+async def test_a_graph_not_loaded_on_every_replica_reads_the_scan_as_cold(
+    clock: ManualClock,
+    replicas: list[Any],
+    entries: dict[str, Any],
+    reps: tuple[warm.ReplicaStart, ...] | None,
+) -> None:
+    """A search reads a graph only once every replica has loaded it since that replica
+    started, with no cache miss since: otherwise the namespace takes its scan, named
+    `cold`, and the index is not read at all. The status reads the same plan."""
+    replicas[0] = reps
+    _hold(_state(detail={vi.WARM: entries}))
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.4)])
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(), ch)
+
+    assert ch.kinds() == SCANNED
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_COLD)]
+    assert degradations.current() == [] and work.vector_fallback == [vi.SKIP_COLD]
+    skip = vector_index_read.default_search_skip
+    assert await skip(ORG, "docs", model=MODEL, width=WIDTH, ch=ch) == vi.SKIP_COLD  # type: ignore[arg-type]
+
+
+async def test_a_graph_loaded_on_every_replica_is_read(
+    clock: ManualClock, replicas: list[Any]
+) -> None:
+    """Every replica warmed since its start: the graph serves, and nothing is noted."""
+    replicas[0] = (REPLICA, warm.ReplicaStart("ch-2", 150.0))
+    both = {**WARMED, "ch-2": {"at": 151.0, "cold": False, "ms": 1000}}
+    _hold(_state(detail={vi.WARM: both}))
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)])
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(), ch)
+
+    assert ch.kinds() == ["candidates", "keyed"] and report.vector_index_skipped() == []
+    assert work.vector_fallback == []
+
+
+async def test_a_refusal_comes_before_cold(clock: ManualClock, replicas: list[Any]) -> None:
+    """A graph that may not serve for another reason keeps that reason when it is also
+    cold: an unverified index is `unverified`, whatever the replicas hold."""
+    replicas[0] = None
+    _hold(_state(build_age_ms=vi.STAMP_FRESH_SECONDS * 1000 + 1))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)])
+
+    _hits, report = await _search(_q(), ch)
+
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_UNVERIFIED)]
+
+
+async def test_a_withheld_source_or_a_failed_read_comes_before_cold(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, replicas: list[Any]
+) -> None:
+    """A namespace that scans whatever its graph holds keeps that reason when it is also
+    cold: `cold` names only a scan the graph's warm-up would have spared."""
+    from server.knowledge.app import copy_freshness
+
+    left_out = [copy_freshness.Withheld(unread=frozenset({"docs"}))]
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return left_out[0]
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    replicas[0] = None
+    _hold(_state())
+    _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
+
+    # A read that failed skips the graph for 30 s, whether or not it is warm meanwhile.
+    left_out[0], replicas[0] = copy_freshness.Withheld(), (REPLICA,)
+    broken = _CH(candidate_error=RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED"))
+    broken.scan = [_scanned("doc://a", 0.4)]
+    _hits, report = await _search(_q(), broken)
+    replicas[0] = None
+    _hold(_state())
+    _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+
+
+@pytest.mark.parametrize("cause", ["unloaded", "timed_out"])
+@pytest.mark.parametrize(
+    ("over", "removed", "matches", "reason"),
+    [
+        ({"top_k": 126}, False, 1000, vi.SKIP_PAGE_SIZE),
+        ({}, True, 299, vi.SKIP_PERMISSION),
+        ({"tags": ["policy"]}, False, 299, vi.SKIP_FILTERED),
+        ({"tags": ["policy"]}, False, 1000, vi.SKIP_COLD),
+    ],
+    ids=["page_size", "permission", "filtered", "read_when_warm"],
+)
+async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    replicas: list[Any],
+    cause: str,
+    over: dict[str, Any],
+    removed: bool,
+    matches: int,
+    reason: str,
+) -> None:
+    """A graph the request could not read were it loaded on every replica keeps the
+    reason it could not: a page past the candidate ceiling, or label removals or filters
+    that keep less than `vector_filter_postfilter_min_share` of its rows. `cold`, from
+    the replicas or from a read past its time limit, names only a scan the warm-up would
+    have spared, and only then reaches the ledger and the leg's tier."""
+    if cause == "unloaded":
+        replicas[0] = None
+    else:
+        _hold(_state(detail={"rows": 1000}))
+        slow = _CH(candidate_error=BackendTimeoutError("read past its deadline"))
+        slow.scan = [_scanned("doc://a", 0.4)]
+        await _search(_q(), slow)
+    if removed:
+
+        async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)})
+
+        monkeypatch.setattr(label_scope, "scope", scoped)
+    _hold(_state(detail={"rows": 1000}))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=matches)
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(**over), ch)
+
+    assert "candidates" not in ch.kinds()
+    assert report.vector_index_skipped() == [("docs", reason)]
+    cold = reason == vi.SKIP_COLD
+    assert work.vector_fallback == ([vi.SKIP_COLD] if cold else [])
+    assert (report.tier() == "cold") == cold
+
+
+async def test_a_cold_graph_counts_towards_the_rescoring_bound(clock: ManualClock) -> None:
+    """The graphs' rescored rows are held against the bound as if every graph were
+    loaded: a cold graph whose rows, with a warm one's, pass it sends both to the scan
+    as `merging`, the plan its warm-up would leave. Under the bound the cold one alone
+    is `cold`, and the warm one is read through its graph."""
+    half = vi.RESCORING_BOUND_ROWS // 2
+    scan = [_scanned("doc://a", 0.4), _scanned("doc://n", 0.5, "notes")]
+    both = _q(namespaces=("docs", "notes"))
+
+    _hold(
+        _state("docs", detail={"estimate": half}),
+        _state("notes", detail={"estimate": half, vi.WARM: {}}),
+    )
+    _hits, report = await _search(both, _CH(scan=scan))
+    assert report.vector_index_skipped() == [("docs", "merging"), ("notes", "merging")]
+
+    under = half - 1
+    _hold(
+        _state("docs", detail={"estimate": under}),
+        _state("notes", detail={"estimate": under, vi.WARM: {}}),
+    )
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=scan)
+    _hits, report = await _search(both, ch)
+    assert report.vector_index_skipped() == [("notes", vi.SKIP_COLD)]
+    assert report.ranked["docs"] == vi.HNSW and ch.of("candidates")[1]["idx"] == ["docs"]
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionError("gone"), BackendTimeoutError("read past its deadline")]
+)
+async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock, error: Exception) -> None:
+    """A keyed read of the chunks that fails, even at a time limit, is no slow graph:
+    `failed`, noted, and no graph read counted as timed out."""
     _hold(_state())
 
     class _Broken(_CH):
         async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
-            if "IN {keys:" in sql:
+            # The index's keyed read fails; the scan's, which follows it, answers.
+            if "IN {keys:" in sql and "keyed" not in self.kinds():
                 self.calls.append(("keyed", sql, params, settings))
-                raise ConnectionError("gone")
+                raise error
             return await super().query_all(sql, params, settings=settings)
 
     ch = _Broken(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
+    timed_out = warm.read_timeouts()
     hits, report = await _search(_q(), ch)
-    assert ch.kinds() == ["candidates", "keyed", "scan"] and len(hits) == 1
+    assert ch.kinds() == ["candidates", "keyed", *SCANNED] and len(hits) == 1
     assert report.vector_index_skipped() == [("docs", "failed")]
+    assert degradations.current() == [NOTE.format("failed")]
+    assert warm.read_timeouts() == timed_out
 
 
 async def test_indexed_and_unindexed_namespaces_merge_by_distance(clock: ManualClock) -> None:
@@ -1304,8 +1546,8 @@ async def test_indexed_and_unindexed_namespaces_merge_by_distance(clock: ManualC
 
     hits, report = await _search(_q(namespaces=("docs", "notes"), top_k=3), ch)
 
-    assert sorted(ch.kinds()) == ["candidates", "keyed", "scan"]
-    assert ch.of("scan")[1]["nss"] == ["notes"] and ch.of("candidates")[1]["idx"] == ["docs"]
+    assert sorted(ch.kinds()) == ["candidates", "keyed", "keyed", "ranked"]
+    assert ch.of("ranked")[1]["nss"] == ["notes"] and ch.of("candidates")[1]["idx"] == ["docs"]
     assert [(h.namespace, h.source_uri) for h in hits] == [
         ("docs", "doc://a"),
         ("notes", "doc://b"),
@@ -1352,7 +1594,7 @@ async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: Manual
         rewritten = _q(rewrite_vec=[0.25] * WIDTH)
         (hit,) = await search.rewrite_search(rewritten, ch=ch)  # type: ignore[arg-type]
 
-    assert ch.kinds() == ["candidates", "keyed", "candidates", "scan"]
+    assert ch.kinds() == ["candidates", "keyed", "candidates", *SCANNED]
     assert ch.calls[2][2]["q"] == [0.25] * WIDTH and hit.source_uri == "doc://a"
     assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
     assert degradations.current() == []
@@ -1446,7 +1688,7 @@ async def test_a_clustered_namespace_is_read_through_its_copy(clock: ManualClock
     assert "ORDER BY distance ASC LIMIT {c:UInt32}" in sql
     assert "cid IN" not in sql and "cids" not in params
     assert ch.clustered_limits == [vi.SEARCH_READ_SECONDS]
-    assert params["nss"] == ["kb"] and "scan" not in ch.kinds()
+    assert params["nss"] == ["kb"] and "ranked" not in ch.kinds()
     assert report.applied() == []
 
 
@@ -1455,8 +1697,8 @@ async def test_an_ivf_default_reads_no_namespace_through_clusters(
 ) -> None:
     """The documents default is reported only: with it at `ivf`, a namespace with no
     `method` row, or a cleared one, is ranked by the scan and named in no skip, and one
-    whose row says `ivf` keeps its clustered read. A cleared one whose copy is complete
-    is scanned in its copy."""
+    whose row says `ivf` keeps its clustered read. A cleared one is scanned in its
+    copy."""
 
     monkeypatch.setattr(live, "vector_method_default_documents", vi.IVF)
     _hold()
@@ -1479,7 +1721,7 @@ async def test_an_ivf_default_reads_no_namespace_through_clusters(
         ["kb"],
         ["wiki"],
     ]
-    assert ch.of("scan")[1]["nss"] == ["docs"]
+    assert ch.of("ranked")[1]["nss"] == ["docs"]
 
 
 async def test_a_probe_set_past_the_scan_threshold_is_clamped_and_named(
@@ -1536,7 +1778,7 @@ async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
     hits, report = await _search(_q(namespaces=("kb",)), ch)
 
     assert [h.source_uri for h in hits] == ["doc://k"]
-    assert ch.kinds() == ["clustered", "scan"]
+    assert ch.kinds() == ["clustered", *SCANNED]
     assert report.ranked == {"kb": SCAN}
     assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
 
@@ -1552,93 +1794,10 @@ async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
     assert "clustered" in ch.kinds()
 
 
-@pytest.mark.parametrize(
-    ("value", "model", "scanned"),
-    [
-        ("", MODEL, True),
-        (vi.BACKFILLING, MODEL, True),
-        (vi.READY, "old-model", True),
-        (vi.READY, MODEL, False),
-    ],
-)
-async def test_a_copy_emptied_since_the_cached_state_is_scanned_as_building(
-    clock: ManualClock, state_now: _StateNow, value: str, model: str, scanned: bool
-) -> None:
-    """An embedding rebuild's publication empties the coded copy and clears its
-    `copy/documents` row while the cached state still says `ready`, and the rows written
-    since are few: a clustered read that comes back short reads that row again, and the
-    scan answers, `building`, with no skip and nothing noted, unless the row still says
-    the copy of the query's model is complete, as for a reader who may read few rows."""
-    state_now.rows = [_copy_row("kb", value, model)]
-    _hold()
-    _hold_clustered("kb")
-    ch = _CH(
-        clustered=[_candidate("doc://new", 0.1, namespace="kb")],
-        scan=[_scanned("doc://k", 0.3, "kb")],
-    )
-
-    hits, report = await _search(_q(namespaces=("kb",)), ch)
-
-    assert state_now.asked == ["kb"]
-    if scanned:
-        assert [h.source_uri for h in hits] == ["doc://k"]
-        assert ch.kinds() == ["clustered", "scan"]
-        assert report.ranked == {"kb": SCAN}
-        assert report.vector_index_skipped() == [("kb", vi.SKIP_BUILDING)]
-        assert len(vector_index_read._skips) == 0 and degradations.current() == []
-    else:
-        assert [h.source_uri for h in hits] == ["doc://new"]
-        assert ch.kinds() == ["clustered", "keyed"]
-        assert report.ranked == {"kb": vi.IVF} and report.vector_index_skipped() == []
-
-
-async def test_only_short_reads_read_the_copy_state_again_in_one_statement(
-    clock: ManualClock, state_now: _StateNow
-) -> None:
-    """A full clustered read reads no state; the short ones read their rows in one
-    statement, and an emptied namespace is scanned beside the clustered page of one whose
-    copy is still complete."""
-    count = vi.candidate_count(3, live.vector_hnsw_rescore_multiplier)
-    full = [_candidate(f"doc://w{i}", 0.2 + i / 1000, namespace="wiki") for i in range(count)]
-    _hold()
-    _hold_clustered("kb", "notes", "wiki")
-    ch = _CH(clustered=full)
-    await _search(_q(namespaces=("wiki",), top_k=3), ch)
-    assert state_now.reads == 0
-
-    state_now.rows = [_copy_row("kb", ""), _copy_row("notes", vi.READY), _copy_row("wiki", "")]
-    ch = _CH(
-        clustered=[
-            *full,
-            _candidate("doc://k", 0.1, namespace="kb"),
-            _candidate("doc://n", 0.15, namespace="notes"),
-        ],
-        scan=[_scanned("doc://k-chunk", 0.05, "kb")],
-    )
-
-    hits, report = await _search(_q(namespaces=("kb", "notes", "wiki"), top_k=3), ch)
-
-    assert state_now.asked == [None]
-    assert [h.source_uri for h in hits] == ["doc://k-chunk", "doc://n", "doc://w0"]
-    assert report.ranked == {"kb": SCAN, "notes": vi.IVF, "wiki": vi.IVF}
-    assert report.vector_index_skipped() == [("kb", vi.SKIP_BUILDING)]
-    assert ch.of("scan")[1]["nss"] == ["kb"]
-    assert ch.of("keyed")[1]["nss"] == ["notes", "wiki"]
-
-
-async def test_a_copy_not_yet_complete_or_a_refused_request_is_scanned(
-    clock: ManualClock,
-) -> None:
+async def test_a_refused_request_is_scanned(clock: ManualClock) -> None:
     """Each `ivf` namespace the scan ranks is named with its reason, as an `hnsw` one
     is."""
-    _hold()
-    _hold_clustered("kb", copy=vi.BACKFILLING)
-    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
-    _hits, report = await _search(_q(namespaces=("kb",)), ch)
-    assert ch.kinds() == ["scan"] and report.ranked == {"kb": SCAN}
-    assert report.vector_index_skipped() == [("kb", vi.SKIP_BUILDING)]
-
-    # The scan of a request the clusters refuse ranks the complete copy's rows.
+    # The scan of a request the clusters refuse ranks the copy's rows.
     _hold()
     _hold_clustered("kb")
     ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
@@ -1651,7 +1810,7 @@ async def test_a_clustered_namespace_with_a_withheld_source_is_scanned_and_named
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The term that leaves a withheld copy out would cut a clustered page short as it
-    cuts a graph's: the scan ranks that namespace, `filtered`, from its complete copy
+    cuts a graph's: the scan ranks that namespace, `filtered`, from its copy
     under that term, and the one beside it with nothing withheld keeps its clustered
     read."""
     from server.knowledge.app import copy_freshness
@@ -1698,7 +1857,7 @@ class _Local:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        tables = ("chunks", "chunk_supersessions", "chunk_vectors")
+        tables = ("chunks", "chunk_supersessions", "chunk_vectors", "chunk_ivf")
         run(["SET enable_quantized_codec = 1", *(ddl(t) for t in tables)], "SELECT 1", path=path)
 
     async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
@@ -1726,11 +1885,11 @@ _RETIRE = (
 
 @needs_clickhouse
 async def test_the_same_key_has_the_same_distance_from_both_tables(tmp_path: Path) -> None:
-    """The index table stores each chunk's vector as `loom.chunks` does, so the read
-    through the index and the scan give one page: the same keys, in the same order, at
-    the same distances, without the retired version."""
+    """The index table stores each chunk's vector as its copy row does, so the read
+    through the index and the scan of the copy give one page: the same keys, in the same
+    order, at the same distances, without the retired version."""
     ch = _Local(tmp_path)
-    for statement in (_CHUNKS, _INDEX_ROWS, _RETIRE):
+    for statement in (_CHUNKS, COPIED_CHUNKS, _INDEX_ROWS, _RETIRE):
         await ch.query_all(statement)
     asked = _q(org="o", query_vec=[math.sin(i) for i in range(3072)], top_k=5, embedding_model="m")
 
@@ -1842,9 +2001,13 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
     assert report.ranked == {"docs": SCAN, "wiki": "hnsw"}
     assert ch.of("candidates")[1]["idx"] == ["wiki"]
-    sql, params, _settings = ch.of("scan")
+    # The keyed read of the ranked copy rows leaves the withheld documents out.
+    assert ch.kinds() == ["candidates", "keyed", *SCANNED]
+    assert ch.of("ranked")[1]["nss"] == ["docs"]
+    _rank, (sql, params, _settings) = [
+        call[1:] for call in ch.calls if call[2].get("nss") == ["docs"]
+    ]
     assert left_out.sql({}) in sql
-    assert params["nss"] == ["docs"]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
 
 
@@ -1885,7 +2048,8 @@ async def test_a_namespace_the_label_condition_narrows_is_counted_or_scanned(
     ]
     assert report.ranked == {"docs": SCAN, "kb": SCAN, "wiki": vi.HNSW}
     assert ch.of("candidates")[1]["idx"] == ["wiki"]
-    sql, params, _settings = ch.of("scan")
+    # The copy's ranking applies the label condition before it ranks.
+    sql, params, _settings = ch.of("ranked")
     assert "hasAny(reach_removed" in sql and list(removed) in params.values()
     assert params["nss"] == ["docs", "kb"]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0
@@ -1893,7 +2057,7 @@ async def test_a_namespace_the_label_condition_narrows_is_counted_or_scanned(
     assert await status(ORG, "docs", model=MODEL, width=WIDTH, ch=ch) == ""  # type: ignore[arg-type]
 
 
-# --- A namespace served by a scan, read through its complete copy ---
+# --- A namespace served by a scan, read through its copy ---
 
 
 def _hold_copied(
@@ -2235,7 +2399,7 @@ async def test_a_page_the_deeper_ranking_leaves_short_is_served_short_with_a_not
 
 
 class _ShadowedScan(_CH):
-    """A complete copy beside a readable shadow: the copy holds no shadow's rows, and a
+    """A copy beside a readable shadow: the copy holds no shadow's rows, and a
     scan of the chunks reads the namespaces its condition names, under `live`."""
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
@@ -2275,8 +2439,8 @@ def _shadow_readable(monkeypatch: pytest.MonkeyPatch, target: str) -> str:
 async def test_a_scan_of_a_complete_copy_scans_a_readable_shadow_beside_it(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A request the copy page refuses, over a namespace whose copy is complete beside
-    its readable shadow, which has no copy: the scan ranks the namespace's copy rows, the
+    """A request the copy page refuses, over a namespace beside its readable
+    shadow, which has no copy: the scan ranks the namespace's copy rows, the
     shadow's chunks are scanned alone, and the two merge by distance. Fails when the
     shadow turns the namespace's ranking onto the chunks' vectors."""
     shadow = _shadow_readable(monkeypatch, "kb")
@@ -2321,8 +2485,8 @@ async def test_a_copy_page_left_short_beside_a_readable_shadow_ranks_the_copy_de
 async def test_the_audience_count_ranks_a_complete_copy_and_scans_a_readable_shadow(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The audience count's scan of a namespace whose copy is complete ranks its copy
-    rows and scans its readable shadow's chunks alone beside them, merged by distance."""
+    """The audience count's scan of a namespace ranks its copy rows and scans its
+    readable shadow's chunks alone beside them, merged by distance."""
     shadow = _shadow_readable(monkeypatch, "cut")
     _hold()
     _hold_copied("cut")
@@ -2426,7 +2590,7 @@ async def test_the_rewrite_leg_over_a_complete_copy_measures_the_query_from_the_
 async def test_the_rewrite_leg_reads_a_complete_copys_page_measuring_the_query_on_the_copy(
     clock: ManualClock,
 ) -> None:
-    """Fails when the rewrite leg's page of a complete copy measures each hit's distance
+    """Fails when the rewrite leg's page of the copy measures each hit's distance
     from the query on the chunk row, which reads the chunks' vectors: the keyed read takes
     the hit columns alone, the copy rows of its keys give each one's distance, read
     beside, and a key the copy holds no row of is left out."""
@@ -2449,30 +2613,11 @@ async def test_the_rewrite_leg_reads_a_complete_copys_page_measuring_the_query_o
     assert (hit.source_uri, hit.distance, hit.query_distance) == ("doc://k", 0.1, 0.35)
 
 
-async def test_the_rewrite_leg_measures_the_query_on_the_chunk_row_without_a_complete_copy(
-    clock: ManualClock,
-) -> None:
-    """An index's page of a namespace whose copy is not complete has no copy row to measure
-    from: its keyed read measures each hit's distance from the query on the chunk row."""
-    _hold(_state())
-    ch = _CH(candidates=[_candidate("doc://a", 0.1)])
-
-    (hit,) = await search.rewrite_search(
-        _q(rewrite_vec=[0.25] * WIDTH),
-        ch=ch,  # type: ignore[arg-type]
-    )
-
-    assert ch.kinds() == ["candidates", "keyed"] and hit.source_uri == "doc://a"
-    keyed_sql, keyed, _ = ch.of("keyed")
-    assert "cosineDistance(embedding, {from_q:Array(Float32)}) AS query_distance" in keyed_sql
-    assert keyed["from_q"] == [0.5] * WIDTH and "q" not in keyed
-
-
 async def test_a_cut_namespace_with_a_complete_copy_is_counted_from_its_copy_rows(
     clock: ManualClock,
 ) -> None:
     """The scan that ranks a namespace the audience cut, to count its documents, ranks
-    its complete copy's rows and reads no chunk's vector. It reads their keys under the
+    its copy's rows and reads no chunk's vector. It reads their keys under the
     cut's scope, the key alone: a key the copy holds twice is counted once, and a copy
     row whose chunk the scope no longer holds (an erasure deleted it before its copy
     rows) is not counted."""
@@ -2509,39 +2654,10 @@ class _Uncopied(_CH):
         return rows
 
 
-async def test_the_literal_leg_counts_a_cut_namespace_whose_copy_is_incomplete_from_the_chunks(
-    clock: ManualClock,
-) -> None:
-    """Fails when the literal leg's scan, which reads the namespaces the audience cut to
-    count them, ranks the complete copy of its own namespaces while a cut namespace's copy
-    is still filling: the copy holds none of that namespace's rows, so its matches would go
-    uncounted. The scan reads the chunks of both and counts the cut's match ranked ahead of
-    the last row it serves."""
-    _hold()
-    _hold_copied("kb")
-    _hold_copied("cut", copy=vi.BACKFILLING)
-    own, aud = {"held": 0, "stale": 0, "aud_held": 0}, {"held": 1, "stale": 0, "aud_held": 1}
-    ch = _Uncopied(
-        scan=[
-            {**_scanned("doc://s1", 0.05, "cut"), **aud},
-            {**_scanned("doc://k1", 0.1, "kb"), **own},
-        ]
-    )
-    q = _q(namespaces=("kb",), literals=("herons",), audience_withheld=("cut",), top_k=2)
-
-    with coverage_tally.collect() as tally:
-        hits = await search.literal_scan(q, ch=ch)  # type: ignore[arg-type]
-
-    assert [h.source_uri for h in hits] == ["doc://k1"]
-    assert ch.kinds() == ["scan"] and "FROM loom.chunks" in ch.of("scan")[0]
-    assert ch.of("scan")[1]["nss"] == ["cut", "kb"]
-    assert tally.withheld == {"audience": {("cut", "doc://s1")}}
-
-
 async def test_the_literal_leg_scans_a_cut_namespaces_readable_shadow_beside_the_copy(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the literal leg's scan of complete copies leaves out the readable shadow
+    """Fails when the literal leg's scan of the copies leaves out the readable shadow
     of a namespace the audience cut, whose chunks no copy holds: the shadow's rows would
     go uncounted. It is scanned on the chunks beside the copy's ranking."""
     shadow = _shadow_readable(monkeypatch, "cut")
@@ -2584,7 +2700,7 @@ def _with_held(row: dict[str, Any]) -> dict[str, Any]:
 async def test_a_counted_scan_of_a_complete_copy_reads_what_it_holds_from_the_chunk_rows(
     clock: ManualClock,
 ) -> None:
-    """Fails when the scan of complete copies that counts what it withholds takes the held
+    """Fails when the scan of the copies that counts what it withholds takes the held
     columns from the copy rows, which carry none, ranks the copy rows without the rows it
     counts, or ranks no more rows than it serves, which the held rows could crowd out:
     it ranks twice the page under the scope without the term that leaves them out, reads
@@ -2620,7 +2736,7 @@ async def test_a_counted_scan_of_a_complete_copy_reads_what_it_holds_from_the_ch
 async def test_a_held_row_behind_the_page_a_shadow_merged_into_is_not_counted(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the scan of complete copies counts a held row its copy ranking holds
+    """Fails when the scan of the copies counts a held row its copy ranking holds
     ahead of its own last row but that ranks behind the page's last hit once the readable
     shadow's chunks are merged in: only the held rows at or nearer than that hit count."""
     shadow = _shadow_readable(monkeypatch, "kb")
@@ -2670,29 +2786,17 @@ async def test_a_failed_copy_ranking_fails_the_scan_with_no_read_of_the_chunks_v
     assert ch.kinds() == ["ranked"]
 
 
-async def test_a_past_time_over_a_copy_not_complete_scans_the_chunks(clock: ManualClock) -> None:
-    """A search at a past time over a namespace whose copy is still filling ranks the
-    chunks' own vectors."""
-    _hold()
-    _hold_copied("kb", copy=vi.BACKFILLING)
-    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
-
-    await _search(_q(namespaces=("kb",), record_ns=_FILTERS["record_ns"]), ch)
-
-    assert ch.kinds() == ["scan"]
-    assert "cosineDistance(embedding" in ch.of("scan")[0]
-
-
 async def test_a_ready_copy_of_another_model_is_not_read(clock: ManualClock) -> None:
-    """A copy is complete for the model it was filled with: a query of another one, as
-    after an embedding rebuild until the copy fills again, scans the chunks."""
+    """A copy's count is of the model it counted: a query of another one, as after an
+    embedding rebuild until the copy is counted again, is ranked by the scan, which reads
+    the copy's rows of the query's model."""
     _hold()
     _hold_copied("kb", model="m0")
     ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
 
     hits, report = await _search(_q(namespaces=("kb",)), ch)
 
-    assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://k"]
+    assert ch.kinds() == SCANNED and [h.source_uri for h in hits] == ["doc://k"]
     assert report.vector_index_skipped() == []
 
 
@@ -2715,38 +2819,25 @@ async def test_a_namespace_with_no_method_row_reads_its_copy_as_the_documents_de
     assert report.ranked == {"kb": default} and report.vector_index_skipped() == []
 
 
-async def test_a_copy_still_filling_is_not_read(clock: ManualClock) -> None:
-    _hold()
-    _hold_copied("kb", copy=vi.BACKFILLING)
-    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
-
-    hits, report = await _search(_q(namespaces=("kb",)), ch)
-
-    assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://k"]
-    assert report.vector_index_skipped() == []
-
-
 async def test_a_short_or_failed_copy_page_scans_and_says_failed(clock: ManualClock) -> None:
     """A full candidate list whose keys the chunks no longer hold is no page: the scan
-    answers, the namespace is named skipped for `failed`, and its copy is not read again
-    for a while, each search meanwhile naming it skipped for `failed` too."""
+    answers, the namespace is named skipped for `failed`, and its copy's candidate list is
+    not read again for a while, each search meanwhile naming it skipped for `failed` too."""
     _hold()
     _hold_copied("kb")
     full = [_candidate(f"doc://{i:03d}", i / 1000, namespace="kb") for i in range(60)]
-    ch = _CH(clustered=full, live=[], scan=[_scanned("doc://k", 0.3, "kb")])
+    ch = _CH(clustered=full, live=[("kb", "doc://k", 0, 1)], scan=[_scanned("doc://k", 0.3, "kb")])
 
     hits, report = await _search(_q(namespaces=("kb",)), ch)
 
     assert [h.source_uri for h in hits] == ["doc://k"]
-    assert ch.kinds()[0] == "clustered" and ch.kinds()[-1] == "scan"
+    assert ch.kinds()[0] == "clustered" and ch.kinds()[-2:] == SCANNED
     assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
 
-    # The scan after a failed copy read, and every scan while it is skipped, reads the
-    # chunks' own vectors: the copy is not read again.
-    assert "ranked" not in ch.kinds()
+    # Every scan while it is skipped ranks the copy's rows with no candidate list.
     ch = _CH(clustered=full, scan=[_scanned("doc://k", 0.3, "kb")])
     _hits, report = await _search(_q(namespaces=("kb",)), ch)
-    assert ch.kinds() == ["scan"]
+    assert ch.kinds() == SCANNED
     assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
 
     _hold()
@@ -2754,50 +2845,8 @@ async def test_a_short_or_failed_copy_page_scans_and_says_failed(clock: ManualCl
     ch = _CH(clustered_error=RuntimeError("timeout"), scan=[_scanned("doc://c", 0.3, "kc")])
     hits, report = await _search(_q(namespaces=("kc",)), ch)
     assert [h.source_uri for h in hits] == ["doc://c"]
-    assert ch.kinds() == ["clustered", "scan"]
+    assert ch.kinds() == ["clustered", *SCANNED]
     assert report.vector_index_skipped() == [("kc", vi.SKIP_FAILED)]
-
-
-async def test_a_failed_copy_read_falls_to_the_namespace_s_own_scan(
-    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A namespace whose scan reads codes first reads its copy at full precision where the
-    copy's codes do not apply; when that read fails, `loom.chunks` is scanned codes first,
-    as the namespace's own scan reads, not at the copy's full precision."""
-    monkeypatch.setattr(
-        vector_index_read, "codes_first_applies", lambda *, table: table == "loom.chunks"
-    )
-    _hold()
-    _hold_copied("kb")
-    ch = _CH(clustered_error=RuntimeError("timeout"), scan=[_scanned("doc://k", 0.3, "kb")])
-
-    hits, report = await _search(_q(namespaces=("kb",)), ch)
-
-    assert [h.source_uri for h in hits] == ["doc://k"]
-    copied, _params, _ = ch.of("clustered")
-    scanned, _params, _ = ch.of("scan")
-    assert "vector_search_use_quantized_codes" not in copied
-    assert "vector_search_use_quantized_codes = 1" in scanned
-    assert report.ranked == {"kb": "codes_first"}
-    assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
-
-
-async def test_no_copy_is_read_until_every_replica_runs_the_gate_migration(
-    clock: ManualClock, copy_gate: dict[int, bool]
-) -> None:
-    """An earlier build publishes an embedding rebuild's emptied copies as soon as it
-    clears their rows, while a search's cached state still says they are complete: until
-    every live replica runs the back-fill's gate migration, a complete copy is scanned,
-    named in no skip."""
-    copy_gate[COPY_BACKFILL_MIGRATION] = False
-    _hold()
-    _hold_copied("kb")
-    ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
-
-    hits, report = await _search(_q(namespaces=("kb",)), ch)
-
-    assert ch.kinds() == ["scan"] and [h.source_uri for h in hits] == ["doc://k"]
-    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == []
 
 
 async def test_an_hnsw_namespace_whose_graph_is_building_reads_its_copy(
@@ -2989,13 +3038,11 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_cop
 async def test_a_plan_reads_the_copies_models_only_where_it_may_read_a_ready_one(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The audience cut reads no copy, a request for brute force reads none, and a copy
-    still filling is not read: none of those plans reads what the copies' rows say of
-    their vectors or routes a namespace to a copy, where the page's plan of a ready copy
-    routes it there."""
+    """The audience cut reads no copy and a request for brute force reads none: neither
+    plan reads what the copies' rows say of their vectors or routes a namespace to a copy,
+    where the page's plan of a counted copy routes it there."""
     _hold()
     _hold_copied("kb")
-    _hold_copied("kc", copy=vi.BACKFILLING)
     read: list[str] = []
     real = index_state.slot_vectors
 
@@ -3010,7 +3057,6 @@ async def test_a_plan_reads_the_copies_models_only_where_it_may_read_a_ready_one
     assert not (await vector_index_read.plan(q, ch, copies=False)).routed()
     brute = await vector_index_read.plan(_q(namespaces=("kb",), brute_force=True), ch)
     assert not brute.routed()
-    assert not (await vector_index_read.plan(_q(namespaces=("kc",)), ch)).routed()
     assert read == []
     assert (await vector_index_read.plan(q, ch)).copied(exact=False) == ("kb",)
     assert read == [ORG]

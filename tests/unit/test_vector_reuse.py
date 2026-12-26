@@ -289,27 +289,16 @@ def test_the_lookup_is_keyed_by_the_embedders_own_model_and_width(
     assert {c["scope"] for c in lookups.calls} == {(ORG, NS)}
 
 
-@pytest.mark.parametrize("copies", [False, True])
-def test_the_lookup_reads_the_copy_exactly_when_the_namespaces_copy_serves_reads(
-    monkeypatch: pytest.MonkeyPatch, copies: bool
+def test_the_lookup_reads_the_copy_of_every_namespace_but_a_shadow(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a lookup reads the coded copy of a namespace whose copy does not serve
-    reads for the embedder's model, or the chunks' own vectors once it does
-    (`vector_copy_fill.copies_serve`), in the read of the write's addresses or in the
-    probe."""
-    asked: list[tuple[str, list[str], str]] = []
-
-    async def serve(org: str, namespaces: Sequence[str], *, model: str) -> bool:
-        asked.append((org, list(namespaces), model))
-        return copies
-
-    monkeypatch.setattr(vector_reuse.vector_copy_fill, "copies_serve", serve)
+    """Fails when a lookup reads the chunks' own vectors of a namespace whose vectors are
+    in its copy, in the read of the write's addresses or in the probe."""
     texts = _texts(4)
     lookups = _Lookups(_stored_of(texts[:3]))
     embedder, got = _reusing(monkeypatch, lookups, texts)
     assert [c["at"] for c in lookups.calls] == [[URI], None]
-    assert [c["from_copy"] for c in lookups.calls] == [copies, copies]
-    assert asked == [(ORG, [NS], embedder.model_name)]
+    assert [c["from_copy"] for c in lookups.calls] == [True, True]
     assert embedder.calls == [texts[3:]] and got.reused == 3
 
 

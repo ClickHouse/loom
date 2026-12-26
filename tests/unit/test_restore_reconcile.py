@@ -2473,6 +2473,31 @@ def test_a_postgres_reconcile_whose_step_raises_leaves_its_restore_record(
     assert (mark["listed"], mark["failed"], mark["completed"]) == (listed, failed, False)
 
 
+@pytest.mark.parametrize("refusal", ["point", "originals"])
+def test_an_applied_reconcile_refused_before_it_changes_anything_leaves_no_restore_record(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], refusal: str
+) -> None:
+    """A run refused before its first step, by its arguments or because the bucket walk
+    would lose an original, changed no store: it exits 2 and hands the outbox nothing."""
+    from server.core import pg
+    from server.knowledge.app import originals_restore
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    if refusal == "point":
+        rows = _outbox(monkeypatch)
+        restored, point = "clickhouse", _now() + timedelta(hours=1)
+    else:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        rows = _outbox(monkeypatch, into="insert_pg")
+        monkeypatch.setattr(settings, "document_s3_bucket", "originals")
+        monkeypatch.setattr(originals_restore, "unnamed_in_bucket", AsyncMock(return_value=2))
+        restored, point = "postgres", _now()
+    run = cli_restore.reconcile(restored, point, apply=True, live=True, ch=_CH(), steps=[])
+    assert asyncio.run(run) == 2
+    assert "loom reconcile: refused:" in capsys.readouterr().err
+    assert rows == []
+
+
 def test_a_refused_restore_record_fails_the_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3759,7 +3784,7 @@ def test_the_postgres_ledger_row_keeps_the_detail_its_saga_registered(
 
     async def execute(sql: str, *args: Any) -> str:
         assert "detail" in sql.split("VALUES")[0]
-        stored["detail"] = args[-1]
+        stored["detail"] = args[9]
         return "INSERT 0 1"
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -3819,11 +3844,65 @@ def test_a_ledger_row_copied_before_its_saga_recorded_it_keeps_the_plan(
     assert args[11] == [plan, ""]
     asyncio.run(pg_ledger.record({**copied, "scope_type": "namespace", "detail": plan}))
     asyncio.run(pg_ledger.record({**copied, "scope_type": "speaker", "detail": progress}))
-    assert [a[-1] for _sql, a in sent[1:]] == [plan, ""]
+    assert [a[9] for _sql, a in sent[1:]] == [plan, ""]
     # Either write, meeting a stored row with no detail, fills it, and keeps one stored.
     fill = "detail = CASE WHEN l.detail = '' THEN EXCLUDED.detail ELSE l.detail END"
     when = "(l.detail = '' AND EXCLUDED.detail <> '')"
     assert all(fill in sql and when in sql for sql, _a in sent)
+
+
+def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user saga whose Postgres row lacks its pin (a Postgres restore, or a lost commit,
+    between the saga's record and its pin) holds the pin in ClickHouse's `detail` alone.
+    The recovery pass's copy carries the pin into `person_hashes`, an empty one too, as a
+    record does, so a replay after a later ClickHouse restore keys the hashes its saga
+    pinned once the directory no longer ties the user's emails. Another scope's `detail`
+    pins nothing. What a stored row keeps on a conflict:
+    `tests/integration/test_erasure_ledger_fences_pg.py`."""
+    from server.core import pg
+    from server.erasure.domain.receipts import pin_detail
+    from server.erasure.store import pg_ledger
+
+    copied = {
+        **_completed(completed_at=None, abandoned_at=None),
+        "purge": True,
+        "requester": "ops",
+        "urgency": "normal",
+        "mirror_marked": False,
+    }
+    pinned = {**copied, "detail": pin_detail(["h1", "h2"])}
+    rows = [
+        pinned,
+        {**copied, "detail": pin_detail([])},
+        {**copied, "detail": ""},
+        {**pinned, "scope_type": "namespace"},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 4"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return []  # no row left open here
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
+    ((_sql, args),) = sent
+    assert [pin and json.loads(pin) for pin in args[12]] == [["h1", "h2"], [], None, None]
+    # A user saga's detail is its run's progress; a namespace erasure's, its plan, is kept.
+    assert args[11] == ["", "", "", pinned["detail"]]
+    for row in rows:
+        asyncio.run(pg_ledger.record(row))
+    assert [a[10] for _sql, a in sent[1:]] == [["h1", "h2"], [], None, None]
 
 
 def _clickhouse_replay(
@@ -4992,6 +5071,8 @@ def _owed_held_heads(
         if "FROM loom.document_uploaders" in sql:  # a user's upload records: none
             return []
         if "sha FROM loom.knowledge_deliveries" in sql:  # the heads name no original
+            return []
+        if "octet_length(v)" in sql:  # no name longer in bytes than in characters
             return []
         assert "FROM loom.knowledge_heads h " in sql
         before = args[-1] if "h.committed_at < " in sql else None
@@ -6726,8 +6807,8 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
 
 def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
     """A session's raw turns are ClickHouse's, which a Postgres restore leaves, but for its
-    extraction jobs; those, its thread head, its message heads and its run reads are in
-    Postgres, and the restore can bring them back."""
+    extraction jobs; those, its thread head, its message heads, its run reads and their
+    item entries are in Postgres, and the restore can bring them back."""
     replayed = [n for n, _ in replay._replayed("session", "postgres")]
     assert replayed == [
         "pg_cell_jobs.delete",
@@ -7101,17 +7182,19 @@ def test_a_reconcile_runs_the_transfers_step_last(
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     _transfers_found(monkeypatch, Unindexed())
     steps: list[cli_restore.StepTime] = []
-    rc = asyncio.run(
-        cli_restore._reconcile(
+    if apply:
+        run = cli_restore._reconcile(
             "postgres",
             _now(),
             live=False,
             revoke=True,
             ch=_CH(),
             steps=steps,
-            tally=cli_restore._Tally() if apply else None,
+            tally=cli_restore._Tally(),
         )
-    )
+    else:
+        run = cli_restore._reconcile_dry_run("postgres", _now(), live=False, ch=_CH(), steps=steps)
+    rc = asyncio.run(run)
     assert rc == 0
     assert [step.step for step in steps][-1] == "transfers"
 

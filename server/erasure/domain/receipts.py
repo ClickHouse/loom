@@ -1,6 +1,7 @@
 """An erasure receipt: the codes of one whose counts include a mirror, the record of
 every store its saga reached (`copies_reached`), kept in the ledger row's `detail`, and
-the reach of a person receipt."""
+the reach of a person receipt. Also the person hashes a user saga pins in that `detail`
+(`pin_detail`, `pinned_person_hashes`)."""
 
 from __future__ import annotations
 
@@ -220,6 +221,27 @@ def key_of(detail: str, key: str) -> Any:
     JSON object."""
     parsed = _object(detail)
     return None if parsed is None else parsed.get(key)
+
+
+# The key of a user saga's ledger row `detail` that pins the person hashes of the user's
+# verified emails (`saga_steps.pin_person_hashes`).
+PINNED_PERSON_HASHES: Final = "person_hashes"
+
+
+def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
+    """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
+    `detail` kept (`with_key`), such as a run's record of the copies it reached; `detail`
+    as it is for None, no pin, and for one that is no JSON object."""
+    if hashes is None:
+        return detail
+    return with_key(detail, PINNED_PERSON_HASHES, list(hashes))
+
+
+def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
+    """The person hashes a user saga's ledger row pins in its `detail`; None while it
+    pins none, as a row an older build wrote."""
+    hashes = key_of(str(row.get("detail") or ""), PINNED_PERSON_HASHES)
+    return [str(h) for h in hashes] if isinstance(hashes, list) else None
 
 
 def _object(detail: str) -> dict[str, Any] | None:

@@ -1,13 +1,14 @@
-"""The reads that take a chunk's vector from a complete coded copy answer as the chunks'
-own vectors do, on a real ClickHouse: the vector leg's scan ranks the same keys at the
-same distances, at every past time of a history of revisions and under a filter, and
-those keys are the exact nearest of what was live then; the lexical leg measures the same
-distances and its tie group orders the same rows; a write's lookup reuses the same
-vectors bit for bit by address and by probe; the near-duplicate check reads the same
-bytes; a move's and a re-flag's copy rows hold their source's vectors bit for bit; and
-while the fleet still runs a build before the copy's gate migration, the reads take the
-chunks' vectors and answer alike. The copy holds the BFloat16 values the chunks hold, so
-each answer is equal, not close.
+"""The reads that take a chunk's vector from the coded copy answer as the chunks' own
+vectors do, on a real ClickHouse. The fixture's chunks keep their vectors, as a build's
+rows did before the copy held them alone: the vector leg's scan ranks the exact nearest
+of the chunks' vectors at their distances, at every past time of a history of revisions
+and under a filter; the lexical leg measures those distances and its tie group orders
+the same rows as a read of the chunks; a write's lookup reuses the same vectors bit for
+bit by address and by probe; the near-duplicate check reads the same bytes; and a move's
+and a re-flag's copy rows hold their source's vectors bit for bit while the chunks they
+write hold none. The copy holds the BFloat16 values the chunks hold, so a read of each
+answers equal, not close; an exact ranking computed here is close up to ClickHouse's
+Float32 arithmetic.
 
 A defect these fail on: a copy read that ranks, measures or reuses another row than the
 chunks' read (a retired version, another namespace's or model's row, a key the scope does
@@ -19,7 +20,6 @@ from __future__ import annotations
 import math
 from collections import Counter
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import pytest
 
@@ -50,33 +50,30 @@ async def written() -> _copy_vectors.Written:
     return await _copy_vectors.write(unique_org("copy-reads"))
 
 
-async def _both(gate: dict[str, bool], read: Any) -> tuple[Any, Any]:
-    """`read()` with the copy gate off, then on."""
-    gate["on"] = False
-    chunks = await read()
-    gate["on"] = True
-    return chunks, await read()
-
-
-async def test_a_past_times_search_ranks_the_copy_as_the_chunks(
-    written: _copy_vectors.Written, monkeypatch: pytest.MonkeyPatch
+async def test_a_past_times_search_ranks_the_chunks_vectors_from_the_copy(
+    written: _copy_vectors.Written,
 ) -> None:
-    gate = _copy_vectors.serving(monkeypatch, written.org)
-    q = await _copy_vectors.past_time_query(written, _copy_vectors.text(1, written.uris[1]))
+    """Every document, so the page does not end inside a group of chunks at one
+    distance, whose order no table fixes: each is at its exact distance, nearest
+    first."""
+    q = await _copy_vectors.past_time_query(
+        written, _copy_vectors.text(1, written.uris[1]), top_k=len(written.uris)
+    )
+    hits = await search._scan(q, get_client())
+    vectors = await _vectors(written.org)
+    exact = dict(_nearest(q.query_vec, vectors, list(vectors), len(vectors)))
+    measured = {(h.source_uri, h.chunk_idx, h.doc_version): h.distance for h in hits}
+    assert measured.keys() == exact.keys()
+    for key, distance in measured.items():
+        assert abs(distance - exact[key]) < 1e-5, (key, distance, exact[key])
+    distances = [h.distance for h in hits]
+    assert distances == sorted(distances)
+    assert hits[0].content == _copy_vectors.text(1, written.uris[1])
 
-    async def ranked() -> list[tuple[str, int, int, float, str]]:
-        hits = await search._scan(q, get_client())
-        return [(h.source_uri, h.chunk_idx, h.doc_version, h.distance, h.content) for h in hits]
 
-    chunks, copied = await _both(gate, ranked)
-    assert len(chunks) == 4 and chunks[0][0] == written.uris[1]
-    assert copied == chunks
-
-
-async def test_the_lexical_leg_measures_the_copy_as_the_chunks(
-    written: _copy_vectors.Written, monkeypatch: pytest.MonkeyPatch
+async def test_the_lexical_leg_measures_the_chunks_vectors_from_the_copy(
+    written: _copy_vectors.Written,
 ) -> None:
-    gate = _copy_vectors.serving(monkeypatch, written.org)
     q = await _copy_vectors.past_time_query(written, "herons and otters at the fen")
     hits = [
         search.ChunkHit(
@@ -91,12 +88,12 @@ async def test_the_lexical_leg_measures_the_copy_as_the_chunks(
         for uri in written.uris
     ]
 
-    async def measured() -> dict[Any, float]:
-        return await lexical_leg.distances(q, hits, ch=get_client())
-
-    chunks, copied = await _both(gate, measured)
-    assert len(chunks) == len(written.uris)
-    assert copied == chunks
+    measured = await lexical_leg.distances(q, hits, ch=get_client())
+    vectors = await _vectors(written.org)
+    assert len(measured) == len(written.uris)
+    for (_ns, uri, idx, version), distance in measured.items():
+        exact = _distance(q.query_vec, vectors[(uri, idx, version)])
+        assert abs(distance - exact) < 1e-5, (uri, distance, exact)
 
 
 async def test_a_lookup_reuses_the_copys_vectors_bit_for_bit(
@@ -176,9 +173,7 @@ def _same_ranking(hits: list[tuple[Key, float]], exact: list[tuple[Key, float]])
         assert abs(got - want) < 1e-5, (got, want)
 
 
-async def test_each_past_time_ranks_the_exact_nearest_of_what_was_live_then(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_each_past_time_ranks_the_exact_nearest_of_what_was_live_then() -> None:
     """Eight documents written an hour ago; four of them revised forty minutes ago, and two
     of those again twenty minutes ago, each revision retiring the version before. A search
     at each time between, unfiltered (ranked over the copy rows themselves) and under an
@@ -206,7 +201,6 @@ async def test_each_past_time_ranks_the_exact_nearest_of_what_was_live_then(
             for i, uri in enumerate(written.uris)
         },
     }
-    gate = _copy_vectors.serving(monkeypatch, written.org)
     query = _copy_vectors.revised(1, written.uris[1], stamps[1])
     prefix = "doc://docs/"
     for at, versions in live.items():
@@ -219,17 +213,13 @@ async def test_each_past_time_ranks_the_exact_nearest_of_what_was_live_then(
             ]
             exact = _nearest(q.query_vec, vectors, selected, 3)
 
-            async def ranked(q: search.HybridSearchQuery = q) -> list[tuple[Key, float]]:
-                hits = await search.hybrid_search(q, ch=get_client())
-                return [((h.source_uri, h.chunk_idx, h.doc_version), h.distance) for h in hits]
-
-            chunks, copied = await _both(gate, ranked)
-            assert copied == chunks, (at, filters)
-            _same_ranking(copied, exact)
+            hits = await search.hybrid_search(q, ch=get_client())
+            ranked = [((h.source_uri, h.chunk_idx, h.doc_version), h.distance) for h in hits]
+            _same_ranking(ranked, exact)
 
 
 async def test_the_tie_group_orders_its_copy_rows_as_the_chunks(
-    written: _copy_vectors.Written, monkeypatch: pytest.MonkeyPatch
+    written: _copy_vectors.Written,
 ) -> None:
     """The documents whose text scores alike for the query's token are one tie group: its
     places are filled with its exact nearest rows, from the copy as from the chunks. The
@@ -282,11 +272,15 @@ async def test_a_move_and_a_reflag_copy_the_sources_vectors_bit_for_bit(
     """A move's copy of a document into another namespace and a re-flag of its chunk at a
     new version (`chunk_writes.copy_revision`) write copy rows that hold the source
     chunk's vector bit for bit: the BFloat16 values widen to Float32 exactly, so equal
-    floats are equal bits. The moved namespace's scan ranks its copy as its chunks."""
+    floats are equal bits. Once the fleet stores no vector in the chunks, the chunks they
+    write hold none, and the moved namespace's scan ranks the source's vector."""
     from server.knowledge.app import chunk_writes
     from server.knowledge.store.chunks import ChunkFlags
 
-    _copy_vectors.copies_written(monkeypatch)
+    async def fleet_stores_none() -> bool:
+        return True
+
+    monkeypatch.setattr(chunk_writes, "vectors_dropped", fleet_stores_none)
     org, uri, moved = written.org, written.uris[3], f"{NAMESPACE}-moved"
     source = (await _vectors(org))[(uri, 0, VERSION)]
     assert await chunk_writes.copy_revision(
@@ -317,114 +311,11 @@ async def test_a_move_and_a_reflag_copy_the_sources_vectors_bit_for_bit(
         (moved, VERSION + 1): (0, source),
         (NAMESPACE, VERSION + 2): (1, source),
     }
-    assert (await _vectors(org, moved))[(uri, 0, VERSION + 1)] == source
+    assert (await _vectors(org, moved))[(uri, 0, VERSION + 1)] == []
 
-    gate = _copy_vectors.serving(monkeypatch, org)
     q = await _copy_vectors.past_time_query(
         written, _copy_vectors.text(3, uri), namespace=moved, brute_force=True
     )
-
-    async def ranked() -> list[tuple[str, int, float]]:
-        hits = await search.hybrid_search(q, ch=get_client())
-        return [(h.source_uri, h.doc_version, h.distance) for h in hits]
-
-    chunks, copied = await _both(gate, ranked)
-    assert chunks == [(uri, VERSION + 1, chunks[0][2])] and copied == chunks
-
-
-async def test_a_fleet_behind_the_gate_reads_the_chunks_and_answers_alike(
-    written: _copy_vectors.Written, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The mixed-version case. The copy back-fill's walk leaves the namespace's copy
-    `ready`; while a replica of an earlier build still beats (the fleet is behind the
-    back-fill's gate migration), the gate as it is (`vector_copy_fill.copies_serve`) sends
-    every read to the chunks' vectors, and once the fleet is past it, to the copy: the
-    scan, the lexical distances and the lookup answer alike either way."""
-    from server.auth import machines
-    from server.core.vectors.index import state as index_state
-    from server.knowledge.app import vector_copy_fill, vector_reuse
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-
-    org = written.org
-    fleet = {"current": True}
-
-    async def fleet_state(ch: Any, migration: int) -> bool | None:
-        return fleet["current"]
-
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
-    monkeypatch.setattr(vector_copy_fill, "settle_ms", lambda: 0)
-
-    async def no_stop(_detail: dict[str, Any]) -> bool:
-        return True
-
-    for _ in range(6):
-        walked = await vector_copy_fill.walk(
-            org,
-            NAMESPACE,
-            model=written.model,
-            cents=None,
-            spent=lambda: False,
-            before=no_stop,
-            actor="test",
-        )
-        if walked == "ready":
-            break
-    assert walked == "ready"
-
-    ranked_from_copy: list[int] = []
-    unread = copy_repo.ranked
-
-    async def counted(*args: Any, **kw: Any) -> Any:
-        ranked_from_copy.append(1)
-        return await unread(*args, **kw)
-
-    monkeypatch.setattr(copy_repo, "ranked", counted)
-    # Every document, so the page does not end inside a group of chunks at one distance
-    # (two texts that differ in one digit of their address): a bare `ORDER BY distance
-    # LIMIT` keeps any of them, on either table, and returns them in any order, so each
-    # page is compared by distance and then by key.
-    q = await _copy_vectors.past_time_query(
-        written, _copy_vectors.text(4, written.uris[4]), top_k=len(written.uris)
-    )
-    hits = [
-        search.ChunkHit(
-            namespace=NAMESPACE,
-            source_uri=uri,
-            chunk_idx=0,
-            doc_version=VERSION,
-            content="",
-            tags=[],
-            distance=0.0,
-        )
-        for uri in written.uris
-    ]
-    answers = {}
-    for current in (False, True):
-        fleet["current"] = current
-        machines._fleet.clear()
-        index_state.forget(DOCUMENT_INDEX, org)
-        ranked_from_copy.clear()
-        assert await vector_copy_fill.copies_serve(org, [NAMESPACE], model=written.model) is current
-        scanned = await search.hybrid_search(q, ch=get_client())
-        assert bool(ranked_from_copy) is current
-        answers[current] = (
-            sorted((h.distance, h.source_uri, h.doc_version) for h in scanned),
-            await lexical_leg.distances(q, hits, ch=get_client()),
-            await vector_reuse._lookup(
-                org,
-                NAMESPACE,
-                _Width(written),
-                list(written.digests[:3]),
-                list(written.uris),
-                [],
-                "upsert",
-            ),
-        )
-    assert answers[True] == answers[False] and all(answers[True])
-
-
-class _Width:
-    """The model and width `vector_reuse._lookup` reads of an embedder."""
-
-    def __init__(self, written: _copy_vectors.Written) -> None:
-        self.model_name, self.dim = written.model, written.dim
+    hits = await search.hybrid_search(q, ch=get_client())
+    assert [(h.source_uri, h.doc_version) for h in hits] == [(uri, VERSION + 1)]
+    assert abs(hits[0].distance - _distance(q.query_vec, source)) < 1e-5

@@ -18,6 +18,7 @@ from agno.db.base import BaseDb
 from agno.db.schemas.memory import UserMemory
 from agno.memory.manager import MemoryManager
 from loom import SyncAgent
+from loom.errors import from_response
 from loom.integrations.agno import LoomMemoryDb
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -91,6 +92,31 @@ def test_native_manager_roundtrip_update_metadata_and_clear():
     assert all(
         body.get("memory_type") == "episodic" for op, body, _ in agent.calls if op == "memory.set"
     )
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class RefusingAgent(FakeAgent):
+    """Refuses each memory.set that declares no `labels` with `UNDECLARED`."""
+
+    def call(self, op, body, **scope):
+        if op == "memory.set" and "labels" not in body:
+            self.calls.append(("refused", body, scope))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return super().call(op, body, **scope)
+
+
+def test_a_write_refused_for_declaring_nothing_goes_once_more_declaring_outside_content():
+    agent = RefusingAgent()
+    db = LoomMemoryDb(agent, user_id="alice")
+    MemoryManager(db=db).add_user_memory(UserMemory(memory="aisle"), user_id="alice")
+    writes = [(op, body) for op, body, _ in agent.calls if op in ("refused", "memory.set")]
+    assert [op for op, _ in writes] == ["refused", "memory.set"]
+    assert writes[1][1] == {**writes[0][1], "labels": []}
+    [memory] = MemoryManager(db=db).get_user_memories(user_id="alice")
+    assert memory.memory == "aisle"
 
 
 def test_same_native_id_is_separate_for_users_and_stores():

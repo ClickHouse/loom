@@ -169,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
@@ -1064,8 +1065,10 @@ class VectorIndexSkip(BaseModel):
     # few of its rows), `page_size` (the request asks for too many rows),
     # `version_resolved` (the request reads a past record time), `requested`
     # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
-    # minutes) or `failed` (a read of the index, the clusters or the copy failed, timed
-    # out or came back short).
+    # minutes), `cold` (a ClickHouse replica has not loaded the index since it started
+    # or dropped it from its cache, or a read of the index passed
+    # vector_index_read_timeout_ms) or `failed` (a read of the index, the clusters or the
+    # copy failed or came back short, or a read of the clusters or the copy timed out).
     reason: str
 
 
@@ -1127,9 +1130,8 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified` or `failed`. A namespace scanned in place of its complete
-    # coded copy is named too, `failed` when a read of the copy failed. Empty when there is
-    # none.
+    # `requested`, `unverified`, `cold` or `failed`. A namespace scanned in place of its
+    # copy read is named too, `failed` when that read failed. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -2090,6 +2092,9 @@ class DocumentAnswer(FetchEvidence):
     # How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when
     # unknown.
     evidence_class: str | None = None
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled document.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.
@@ -2442,12 +2447,11 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list, and a held document's
-    # `on_hold` and `hold_ids`. The Documents page names the eleven fields its rows render
-    # and drops the 24 kB of content_preview.
+    # every field. `namespace`, `source_uri` and `source_class` always ride, and so does
+    # each field of `_LIST_WHEN_SET` (`server.knowledge.app.document_reads`) whose value
+    # is neither null nor the value that map gives a document without it, and a held
+    # document's `on_hold` and `hold_ids`. The Documents page names the eleven fields
+    # its rows render and leaves out content_preview, a third of an unprojected page.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.

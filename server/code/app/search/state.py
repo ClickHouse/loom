@@ -8,6 +8,7 @@ from dataclasses import field as dc_field
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.read import PreviewReader
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit
@@ -78,6 +79,13 @@ class CodeSearchResult:
     connectivity_gap: str = ""
     # Only a cursor for an order changed by verified delivery uses this head.
     delivery_head: str = ""
+    # A preview must still satisfy the request prefix, even for an exact spelling.
+    path_prefix: str = ""
+    # Whole words eligible to identify an implementation owner in a prose preview.
+    preview_terms: frozenset[str] = frozenset()
+    preview_reader: PreviewReader | None = None
+    # The ranked definition's file revision, keyed by unit id and physical extent.
+    preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
 
     @property
     def failure_reason(self) -> str:
@@ -91,6 +99,10 @@ class CodeSearchResult:
     @property
     def note(self) -> str:
         if not self.failure_reason:
+            if self.retrieval_work.get("paths_omitted"):
+                return "More hits with bodies=auto."
+            if self.retrieval_work.get("preview_omitted"):
+                return 'Preview omits results. Use bodies="auto" to page the ranking.'
             return ""
         return (
             "Search is incomplete: " + self.failure_reason + ". "

@@ -20,7 +20,7 @@ its audience claim, else the audience its request reads for), as its code facts 
 The agent's read is cached per (org, namespace, agent) and that scope's
 `cache_key`, every plain scope as one key, and the profile as each token is told it
 under that token's claims, the audience it is counted for and the host org of its
-request, both for `settings.mentor_ttl_seconds` at most. A scope or a claim that cannot
+request, both for `settings.mentor_ttl_seconds` at most. A scope or a reach that cannot
 be resolved counts no labelled row: those facts are left out and named in `skipped`. A
 failed read is None, held briefly, never raised.
 
@@ -172,8 +172,8 @@ _reads: TtlCache[_ReadKey, _AgentRead] = TtlCache(
 _reading: SingleFlight[_ReadKey, _AgentRead] = SingleFlight()
 # A token's profile key (`_profile_key`): org, namespace, agent, window seconds, the token's
 # claims (None with no principal bound), the audience its profile is counted for
-# (`_audience_of`: its claim, else the request's; '' for the caller alone) and the host org
-# of its request ('' off an org host).
+# (`_audience_of`: its claim, else the request's; '' for the caller alone; `_FOREIGN` in a
+# request bound to another principal) and the host org of its request ('' off an org host).
 type _ProfileKey = tuple[str, str, str, int, AuthInfo | None, str, str]
 # The token's profile key -> the profile as that token is told it there: the agent's read,
 # the repositories `code.repos` lists to the token as readable, the `code.*` calls made in
@@ -244,18 +244,30 @@ def _shown_codes(profile: MentorProfile | None) -> set[str]:
     return {str(c) for c in shown}
 
 
+# The audience key of a profile asked for a token with no claim in a request bound to
+# another principal, which `_keyed_reach` counts for nothing: no audience is spelled `?`,
+# so no call of the token for an audience is told it.
+_FOREIGN = "?"
+
+
 def _audience_of(auth: AuthInfo | None) -> str:
     """The audience a profile for `auth` is counted for, as its profile key holds it: the
     token's `aud_principal` claim when it holds one, lower-cased as `reach.parse_audience`
     reads it, for every call of the token (`reach.resolve` refuses a content read any
-    other audience, and an op that answers no content binds the caller alone); else the
-    audience the bound request reads for (`reach.current()`) when it names one; '' for the
-    caller alone. `_keyed_reach` is the reach this names."""
+    other audience, and an op that answers no content binds the caller alone); else, in a
+    request bound to `auth`, the audience it reads for (`reach.current()`) when it names
+    one, '' for the caller alone; '' with no request bound; and `_FOREIGN` in a request
+    bound to another principal, whose reach is not the token's. `_keyed_reach` is the
+    reach this names, and it raises for `_FOREIGN`."""
     claim = (auth.aud_principal if auth is not None else "").strip().lower()
     if claim:
         return claim
     bound = reach.current()
-    return bound.audience.wire() if bound is not None and bound.audience.kind != "self" else ""
+    if bound is None:
+        return ""
+    if current_auth() is not auth:
+        return _FOREIGN
+    return bound.audience.wire() if bound.audience.kind != "self" else ""
 
 
 def _profile_key(
@@ -377,7 +389,8 @@ class _Read:
     async def guarded(self, name: str, step: Callable[[], Any]) -> None:
         """Run one step; a step that fails is named in `skipped`, and its facts are not set.
         A step over labelled rows with no label scope fails before its statement
-        (`LabelScopeUnresolved`), which `_label_scope` has already logged."""
+        (`LabelScopeUnresolved`), which `_label_scope` has already logged, or
+        `_tell_and_keep` for a reach that did not resolve."""
         try:
             await step()
         except Exception as exc:  # noqa: BLE001 — advisory; one failed fact must not sink the rest
@@ -596,24 +609,35 @@ async def _agent_read(
     )
 
 
+class ReachUnresolved(Exception):
+    """The reach a profile for a principal is counted under is not known here: a request
+    bound to another principal reads for that principal's audience, not this one's."""
+
+
 async def _keyed_reach(auth: AuthInfo | None, org: str) -> reach.Reach | None:
     """The reach a profile for `auth` is counted under, the one its profile key names
     (`_audience_of`). None when that is the request's own reach and `auth` its principal,
     whose context, scope memo included, then answers as it is: a token with a claim in a
     request that reads for it, or one with none in any bound request. Otherwise the claim's
-    for a token that holds one, resolved here as a content read of the token is; the bound
-    request's for another principal; with no request bound and no claim, the token alone
-    (`reach.for_token`). Raises when the claim does not resolve."""
+    for a token that holds one, resolved here as a content read of the token is, though
+    nothing it decides is counted in `loom.read.audience`, since no content is read for it;
+    with no request bound and no claim, the token alone (`reach.for_token`). Raises when the
+    claim does not resolve, and `ReachUnresolved` for a token with no claim in a request
+    bound to another principal."""
     bound = reach.current()
     own = bound if bound is not None and current_auth() is auth else None
     if auth is not None and auth.aud_principal.strip():
         if own is not None and own.audience.kind != "self":
             return None
         pinned = bool(pinned_user(auth))
-        return await reach.resolve(auth, org, field=None, header=None, content=True, pinned=pinned)
-    if bound is not None:
-        return None if own is not None else bound
-    return reach.for_token(auth, org)
+        return await reach.resolve(
+            auth, org, field=None, header=None, content=True, pinned=pinned, metered=False
+        )
+    if bound is None:
+        return reach.for_token(auth, org)
+    if own is None:
+        raise ReachUnresolved("the request in hand is bound to another principal")
+    return None
 
 
 async def _under[T](
@@ -621,14 +645,15 @@ async def _under[T](
 ) -> T:
     """`work()` under the reach `_keyed_reach` answered: in the context in hand for None,
     else in a copy that binds `auth` and `under`, with memos of its own, since a memo is
-    kept for one principal and reach."""
+    kept for one principal and reach. The copy reads for the mentor, not for a request, so
+    nothing cut there is counted in `loom.read.audience`."""
     if under is None:
         return await work()
     keyed = under
 
     async def bound() -> T:
         set_current_auth(auth)
-        with reach.bound(keyed):
+        with reach.bound(keyed, metered=False):
             return await work()
 
     return await asyncio.create_task(bound(), context=contextvars.copy_context())
@@ -662,11 +687,16 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     """The code namespaces of `org` that `code.repos` lists to this token as readable
     (every entry with no principal bound) and the distinct repositories they hold: nine
     release tiers of one repository are one. None when the listing rests on a read that
-    failed: the count is then unknown."""
+    failed: the count is then unknown. The listing reads under the reach bound in a block
+    of its own, unmetered: a repository its gate cuts is the mentor's, never noted on the
+    request in hand, whose reply and `loom.read.audience` it would reach."""
     from server.code.app.repos import known_readable_namespaces
     from server.code.domain.index.repos import configured_repos
 
-    readable = await known_readable_namespaces(auth, org)
+    bound = reach.current()
+    assert bound is not None  # listed only for a resolved reach: `_under` bound it or it was bound
+    with reach.bound(bound, metered=False):
+        readable = await known_readable_namespaces(auth, org)
     if readable is None:
         return None
     held = set(readable)
@@ -789,12 +819,13 @@ async def _tell_and_keep(
     caller that started it, so its statements carry their own tag. Every fact of it is
     counted under the reach its profile key names (`_keyed_reach`): the agent's read is
     the one under the label scope resolved there, and the code facts are the listing's
-    there. A claim that does not resolve counts neither: the read counts no labelled row
-    and the code facts are named in `skipped`, both kept briefly. Never raises."""
+    there. A reach that does not resolve (a claim, or a request bound to another principal)
+    counts neither: the read counts no labelled row and the code facts are named in
+    `skipped`, both kept briefly. Never raises."""
     ch.set_query_tag("insights.mentor_profile")
     try:
         under = await _keyed_reach(auth, identity[0])
-    except Exception as exc:  # noqa: BLE001 — a claim that does not resolve is counted for nothing
+    except Exception as exc:  # noqa: BLE001 — a reach that does not resolve is counted for nothing
         log.warning("mentor audience of %s/%s unresolved: %s", identity[0], identity[1], exc)
         return await _tell(identity, window_seconds, auth, type(exc).__name__)
     return await _under(auth, under, lambda: _tell(identity, window_seconds, auth))
@@ -890,29 +921,39 @@ async def _loop_key(evidence: dict[str, Any], reads: ProfileReads) -> str:
     return key if fired_on_writes(evidence) or coordination_sized(chars) else ""
 
 
-async def _brief_reads(profile: MentorProfile) -> ProfileReads:
-    """The ledger reads of one brief, under the label scope of the reach its caller's
-    profile is counted under (`_keyed_reach`), as that profile's facts are. Raises when
-    the caller's claim does not resolve."""
+async def brief_scope(org: str, namespace: str) -> LabelScope | None:
+    """The label scope of a brief's caller over the namespace, under the reach the
+    caller's profile is counted under (`_keyed_reach`), as that profile's facts are: every
+    read of the brief over labelled rows renders it. None when that reach or the scope
+    does not resolve, logged here: those reads then count nothing. Never raises."""
     auth = current_auth()
-    under = await _keyed_reach(auth, profile.org)
-    scope = await _under(auth, under, lambda: label_scope.scope(profile.org, [profile.namespace]))
-    return _profile_reads(
-        profile.org, profile.namespace, profile.agent, profile.window_seconds, scope
-    )
+    try:
+        under = await _keyed_reach(auth, org)
+        return await _under(auth, under, lambda: label_scope.scope(org, [namespace]))
+    except Exception as exc:  # noqa: BLE001 — an unresolved scope counts no labelled row
+        log.warning("mentor brief label scope of %s/%s unresolved: %s", org, namespace, exc)
+        return None
 
 
-async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
+async def named_keys(profile: MentorProfile, scope: LabelScope | None) -> dict[str, dict[str, str]]:
     """What `mentor.brief` adds to the evidence of the two hints that are about one key
     or one key prefix, by hint code: read from the ledger for this brief, never kept, and
-    named only while a live row the brief's caller reads holds the key, or a numbered key
-    under the prefix. The caller's label scope is resolved only when one of them fired."""
+    named only while a live row the brief's caller reads under `scope` (`brief_scope`)
+    holds the key, or a numbered key under the prefix. Read only when one of them fired;
+    with no scope, that raises `LabelScopeUnresolved` before any read."""
     named: dict[str, dict[str, str]] = {}
     loop = profile.hint("coordination_loop")
-    if loop is not None and (key := await _loop_key(loop.evidence, await _brief_reads(profile))):
+    records = profile.hint("records_for_identities")
+    if loop is None and records is None:
+        return named
+    if scope is None:
+        raise LabelScopeUnresolved()
+    reads = _profile_reads(
+        profile.org, profile.namespace, profile.agent, profile.window_seconds, scope
+    )
+    if loop is not None and (key := await _loop_key(loop.evidence, reads)):
         named["coordination_loop"] = {"key": key}
-    if profile.hint("records_for_identities") is not None:
-        reads = await _brief_reads(profile)
+    if records is not None:
         top = await reads.top_id_prefix()
         prefix = top["top_prefix"]
         if (
@@ -1115,6 +1156,7 @@ def session_key_for(mcp_session_id: str, arguments: dict[str, Any]) -> str:
 __all__ = [
     "call_hint",
     "adoption_counts",
+    "brief_scope",
     "cached_profile",
     "mentor_profile",
     "hint_namer",

@@ -638,7 +638,7 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sync_repo_links_the_issues_of_the_entrys_repository() -> None:
+async def test_sync_repo_reads_the_titles_of_the_issues_of_the_entrys_repository() -> None:
     from dataclasses import replace
 
     repo, trailers, queue = _synced([])
@@ -655,8 +655,9 @@ async def test_sync_repo_links_the_issues_of_the_entrys_repository() -> None:
     ):
         result = w.CodePrHistoryResult()
         assert await w._sync_repo(_Cfg(), repo, result, w.KeepOut(_Cfg(), w.WORKER_ACTOR)) is True
+    repo.gh_item_titles.assert_awaited_once_with("o", "code-x", [5])
     table, rows = repo.insert_rows.call_args.args
-    assert table == "code_pr_history" and [r["linked_issues"] for r in rows] == [[5]]
+    assert table == "code_pr_history" and [r["linked_issues"] for r in rows] == [[]]
 
 
 @pytest.mark.asyncio

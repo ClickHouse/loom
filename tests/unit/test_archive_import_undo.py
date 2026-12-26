@@ -12,7 +12,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -40,6 +39,7 @@ from server.knowledge.domain.slack_archive import job_prefix
 from server.knowledge.domain.source_controls import PREVIEW_TTL, bucket_of, preview_sha256
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
 from server.knowledge.store import documents
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check
 from tests.unit.archive_jobs_fake import FakeCopy
 from tests.unit.slack_fake import TEAM
@@ -608,8 +608,8 @@ async def test_a_build_without_the_undo_serves_it_as_another_mode_and_writes_not
     mode: dict[str, Any] = {"confirm": NAME, "preview_sha256": sha} if confirming else {}
     body = {"org": ORG, "namespace": NS, "name": NAME, "undo_job": job.job_id, **mode}
     body["dry_run"] = not confirming
-    older = SimpleNamespace(
-        name="knowledge.source.import_archive", read_only=False, input_model=_without_undo()
+    older = replace(
+        OPERATIONS_BY_NAME["knowledge.source.import_archive"], input_model=_without_undo()
     )
     block = arg_check.ignored_block(older, body)
     assert block == {"ignored_args": ["undo_job"]}
@@ -663,6 +663,10 @@ async def test_the_view_shows_the_last_undo_s_figures_and_who_decided_it(w: Worl
         "expires_at": "",
     }
     assert archive_import.view(w.jobs.of(_done(w).job_id), NOW).undo is None
+    # A user erasure blanks who decided the undo: the view names nobody.
+    key = (ORG, NS, NAME, job.job_id)
+    w.jobs.decisions[key]["undo"] = replace(w.jobs.decisions[key]["undo"], decided_by="")
+    assert archive_import.view(w.jobs.of(job.job_id), NOW).undone_by == ""
 
     # A dry run after the undo counts again; the undo's own count stays with its figures.
     w.jobs.copies[uri].removed_at = NOW

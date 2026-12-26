@@ -116,8 +116,8 @@ def test_the_conflict_resolver_is_off_under_none_and_refused_on(monkeypatch) -> 
 # it writes anything.
 _REFUSING = {"memory.consolidate", "knowledge.gaps.draft"}
 
-# Minimal bodies `_body` cannot build for ops whose path reaches a model step, and the
-# opt-in fields that take an op's minimal body to one.
+# Minimal bodies `_body` cannot build, so the walk reaches the op's handler, and the
+# opt-in fields that take an op's minimal body to a model step.
 _OVERRIDES: dict[str, dict[str, Any]] = {
     # Query expansion asks a model for identifiers before the search reads a row.
     "code.search": {"expand": True},
@@ -130,6 +130,11 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "memory.append_batch": {"entries": [{"memory_key": "k", "value": "v"}]},
     "memory.import": {"entries": [{"value": "v"}]},
     "knowledge.bulk_add": {"entries": [{"content": "c", "source_uri": "https://example.com/a"}]},
+    # A declassification names the rows it selects and the namespaces it drops.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
+    # A link check names a link; an answer's label names the run it labels.
+    "knowledge.source.locate": {"entries": ["https://example.com/a"]},
+    "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
 }
 
 

@@ -548,15 +548,21 @@ def _audience_header_refused(
 
 def _served_without_token(request: Request, error: TokenError) -> bool:
     """Whether open mode serves a request whose bearer failed verification as one with no
-    token, so a client with a mis-templated header still works: not a person SCIM
-    refuses, and not an answer token or one delegated from one (`claims_answer_token`).
-    An answer's tool calls read under its viewer token for one namespace; served with no
-    token they would read any namespace the call names, so that bearer is refused."""
+    token, so a client with a mis-templated header still works: not a bearer this process
+    cannot judge yet (`AuthUnavailable`), not a person SCIM refuses, and not an answer
+    token or one delegated from one (`claims_answer_token`). A bearer it cannot judge may
+    be a valid narrowed token, a bot's or one pinned to a user or to namespaces: served
+    with no token its call would run unnarrowed; refused, it retries until the process
+    judges it, as on HTTP. The revocation list and the keyring are read at boot and
+    refreshed in every auth mode, so a mis-templated header is refused only until a read
+    lands. An answer's tool calls read under its viewer token for one namespace; served
+    with no token they would read any namespace the call names, so that bearer is
+    refused."""
     from server.auth.answer_tokens import claims_answer_token
     from server.auth.bearer import bearer_token
-    from server.auth.jwt import TokenError
+    from server.auth.jwt import AuthUnavailable, TokenError
 
-    if error.reason == "provisioning":
+    if isinstance(error, AuthUnavailable) or error.reason == "provisioning":
         return False
     try:
         token = bearer_token(request.headers.get("authorization"))

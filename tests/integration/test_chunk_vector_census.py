@@ -1,33 +1,36 @@
-"""No read of a namespace whose coded copy is complete reads the `embedding` column of
-`loom.chunks`, on a real ClickHouse, as the query log records the columns each statement
-read. Each reads the copy's vectors instead, and the census fails if none did, so a read
-that answered nothing cannot pass it.
+"""No read of a namespace's chunk vectors, and no statement that copies chunks, reads the
+`embedding` column of `loom.chunks`, on a real ClickHouse, as the query log records the
+columns each statement read. Each reads the copy's vectors instead, and the census fails
+if none did, so a read that answered nothing cannot pass it.
 
-The first census drives the server in this process: documents written through
-`knowledge.upsert`, the document index worker's passes that copy them and mark the copy
-complete, then searches of every kind through `knowledge.search` (hybrid, semantic under
-filters, brute force, lexical, at a past time, with the rewrite leg), an edit and a text
-written at a new address (the stored-vector lookup by address and by probe) and a move
-through `knowledge.move`, each under a request id that names the census. Every statement
-of those requests that reads a chunk's vector is an INSERT ... SELECT that copies it: the
-move's copy rows (`copy_revision_rows`) among them. The census reads those requests'
-statements alone, so a worker of another process on the same ClickHouse, whose reads may
-fall back to the chunks, is not counted. The rewrite and literal legs tag their statements
-with the leg's name alone (`set_query_tag`), which drops the request id, so this census
-does not count them. The second calls each read on its own under a tag of its own: the
-scans of every kind, the literal and the rewritten among them, the rewrite leg's pages
-through the index, the copy and its clusters, the audience count's scan, the lexical
-leg's distances, the lexical and exact-key tie groups, the lookup, the near-duplicate
-check's pages and sections, and the `hnsw` build's recall check.
+The first census drives the server in this process, with every live replica taken to
+store no vector in the chunks: documents written through `knowledge.upsert`, then
+searches of every kind through `knowledge.search` (hybrid, semantic under filters, brute
+force, lexical, at a past time, with the rewrite leg), an edit and a text written at a
+new address (the stored-vector lookup by address and by probe) and a move through
+`knowledge.move`, each under a request id that names the census. No statement of those
+requests reads a chunk's vector: the move's copy rows (`copy_revision_rows`) take theirs
+from the copy rows of the chunks it copies, and its chunks store none. The log lists
+every column an INSERT writes, so an INSERT into the chunks is judged by what it stored:
+no chunk of the org holds a vector. The census reads those requests' statements alone,
+so a worker of another process on the same ClickHouse is not counted. The rewrite and
+literal legs tag their statements with the leg's name alone (`set_query_tag`), which
+drops the request id, so this census does not count them. The second calls each read on
+its own under a tag of its own: the scans of every kind, the literal and the rewritten
+among them, the rewrite leg's pages through the index, the copy and its clusters, the
+audience count's scan, the lexical leg's distances, the lexical and exact-key tie
+groups, the lookup, the near-duplicate check's pages and sections, and the `hnsw`
+build's recall check.
 
-The access mirrors keep their vectors in the chunks: `tests/unit/test_chunk_vector_reads.py`
-lists that read and every fallback.
+An access mirror and a derived shadow keep their vectors in the chunks:
+`tests/unit/test_chunk_vector_reads.py` lists the reads of them.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import itertools
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -35,7 +38,7 @@ from typing import Any
 import pytest
 
 from server.core.ch import get_client, query_tag
-from server.knowledge.app import lexical_leg, search, vector_copy_fill, vector_index_read
+from server.knowledge.app import lexical_leg, search, vector_index_read
 from server.knowledge.domain.near_duplicates import VectorPage
 from server.knowledge.store import lexical
 from server.knowledge.store import near_duplicates as nd_store
@@ -48,35 +51,38 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 
 MOVED = f"{NAMESPACE}-moved"
+# An INSERT whose target is the chunk table.
+_INTO_CHUNKS = re.compile(r"(?i)\binsert\s+into\s+\S*\bchunks\b")
 
 
-def _requested(ch_client: Any, marker: str) -> list[tuple[str, list[str], list[str], str]]:
+def _requested(ch_client: Any, marker: str) -> list[tuple[str, list[str], list[str], str, int]]:
     """The statements of the requests whose id holds `marker`, which an op's statements
     carry in their query tag (`request_ids.bind_request`): their kind, the tables and
-    columns they read or wrote, and the head of their text."""
+    columns they read or wrote, the head of their text, and whether it selects (an
+    INSERT ... SELECT reads what it writes)."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     return ch_client.query(
-        "SELECT query_kind, tables, columns, substring(query, 1, 300) FROM system.query_log "
+        "SELECT query_kind, tables, columns, substring(query, 1, 300), "
+        "positionCaseInsensitive(query, 'SELECT') > 0 FROM system.query_log "
         "WHERE event_date >= yesterday() AND type = 'QueryFinish' "
         "AND position(log_comment, {marker:String}) > 0 ORDER BY event_time_microseconds",
         parameters={"marker": marker},
     ).result_rows
 
 
-async def test_no_operation_over_a_complete_copy_reads_a_chunks_vector(
+async def test_no_operation_reads_a_chunks_vector(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import httpx
 
     from server.auth.jwt import mint_token
-    from server.core.vectors.index import state as index_state
-    from server.embedding import get_embedder
-    from server.knowledge.app import vector_copy_backfill, vector_index_build
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+    from server.knowledge.app import chunk_writes
 
-    org, model = unique_org("copy-census-ops"), get_embedder().model_name
-    _copy_vectors.copies_written(monkeypatch)
-    monkeypatch.setattr(vector_copy_fill, "settle_ms", lambda: 0)
+    async def fleet_stores_none() -> bool:
+        return True
+
+    monkeypatch.setattr(chunk_writes, "vectors_dropped", fleet_stores_none)
+    org = unique_org("copy-census-ops")
     token = mint_token(
         subject="census-bot",
         org=org,
@@ -87,12 +93,8 @@ async def test_no_operation_over_a_complete_copy_reads_a_chunks_vector(
     marker = f"census-{uuid.uuid4().hex[:12]}"
     request_ids = (f"{marker}-{n}" for n in itertools.count())
 
-    async def op(
-        client: httpx.AsyncClient, name: str, *, censused: bool = True, **body: Any
-    ) -> dict[str, Any]:
-        headers = {"Authorization": f"Bearer {token}"}
-        if censused:
-            headers["X-Request-Id"] = next(request_ids)
+    async def op(client: httpx.AsyncClient, name: str, **body: Any) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {token}", "X-Request-Id": next(request_ids)}
         r = await client.post(
             f"/v1/{name}",
             json={"org": org, "namespace": NAMESPACE, **body},
@@ -105,23 +107,13 @@ async def test_no_operation_over_a_complete_copy_reads_a_chunks_vector(
     async with _in_process.served(monkeypatch) as client:
         for i in range(8):
             uri = f"doc://{NAMESPACE}/{i}"
-            # Written before the copy is complete: their lookups read the chunks.
             await op(
                 client,
                 "knowledge.upsert",
-                censused=False,
                 source_uri=uri,
                 content=_copy_vectors.text(i, uri),
                 tags=["field-notes"] if i % 2 else [],
             )
-        vector_copy_backfill.reset()
-        for _ in range(8):
-            await vector_index_build.run_once()
-            index_state.forget(DOCUMENT_INDEX, org)
-            if await vector_copy_fill.copies_serve(org, [NAMESPACE], model=model):
-                break
-        else:
-            raise AssertionError("the worker's passes left the copy incomplete")
 
         query = "herons and otters at the salt marsh"
         for asked in (
@@ -133,8 +125,7 @@ async def test_no_operation_over_a_complete_copy_reads_a_chunks_vector(
             {"known_as_of": datetime.now(UTC).isoformat()},
             {"rewrite": "on"},
         ):
-            # The namespace alone: the one the move writes to holds no copy, and a read
-            # that takes it in takes every vector from the chunks.
+            # The namespace alone, before the move writes to the other one.
             found = await op(
                 client, "knowledge.search", query=query, top_k=3, namespace_scope="this", **asked
             )
@@ -158,20 +149,28 @@ async def test_no_operation_over_a_complete_copy_reads_a_chunks_vector(
 
     logged = _requested(ch_client, marker)
     chunks, copy = _copy_vectors.logged("loom.chunks"), _copy_vectors.logged("loom.chunk_ivf")
-    chunk_vectors = [
-        (kind, tables, query)
-        for kind, tables, columns, query in logged
+    # The log lists every column an INSERT writes, so an INSERT into the chunks, the empty
+    # vector among its columns, is told apart by what it stores (below). Nothing else
+    # reads a chunk's vector, an INSERT ... SELECT into another table neither.
+    read = [
+        (kind, query)
+        for kind, _tables, columns, query, selects in logged
         if f"{chunks}.embedding" in columns
+        and (kind != "Insert" or (selects and not _INTO_CHUNKS.search(query)))
     ]
-    # A chunk's vector is only written: to the chunks, or by a fill that copies it into
-    # the copy or the index, as the move's copy rows (`copy_revision_rows`) are.
-    assert [row for row in chunk_vectors if row[0] != "Insert"] == []
-    assert any(copy in tables and chunks in tables for _, tables, _ in chunk_vectors), (
-        "the move's copy rows"
-    )
+    assert read == [], "\n".join(query for _kind, query in read)
+    stored = ch_client.query(
+        "SELECT length(embedding) FROM loom.chunks WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    assert stored and {n for (n,) in stored} == {0}, "a chunk stored its vector"
+    assert any(
+        kind == "Insert" and copy in tables and chunks in tables
+        for kind, tables, _columns, _query, _selects in logged
+    ), "the move's copy rows"
     copied = [
         query
-        for kind, _, columns, query in logged
+        for kind, _, columns, query, _selects in logged
         if kind == "Select" and f"{copy}.embedding" in columns
     ]
     # the seven searches, and the lookups of the two writes
@@ -197,20 +196,10 @@ def _logged(ch_client: Any, tag: str) -> list[tuple[str, list[str], str]]:
 
 
 @pytest.mark.usefixtures("_stores_connected")
-async def test_no_read_over_a_complete_copy_reads_a_chunks_vector(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
     from server.knowledge.store import vector_index as index_repo
 
     written = await _copy_vectors.write(unique_org("copy-census"))
-    _copy_vectors.serving(monkeypatch, written.org)["on"] = True
-
-    # A clustered read short of its candidates asks whether the copy is still complete:
-    # `fill_copy` writes no `copy/documents` row, and the copy holds every chunk.
-    async def complete_copies(org: str, namespaces: Any, *, model: str) -> set[str]:
-        return set(namespaces)
-
-    monkeypatch.setattr(vector_copy_fill, "complete_copies", complete_copies)
     q = await _copy_vectors.past_time_query(written, _copy_vectors.text(2, written.uris[2]))
     now = dataclasses.replace(q, record_ns=None)
     ch = get_client()
@@ -288,14 +277,15 @@ async def test_no_read_over_a_complete_copy_reads_a_chunks_vector(
             versions=dict.fromkeys(uris, VERSION),
             copy=True,
         )
-        assert await index_repo.exact_neighbours(
+        # No build has staged the namespace, so the check finds no neighbour: it is sent
+        # for the columns it reads.
+        await index_repo.staging_exact_neighbours(
             written.org,
             NAMESPACE,
             model=written.model,
             dim=written.dim,
             of=(written.uris[0], 0, VERSION),
             count=3,
-            from_copy=True,
         )
     logged = _logged(ch_client, tag)
     vector_reads = [

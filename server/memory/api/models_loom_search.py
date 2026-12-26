@@ -41,7 +41,9 @@ from server.core.read_envelope import (
     Coverage,
     CoverageView,
     Cut,
+    Envelope,
     NextCall,
+    without_unset_envelope,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_conversations import _ConversationHit
@@ -93,6 +95,7 @@ from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
 from server.live.domain.model import LegResult, ProbeState
 from server.memory.api.models_common import HoldsPrivateNotes
+from server.memory.api.models_facts import TypeName
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
     SEARCH_BODY_BUDGET_MIN,
@@ -270,6 +273,13 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # sources are not run. Send it on every page call. Not combinable with `bodies: "unit"`
     # or a time field.
     reviewed_only: bool = False
+    # Memories naming an entity of this type or a subtype, by its name or an alias; other
+    # sections skipped. Only the memory section answers, its `type_check` naming the
+    # namespaces it was checked on ranked hits in or not searched; `knowledge`, `profile`
+    # and `conversations` answer `{"results": [], "skipped": "entity_type"}` (or
+    # "reviewed_only" beside it), and the tracker section and live sources are not run.
+    # Not combinable with a time field.
+    entity_type: TypeName | None = None
     include_scoped: bool = Field(
         default=False,
         description=(
@@ -448,6 +458,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
         ),
         "recipe": "A memory search preset.",
         "reviewed_only": "A memory filter: rows a person other than their writer attested.",
+        "entity_type": "A memory filter: rows naming an entity of this type.",
         "sections": "Picks the corpora; knowledge.search reads documents alone.",
     }
     parity_differences: ClassVar[Mapping[str, str]] = {
@@ -501,6 +512,19 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     @classmethod
     def _each_section_once(cls, v: list[SectionName] | None) -> list[SectionName] | None:
         return list(dict.fromkeys(v)) if v is not None else None
+
+
+# A filter only memory rows carry: under one the memory section alone answers, and every
+# other section reports itself skipped, naming it.
+MemoryFilter = Literal["reviewed_only", "entity_type"]
+
+
+def memory_filter(input: SearchInput) -> MemoryFilter | None:
+    """The filter `input` sends that only memory rows carry, `reviewed_only` first when
+    both are sent; None for neither."""
+    if input.reviewed_only:
+        return "reviewed_only"
+    return "entity_type" if input.entity_type is not None else None
 
 
 class LiveSearchHit(BaseModel):
@@ -715,7 +739,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(AudienceEcho, HoldsPrivateNotes):
+class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -753,21 +777,12 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data: dict[str, Any] = handler(self)
-        for key in (
-            "tracker",
-            "live",
-            "catalog",
-            "set_changed",
-            "namespaces_unread_count",
-            "facet_counts",
-        ):
+        # The envelope fields as a `SparseEnvelope` leaves them out: the transport writes
+        # `truncated` and `cut` on a reply it cuts to its budget.
+        data = without_unset_envelope(handler(self))
+        for key in ("tracker", "live", "catalog", "facet_counts", "abstain_code"):
             if data.get(key) is None:
                 data.pop(key, None)
-        if not data.get("applied"):
-            data.pop("applied", None)
-        if data.get("abstain_code") is None:
-            data.pop("abstain_code", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a

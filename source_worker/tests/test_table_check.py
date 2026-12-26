@@ -486,11 +486,14 @@ def test_a_count_agrees_with_its_rows() -> None:
     ]
 
 
+# The `columns` PASS of a manifest, whose object columns `object_columns` judges.
+_PLAIN_PASSED = "PASS columns: 4 mapped columns besides the object columns have admitted types"
 # The checks of a manifest's table that pass before its objects are read.
 _MANIFEST_PASSED = [
     "PASS profile: table contract 1, access namespace, deletion_mode snapshot",
     *_PASSED_START,
-    "PASS columns: 8 mapped columns have admitted types",
+    _PLAIN_PASSED,
+    "PASS object_columns: 4 object columns have admitted types",
     "PASS access_columns: the table has no access column",
     "PASS clock: the newest updated_at is within 300 s of the table server's clock",
 ]
@@ -500,8 +503,8 @@ _ENDPOINT_PASSED = (
 )
 
 
-def _manifest(password: Path, key_file: Path) -> dict[str, Any]:
-    return object_document(password, objects_block(key_file))
+def _manifest(password: Path, key_file: Path, *optional: str) -> dict[str, Any]:
+    return object_document(password, objects_block(key_file), *optional)
 
 
 def _object_row(row_id: str, at: int, key: str, data: bytes, **keys: Any) -> Row:
@@ -551,12 +554,167 @@ def test_a_manifest_whose_rows_match_their_objects_passes(
         "PASS snapshot_count: the listing's count and count() agree: 3",
         _ENDPOINT_PASSED,
         "PASS object_rows: 3 rows match their objects (54 B read)",
-        "table-check: 11 passed, 0 failed",
+        "table-check: 12 passed, 0 failed",
     ]
     assert [request.url.path for request in store.requests] == [
         f"/team-recordings/calls/week-{n}.pdf" for n in (3, 2, 1)
     ]
     assert store.read == 54 and store.resolved == ["objects.example.com"]
+
+
+@pytest.mark.parametrize(
+    ("optional", "types", "found"),
+    [
+        (
+            (),
+            {"size_bytes": "String"},
+            [
+                _PLAIN_PASSED,
+                "FAIL object_columns: size_bytes (size_bytes) is String; admitted: UInt32, "
+                "UInt64, Nullable(UInt32), Nullable(UInt64)",
+            ],
+        ),
+        (
+            (),
+            {"object_uri": None, "media_type": "Array(String)", "object_sha256": "UInt64"},
+            [
+                _PLAIN_PASSED,
+                "FAIL object_columns: object_uri (object_uri) is missing or not granted to the "
+                "user",
+                "FAIL object_columns: media_type (media_type) is Array(String); admitted: "
+                "String, Nullable(String)",
+                "FAIL object_columns: content_sha256 (object_sha256) is UInt64; admitted: "
+                "String, Nullable(String), FixedString(64)",
+            ],
+        ),
+        (
+            ("started_at",),
+            {"started_at": "String"},
+            [
+                _PLAIN_PASSED,
+                "FAIL object_columns: started_at (started_at) is String; admitted: DateTime, "
+                "DateTime64(3), Nullable(DateTime), Nullable(DateTime64(3))",
+            ],
+        ),
+        (
+            (),
+            {"title": "UInt8"},
+            [
+                "FAIL columns: title (title) is UInt8; admitted: String, Nullable(String)",
+                "PASS object_columns: 4 object columns have admitted types",
+            ],
+        ),
+    ],
+    ids=["size-text", "missing-and-mistyped", "optional-start-text", "text-column-mistyped"],
+)
+def test_an_object_column_missing_or_of_another_type_fails_object_columns(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+    optional: tuple[str, ...],
+    types: dict[str, str | None],
+    found: list[str],
+) -> None:
+    """Fails when an object column the manifest maps, an optional one included, passes
+    while the table lacks it or holds it as a type ADMITTED_TYPES does not name for it;
+    when its failure is told under `columns`, or another mapped column's under
+    `object_columns`; or when a failure stops the checks after it."""
+    store = Bucket()
+    held = _manifest(password, credential(tmp_path / "objects.json"), *optional)
+    table = Table(_clean(store, 1))
+    table.described = described_of(held)
+    for column, kind in types.items():
+        del table.described[column]
+        if kind is not None:
+            table.described[column] = kind
+
+    code, lines, _ = _check(monkeypatch, capsys, table, held, store=store)
+
+    assert [one for one in lines if one.split(":")[0].endswith("columns")] == [
+        *found,
+        "PASS access_columns: the table has no access column",
+    ]
+    # One FAIL line a column, in place of the check's one PASS.
+    failed = sum(one.startswith("FAIL") for one in found)
+    assert (code, lines[-1]) == (1, f"table-check: 11 passed, {failed} failed")
+    assert _ENDPOINT_PASSED in lines and len(store.requests) == 1
+
+
+def test_a_manifest_the_user_cannot_see_fails_its_columns_once(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when a manifest whose table shows the user no column fails once for each
+    object column besides the one failure that names every mapped column."""
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+    table = Table([])
+    table.described = {}
+
+    _, lines, _ = _check(monkeypatch, capsys, table, held, store=Bucket())
+
+    assert [one for one in lines if one.split(":")[0].endswith("columns")] == [
+        "FAIL columns: none of the 8 mapped columns is visible: the table is missing, or the "
+        "user holds no SELECT on it",
+        "PASS access_columns: the table has no access column",
+    ]
+
+
+def test_a_mismatched_row_among_the_default_sample_fails_one_check(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when the rows checked by default are not the 20 newest; when a row whose
+    object's SHA-256 or size differs from it, or whose object is missing, passes; or when
+    the failed rows count other than one failed check in place of the passed one of the
+    same table whose rows match its objects."""
+    store = Bucket()
+    rows = _clean(store, 25)
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+
+    def checked() -> tuple[int, list[str]]:
+        store.requests.clear()
+        code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, store=store)
+        return code, lines[lines.index(_ENDPOINT_PASSED) + 1 :]
+
+    assert checked() == (
+        0,
+        [
+            "PASS object_rows: 20 rows match their objects (376 B read)",
+            "table-check: 12 passed, 0 failed",
+        ],
+    )
+    read = [request.url.path.rsplit("/", 1)[-1] for request in store.requests]
+    assert read == [f"week-{n}.pdf" for n in range(25, 5, -1)]
+
+    store.put("calls/week-25.pdf", b"the deck of week 26")
+
+    assert checked() == (
+        1,
+        [
+            "FAIL object_rows: 1 of 20 rows failed",
+            "    row-25: sha256 differs",
+            "table-check: 11 passed, 1 failed",
+        ],
+    )
+
+    store.put("calls/week-25.pdf", b"the deck of week 25")
+    store.put("calls/week-24.pdf", b"the deck of week 24, revised")
+    del store.objects["team-recordings", "calls/week-23.pdf"]
+
+    assert checked() == (
+        1,
+        [
+            "FAIL object_rows: 2 of 20 rows failed",
+            "    row-24: size differs",
+            "    row-23: missing",
+            "table-check: 11 passed, 1 failed",
+        ],
+    )
 
 
 def test_rows_that_differ_from_their_objects_fail_once_with_a_line_each(
@@ -597,7 +755,7 @@ def test_rows_that_differ_from_their_objects_fail_once_with_a_line_each(
         "    row-4: missing",
         "    row-3: size differs",
         "    row-2: sha256 differs",
-        "table-check: 10 passed, 1 failed",
+        "table-check: 11 passed, 1 failed",
     ]
     assert not any(line.lstrip().startswith(("PASS", "FAIL", "INFO")) for line in lines[-7:-1])
     assert not any("other-bucket" in request.url.path for request in store.requests)
@@ -624,7 +782,7 @@ def test_the_byte_bound_leaves_a_larger_object_unread_and_counts_neither_way(
         0,
         [
             "INFO object_rows: 3 rows not fetched: past --max-bytes 1 B",
-            "table-check: 10 passed, 0 failed",
+            "table-check: 11 passed, 0 failed",
         ],
     )
     assert store.requests == []
@@ -673,7 +831,7 @@ def test_a_read_refused_before_its_first_byte_spends_none_of_the_byte_bound(
             "FAIL object_rows: 2 of 4 rows failed",
             "    row-4: size differs",
             "    row-3: missing",
-            "table-check: 10 passed, 1 failed",
+            "table-check: 11 passed, 1 failed",
         ],
     )
     assert len(store.requests) == 4 and store.read == 36
@@ -787,7 +945,7 @@ def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
         ]
     assert (code, lines[-2 - len(found) :]) == (
         1,
-        [_ENDPOINT_PASSED, *found, "table-check: 10 passed, 1 failed"],
+        [_ENDPOINT_PASSED, *found, "table-check: 11 passed, 1 failed"],
     )
     assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == [
         "week-5.pdf",
@@ -848,7 +1006,7 @@ def test_an_endpoint_no_read_could_reach_fails_and_no_object_is_read(
     }[fault]
     assert (code, lines[-2:]) == (
         1,
-        [f"FAIL object_endpoint: {text}", "table-check: 9 passed, 1 failed"],
+        [f"FAIL object_endpoint: {text}", "table-check: 10 passed, 1 failed"],
     )
     assert store.requests == []
 

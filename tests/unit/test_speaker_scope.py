@@ -109,6 +109,7 @@ def test_the_ids_found_by_identity_join_the_stored_ids_of_their_kind_sorted_once
         {"v": "speaker:v0"},
         {"identifiers": {"speaker_names": ["\u3000 "]}},  # a name that normalizes to blank
         {"selection": {"eng": {"kb://eng/m1": ["  "]}}},
+        {"person_keys": ["k1"]},  # only the server stores them, from the preview's record
     ],
 )
 def test_a_shape_outside_the_wire_contract_is_refused(changes: dict[str, Any]) -> None:
@@ -143,6 +144,29 @@ def test_the_stored_form_keeps_the_added_rows_hash_only_when_there_is_one() -> N
     forged = {**json.loads(stored("")), "added_sha256": "not a hash"}
     with pytest.raises(ValueError, match="added_sha256"):
         scopes.parse_speaker_scope(json.dumps(forged))
+
+
+def test_the_stored_form_keeps_the_person_keys_whenever_given() -> None:
+    """Sorted and distinct, [] included; a scope stored without them, as a build before
+    them did, parses as None, which its decision step tells from []."""
+    scope = scopes.parse_speaker_scope(_request())
+
+    def stored(person_keys: list[str] | None) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scope,
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            person_keys=person_keys,
+        )
+
+    assert scopes.parse_speaker_scope(stored(["k2", "k1", "k1"])).person_keys == ("k1", "k2")
+    assert json.loads(stored(["k2", "k1", "k1"]))["person_keys"] == ["k1", "k2"]
+    assert json.loads(stored([]))["person_keys"] == []
+    assert scopes.parse_speaker_scope(stored([])).person_keys == ()
+    assert "person_keys" not in json.loads(stored(None))
+    assert scopes.parse_speaker_scope(stored(None)).person_keys is None
 
 
 def test_a_scope_an_earlier_build_stored_parses_with_no_preview_id() -> None:
@@ -219,16 +243,17 @@ def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> No
 def test_a_speaker_scope_fences_the_mention_links_its_entity_step_reaches() -> None:
     """Fails when the link target check pass writes a check row back after a speaker
     erasure's entity step deleted its link: an org-wide confirmation reaches every
-    namespace, a namespace admin's its scope's namespaces and no mirror."""
+    namespace, a namespace admin's its scope's namespaces and the mirrors it includes."""
     org_wide = _stored("org")
-    scoped = _stored(mirrors={MIRROR: "include"})
+    scoped = _stored(mirrors={MIRROR: "include", LEFT: "leave"})
     for value in (org_wide, _fence_form(org_wide)):
         assert scopes.may_cover_links("speaker", value, "sales")
         assert not scopes.may_cover("speaker", value, "sales")
     for value in (scoped, _fence_form(scoped)):
         assert scopes.may_cover_links("speaker", value, "eng")
         assert not scopes.may_cover_links("speaker", value, "sales")
-        assert not scopes.may_cover_links("speaker", value, MIRROR)
+        assert scopes.may_cover_links("speaker", value, MIRROR)
+        assert not scopes.may_cover_links("speaker", value, LEFT)
     # An unreadable value fences every namespace's links; any other scope answers as
     # `may_cover` does.
     assert scopes.may_cover_links("speaker", "not json", "sales")
@@ -377,7 +402,7 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
 @pytest.mark.asyncio
 async def test_the_namespaces_a_scope_holds_are_read_alike_by_the_ledger_and_by_status() -> None:
     """`SPEAKER_SCOPE_HELD` and `SPEAKER_SCOPE_HELD_BY_PATH`, which the list's view terms
-    read, and `held_speaker_namespaces`, which status hands `saga_visible` for a scope the
+    read, and `held_speaker_namespaces`, which status hands `saga_view` for a scope the
     parser refuses, read the same namespaces from every value: those of a scope the parser
     accepts, those a refused scope's `namespaces` key holds, and none where that key is
     no non-empty array of strings, none empty or `*`."""

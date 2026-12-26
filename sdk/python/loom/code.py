@@ -21,6 +21,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom.file_selection import (
+    FileSelection,
+    definition_request,
+    exact_path,
+    looks_named,
+    preview_request,
+    shortlist,
+)
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -82,8 +90,12 @@ class CodeClient:
         than the configured commits — treat spans as approximate). Keep
         `trace_run_id` and call `outcome(...)`. `token_budget` / `bodies`
         unset take the deployment's budget and bodies settings;
-        `bodies="none"` returns
-        spans and signatures only (cheapest); `annotate=False` drops the
+        `bodies="none"` returns spans and signatures only.
+        `bodies="paths"` selects up to five distinct files without source.
+        `bodies="preview"` selects up to three files in one namespace with
+        up to three verified numbered lines each. For the full span use
+        `code.read` with the hit's path and line bounds.
+        `annotate=False` drops the
         churn/amp/tested risk annotations. `pattern` (literal, or RE2 with
         `regex=True`) constrains BOTH legs to chunks containing it — one call
         instead of grep-then-search; `abstain_code == "pattern_too_broad"`
@@ -126,6 +138,35 @@ class CodeClient:
         if not include_lessons:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)
+
+    async def file_selection(self, query: str, *, namespace: str) -> FileSelection:
+        """Locate an implementation in one code namespace, without text generation.
+
+        An identifier can resolve directly to an indexed definition. For a miss,
+        ambiguity or a question, inspect the returned search preview before
+        selecting files. For quick triage, shortlist suggests files where the
+        query and rank agree. A suggestion can miss other relevant files.
+        Keep both replies for their trace IDs. A definition
+        is an index location, not verification of the current working tree.
+        """
+        if not namespace or namespace == "-" or namespace != namespace.strip():
+            raise ValueError("file selection needs a code namespace")
+        query = query.strip()
+        if not query:
+            raise ValueError("file selection needs a query")
+        scope = {"org": self._agent.org, "namespace": namespace}
+        definition = None
+        if looks_named(query):
+            definition = await self._agent.transport.post(
+                "/v1/code.symbol", {**scope, **definition_request(query)}
+            )
+            path = exact_path(query, namespace, definition)
+            if path is not None:
+                return FileSelection(path, definition, None, (path,))
+        preview = await self._agent.transport.post(
+            "/v1/code.search", {**scope, **preview_request(query)}
+        )
+        return FileSelection(None, definition, preview, shortlist(query, namespace, preview))
 
     async def pointer_block(
         self,

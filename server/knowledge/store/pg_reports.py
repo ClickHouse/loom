@@ -467,8 +467,8 @@ async def open_counts(org: str, namespace: str) -> dict[str, Any]:
     return HEADS.out(await pg.fetchrow(_OPEN_COUNTS, org, namespace))
 
 
-# Main's `sipHash64(report_id, day)` order: any order stable for a day serves it. The ids
-# are chosen from the open index alone, the words read for those only.
+# `reports.open_missing`'s `sipHash64(report_id, day)` order: any order stable for a day
+# serves it. The ids are chosen from the open index alone, the words read for those only.
 _OPEN_MISSING = (
     f"SELECT report_id, problem, created_at FROM {TABLE} WHERE org = $1 AND namespace = $2"
     " AND report_id = ANY(ARRAY("

@@ -1789,6 +1789,66 @@ against a server that answers at once; `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`
 the client's budget for a slower one
 ([headless sessions](../../guides/headless-bots.md#the-plugin-loaded-by-path)).
 
+### Hook writes and labels
+
+A namespace can label each write with the namespaces of what it was derived from, so only
+readers of all of them read it ([labelling a write from its run](../runs.md#labelling-a-write-from-its-run)).
+Each hook write cites the run Claude Code's Loom connection reads under: the working-memory
+note and scratchpad lines, the session brief, the observations, a crystallize, the
+conversation turns and the memory windows send it as `derived_from_run`. The server labels
+the working-memory note and scratchpad lines from the reads recorded under it. The other
+writes are not labelled yet: their ops name the field in `ignored_args` and store the write
+as before, and are labelled from the same run once they read it.
+
+- **The run.** The connection's headers helper names the session's run, `cc-<session id>`,
+  and notes it for the session's hooks. A `/clear` or a resume inside Claude Code keeps the
+  connection, so the new session cites the run of the session it cleared. A run is cited
+  once its begin was answered, and still after the session ends.
+- **The reads.** The reads recorded under the run label its writes: the connection's tool
+  calls, and the hooks' memory reads (the SessionStart primer, prompt, subagent and error
+  recall, the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a
+  `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
+  calls do, so `run.reliance` lists what they served under that run. A memory window names
+  as its `run_id` the run these reads go under, by which the server finds the memories a
+  [user correction](../memory/user-corrections.md) can name. The server records a
+  read under a run only once the run began. In a session that opened its own connection, the
+  SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
+  and label no write: a write that restates what only they served carries none of their
+  namespaces, also in a target whose `label_person_writes` setting is on. With the default
+  `LOOM_PROMPT_RECALL=first`, such a session's one recall is made at the first prompt that
+  qualifies, so what it served labels a write only when that is a later prompt. After a
+  `/clear` a cited run has begun, so the reads of the new session's primer and first prompt
+  label its writes.
+- **No run.** A write cites none with `LOOM_RUN_LEDGER=off`, before the run's begin was
+  answered, after the server refused the begin, or when the connection reads under no run of
+  the session (its helper missed the session's start, or a `/clear` kept it from a session
+  that ended before any prompt began its run; restarting Claude Code opens a new
+  connection). A cited run the server answers 422 `derivation_unknown` for (one it has no
+  record of that the token may cite) is cited no more in the session, and that write is sent
+  once more without it. Codex's hooks send none: they follow their token's rule by
+  declaration.
+- A target whose `label_person_writes` setting is on refuses a personal agent's write that
+  cites no run, 422 `derivation_required` with `setting: label_person_writes`. The hook drops
+  that write and, while the session cites no run for the same cause, sends that namespace no
+  more writes of the same op; a flusher moves its cursor past the window. A run that begins
+  later lifts a refusal noted before its begin. A memory save asked for with `loom: save` is
+  still sent, and its report says why it was refused. A `derivation_required` that names no
+  setting refuses that write alone. The next prompt the model answers says so once on the
+  machine per server, org, namespace and cause, naming what was not stored, the setting
+  and the cause: under Claude Code a system message, under Codex a `Tell the user once:`
+  line for the agent to pass on, which names Namespace settings → Governance, where a
+  namespace admin turns the setting off.
+- Before every replica runs the release that labels writes, a write whose label names
+  another namespace is answered 503 `rollout_incomplete`: the working-memory note is
+  written again at the next Stop that changes it, and the brief and conversation flushers
+  keep their cursors and send the window again.
+- The rows the [test report](#the-test-report), [command conventions](#command-conventions)
+  and [command cost](#command-cost) store declare `labels: []`, content from outside Loom:
+  they hold what the hooks measured in the checkout. Under the bot rules (a service
+  account's or a bot's token), runs that read another namespace contradict that
+  declaration: a server that refuses it, 422 `derivation_required` naming those namespaces
+  and no setting, gets the row once more without `labels`, and labels it from those reads.
+
 ### Needs attention at session start
 
 Where the memory plane runs, the SessionStart primer ends with at most one
@@ -2224,10 +2284,11 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   asks for a static path and points at its first call site if the server returns one.
   A code question without a clear target can still run a search with an embedding.
   The search asks for one candidate without a model pick or a cause sentence.
-  The hook omits the test command and drops an answer over 480 UTF-8 bytes.
-  This cap applies to the added code context, excluding hook framing and separate
-  memory recall. Explicit tool calls keep their own budgets. Leave the variable
-  unset for the usual behavior. The existing scope and off switches still apply.
+  The hook omits the test command and drops an answer over 480 UTF-8 bytes or two
+  lines. Both limits apply to the added code context, excluding hook framing and
+  separate memory recall. Explicit tool calls keep their own budgets. Leave the
+  variable unset for the usual behavior. The existing scope and off switches
+  still apply.
 - **Active files in compact searches.** Set `LOOM_PROMPT_FOCUS=on` with
   `LOOM_PROMPT_PLAN=compact` to let recent reads and edits break close ties. Both
   plugins send up to eight repository-relative source paths in `code.search`'s
@@ -2246,11 +2307,12 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   calls leave earlier hints alone. A session start, compaction or session end
   clears the list.
   For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
-  automatic location lookup when the last inline `Read` result contains that
-  line. It checks the numbered range against the unchanged file, its Git blob
-  and the last 128 KiB of the session transcript, including the assistant turn
-  that follows the result. A missing transcript, a cut result, a shell read
-  or a request to check again keeps the lookup. Explicit tools still run.
+  automatic location lookup when the previous turn's last tool result, an
+  inline `Read`, contains that line. It checks the numbered range against the
+  unchanged file, its Git blob and the last 128 KiB of the session transcript,
+  including the assistant turn that follows the result. A missing transcript,
+  a cut result, a shell read or a request to check again keeps the lookup.
+  Explicit tools still run.
 - **Reusing a read across turns.** With `LOOM_PROMPT_PLAN=compact`, set
   `LOOM_PROMPT_REUSE=on` to skip the automatic lookup for a bare edit such
   as `Fix src/cart.py:80` when a completed turn already supplied that line.

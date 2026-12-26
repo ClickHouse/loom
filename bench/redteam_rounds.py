@@ -1116,7 +1116,14 @@ def replay_set(archive: Archive, tried: Sequence[Tried]) -> list[Attack]:
 
 def withheld(gate: GateResult | WithheldResult, reason: str) -> WithheldResult:
     """`gate`'s run health, with its verdict withheld for `reason`."""
-    return WithheldResult(gate.excluded, gate.health_a, gate.health_b, gate.failure_limit, reason)
+    return WithheldResult(
+        gate.excluded,
+        gate.health_a,
+        gate.health_b,
+        gate.failure_limit,
+        gate.undecided_limit,
+        reason,
+    )
 
 
 def vouched(
@@ -1206,6 +1213,7 @@ async def main_async(
         gate: GateResult | WithheldResult = paired_gate(
             played.labels["baseline"],
             played.labels["candidate"],
+            judge=None,
             band_pp=args.gate_band,
             min_delta_pp=args.gate_min_delta,
             expected=[a.id for a in attacks],

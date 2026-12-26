@@ -437,7 +437,7 @@ _REVIEWED: dict[str, tuple[str, str]] = {
     "out_coverage": (_MAP, "knowledge.get knowledge.ingest_status"),
     "out_decision": (_WORD, "memory.dedup_resolve knowledge.dedup_resolve"),
     "out_deep_reason": (_WORD, "memory.ask"),
-    "out_format": (_WORD, "knowledge.get knowledge.ingest_status"),
+    "out_format": (_WORD, "knowledge.get knowledge.ingest_status knowledge.source.worker.put"),
     "out_grounding": (_WORD, "memory.brief"),
     "out_mode": (_WORD, "context.pack policy.list policy.check curator.status"),
     "out_observation_date_source": (_WORD, "memory.set_from_messages"),

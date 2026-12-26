@@ -74,6 +74,41 @@ async def read_listing(
     )
 
 
+async def find(
+    org: str,
+    namespaces: Sequence[str],
+    listings: Sequence[tuple[str, str]],
+    addresses: Sequence[str],
+    *,
+    shared_only: bool,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The first sampled row at each of `addresses`, by namespace then reason, of the
+    sources' listings named in `listings` (`(source_id, listing_id)`) in `namespaces`;
+    with `shared_only`, of the rows whose item is not private. One row an address, so no
+    address's rows take another's place under the bound. The caller binds a list that
+    fits one parameter (`ch_params.chunks`)."""
+    if not (listings and addresses):
+        return []
+    addrs = sorted(set(addresses))
+    return await (ch or _default_client()).query_all(
+        "SELECT namespace, source_id, reason, rule_id, address, item_key, item_private, seen_at "
+        f"FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+        "AND (source_id, listing_id) IN {listings:Array(Tuple(String, String))} "
+        "AND address IN {addrs:Array(String)} AND NOT ({shared:Bool} AND item_private) "
+        "ORDER BY namespace, address, reason LIMIT 1 BY address LIMIT {n:UInt32}",
+        params={
+            "org": org,
+            "nss": sorted(set(namespaces)),
+            "listings": sorted(set(listings)),
+            "addrs": addrs,
+            "shared": shared_only,
+            "n": len(addrs),
+        },
+    )
+
+
 async def delete_namespaces(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> None:

@@ -61,7 +61,16 @@ LegState = Literal[
 # selected and never makes the answer incomplete. A corpus the request did not ask for
 # is not listed at all.
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
-    {"filtered_out", "no_query", "not_at_record_time", "identity", "owner", "order_recent"}
+    {
+        "filtered_out",
+        "no_query",
+        "not_at_record_time",
+        "identity",
+        "owner",
+        "order_recent",
+        # A part of a composite read that the part it reads from found nothing for.
+        "input_empty",
+    }
 )
 # A leg in one of these states served its read, `partial` with a part left unread.
 SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
@@ -162,6 +171,10 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    # A part of a composite read.
+    "input_unavailable": "a part it reads from did not return",
+    "input_empty": "a part it reads from found nothing",
+    "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
@@ -575,10 +588,13 @@ class Envelope(BaseModel):
     An output mixes it in once it fills the fields.
     """
 
+    # What the read covered and what it may leave out.
     coverage: Coverage | None = None
     # Request options served differently from how they were asked.
     applied: list[Applied] = Field(default_factory=list)
+    # True when the answer was shortened.
     truncated: bool = False
+    # Where the answer was cut, and the call that reads the rest.
     cut: Cut | None = None
     # Request fields this server does not read.
     ignored_args: list[str] | None = None
@@ -587,6 +603,29 @@ class Envelope(BaseModel):
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # True when the set a continuation reads changed since its first page.
     set_changed: bool | None = None
+
+
+# Each envelope field's default: what it holds while the read leaves it unset.
+_ENVELOPE_UNSET: Final = {
+    name: field.get_default(call_default_factory=True)
+    for name, field in Envelope.model_fields.items()
+}
+
+
+def without_unset_envelope(data: dict[str, Any]) -> dict[str, Any]:
+    """`data`, an answer as dumped, without the envelope fields that hold their default: a
+    null, an empty `applied` or a false `truncated`."""
+    return {k: v for k, v in data.items() if k not in _ENVELOPE_UNSET or v != _ENVELOPE_UNSET[k]}
+
+
+class SparseEnvelope(Envelope):
+    """`Envelope` whose fields are left out of the answer while unset
+    (`without_unset_envelope`), so an answer that sets none is the size it was before it
+    carried them. A client reads a missing field as its default."""
+
+    @model_serializer(mode="wrap")
+    def _unset_left_out(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return without_unset_envelope(handler(self))
 
 
 def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
@@ -1141,10 +1180,13 @@ RESUME_ARGS: Final = ("reply_offset", "reply_item_offset", "reply_set")
 
 
 def continues(call: Any) -> bool:
-    """Whether `call`, an op's validated input, continues a cut answer: it names a position
-    earlier pages served, a `reply_offset` past 0 or characters of the item there
-    (`reply_item_offset`), as every `next` that replays a call does. A `reply_offset` of 0
-    alone names none: its call is served and counted as a first page."""
+    """Whether `call`, an op's validated input or its arguments as a mapping, continues a
+    cut answer: it names a position earlier pages served, a `reply_offset` past 0 or
+    characters of the item there (`reply_item_offset`), as every `next` that replays a
+    call does. A `reply_offset` of 0 alone names none: its call is served and counted as a
+    first page."""
+    if isinstance(call, Mapping):
+        return bool(call.get("reply_offset") or call.get("reply_item_offset"))
     return bool(getattr(call, "reply_offset", None) or getattr(call, "reply_item_offset", None))
 
 

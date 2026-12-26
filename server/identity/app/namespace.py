@@ -35,7 +35,9 @@ from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import (
     governance_journal,
     grant_cache,
+    instances,
     pg,
+    pg_grants,
     pg_namespace_types,
     pg_registry,
     request_work,
@@ -82,6 +84,7 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
     capture_switches,
     facet_grouping,
@@ -427,6 +430,10 @@ def registry_row(
         # An omitted lifecycle field keeps the stored column (`namespace_lifecycle.patch_of`).
         **namespace_lifecycle.stored(existing),
         **namespace_lifecycle.patch_of(input),
+        # An omitted set keeps the stored one; [] clears it.
+        answer_defaults.FIELD: _set_or_stored(
+            answer_defaults.sent(input), existing, answer_defaults.FIELD, []
+        ),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -1299,6 +1306,7 @@ async def handle_namespace_register(
             row.update(opt_out.column())
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
+        await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1729,6 +1737,7 @@ _GET_COLUMNS = (
     "archived_down_rank_factor",
     "attribution_opt_out",
     "facet_person_grouping",
+    "assistant_default_namespaces",
     "created_at",
     "updated_at",
 )
@@ -1773,6 +1782,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                archived_on, preferred_namespaces, archived_down_rank_factor,
                attribution_opt_out,
                facet_person_grouping,
+               assistant_default_namespaces,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1804,17 +1814,18 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
+    # One reach for both served lists: a namespace named in each is asked once.
+    reach = namespace_lifecycle.reach_of(input.org)
     tag_registry, guides, ownership, rules, completes, preferred = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
         _caller_completes(input.org, input.namespace, row),
-        namespace_lifecycle.served_preferred(
-            row.get("preferred_namespaces") or [], namespace_lifecycle.reach_of(input.org)
-        ),
+        namespace_lifecycle.served_preferred(row.get("preferred_namespaces") or [], reach),
     )
     admin = await _caller_administers(input.org, input.namespace)
+    defaults = await answer_defaults.served(answer_defaults.stored_of(row), reach, admin=admin)
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
     return NamespaceGetOutput(
@@ -1872,8 +1883,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         memory_protection=review_policy.served(row.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
         writer_proposals_exempt=admin and reviewers.own_call(),
-        writer_proposals_ready=await machines.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
-        memory_protection_ready=await machines.fleet_at_cached(
+        writer_proposals_ready=await instances.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
+        memory_protection_ready=await instances.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
         ),
         protected_counts=(
@@ -1892,6 +1903,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        assistant_default_namespaces=defaults,
+        # A deployment bound every reader of the namespace may see; it names no member.
+        assistant_max_namespaces=int(settings.assistant_max_namespaces),
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
         # A policy, not data: every viewer reads it.
         facet_person_grouping=facet_grouping.policy_of(row),
@@ -1924,8 +1938,9 @@ async def _label_settings_read(org: str, namespace: str) -> LabelSettingsOut | N
 
 
 async def _caller_administers(org: str, namespace: str) -> bool:
-    """Admin-only settings and the exemption from writer proposals require a verified
-    grant. Return False if it cannot be read."""
+    """Admin-only settings (the whole default answer set among them, outside a narrowed
+    audience) and the exemption from writer proposals require a verified grant. Return
+    False if it cannot be read."""
     from server.auth.context import current_auth
 
     try:
@@ -2236,6 +2251,11 @@ async def delete_namespace(
 
 
 _Standing = Literal["none", "pending", "member"]
+# `_my_standing`'s rows on the grants' head (`pg_grants.person_grants`).
+_PG_STANDING = f"""
+    SELECT namespace, role, status
+    FROM {pg_grants.person_grants("namespace, role, status", UNENDED_GRANT)} AS g
+"""
 
 
 async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str]]:
@@ -2245,12 +2265,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     `member` with the highest role for an active grant, `pending` for a request alone."""
     subjects = lowered(await subject_aliases(org, subject))
     if pg.enabled():
-        rows = await pg.fetch_rows(
-            "SELECT namespace, role, status FROM loom.namespace_grants"
-            f" WHERE org = $1 AND lower(subject) = ANY($2) AND {UNENDED_GRANT}",
-            org,
-            subjects,
-        )
+        rows = await pg.fetch_rows(_PG_STANDING, org, subjects)
     else:
         rows = await get_client().query_all(
             """

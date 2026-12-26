@@ -63,6 +63,7 @@ from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_covering as knowledge_covering
+from server.knowledge.api import ops_decision_strata as knowledge_decision_strata
 from server.knowledge.api import ops_drafts as knowledge_drafts
 from server.knowledge.api import ops_findings as knowledge_findings
 from server.knowledge.api import ops_gaps as knowledge_gaps
@@ -94,6 +95,7 @@ from server.memory.api import ops_context_offload as context_offload
 from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
+from server.memory.api import ops_declassify as declassify
 from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
@@ -121,6 +123,7 @@ from server.tracker.api import ops as tracker
 # One entry per wire-op group. Order is not semantic.
 _OPERATION_MODULES = (
     memory,
+    declassify,
     memory_brief,
     memory_records,
     knowledge,
@@ -219,6 +222,7 @@ _OPERATION_MODULES = (
     skills,
     stewardship,
     knowledge_suites,
+    knowledge_decision_strata,
     knowledge_vector_search,
     knowledge_grep,
     knowledge_covering,

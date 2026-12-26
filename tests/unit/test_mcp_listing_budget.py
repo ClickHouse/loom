@@ -24,6 +24,7 @@ from server.operations.toolsets import (
     _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
+    SYNTHETIC_TOOL_OPS,
 )
 from server.settings import settings
 from server.transport import mcp_op
@@ -757,11 +758,12 @@ def test_roster_sizes_derive_from_the_registry():
     # `context` lists its ops and `loom_op`, with no code tools and no `loom_activate`:
     # search.query is `loom_search`.
     assert len(_listing("context", True)) == len(_MCP_CONTEXT_OPS) + 1
-    # `all` lists the stable surface plus every curated-tier op.
+    # `all` lists the stable surface plus every curated-tier op; a synthetic tool's op
+    # (`search.query`, `loom_search`) is counted among the synthetic tools.
     visible_all = [
         op
         for op in ALL_OPERATIONS
-        if op.name not in _MCP_HIDDEN_OPS
+        if op.name not in _MCP_HIDDEN_OPS | SYNTHETIC_TOOL_OPS
         and not op.name.startswith("code.")
         and (op.maturity == "stable" or op.name in _MCP_CORE_OPS | _MCP_ATOMIC_OPS)
     ]
@@ -858,6 +860,33 @@ def test_a_listing_with_context_stays_within_its_budget(toolset: str, code: bool
     assert _tok(tools["loom_fetch"]) <= CONTEXT_FETCH_END
     assert _tok(tools["loom_query"]) <= CONTEXT_QUERY_END
     assert _tok(tools["loom_op"]) <= CONTEXT_OP_END
+
+
+@pytest.mark.parametrize("code", [False, True])
+@pytest.mark.parametrize(
+    ("toolset", "listed"),
+    [
+        ("core", True),
+        ("tracker", True),
+        ("tasks", True),
+        ("readonly", True),
+        ("all", True),
+        ("core+context", True),
+        ("coding", False),
+        ("atomic", False),
+        ("core+coding", False),
+        ("context", False),
+        ("coding+context", False),
+    ],
+)
+def test_loom_search_lists_entity_type_where_the_listing_has_room(
+    toolset: str, listed: bool, code: bool
+):
+    """`entity_type` is a field of `loom_search` on the tiers with room for it; the coding
+    and atomic tiers, `context` alone and a union with coding or atomic leave it out. That
+    every tier serves it when sent is `test_loom_search_mcp_render.py`'s."""
+    search = next(t for t in _listing(toolset, code) if t["name"] == "loom_search")
+    assert ("entity_type" in search["inputSchema"]["properties"]) is listed
 
 
 @pytest.mark.parametrize("profile", [None, "compact", "plugin"])
@@ -964,6 +993,11 @@ def test_listing_budget_chars_over_four():
     # only the agent can tell that a question is about what held before, and the field lets
     # it say so. The listings with a `context` part leave it out: `context` and
     # `core+context` have no room for it.
+    # `loom_search`'s `entity_type` (26 tokens), on every listing here, the tracker, tasks,
+    # readonly and all ones: an agent asked about one kind of entity reads only the memories
+    # naming one. The `recipe`, `live_deadline_ms` and `explain` descriptions are short
+    # enough to leave it room under the ceilings. The coding and atomic listings,
+    # `context` alone and a union with coding or atomic leave it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).

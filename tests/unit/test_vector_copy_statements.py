@@ -63,15 +63,15 @@ def codes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: True)
 
 
-@pytest.mark.parametrize("chunks_coded", [False, True])
-def test_the_copy_is_ranked_codes_first_only_where_the_chunks_scan_was(
-    monkeypatch: pytest.MonkeyPatch, chunks_coded: bool
+@pytest.mark.parametrize("copy_coded", [False, True])
+def test_the_copy_is_ranked_codes_first_where_its_own_column_is_coded(
+    monkeypatch: pytest.MonkeyPatch, copy_coded: bool
 ) -> None:
-    """Fails when a ranking moved to the coded copy reads codes first where the scan of
-    the chunks read full precision (a chunks column with no codec, from before the
-    server had one), which changes its top rows, or exactly where that scan read codes."""
+    """Fails when a ranking of the copy follows the chunks' column, which a fresh install
+    creates plain and an older one may still hold coded, rather than the copy's own:
+    every vector but a derived shadow's is ranked from the copy alone."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    coded = {"loom.chunk_ivf": True, "loom.chunks": chunks_coded}
+    coded = {"loom.chunk_ivf": copy_coded, "loom.chunks": not copy_coded}
     monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: coded[table])
     ch = _Reads()
     asyncio.run(copy_repo.ranked(["k"], {}, keyed=False, limit=10, ch=ch))
@@ -79,7 +79,7 @@ def test_the_copy_is_ranked_codes_first_only_where_the_chunks_scan_was(
     statements = [sql for sql, _, _ in ch.calls]
     statements.append(lexical.nearest_sql("t", places=10, copy=True))
     for sql in statements:
-        assert ("vector_search_use_quantized_codes = 1" in sql) is chunks_coded
+        assert ("vector_search_use_quantized_codes = 1" in sql) is copy_coded
 
 
 def test_the_stores_spelled_out_table_is_the_copy() -> None:
@@ -286,7 +286,7 @@ def test_the_distances_are_read_64_keys_a_statement_with_their_addresses() -> No
             for k in params["keys"]
         ]
     )
-    got = asyncio.run(copy_repo.distances("acme", "m-1", [0.2, 0.4], keys, ch=ch))
+    got = asyncio.run(copy_repo.distances("acme", "m-1", [0.2, 0.4], keys, ch=ch, at_once=1))
     assert got == dict.fromkeys(keys, 0.5)
     assert [len(params["keys"]) for _, params, _ in ch.calls] == [64, 64, 2]
     for sql, params, sent in ch.calls:
@@ -295,15 +295,42 @@ def test_the_distances_are_read_64_keys_a_statement_with_their_addresses() -> No
         assert (params["org"], params["nss"], params["model"]) == ("acme", ["kb"], "m-1")
         assert "AND source_uri IN {uris:Array(String)} AND " in sql
         assert sql.split(" FROM ")[1].startswith("loom.chunk_ivf WHERE org = {org:String}")
-    assert asyncio.run(copy_repo.distances("acme", "m-1", [0.2], [], ch=ch)) == {}
+    assert asyncio.run(copy_repo.distances("acme", "m-1", [0.2], [], ch=ch, at_once=1)) == {}
     assert len(ch.calls) == 3
+
+
+@pytest.mark.parametrize(("at_once", "most"), [(8, 3), (2, 2), (1, 1)])
+def test_the_distance_statements_run_at_once_as_the_caller_bounds_them(
+    at_once: int, most: int
+) -> None:
+    """Fails when the statements of a page past one batch are sent one after another,
+    beside a row read that sends its own at once, or past the caller's bound."""
+    keys = [("kb", f"doc://{i:03d}", 0, 1) for i in range(135)]
+    running = peak = 0
+
+    class _Slow:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0)
+            running -= 1
+            return [
+                {**dict(zip(_KEY.split(", "), k, strict=True)), "distance": 0.1}
+                for k in params["keys"]
+            ]
+
+    got = asyncio.run(copy_repo.distances("acme", "m-1", [0.2], keys, ch=_Slow(), at_once=at_once))
+    assert got == dict.fromkeys(keys, 0.1)
+    assert peak == most
 
 
 @pytest.mark.usefixtures("codes")
 @pytest.mark.parametrize("copy", [False, True])
 def test_a_tie_group_reads_the_table_its_namespaces_vectors_are_in(copy: bool) -> None:
-    """Fails when a tie group over complete copies ranks the chunks' own vectors, or one
-    over any other reads the copy, or when either loses the shortlist it asks for."""
+    """Fails when a tie group over the copies ranks the chunks' own vectors, or one over a
+    readable shadow, which has no copy, reads the copy, or when either loses the
+    shortlist it asks for."""
     sql = lexical.nearest_sql("t", places=40, copy=copy, fetch_multiplier=12.5)
     assert sql.startswith(f"SELECT {_KEY}, cosineDistance(embedding, {{q:Array(Float32)}})")
     table = "loom.chunk_ivf" if copy else "loom.chunks"
@@ -324,27 +351,23 @@ def _tied(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-@pytest.mark.parametrize("copy", [False, True])
 @pytest.mark.parametrize("shadowed", [False, True])
 def test_a_tie_group_over_a_copy_ranks_a_readable_shadow_on_its_chunks_beside_it(
-    copy: bool, shadowed: bool
+    shadowed: bool,
 ) -> None:
-    """Fails when a tie group over complete copies drops a readable shadow's chunks, which
-    no copy holds, or ranks the other namespaces' chunks on their own vectors for it; or
-    when the two lists are not merged by distance to the group's places. A group over
-    the chunks reads the shadow in its one statement."""
+    """Fails when a tie group drops a readable shadow's chunks, which no copy holds, or
+    ranks the other namespaces' chunks on their own vectors for it; or when the two
+    lists are not merged by distance to the group's places."""
     shadow = naming.shadow_of("kb")
     nss = ["kb", shadow] if shadowed else ["kb"]
     params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"], "top_k": 5}
     ch = _Reads(rows=_tied)
-    got = asyncio.run(
-        lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2, copy=copy)
-    )
+    got = asyncio.run(lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2))
     tables = sorted(
         "chunk_ivf" if "FROM loom.chunk_ivf" in sql else "chunks" for sql, *_ in ch.calls
     )
-    if not (copy and shadowed):
-        assert tables == ["chunk_ivf" if copy else "chunks"]
+    if not shadowed:
+        assert tables == ["chunk_ivf"]
         assert all(lexical.IN_SHADOWS not in sql for sql, _p, _s in ch.calls)
         return
     assert tables == ["chunk_ivf", "chunks"]
@@ -379,9 +402,7 @@ def test_a_key_the_copy_ranks_twice_takes_one_place_of_a_tie_group(shadowed: boo
     nss = ["kb", shadow] if shadowed else ["kb"]
     params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"]}
     ch = _Reads(rows=rows)
-    got = asyncio.run(
-        lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2, copy=True)
-    )
+    got = asyncio.run(lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2))
     assert [(r["source_uri"], r["distance"]) for r in got] == [("doc://a", 0.1), ("doc://b", 0.2)]
     bound = {"chunk_ivf" if "FROM loom.chunk_ivf" in sql else "chunks": p for sql, p, _ in ch.calls}
     assert bound["chunk_ivf"]["places"] == 2 + CANDIDATE_SPARE_KEYS
@@ -395,6 +416,19 @@ def test_a_statement_that_ranks_nothing_sends_only_the_vectors_it_names() -> Non
     assert source_candidates.unranked(params) == {"org": "acme", "nss": ["kb"]}
     named = "content, cosineDistance(embedding, {q:Array(Float32)}) AS distance"
     assert source_candidates.unranked(params, named) == {"org": "acme", "nss": ["kb"], "q": [0.1]}
+
+
+def test_a_tie_group_over_shadows_alone_sends_no_copy_statement() -> None:
+    """Fails when a tie group whose scope holds only readable shadows, which no copy
+    holds, still sends the copy's statement, which can match nothing."""
+    shadow = naming.shadow_of("kb")
+    params = {"org": "acme", "nss": [shadow], "model": "m-1", "q": [0.3], "toks": ["a"]}
+    ch = _Reads(rows=_tied)
+    got = asyncio.run(lexical.tie_group(ch, ["org = {org:String}"], params, bits=7, places=2))
+    [(sql, bound, _)] = ch.calls
+    assert "FROM loom.chunks WHERE " in sql and f"AND {lexical.IN_SHADOWS} " in sql
+    assert bound["shadows"] == [shadow]
+    assert [(r["namespace"], r["source_uri"]) for r in got] == [(shadow, "doc://s")]
 
 
 def _shadow_readable(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -414,7 +448,7 @@ def _shadow_readable(monkeypatch: pytest.MonkeyPatch) -> str:
 def test_a_near_duplicate_read_of_a_copy_reads_a_readable_shadows_chunks_beside_it(
     monkeypatch: pytest.MonkeyPatch, copy: bool
 ) -> None:
-    """Fails when the near-duplicate check's page or sections over a complete copy drop a
+    """Fails when the near-duplicate check's page or sections over the copy drop a
     readable shadow's chunks, which no copy holds, or read the namespace's own vectors
     from the chunks for it. A read of the chunks takes the shadow in its one scope."""
     shadow = _shadow_readable(monkeypatch)
@@ -470,7 +504,7 @@ def _page() -> VectorPage:
 
 @pytest.mark.parametrize("copy", [False, True])
 def test_a_near_duplicate_page_takes_its_vectors_from_one_table(copy: bool) -> None:
-    """Fails when a page over a complete copy reads the chunks' vectors, joins a copy row
+    """Fails when a page over the copy reads the chunks' vectors, joins a copy row
     the chunks' side does not select (another namespace, version or chunk), multiplies a
     key held in two copy rows, or changes the RowBinary layout the decoder reads."""
     ch = _Reads()
@@ -508,7 +542,7 @@ def test_a_near_duplicate_page_takes_its_vectors_from_one_table(copy: bool) -> N
 
 @pytest.mark.parametrize("copy", [False, True])
 def test_a_sections_vectors_take_their_chunks_from_one_table(copy: bool) -> None:
-    """Fails when the sections' sums over a complete copy read the chunks' vectors, or
+    """Fails when the sections' sums over the copy read the chunks' vectors, or
     when the join holds the copy rows of the documents' every chunk in its table: the copy
     rows stream through it, and the table holds the candidate sections' chunk keys alone."""
     ch = _Reads()
@@ -549,18 +583,9 @@ def test_a_sections_vectors_take_their_chunks_from_one_table(copy: bool) -> None
 _ROW = {"content": "text", "context": "", "tags": [], "chunk_metadata": "{}", "revision": 0}
 
 
-def _leg_reads(
-    monkeypatch: pytest.MonkeyPatch, *, copies: bool, asked: list[list[str]] | None = None
-) -> _Reads:
+def _leg_reads() -> _Reads:
     """A client that holds every key's row, and the copy's distance of every key but
-    `doc://gone`'s. With `copies` every namespace but a readable shadow holds a complete
-    copy; each read of the copies' state records the namespaces it asks about in
-    `asked`."""
-
-    async def read_copies(org: str, namespaces: Any, *, model: str) -> dict[str, int]:
-        if asked is not None:
-            asked.append(sorted(namespaces))
-        return {ns: 0 for ns in namespaces if copies and not naming.is_shadow(ns)}
+    `doc://gone`'s. Every namespace but a readable shadow holds its copy."""
 
     def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         keys = params["keys"]
@@ -582,7 +607,6 @@ def _leg_reads(
             for n, u, i, v in keys
         ]
 
-    monkeypatch.setattr(lexical_leg.vector_copy_fill, "read_copies", read_copies)
     return _Reads(rows=rows)
 
 
@@ -590,13 +614,11 @@ _COMMON = {"org": "acme", "nss": ["kb"], "model": "m-1", "q": [0.3], "top_k": 5}
 _KEYS = [("kb", "doc://a", 0, 1), ("kb", "doc://gone", 1, 1)]
 
 
-def test_the_leg_reads_its_distances_from_the_copy_beside_the_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the row read of a scope whose copies are complete reads a vector, when
-    the distances are not read from the copy, or when a key the copy lacks takes a
-    distance that orders it ahead of any read one."""
-    ch = _leg_reads(monkeypatch, copies=True)
+def test_the_leg_reads_its_distances_from_the_copy_beside_the_rows() -> None:
+    """Fails when the row read reads a vector, when the distances are not read from the
+    copy, or when a key the copy lacks takes a distance that orders it ahead of any read
+    one."""
+    ch = _leg_reads()
     rows = asyncio.run(lexical_leg._rows(ch, _KEYS, ["org = {org:String}"], dict(_COMMON)))
     assert {key: row["distance"] for key, row in rows.items()} == {
         _KEYS[0]: 0.125,
@@ -607,14 +629,10 @@ def test_the_leg_reads_its_distances_from_the_copy_beside_the_rows(
     assert "FROM loom.chunk_ivf" in distances[0] and distances[1]["q"] == [0.3]
 
 
-def test_the_leg_reads_a_shadows_distances_with_its_rows_and_the_rest_from_the_copy(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_leg_reads_a_shadows_distances_with_its_rows_and_the_rest_from_the_copy() -> None:
     """Fails when a key of a readable shadow, which has no copy, takes its distance from
-    the copy, when a key of a namespace whose copy is complete beside it reads its vector
-    from the chunks, or when the copies' state is read once a namespace."""
-    asked: list[list[str]] = []
-    ch = _leg_reads(monkeypatch, copies=True, asked=asked)
+    the copy, or when a key of a namespace beside it reads its vector from the chunks."""
+    ch = _leg_reads()
     shadow = (naming.shadow_of("kb"), "doc://s", 0, 1)
     common = {**_COMMON, "nss": ["kb", shadow[0]]}
     rows = asyncio.run(lexical_leg._rows(ch, [_KEYS[0], shadow], ["org = {org:String}"], common))
@@ -627,26 +645,12 @@ def test_the_leg_reads_a_shadows_distances_with_its_rows_and_the_rest_from_the_c
         if "FROM loom.chunk_ivf" not in sql
     ]
     assert read == [(False, [_KEYS[0]]), (True, [shadow])]
-    assert asked == [["kb", shadow[0]]]
 
 
-def test_the_leg_reads_each_distance_with_its_row_until_the_copies_are_complete(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ch = _leg_reads(monkeypatch, copies=False)
-    rows = asyncio.run(lexical_leg._rows(ch, _KEYS, ["org = {org:String}"], dict(_COMMON)))
-    assert {row["distance"] for row in rows.values()} == {0.5}
-    ((sql, params, _),) = ch.calls
-    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks" in sql
-    assert params["q"] == [0.3]
-
-
-def test_a_failed_read_of_the_copys_distances_fails_the_row_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a failed read of the distances from a complete copy is answered from
-    the chunks' vectors: the row read fails with it, as with a failed read of the chunks."""
-    ch = _leg_reads(monkeypatch, copies=True)
+def test_a_failed_read_of_the_copys_distances_fails_the_row_read() -> None:
+    """Fails when a failed read of the distances from the copy is answered from the
+    chunks' vectors: the row read fails with it, as with a failed read of the chunks."""
+    ch = _leg_reads()
     rows = ch.rows
 
     def copy_fails(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -660,8 +664,8 @@ def test_a_failed_read_of_the_copys_distances_fails_the_row_read(
     assert not any(_EMBEDDING.search(sql) for sql, _, _ in ch.calls if "chunk_ivf" not in sql)
 
 
-def test_a_read_of_the_rows_alone_asks_for_no_vector(monkeypatch: pytest.MonkeyPatch) -> None:
-    ch = _leg_reads(monkeypatch, copies=True)
+def test_a_read_of_the_rows_alone_asks_for_no_vector() -> None:
+    ch = _leg_reads()
     asyncio.run(lexical_leg._rows(ch, _KEYS, ["org = {org:String}"], dict(_COMMON), distance=False))
     ((sql, params, _),) = ch.calls
     assert not _EMBEDDING.search(sql) and "q" not in params

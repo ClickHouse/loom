@@ -31,6 +31,9 @@ declared:
   stored, so the transport holds its answers until then (`holding`), budget or not, and
   the waited writes the read leaves behind (`once_served`): a read the record refuses
   records no receipt and moves no catch-up position.
+- A part of a composite read runs its op's handler inside `live.query`'s and records the
+  items of its own answer, held apart (`apart`) until the composite's entry is fitted; only
+  a part whose result the entry keeps passes its answer on (`keep_part`).
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -274,6 +277,59 @@ async def once_served(write: Callable[[], Awaitable[None]]) -> None:
         scope.writes.append(write)
     else:
         await write()
+
+
+@dataclasses.dataclass
+class PartScope(_Deferred):
+    """What one op's handler, run as a part of another op's answer, holds back: its
+    receipted answer, whatever the budget, and the writes its read leaves behind, until
+    the caller knows whether its reply keeps the part (`apart`, `keep_part`)."""
+
+    always: bool = True
+
+
+@contextmanager
+def apart() -> Iterator[PartScope]:
+    """Run a nested op handler as an answer of its own: its receipted wrapper records its
+    answer, not the op it runs inside, and holds it in the scope this yields, never in a
+    sibling's or the request's. Each part runs in a task of its own, which copies the
+    context. The caller passes the scope on with `keep_part` once the reply keeps the
+    part's result; a scope never passed on records nothing."""
+    scope = PartScope()
+    notes, deferred = _notes.set(None), _deferred.set(scope)
+    try:
+        yield scope
+    finally:
+        _deferred.reset(deferred)
+        _notes.reset(notes)
+
+
+async def keep_part(scope: PartScope) -> None:
+    """Record what a part `apart` held, now that the reply keeps its result: each answer
+    goes where the same op's answer called directly in this request goes, to the
+    request's scope while it holds answers (until the run's record is stored, or until a
+    reply budget's reply is fitted), committed now otherwise, refused (ReceiptsUnavailable)
+    when a read that must commit cannot; each write it left runs once the read may be
+    served (`once_served`)."""
+    answers, scope.answers = scope.answers, []
+    writes, scope.writes = scope.writes, []
+    held = _deferred.get()
+    budget = current_budget().chars is not None
+    for answer in answers:
+        if held is not None and (held.always or budget or continues(answer.input)):
+            held.answers.append(answer)
+            continue
+        with private_work() if answer.private else nullcontext():
+            await _commit_answer(
+                answer.name,
+                answer.input,
+                answer.out,
+                answer.items_of,
+                answer.bag,
+                required=answer.commits_first(),
+            )
+    for write in writes:
+        await once_served(write)
 
 
 async def flush_deferred(
@@ -584,10 +640,15 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
 def note_card(namespace: str, card_type: str, name: str) -> None:
     """Note a catalogue card the running op reads from its start, at its `catalog://`
     address, for a request whose receipts tell it from another caller's
-    (`principal_recorded`): the usage prior counts the receipt as its principal set's own
+    (`_principal_recorded`): the usage prior counts the receipt as its principal set's own
     read, so a read another party makes under the subject leaves none."""
     notes = _open_notes()
-    if notes is not None and namespace and name and principal_recorded(auth_context.current_auth()):
+    if (
+        notes is not None
+        and namespace
+        and name
+        and _principal_recorded(auth_context.current_auth())
+    ):
         add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
 
 
@@ -931,16 +992,11 @@ async def recorded(
     return await store.request_items(org, namespace, request_id, caller, items)
 
 
-def principal_recorded(auth: AuthInfo | None) -> bool:
-    """Whether the receipts a request writes tell it from another caller's. They name its
-    subject, the bot behind it, the person it reads for and its audience (`_principal`),
-    and no other party, so they cannot for the assistant's per-answer token, whose reads
-    they would name as its caller's own (`answer_tokens.is_answer_token`), when its token
-    names a creator that is not the person a bot it names reads for, when a bearer acts
-    for another subject and is not the bot they name (`agents.bot_is_bearer`), or when it
-    reads for an end user (an end-user token's agent, `read_user_id`, `read_scope`, an
-    unmapped person a trusted caller names, or a user other than its subject it names to
-    the transport, which `_read_as` files a receipt under)."""
+def _principal_recorded(auth: AuthInfo | None) -> bool:
+    """Whether the receipts a request writes record its principal: they name its subject,
+    the bot behind it, the person it reads for and its audience (`_principal`) and no
+    other party, so they tell its reads from another caller's only when no other party
+    stands behind it (the cases below)."""
     from server.auth import agents, answer_tokens, unmapped_person
     from server.observability.genai import admitted_identity
 
@@ -948,7 +1004,8 @@ def principal_recorded(auth: AuthInfo | None) -> bool:
     # its receipts name that person (`_person`).
     if unmapped_person.person():
         return False
-    # The transports record a request that names no user as the token's subject.
+    # The transports record a request that names no user as the token's subject; one that
+    # names another user files its receipts under that user (`_read_as`).
     named_user = named(admitted_identity().get("user_id"))
     if auth is None:
         return named_user is None
@@ -957,10 +1014,13 @@ def principal_recorded(auth: AuthInfo | None) -> bool:
     # is a party the receipts do not name.
     reads_for_creator = auth.creator == auth.subject and (auth.act or agents.bot_is_bearer(auth))
     unnamed_creator = auth.creator and not reads_for_creator
+    # A bearer acting for another subject is a party they do not name, unless it is the
+    # bot that reads for that subject.
     unnamed_bearer = auth.impersonated_by and not agents.bot_is_bearer(auth)
     # The assistant's per-answer token keeps its caller's subject, bot and person, even
     # when minted from a delegation token: its receipts would file the assistant's reads
-    # as the caller's own.
+    # as the caller's own. An end user's agent and a token that reads as an end user or
+    # under a read scope read for that end user.
     return named_user in (None, auth.subject) and not (
         answer_tokens.is_answer_token(auth)
         or unnamed_creator
@@ -973,9 +1033,9 @@ def principal_recorded(auth: AuthInfo | None) -> bool:
 
 def card_reads_readable() -> bool:
     """Whether this request may read its principal set's card reads (`card_reads`): read
-    receipts are on and its receipts tell it from another caller's (`principal_recorded`),
+    receipts are on and its receipts tell it from another caller's (`_principal_recorded`),
     as each counted read's do."""
-    return settings.read_receipts_enabled and principal_recorded(auth_context.current_auth())
+    return settings.read_receipts_enabled and _principal_recorded(auth_context.current_auth())
 
 
 async def card_reads(

@@ -57,7 +57,10 @@ was shared or was deleted still has every copy removed. A channel-day whose ever
 message became a thread parent is retired, not removed. A rewrite that lost content
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
-legs, and the turn's state is written however it ends.
+legs, and the turn's state is written however it ends. After the live legs, the archive
+import leg (`_archive_leg`) drives the source's oldest waiting import job within the
+pass's leg time instead, and asks Slack only for the members whose names a rule compares
+or a document shows (`users.info`).
 
 A source of private channels reads the private channels the app is in, with a token of
 the private scopes; a channel that turns public, is shared outside the organisation or
@@ -86,9 +89,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
-from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, ifc, leases, org_quota
@@ -101,6 +103,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
@@ -4138,16 +4141,8 @@ def _bounded(queue: dict[str, list[Any]], now: datetime) -> dict[str, list[Any]]
 
 # ---- the archive import leg -------------------------------------------------------------
 
-# The channel statuses an archive import skips a channel for, under their own words.
-_STATUS_SKIPS: dict[str, SkipReason] = {
-    "channel_private": "channel_private",
-    "channel_external": "channel_external",
-    "channel_not_found": "channel_not_found",
-    "archived": "archived",
-    "not_in_channel": "not_in_channel",
-    "channel_public": "channel_public",
-    "not_a_channel": "not_a_channel",
-}
+# The channel statuses an archive import skips a channel for, each its own skip reason.
+_STATUS_SKIPS: frozenset[str] = frozenset(slack_domain.CHANNEL_STATUSES) - {"ok"}
 
 
 async def _archive_leg(t: _Turn) -> None:
@@ -4206,7 +4201,9 @@ class _ArchiveSide:
         if channel_id not in t.items or entry is None:
             return "not_read_live"
         status = str(entry["status"])
-        return None if status == "ok" else _STATUS_SKIPS.get(status, "state_unreadable")
+        if status == "ok":
+            return None
+        return cast(SkipReason, status) if status in _STATUS_SKIPS else "state_unreadable"
 
     def live_status(self, channel_id: str) -> str:
         """`not_held` for a channel the source holds no entry for (or one it keeps only to
@@ -4600,13 +4597,11 @@ class _ArchiveSide:
         """The copy at `uri` retired at `revision`, restorable as any retired copy is:
         False when a live write moved it past that revision, a hold keeps it, or it is no
         longer the source's. The undo's decision is on the job, so no removal record is
-        written."""
+        written. The leg is the turn's last and runs one job, so no later read of the
+        turn's copies needs the retired one taken out."""
         t = self.t
-        t.gone.add(uri)
         if not await sync.retire(t.src, uri, decided=None, expected_revision=revision):
             return False
-        if self.copies is not None:  # read by `held` before any removal
-            self.copies.pop(uri, None)
         t.result.removed += 1
         return True
 

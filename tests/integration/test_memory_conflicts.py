@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -133,6 +134,63 @@ async def test_semantic_conflict_flags_both_rows(
     keys_to_ids = {r["memory_key"]: r["memory_id"] for r in result["rows"]}
     assert keys_to_peers["style"] == {keys_to_ids["style_v2"]}
     assert keys_to_peers["style_v2"] == {keys_to_ids["style"]}
+
+
+@pytest.mark.asyncio
+async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    from loom import Agent
+
+    ns = f"dated-{uuid.uuid4().hex[:8]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await a.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
+        # Write the earlier fact last. Neither the order of insertion nor
+        # the version of a conflict flag decides which fact is newer.
+        await a.memory.set(
+            "sync/limit",
+            "The maximum retry count for the sync service is 40 attempts per batch.",
+            valid_at=datetime(2025, 2, 7, tzinfo=UTC),
+            memory_type="semantic",
+        )
+        await _wait_for_embedding(a, "maximum retry count", "sync/limit")
+        await a.memory.set(
+            "sync/original",
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            valid_at=datetime(2025, 1, 4, tzinfo=UTC),
+            memory_type="semantic",
+            wait_for_verdict=True,
+        )
+        ask = {
+            "org": ORG,
+            "namespace": ns,
+            "limit": 1,
+            "fresh": True,
+            "fields": ["claim_order", "version_text"],
+        }
+        first = await a.transport.post("/v1/conflicts.list", ask)
+        second = await a.transport.post(
+            "/v1/conflicts.list", {**ask, "before_version": int(first["next_version_cursor"])}
+        )
+        assert second["next_version_cursor"] is None
+        (left,) = first["rows"]
+        (right,) = second["rows"]
+        orders = {r["memory_key"]: r["claim_order"] for r in (left, right)}
+        current, prior = orders["sync/limit"], orders["sync/original"]
+        assert (current["dated_day"], prior["dated_day"]) == ("2025-02-07", "2025-01-04")
+        assert int(current["asserted_ns"]) < int(prior["asserted_ns"])
+        assert int(current["effective_ns"]) > int(prior["effective_ns"])
+        assert "value" not in left and "value" not in right
+        for fields in ([], None):
+            full = await a.transport.post(
+                "/v1/conflicts.list", {**ask, "fields": fields, "limit": 2}
+            )
+            assert all("value" in r for r in full["rows"])
+            assert {r["memory_key"]: r["claim_order"] for r in full["rows"]} == orders
 
 
 @pytest.mark.asyncio

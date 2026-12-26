@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import os
 import re
 import subprocess
 import sys
@@ -121,9 +122,12 @@ def test_the_gate_imports_without_pytest() -> None:
         "from scripts.gates.testsupport.fault_gate import image\n"
         "image.imports()\n"
     )
+    # The image's path (deploy/fault-proxy/Dockerfile): the tree, then the Python SDK.
+    path = os.pathsep.join([str(paths.REPO_ROOT), str(paths.REPO_ROOT / "sdk" / "python")])
     done = subprocess.run(
         [sys.executable, "-c", code],
         cwd=paths.REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": path},
         capture_output=True,
         text=True,
         timeout=300,
@@ -451,6 +455,23 @@ async def test_f3_heals_after_the_delay_its_sender_was_given(
         assert sum(s for kind, s in events[passed + 1 :] if kind == "sleep") >= 90.0
     finally:
         await runner.wl.client.close()
+
+
+def test_f3s_hosted_budget_outlasts_each_of_its_waits_run_to_its_bound() -> None:
+    """A step past its bound fails the run itself, so F3 overruns only past every bound:
+    until_held's wait, four sidecar mode changes (the hold, the pass and the delay of
+    delay_sender, the release's pass), the sender's stop, the delay a request held at
+    the release still waits and the time it takes to go upstream."""
+    (f3,) = [p for p in schedule.hosted(7, 30.0, 30) if p.name == "F3"]
+    args = {s.name: s.args for s in f3.steps}
+    worst = (
+        schedule.HELD_S
+        + 4 * hosted.ACK_S
+        + args["release_sender"]["stopped_s"]
+        + args["delay_sender"]["delay_s"]
+        + hosted.UPSTREAM_S
+    )
+    assert f3.budget_min * 60 >= worst
 
 
 async def test_each_fault_reports_its_backlog_at_the_heal_also_when_the_writers_stop_first(

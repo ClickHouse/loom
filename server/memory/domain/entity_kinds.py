@@ -373,7 +373,7 @@ def record_input(
     stored = record_key(kind, k)
     if stored is None:
         raise RecordRefused("key_invalid", "key")
-    k, own = stored, f"{ENTITY_SCHEME}{kind}/{stored}"  # as its address holds it
+    k, own = stored, address_of(kind, stored)  # as its address holds it
     if _key_matcher(spec.key_pattern).fullmatch(k) is None:
         raise RecordRefused("key_invalid", "key")
     if len(partition) > PARTITION_CHARS_MAX:
@@ -589,6 +589,10 @@ class EntityRecord:
     last_seen: datetime
     version: int
     person_keys: tuple[str, ...] = ()
+    # The writer's class (`server.memory.domain.provenance`): `imported` for a
+    # catalogue's records, `external` for an identity stream's; '' on a suggestion
+    # pool's read, which leaves it unread.
+    source_class: str = ""
 
     @property
     def address(self) -> str:

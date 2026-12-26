@@ -80,7 +80,6 @@ CACHE_NAMES = frozenset(
         "auth.attempts_over",
         "auth.device_polls",
         "auth.ended",
-        "auth.fleet_at",
         "auth.grants",
         "auth.inheriting_tokens",
         "auth.issuer_keys",
@@ -183,6 +182,7 @@ CACHE_NAMES = frozenset(
         "code.unsandboxed_logged",
         "code.why_horizon",
         "code.workspace",
+        "core.fleet_at",
         "egress.allowlist",
         "egress.fleet",
         "egress.recent",
@@ -283,6 +283,9 @@ CACHE_NAMES = frozenset(
         "memory.decision_schema_fields",
         "memory.definition_names",
         "memory.facts_walks",
+        "memory.index_kept_counts",
+        "memory.index_scope_rows",
+        "memory.index_skips",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
         "memory.key_axis_shares",
@@ -342,6 +345,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_startup_recalls",
         "transport.mcp_unclaimed_runs",
         "upstream.reported_limits",
+        "vector.replicas",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

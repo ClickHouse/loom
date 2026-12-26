@@ -1,6 +1,38 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "declassify"],
+    "ops": ["governance.declassify"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "declassify",
+      "--namespace",
+      "eng",
+      "--run",
+      "run-1",
+      "--drop",
+      "legal",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "governance.declassify": {
+        "dry_run": true,
+        "count": 0,
+        "titles": [],
+        "titles_truncated": false,
+        "unreadable": [],
+        "dropped_namespaces": ["legal"],
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declassified": 0,
+        "moved_to_target": 0
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["compliance", "export"],
     "ops": ["compliance.export"],
     "json": true,
@@ -672,6 +704,84 @@
         "name": "chat",
         "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
         "starts_after": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "list"],
+    "ops": ["knowledge.source.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs", "--json"],
+    "answers": {
+      "knowledge.source.list": {
+        "sources": [
+          {
+            "name": "handbook",
+            "kind": "notion",
+            "sync": {
+              "first_full_at": "2026-02-01T08:00:00+00:00",
+              "last_full_at": "2026-02-27T08:00:00+00:00"
+            },
+            "progress": {
+              "engine": "native",
+              "scope": "all",
+              "documents_done": 40,
+              "documents_total_estimate": 120,
+              "rate_per_hour": 12,
+              "listing_ended_at": ""
+            },
+            "last_good_pass": [
+              {
+                "engine": "native",
+                "pass_id": "p_0001",
+                "trigger": "schedule",
+                "full": true,
+                "started_at": "2026-02-27T07:00:00+00:00",
+                "ended_at": "2026-02-27T08:00:00+00:00",
+                "listed": 120,
+                "written": 3,
+                "unchanged": 117
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "locate"],
+    "ops": ["knowledge.source.locate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "locate",
+      "https://docs.example.com/d/1",
+      "--org",
+      "acme",
+      "--namespace",
+      "team",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.locate": {
+        "entries": [
+          {
+            "entry": "https://docs.example.com/d/1",
+            "matches": [
+              {
+                "source": "handbook",
+                "kind": "notion",
+                "state": "indexed",
+                "address": "notion:page:1"
+              }
+            ]
+          }
+        ]
       }
     }
   },

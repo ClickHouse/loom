@@ -30,7 +30,8 @@ from typing import Any, Final, Literal, NamedTuple
 from pydantic import BaseModel
 
 from server.core import github_values
-from server.core.errors import BadConfigError, ValidationError
+from server.core.errors import BadConfigError, NotFoundError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
@@ -376,6 +377,9 @@ DOCUMENT_MAPS = frozenset(
 # The sync state's end of a source's first full listing that completed, set once: a source
 # without it is still backfilling (mode advice demotes none such).
 FIRST_FULL_KEY = "first_full_at"
+# The sync state's list of the items a source's turns could not read, by name, which
+# `ops.incidents` names beside the failing source: a GitHub source's repositories.
+NO_ACCESS_KEY = "no_access"
 
 
 # The entity kind a source's identity stream records its users as, unless it names
@@ -541,6 +545,13 @@ class KnowledgeSource:
     # `same_registration`.
     tier: str = ""
     tier_override: str = ""
+
+
+def source_not_found(namespace: str, name: str) -> NotFoundError:
+    """The 404 every source op answers for a source `namespace` does not hold."""
+    return NotFoundError(
+        f"no document source {shown(name)} in {quoted_name(namespace)}", code="SOURCE_NOT_FOUND"
+    )
 
 
 def normalize_name(name: str) -> str:
@@ -2633,9 +2644,9 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
-    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
+    "GDRIVE_ROLLING_MIGRATION",
     "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
@@ -2675,6 +2686,7 @@ __all__ = [
     "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NO_ACCESS_KEY",
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
@@ -2811,6 +2823,7 @@ __all__ = [
     "slack_mirrored",
     "source_id_tag",
     "source_metadata",
+    "source_not_found",
     "source_tag",
     "source_tags",
     "stale_walk_keys",

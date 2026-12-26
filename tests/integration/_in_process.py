@@ -26,10 +26,14 @@ import httpx
 import pytest
 import uvicorn
 
+from server.core import instances
 from server.transport.request_scope import HTTPApplication
 from tests.integration._stores import drain, stores
 
-__all__ = ["drain", "listening", "run", "served", "stores"]
+__all__ = ["BASE_URL", "drain", "listening", "run", "served", "stores"]
+
+# The base URL of the client `served` yields.
+BASE_URL = "http://test"
 
 
 @contextlib.asynccontextmanager
@@ -42,7 +46,7 @@ async def _app(
     live source may name, and the ops in `without` have no HTTP route, as on a server that
     predates them."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
@@ -59,7 +63,7 @@ async def _app(
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with stores():
         await revocation.refresh()
         app = HTTPApplication()
@@ -76,7 +80,7 @@ async def served(
     """A client of `_app`, which takes the same arguments."""
     async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             yield client
 
 

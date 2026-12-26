@@ -530,7 +530,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "stands for). Hits carry `section` (heading breadcrumb), `score`, the "
         "`revision` the passage was written as and, for an ingested file, its "
         "`locator`; `formats` and `block_types` narrow them. `brute_force: true` "
-        "ranks exactly where a namespace has a vector index."
+        "ranks every namespace by the exact scan."
     ),
     "knowledge.upsert": (
         "WHAT: Add-or-replace a document by `source_uri`. Same shape "
@@ -650,10 +650,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "once, and a join for more than the caller holds waits for an admin's "
         "grants.approve. A closed namespace, one that is restricted where "
         "the caller has no grant or request (unless a repository, a code "
-        "directory row, whose rule resolves to approval), a request on a "
-        "restricted namespace with no admin, a collection and a repository "
-        "writer join are refused; to a closed or restricted namespace an admin adds a person "
-        "with grants.invite or a service account with grants.create."
+        "directory row, whose rule resolves to approval), a collection and a "
+        "repository writer join are refused; to a closed or restricted namespace "
+        "an admin adds a person with grants.invite or a service account with "
+        "grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
@@ -1712,7 +1712,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "every chunk in order (windows by section), noting each window, and "
         "folding the notes into one cited answer. Not a search: use it when "
         "loom_search returns slices and the task needs the whole.\n"
-        "With `datasets` (up to 4, as knowledge.query names them) it also "
+        "With `datasets` (up to 4, as knowledge.query names them; a facets dataset "
+        "is refused) it also "
         "calculates over every row, cited as [knowledge.query#1], or abstains "
         "`ambiguous`, `needs_clarification` or `invalid_plan`, with `clarification` "
         "saying what to ask, which dataset to approve, or why no plan held.\n"
@@ -2100,9 +2101,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reported, not flagged."
     ),
     "code.search": (
-        "Find implementations by question, behavior or identifier using `query`. "
-        "Returns places with matching lines; `bodies: 'auto'` adds source and `next_cursor`, "
-        "a larger `top_k` or `token_budget` more places. For a definition use "
+        "Find implementations with `query`. "
+        "Get matching lines, `bodies: 'paths'` for file names only in one index, "
+        "`'auto'` for source and `next_cursor`. Raise `top_k` or `token_budget` for more places. "
+        "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "

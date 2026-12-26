@@ -16,7 +16,19 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "assistant.ask": ("sdk_method",),
+    "assistant.ask": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "assistant.feedback.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "assistant.feedback.submit": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "audit.list": (
         "sdk_method",
         "sdk_example",
@@ -576,6 +588,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.suppressions_remove": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "experiment.record": ("sdk_method",),
@@ -605,10 +618,21 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "facts.related": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "facts.traverse": (
         "sdk_method",
+        "dashboard",
+    ),
+    "governance.declassify": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "governance.labelled_list": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.accept_invite": (
@@ -1010,6 +1034,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.live": ("sdk_method",),
+    "knowledge.source.locate": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "knowledge.source.parse_links": (
         "sdk_method",
         "dashboard",
@@ -1131,6 +1160,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.suites.add_draft": ("sdk_method",),
+    "knowledge.suites.decision_sample": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
         "sdk_method",
         "dashboard",

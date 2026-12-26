@@ -54,6 +54,30 @@ def test_an_issue_s_address_item_id_and_origin() -> None:
     assert github.document_id("https://github.com/acme/api/issues/12", {}) is None
 
 
+def test_an_issue_or_pull_request_link_names_both_addresses_of_its_number() -> None:
+    """The form its segment names first; the repository lower-cased, as the sync stores
+    it; any page of the item, a query and a fragment read alike. Any other link names
+    nothing."""
+    issue, pull = github.address(REPO, 12), github.pull_address(REPO, 12)
+    assert github.link_addresses(" https://github.com/Acme/API/issues/12#issuecomment-3 ") == (
+        issue,
+        pull,
+    )
+    assert github.link_addresses("http://www.github.com/acme/api/pull/12/files?w=1") == (
+        pull,
+        issue,
+    )
+    for other in (
+        "https://github.com/acme/api",
+        "https://github.com/acme/api/issues/new",
+        "https://github.com/acme/api/issues/012",
+        "https://gitlab.example.com/acme/api/issues/12",
+        "github://acme/api/issues/12",
+        "https://github.com/acme/a pi/issues/12",
+    ):
+        assert github.link_addresses(other) == (), other
+
+
 def test_the_revision_is_the_change_time_until_an_ignore_list_is_set() -> None:
     item = {"type": "repository", "id": REPO, "owner": "acme", "name": "api"}
     assert github.ignore_digest(item) == ""

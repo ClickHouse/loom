@@ -49,8 +49,13 @@ export function collectionOrder(a: CollectionEntry, b: CollectionEntry): number 
 
 /** A collection's title, "My files" for the user's own, else its name. */
 export function collectionTitle(c: Pick<CollectionEntry, "namespace" | "personal" | "title">): string {
-  if (c.personal) return "My files";
-  return c.title?.trim() || c.namespace;
+  return c.personal ? "My files" : rowTitle(c);
+}
+
+/** How a row (`collection.list`'s or `namespace.list_mine`'s) names its namespace on
+ *  screen: its title, else its name. */
+export function rowTitle(row: { namespace: string; title?: string }): string {
+  return row.title?.trim() || row.namespace;
 }
 
 /** How the Library names the header's namespace among its places. */

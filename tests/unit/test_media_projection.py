@@ -18,9 +18,9 @@ from typing import Any
 import httpx
 import pytest
 
-from server.auth import machines
 from server.clients import gdrive, recording
 from server.clients._vendor import RateLimited, Unreachable
+from server.core import instances
 from server.knowledge.api.models_sources import KnowledgeSourceTranscription
 from server.knowledge.app import (
     extractors,
@@ -48,13 +48,15 @@ MEDIA_ROUTE = extractors.media_route
 
 @pytest.fixture(autouse=True)
 def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Every replica transcribes a source's media, and a route takes each format: the
-    backend it answers (`backend`; None: no route), or ExtractorUnavailable (`down`)."""
+    """Every replica transcribes a source's media (`gate`; None: the replicas cannot be
+    read), and a route takes each format: the backend it answers (`backend`; None: no
+    route), or ExtractorUnavailable (`down`)."""
     state: dict[str, Any] = {"gate": True, "backend": "local", "down": False, "asked": []}
 
-    async def fleet_at(migration: int) -> bool:
+    async def fleet_state(migration: int) -> bool | None:
         assert migration == media.SOURCE_MEDIA_MIGRATION
-        return bool(state["gate"])
+        gate: bool | None = state["gate"]
+        return gate
 
     async def media_route(fmt: str, media_type: str = "") -> Any:
         state["asked"].append((fmt, media_type))
@@ -62,7 +64,7 @@ def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             raise extractors.ExtractorUnavailable("capabilities unread")
         return None if state["backend"] is None else SimpleNamespace(backend=state["backend"])
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state)
     monkeypatch.setattr(extractors, "media_route", media_route)
     monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", None)
@@ -405,6 +407,7 @@ def test_a_source_that_transcribes_nothing_projects_nothing(
         ("openai_compatible", None, True, False, "unpriced"),
         (None, 0.006, True, False, "none"),
         ("local", 0.006, False, False, "none"),
+        ("local", 0.006, None, False, "unread"),  # the replicas cannot be read
         ("local", 0.006, True, True, "unread"),
     ],
 )
@@ -414,7 +417,7 @@ def test_the_route_decides_the_cost(
     monkeypatch: pytest.MonkeyPatch,
     backend: str | None,
     price: float | None,
-    gate: bool,
+    gate: bool | None,
     down: bool,
     route: str,
 ) -> None:
@@ -433,6 +436,45 @@ def test_the_route_decides_the_cost(
     )
     if gate and not down:
         assert routed["asked"] == [("audio", ""), ("video", "")]
+
+
+# Fails when a file a turn never transcribes is counted: one past the byte bound is given
+# up `too_large` before any job, and a job fails one past the length bound `too_long`.
+def test_a_file_past_a_transcription_bound_counts_nothing(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_bytes", HALF_HOUR_BYTES)
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_seconds", 2 * 3600)
+    drive.files = [
+        _video("v1", HOUR_MS),
+        _video("v2", 3 * HOUR_MS),  # past the length bound
+        _audio("a1"),
+        _audio("a2", HALF_HOUR_BYTES + 1),  # past the byte bound
+    ]
+    got = _project(_drive())
+    assert got is not None and (got.files_counted, got.backfill_hours) == (2, 1.5)
+
+
+# Fails when a shared drive the account left makes the whole projection unread: a turn
+# notes that item and lists the others. Fails too when a folder listing it does not find
+# counts nothing, which fails a turn.
+def test_a_shared_drive_the_account_left_counts_nothing_and_the_rest_are_counted(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = gdrive.list_query
+
+    async def list_query(token: Any, query: str, *, drive_id: str = "", **kw: Any) -> Any:
+        if drive_id == "d-left":
+            raise gdrive.NotFound("shared drive d-left: http_404")
+        return await listed(token, query, drive_id=drive_id, **kw)
+
+    monkeypatch.setattr(gdrive, "list_query", list_query)
+    drive.files = [_video("v1", HOUR_MS)]
+    items = [{"type": "folder", "id": "f1"}, {"type": "shared_drive", "id": "d-left"}]
+    got = _project(_drive(items=items))
+    assert got is not None and (got.files_counted, got.backfill_hours) == (1, 1.0)
+    drive.error = gdrive.NotFound("folder f1: http_404")
+    assert _project(_drive(items=items)) is None
 
 
 def test_a_media_type_route_takes_a_drive_sources_kind(
@@ -812,10 +854,9 @@ def test_an_id_list_reads_each_listed_meeting_once(store: Recordings) -> None:
         "i-1": _meeting(s, "i-1", 48, transcript=False),
         "i-2": _meeting(s, "i-2", 48),
     }
-    listed = [{"id": uuid} for uuid in ("i-1", "i-2", "i-3")]
     ids = {"provider": "zoom", "ids": ["84512345678"], "transcribe": True}
     source = dataclasses.replace(_recording(), config=ids)
-    got = _project(source, credential=ZOOM_KEY, listed=listed)
+    got = _project(source, credential=ZOOM_KEY, listed_ids=["i-1", "i-2", "i-3"])
     assert got is not None and store.instance_reads() == ["i-1", "i-2", "i-3"]
     assert (got.files_counted, got.audio_hours_per_window, got.cut) == (1, 0.8, False)
     assert (got.window_days, got.backfill_days, got.backfill_hours) == (30, 30, 0.8)

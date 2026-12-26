@@ -60,7 +60,17 @@ async def test_a_write_of_only_hidden_chunks_inserts_no_index_row(ch: _CH) -> No
 
 @pytest.mark.parametrize(
     "statement",
-    ["COPY_REVISION", "FILL_VERSIONS", "MISSING", "FILL", "EXACT_NEIGHBOURS", "LIVE_CHUNKS"],
+    [
+        "COPY_REVISION",
+        "FILL_VERSIONS",
+        "FILL_VERSIONS_UNEXPIRED",
+        "MISSING",
+        "FILL",
+        "MISSING_STAGING",
+        "FILL_STAGING",
+        "EXACT_NEIGHBOURS_STAGING",
+        "LIVE_CHUNKS",
+    ],
 )
 def test_every_statement_that_reads_chunks_for_the_index_leaves_hidden_ones_out(
     statement: str,

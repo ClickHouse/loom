@@ -19,18 +19,19 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import string
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from itertools import batched
 from typing import Any, Final, Literal
 
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.code.domain import pr_links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.pr_history import PrVersion
 from server.core.ch import plain_reads, query_step_tag
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, Authority, ItemRef
@@ -53,6 +54,8 @@ REFETCH_PER_PASS: Final = 50
 STATE_KEY: Final = "pr_links:generation"
 # not a setting: the links one read of an issue's or a change's closure gathers per end
 _LINKS_READ: Final = 64
+# What a word is made of where a reference rule's `\b` reads one.
+_WORD: Final = string.ascii_letters + string.digits + "_"
 
 # The full description of the change a ledger row (as `bodies_for` reads it) records, read
 # again from where the sync read it; None when that source answers it holds no such merged
@@ -87,17 +90,24 @@ def _cut(row: Mapping[str, Any]) -> bool:
     return not row.get("tombstoned_at") and len(str(row["body_excerpt"])) >= BODY_EXCERPT_CHARS
 
 
+def _excerpt(row: Mapping[str, Any]) -> str:
+    """The text a ledger row's excerpt states: all of it, less the word a cut one (`_cut`)
+    ends on, which may run on past the cut (`#12` of `#12345`)."""
+    text = str(row["body_excerpt"])
+    return text.rstrip(_WORD) if _cut(row) else text
+
+
 async def _assert(cfg: Any, rows: Iterable[Mapping[str, Any]], full: Mapping[int, str]) -> int:
     """State the closing links of the ledger `rows`, each from its full description in
-    `full` (by number), else from its excerpt; how many rows that was. The records of the
-    rows whose cut excerpt was all the text read are marked so (`pr_links.TEXT_CLASS`), in
-    a batch of their own: a pass that can read their descriptions again derives them once
-    more."""
+    `full` (by number), else from its excerpt (`_excerpt`); how many rows that was. The
+    records of the rows whose cut excerpt was all the text read are marked so
+    (`pr_links.TEXT_CLASS`), in a batch of their own: a pass that can read their
+    descriptions again derives them once more."""
     whole: list[item_links_write.Asserted] = []
     cut: list[item_links_write.Asserted] = []
     for r in rows:
         n = int(r["pr_number"])
-        owned = _owned(cfg, r, full.get(n, str(r["body_excerpt"])))
+        owned = _owned(cfg, r, full.get(n, _excerpt(r)))
         (whole if n in full or not _cut(r) else cut).append(owned)
     for batch, excerpt in ((whole, False), (cut, True)):
         if batch:
@@ -175,25 +185,28 @@ async def _stored(
     REFETCH_PER_PASS cut ones at most, so the cut changes left waiting for a read keep no
     room from the others. `PrVersion.cut` tells a cut excerpt by its size in bytes; one of
     many-byte characters shorter than BODY_EXCERPT_CHARS characters is whole (`_cut`) and
-    gives its slot to the next cut change, read REFETCH_PER_PASS at a time while slots
-    are left."""
-    batch = REFETCH_PER_PASS if rereadable else CATCH_UP_ROWS
-    cuts = batch
+    gives its slot to the next cut change. Each read takes REFETCH_PER_PASS changes read
+    as cut, however few slots are left, so a run of whole ones costs few reads; a cut one
+    read past the last slot waits for the next pass."""
+    if not rereadable:
+        take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
+        return await repo.bodies_for(org, ns, take) if take else {}
+    slots = REFETCH_PER_PASS  # the cut changes the pass may still take
     seen: set[int] = set()
     stored: dict[int, Mapping[str, Any]] = {}
-    while cuts > 0 and (
+    while slots and (
         take := _take(
             (v for v in stale if v.pr_number not in seen),
-            cuts=batch,
+            cuts=REFETCH_PER_PASS,
             rows=CATCH_UP_ROWS - len(stored),
         )
     ):
         seen.update(take)
         for n, row in (await repo.bodies_for(org, ns, take)).items():
             if _cut(row):
-                if not cuts:
+                if not slots:
                     continue  # read, and left for the next pass
-                cuts -= 1
+                slots -= 1
             stored[n] = row
     return stored
 
@@ -287,7 +300,7 @@ async def _full_bodies(
         except (GitHubError, GitError) as e:
             _worker_log.info("code_pr_history: %s description #%d unread: %s", cfg.label, n, e)
             break
-        full[n] = strip_block(body) if body is not None else str(stored[n]["body_excerpt"])
+        full[n] = strip_block(body) if body is not None else _excerpt(stored[n])
     return full, set(cut) - set(full)
 
 

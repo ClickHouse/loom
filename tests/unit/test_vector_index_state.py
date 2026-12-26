@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -44,13 +45,18 @@ S = index_state.sql(DOCUMENT_INDEX)
 # Postgres statements, `write_purge` and `write_purge_due`, have names of their own: core's
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
-    # the switch of a scope's method, which the op that sets it calls; core's state
-    # module sends the document index's to Postgres under its authority
+    # the switch of a scope's method, which the op that sets it calls, and the upgrade,
+    # which writes one for a namespace from before the staging build that holds none;
+    # core's state module sends the document index's to Postgres under its authority
     vi.METHOD: {
         "write_method": {
             "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
-        }
+        },
+        "write_unset_methods": {
+            "server/core/vectors/index/state.py",
+            "server/knowledge/app/vector_index_upgrade.py",
+        },
     },
     vi.RESET: {
         # the statements, called by the app module that owns the slot
@@ -144,6 +150,7 @@ def test_each_slot_has_its_writers() -> None:
     assert writing == {PG_STORE}
     inserts = {
         S.write_method: vi.METHOD,
+        S.write_unset_methods: vi.METHOD,
         S.write_reset: vi.RESET,
         S.write_reset_every_index: vi.RESET,
         S.write_build: vi.BUILD,
@@ -162,6 +169,7 @@ def test_each_slot_has_its_writers() -> None:
     # Beside them, the boot's copy inserts the rows ClickHouse held.
     pg_inserts = {
         pg_state.WRITE_METHOD: vi.METHOD,
+        pg_state.WRITE_UNSET_METHODS: vi.METHOD,
         pg_state.WRITE_RESET: vi.RESET,
         pg_state.WRITE_RESET_EVERY_INDEX: vi.RESET,
         pg_state.WRITE_RESTORE_RESET: vi.RESET,
@@ -352,12 +360,18 @@ def test_a_state_write_names_every_column_of_the_table() -> None:
 
 
 def test_the_index_columns_are_listed_once() -> None:
-    """The batch insert and the two statements that copy inside ClickHouse name the
-    same columns, in the table's order."""
-    assert repo._INDEX_COLUMNS == f"({', '.join(docs.INDEX_COLUMNS)})"
-    assert list(docs.INDEX_COLUMNS) == column_names("chunk_vectors")
-    for statement in (repo.COPY_REVISION, repo.FILL_VERSIONS):
-        assert statement.startswith(f"INSERT INTO loom.chunk_vectors {repo._INDEX_COLUMNS} ")
+    """The batch insert and the statements that copy inside ClickHouse name the same
+    columns, in the table's order, the copies with the retention stamps after them: a
+    copy within a namespace copies them, a revision copy gives them."""
+    stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
+    assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
+    assert repo._COPIED == ", ".join(stamped)
+    copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
+    given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    for statement in (*copies, *given):
+        assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
+    for statement in given:
+        assert f"c.embedding, {repo._GIVEN} FROM loom.chunk_ivf AS c " in statement
 
 
 @needs_clickhouse
@@ -569,6 +583,42 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
         (table, "p", "mine"): 100,
         (table, "o", "catching-up"): 1000,
     }
+
+
+@needs_clickhouse
+def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """A worn index built again keeps its graph serving: the state read flags its build
+    row (`SlotValues.serving_graphs`), the set op's sums count that graph's recorded
+    figure in place of the build's own, and the pass's room counts it and, once the
+    budget admitted the build, the build's own graphs beside it. A build whose searches
+    scan meanwhile is neither flagged nor counted."""
+    ch = _Local(tmp_path)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    merging = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    serving = {**merging, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+
+    def index(ns: str, value: str, detail: dict[str, Any]) -> None:
+        ch.run(_METHOD_ROW, org="o", ns=ns, value="hnsw", at=0)
+        ch.run(_GRAPH_ROW, org="o", ns=ns, value=value, detail=json.dumps(detail))
+
+    def room() -> dict[str, int]:
+        states = [vi.index_state(r) for r in ch.run(S.build_states)]
+        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+
+    index("serving", vi.BUILDING, serving)
+    index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
+    index("scanning", vi.BUILDING, {**merging, vi.SERVING: vi.BRUTE_FORCE})
+    index("ready", vi.READY, {vi.SERVING: vi.HNSW, vi.GRAPH_BYTES: 100})
+
+    values = index_state.SlotValues.of_rows(ch.run(S.state, org="o"))
+    assert values.serving_graphs == {("serving", vi.BUILD), ("held", vi.BUILD)}
+    (held,) = ch.run(S.graph_bytes_held, org="o", ns="serving")
+    assert (int(held["org_bytes"]), int(held["namespace_bytes"])) == (170, 30)
+    assert room() == {"serving": 30, "held": 40, "ready": 100}
+    index("serving", vi.BUILDING, {**serving, "phase": vi.PHASE_VERIFY})  # admitted
+    assert room() == {"serving": 37, "held": 40, "ready": 100}
 
 
 @needs_clickhouse

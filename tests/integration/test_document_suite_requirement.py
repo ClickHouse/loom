@@ -52,7 +52,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import ingestions
 from server.knowledge.store import sources as sources_repo
 from server.settings import settings
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import from_outside, past_rate_limit_sync, unique_org
 from tests.integration._source_states import stored_detail
 from tests.integration._sources import CONFIG as SOURCE_CONFIG
 from tests.integration._sources import seed_source
@@ -135,9 +135,8 @@ class _Space:
     ) -> httpx.Response:
         headers = {"Authorization": f"Bearer {self.tokens[who]}"}
         scope = {"org": self.org, "namespace": ns}
-        if op == "knowledge.upsert":
-            # Every caller is a bot, and every text here is content from outside Loom.
-            body = {"labels": [], **body}
+        # Every caller is a bot, and every text here is content from outside Loom.
+        body = from_outside(op, body)
         return self.http.post(f"/v1/{op}", json={**scope, **body}, headers=headers)
 
     def call(

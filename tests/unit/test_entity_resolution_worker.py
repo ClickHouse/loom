@@ -792,6 +792,29 @@ async def test_a_walk_cut_at_its_deadline_goes_on_from_there_and_then_starts_aga
     assert seen[3:] == ["acme/a", "acme/b", "acme/c"]
 
 
+async def test_a_namespace_left_a_full_window_is_passed_again_before_the_walk_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace with a backlog ends the walk behind, so the next pass walks
+    every namespace again for each of its windows: it is passed again while the pass has
+    time, its windows counted together, and the walk ends idle once it is drained."""
+    world.namespaces = [(ORG, "a"), (ORG, "b"), (ORG, "c")]
+    seen: list[str] = []
+    windows = {"b": 3}
+
+    async def spy(ch: Any, org: str, ns: str) -> sp.NamespaceOutcome:
+        seen.append(ns)
+        windows[ns] = left = windows.get(ns, 1) - 1
+        return sp.NamespaceOutcome(mentions=2, full=left > 0)
+
+    monkeypatch.setattr(sp, "namespace_pass", spy)
+    passes = Passes(entity_resolution.WORKER)
+    got = await passes.run(lambda: sp.run(None, deadline=time.monotonic() + 60))  # type: ignore[arg-type]
+    assert seen == ["a", "b", "b", "b", "c"]
+    assert not got.behind and (got.namespaces, got.mentions) == (3, 10)
+    assert passes.cursor == "[]"
+
+
 async def test_a_walk_past_its_deadline_is_behind(world: World) -> None:
     got = await sp.run(None, deadline=time.monotonic() - 1)  # type: ignore[arg-type]
     assert got.behind and got.namespaces == 0
@@ -1021,7 +1044,7 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
         _record(f"svc-{i:04}", f"svc {i:04}", match=[f"email:{i // 3:04}"], version=i + 1)
         for i in range(2_000)
     ]
-    stored = {r.address: dataclasses.asdict(r) for r in recs}
+    stored = {r.address: _pool_row(r) for r in recs}
 
     def holders(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
@@ -1098,6 +1121,18 @@ async def test_co_mentions_bind_a_form_field_of_keys_at_a_time() -> None:
         assert sum(map(rendered_width, stmt.params["ends"])) <= FIELD_BYTES
 
 
+# The columns a pool statement selects (`records_store._POOL_RECORD`): a fake answers no
+# others, so a record built from a column the pool leaves unread fails here, as it does
+# against ClickHouse.
+_POOL_COLUMNS = tuple(c.split(" AS ")[-1] for c in records_store._POOL_RECORD.split(", "))
+
+
+def _pool_row(r: EntityRecord) -> dict[str, Any]:
+    """`r` as a pool statement answers it: its `_POOL_COLUMNS` alone."""
+    row = dataclasses.asdict(r)
+    return {c: row[c] for c in _POOL_COLUMNS}
+
+
 def _pool_read(stored: Sequence[EntityRecord]) -> Any:
     """Answer `by_name_keys`' statement as ClickHouse does: per query, the records holding
     one of its keys, most keys in common first and then by key, `pool` of each
@@ -1108,10 +1143,7 @@ def _pool_read(stored: Sequence[EntityRecord]) -> Any:
         for qi, keys in params["queries"]:
             held = [(len(set(r.name_keys) & set(keys)), r) for r in stored]
             ranked = sorted((h for h in held if h[0]), key=lambda h: (-h[0], h[1].key))
-            rows += [
-                {"qi": qi, **dataclasses.asdict(r), "overlap": n}
-                for n, r in ranked[: params["pool"]]
-            ]
+            rows += [{"qi": qi, **_pool_row(r), "overlap": n} for n, r in ranked[: params["pool"]]]
         return rows[: params["limit"]]
 
     return answer

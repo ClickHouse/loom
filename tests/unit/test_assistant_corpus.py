@@ -25,6 +25,7 @@ from server.assistant.app import (
     service,
     tools,
 )
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import context, corpus, corpus_context, instructions
 from server.assistant.domain.answer_set import AnswerSet
 from server.core import ttl_cache
@@ -43,7 +44,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
@@ -137,7 +138,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Seam:
 
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(tools.Tools, "read_op", read_op)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(namespace_guide, "current_guide", guide)
     return seam
 
@@ -261,7 +262,8 @@ def test_a_corpus_answer_is_offered_the_same_tools_whatever_it_asks(
         _run(monkeypatch, question, replay)
         sent.append(json.dumps(replay.offered[0]))
     assert sent[0] == sent[1]
-    assert _names(json.loads(sent[0])) == _tool_names(corpus.ROSTER)
+    # With a query op among them, the chart tool too.
+    assert _names(json.loads(sent[0])) == _tool_names(corpus.ROSTER) | {CHART_TOOL}
 
 
 @pytest.mark.parametrize("sql", [True, False])
@@ -270,14 +272,16 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
 ) -> None:
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
     withheld = set() if sql else {"loom_insights_query"}
+    # The chart tool comes with a query op.
+    charted = {CHART_TOOL} if sql else set()
     in_corpus = Replay()
     _run(monkeypatch, QUESTION, in_corpus)
-    assert _names(in_corpus.offered[0]) == _tool_names(corpus.ROSTER) - withheld
+    assert _names(in_corpus.offered[0]) == (_tool_names(corpus.ROSTER) - withheld) | charted
     offline.catalogue = {"sources": [REGISTRATION], "truncated": False}
     outside = Replay()
     # Another reader, so the catalogue is read again and not served from the kept one.
     _run(monkeypatch, QUESTION, outside, reader_digest="reader-b")
-    assert _names(outside.offered[0]) == _tool_names(context.ROSTER) - withheld
+    assert _names(outside.offered[0]) == (_tool_names(context.ROSTER) - withheld) | charted
     # `loom_fetch` pages a long document and reads a cited revision in either mode.
     fetch = [
         next(d for d in replay.offered[0] if d["function"]["name"] == "loom_fetch")

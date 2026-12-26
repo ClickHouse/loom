@@ -24,7 +24,7 @@ import server.auth.authz as authz
 from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import leases, rmt_carry
+from server.core import instances, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -1232,6 +1232,54 @@ def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
 
 
+def test_inspect_lists_no_document_a_read_leaves_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect, which every reader of the namespace calls, names a document of
+    a source withheld past its deletion bound, of any source while the namespace's
+    withhold cards were not read, or one the caller's label condition hides: a served read
+    answers none of them."""
+    from server.knowledge.app import copy_freshness
+    from server.knowledge.store import documents as documents_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    tag = domain.source_tag("design-decks")
+    stored = {"https://x/1": "Deck", "https://x/2": "Plan"}
+    hidden: set[str] = set()
+    held = {"withheld": copy_freshness.Withheld()}
+
+    async def source_documents(org: str, ns: str, tag_: str) -> list[dict[str, Any]]:
+        return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
+
+    async def tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, list[str]]:
+        return {u: [tag] for u in uris if u in stored}
+
+    async def label_hidden(org: str, ns: str, uris: list[str], **_: Any) -> set[str]:
+        return hidden & set(uris)
+
+    async def native(org: str, namespaces: Any, ch: Any) -> copy_freshness.Withheld:
+        return held["withheld"]
+
+    monkeypatch.setattr(fake, "source_documents", source_documents)
+    monkeypatch.setattr(documents_store, "tags_of", tags_of)
+    monkeypatch.setattr(documents_store, "label_hidden", label_hidden)
+    monkeypatch.setattr(copy_freshness, "_native", native)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+    def listed() -> list[tuple[str, str]]:
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+        return [(d.source_uri, d.title) for d in seen.documents]
+
+    assert listed() == list(stored.items())
+    hidden.add("https://x/2")
+    assert listed() == [("https://x/1", "Deck")]
+    hidden.clear()
+    held["withheld"] = copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, tag)}))
+    assert listed() == []
+    held["withheld"] = copy_freshness.Withheld(org=ORG, unread_native=frozenset({NS}))
+    assert listed() == []
+
+
 def _retirement_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[list[tuple[Any, ...]], dict[str, bool]]:
@@ -1571,7 +1619,7 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
 
     served = listed()
     # No version of the source has an audit to show.
-    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_promote": None}
     assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
     assert [e.model_dump() for e in served.sources[0].extractors] == [
         {
@@ -6089,14 +6137,13 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
     projection lists the people after the first until the probe's bound of 2 s ends, then
     answers the hours of the people it read, scaled to the account, as an estimate, not a
     floor. It never lists the store's users again nor the first person's month."""
-    from server.auth import machines
     from server.clients import _vendor
     from server.knowledge.app import extractors
 
     async def _no_draw(what: str, documented: Any = None) -> None:
         return None
 
-    async def _fleet_at(migration: int) -> bool:
+    async def _fleet_state(migration: int) -> bool | None:
         return True
 
     async def _route(fmt: str, media_type: str = "") -> Any:
@@ -6110,7 +6157,7 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         account_store.add_meeting(user, meeting | {"duration": 60})
     account_store.latency_s = 0.1
     monkeypatch.setattr(_vendor, "draw", _no_draw)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet_at)
+    monkeypatch.setattr(instances, "fleet_state_cached", _fleet_state)
     monkeypatch.setattr(extractors, "media_route", _route)
     monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
     body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)
@@ -6231,7 +6278,7 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_passes.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(source_passes.source_store, "read_states", mirror_states)
-    monkeypatch.setattr(source_passes.machines, "fleet_at_cached", nothing_recorded)
+    monkeypatch.setattr(source_passes.instances, "fleet_at_cached", nothing_recorded)
     monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
     _retirement_reads(monkeypatch)  # inspect reads a mirrored source's retirements too
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)

@@ -49,6 +49,7 @@ from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
+    from server.memory.api.models_loom_search import MemoryFilter
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
@@ -227,11 +228,11 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     in the structured block and as a leading text block, is measured with the answer. The
     reading rule is due or not once for every render of the fit, and only the answer sent
     marks the session as having it."""
-    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
     asked = call.input_obj
-    reviewed_only = isinstance(asked, SearchInput) and asked.reviewed_only
+    narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)
     if ignored:
         _note(call.op, ignored["ignored_args"])
@@ -250,7 +251,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         payload: dict[str, Any], cut: mcp_tools.SearchCut | None = None
     ) -> tuple[str, dict[str, Any]]:
         return _search_blocks(
-            call, payload, ignored, instructions=rule_due, reviewed_only=reviewed_only, cut=cut
+            call, payload, ignored, instructions=rule_due, narrowed=narrowed, cut=cut
         )
 
     shown = full  # what the text `sent` rendered last was rendered from
@@ -309,7 +310,7 @@ def _search_blocks(
     ignored: dict[str, Any],
     *,
     instructions: bool,
-    reviewed_only: bool,
+    narrowed: MemoryFilter | None,
     cut: mcp_tools.SearchCut | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The text and the structured block of a `loom_search` answer for `payload`, with
@@ -320,7 +321,7 @@ def _search_blocks(
         call.arguments,
         call.rl_ns,
         instructions=instructions,
-        reviewed_only=reviewed_only,
+        narrowed=narrowed,
         reads_by_address=call.reads_by_address(),
         cut=cut,
     )
@@ -403,7 +404,7 @@ def _kept_hits(
     out = reply_budget.without(with_values(full, kept), left)
     if "degraded" in fitted:
         out["degraded"] = fitted["degraded"]
-    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow_for(full))
 
 
 def _clipped_text(hit: Any) -> dict[str, Any]:
@@ -604,7 +605,7 @@ def _handler_failed(
     logged with its traceback and returns guidance tied to the request id."""
     from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
-    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
+    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
     failure = server_failure(e) if refused is None else None
@@ -681,7 +682,7 @@ def _handler_failed(
         message = f"Loom hit an internal error while running {op.name}. {guidance}"
     else:
         message = f"{op.name} failed. {refusal_text(failure)}"
-        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+        if failure["retryable"] and step_of(failure) is None:
             wait = failure.get("retry_after_s")
             message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(

@@ -185,6 +185,49 @@ async def test_an_entry_no_row_carries_is_cleared(monkeypatch: pytest.MonkeyPatc
     assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
 
 
+async def test_clears_in_many_targets_of_an_org_move_its_watermark_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass moves the org's removal watermark once per target it clears in:
+    each move makes every process read the org's whole summary again, and under the
+    Postgres authority holds the org's memory commits behind its policy lock."""
+    targets = ("t1", "t2", "t3")
+    ch = _world(monkeypatch, *(_entry(namespace=t, est_rows=5) for t in targets), carried=0)
+    out = await label_upkeep.recount_pass(ORG)
+    assert sorted(r["namespace"] for r in ch.inserted("label_removals")) == list(targets)
+    assert out["cleared"] == 3
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("rebuild", [True, False], ids=["a-rebuild", "a-daily-count"])
+async def test_a_count_that_adds_an_entry_and_clears_one_moves_the_watermark_once(
+    monkeypatch: pytest.MonkeyPatch, rebuild: bool
+) -> None:
+    """Fails when a target's count that adds one entry and clears another moves the org's
+    removal watermark twice: the added entry's move follows the write, so it covers the
+    clear too."""
+    old = naive_utc_now() - timedelta(days=2)
+    ch = _world(monkeypatch, _entry(est_rows=4, counted_at=old), carried=0)
+
+    def carried(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        n = {"m#3:public": 2}
+        if "loom.memory FINAL" not in sql:
+            return []
+        return [{"entry": e, "heads": n[e], "carried": n[e]} for e in params["entries"] if e in n]
+
+    route = type(ch._routes[0])
+    ch._routes[:0] = [
+        route("SELECT DISTINCT entry", lambda sql, _: [{"entry": "m#3:public"}], None),
+        route("SELECT entry, count() AS n", carried, None),
+    ]
+    if rebuild:
+        out = await label_upkeep.rebuild_target(ORG, "t")
+    else:
+        out = await label_upkeep.recount_pass(ORG)
+    assert (out["cleared"], out["added"]) == (1, 1)
+    assert ch.moved == [(ORG, namespace_labels.REMOVALS)]  # type: ignore[attr-defined]
+
+
 async def test_a_recheck_of_a_fresh_clear_that_finds_no_row_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -197,7 +240,8 @@ async def test_a_recheck_of_a_fresh_clear_that_finds_no_row_writes_nothing(
     assert ch.inserted("label_removals") == []
     assert (out["entries"], out["cleared"]) == (0, 0)
     assert ch.moved == []  # type: ignore[attr-defined]
-    # A day on, the daily count writes the clear again, which moves its next count a day.
+    # A day on, the daily count writes the clear again: the passes within RECHECK_SECONDS
+    # count it once more, each writing nothing while no row carries it, then it waits a day.
     old = naive_utc_now() - timedelta(days=2)
     ch = _world(monkeypatch, _entry(cleared=1, counted_at=old), carried=0)
     await label_upkeep.recount_pass(ORG)

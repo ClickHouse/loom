@@ -1859,6 +1859,31 @@ def test_a_profile_of_objects_maps_its_object_columns_and_no_body(
         assert str(key_file) not in str(refused.value) and str(password) not in str(refused.value)
 
 
+async def test_an_object_column_of_another_type_ends_a_manifest_turn_before_any_read(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a manifest whose size column the table holds as text passes the checks
+    a turn runs before its first read, instead of ending the turn `mapping_changed` with
+    `object_columns` and the column named; or when the turn lists a row or asks the
+    store for an object."""
+    held = _manifest(password, key_file)
+    table = Table([_object_row("row-1", START_MS, "calls/deck.pdf", _PDF)])
+    table.described = {**described(held), "size_bytes": "String"}
+    store, loom = _store(("calls/deck.pdf", _PDF)), _Held()
+    loom.features = ["originals"]
+
+    report = await _turn(loom, table, held, store=store)
+
+    assert (report.error, report.counts["listed"], loom.sent("put")) == ("mapping_changed", 0, [])
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert (kit["passed"], kit["check"]) == (False, "object_columns")
+    assert kit["detail"] == (
+        "size_bytes (size_bytes) is String; admitted: UInt32, UInt64, Nullable(UInt32), "
+        "Nullable(UInt64)"
+    )
+    assert table.kinds() == ["readonly"] and store.requests == []
+
+
 async def test_an_object_row_is_read_by_one_statement_of_parameters(
     password: Path, key_file: Path
 ) -> None:

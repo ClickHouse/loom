@@ -2415,7 +2415,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     # A column of each kind's rows, its value in a live row and in a deleted one (none
     # for ontology entries, operands and relation links, which have no deleted state; for
     # document rules, a row back at the defaults). An entity type's row is live while the
-    # memory row that gave it is.
+    # memory row that gave it is, and counts when it gives a type.
     held, gone = (f"toUUID('00000000-0000-0000-0000-00000000000{n}')" for n in (1, 2))
     marks = {
         "tasks": ("is_deleted", "0", "1"),
@@ -2445,6 +2445,11 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         ),
         "document_rules": ("document_repo", "'r'", "''"),
         "declared_links": ("asserter, removed", "'person:a', 0", "'person:a', 1"),
+        "answer_labels": (
+            "answered_at, kind, labeler_kind, label",
+            "now64(3), 'label', 'person', 'wrong'",
+            "now64(3), 'label', 'person', 'retracted'",
+        ),
         "context_offloads": (
             "expires_at, tombstoned_at",
             "now() + 3600, NULL",
@@ -2475,7 +2480,10 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         extra, more = {
             # A task's key is its inbox, not its namespace.
             "tasks": (", inbox", "'{ns}'"),
-            "entity_types": (", agent, user_id, session_id, memory_key", "'a', 'u', 's', 'k{ns}'"),
+            "entity_types": (
+                ", agent, user_id, session_id, memory_key, entity_type",
+                "'a', 'u', 's', 'k{ns}', 'team'",
+            ),
         }.get(kind, ("", ""))
         # Where a count reads the newest version, the deleted row's older live version
         # lands first, in a part of its own that no merge folds: read without FINAL, the
@@ -2488,6 +2496,12 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
             first = _insert_marks(name, cols, [("gone", live)], more, 1 if version else None)
             setup += [f"SYSTEM STOP MERGES {name}", first]
         setup.append(_insert_marks(name, cols, rows, more, 2 if version else None))
+    # A clear (type '') of a live value gives no type: not counted.
+    setup.append(
+        "INSERT INTO loom.entity_type_rows (org, namespace, memory_id, agent, user_id, "
+        f"session_id, memory_key, entity, entity_type) VALUES ('o', 'n', {held}, 'a', 'u', "
+        "'s', 'kn', 'acme', '')"
+    )
 
     def got(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
         return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]
@@ -2577,6 +2591,55 @@ async def test_the_export_counts_the_entity_pairs_it_leaves_behind() -> None:
         ("entity_address_decisions", "n", 1),
         ("entity_suggestions", "n", 2),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_counts_the_answer_labels_it_leaves_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No bundle section carries `loom.answer_feedback`, so the manifest counts each
+    namespace's labels a person or automation gave, by each labeler's newest version: never
+    the answer's own record, the online judge's row, a retracted label, or one that no read
+    serves, past its row's retention or past the live setting, lowered since."""
+    from server.cli import instance_export as exp
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "answer_feedback_retention_days", 30)
+
+    def insert(rows: list[tuple[str, str, str, str, int, int, str]], version: int) -> str:
+        values = ", ".join(
+            f"(now64(3) - INTERVAL {age} DAY, 'o', '{ns}', 'r', '{kind}', '{labeler}', "
+            f"'{labeler_kind}', '{label}', {keep}, {version})"
+            for ns in ("n", "other")
+            for kind, labeler, labeler_kind, label, age, keep, _ in rows
+        )
+        return (
+            "INSERT INTO loom.answer_feedback (answered_at, org, namespace, run_id, kind, "
+            f"labeler, labeler_kind, label, retention_days, version) VALUES {values}"
+        )
+
+    # (kind, labeler, labeler kind, label, age in days, the row's retention, why). Two
+    # parts, unmerged: a label's older version is still stored beside its newest.
+    first = [
+        ("answer", "", "", "", 0, 365, "the answer's record"),
+        ("label", "person:a", "person", "wrong", 0, 365, "counted"),
+        ("label", "bot:ci", "automation", "correct", 0, 365, "counted"),
+        ("judge", "judge:fp", "judge", "wrong", 0, 365, "the online judge's"),
+        ("label", "person:b", "person", "unsure", 0, 365, "retracted since"),
+        ("label", "person:c", "person", "retracted", 0, 365, "retracted"),
+        ("label", "person:d", "person", "wrong", 20, 10, "past its row's retention"),
+        ("label", "person:e", "person", "wrong", 40, 365, "past the live setting"),
+    ]
+    then = [("label", "person:b", "person", "retracted", 0, 365, "")]
+    setup = _left_behind_tables() + ["SYSTEM STOP MERGES loom.answer_feedback"]
+    setup += [insert(first, 1), insert(then, 2)]
+
+    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, int]]:
+        left = await exp._left_behind(_Counting(*setup), ["o"], only)
+        return [(r["namespace"], r["n"]) for r in left["rows"] if r["kind"] == "answer_labels"]
+
+    assert await counted(None) == [("n", 2), ("other", 2)]
+    assert await counted({"o": ["n"]}) == [("n", 2)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

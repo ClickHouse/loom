@@ -25,6 +25,15 @@ HOME = "fleet-scout"
 HOST = "host-control"
 DIGEST = "ab" * 32
 POLL = {"readers": ["pages"], "profile_digests": [DIGEST]}
+# What a put that stores or keeps a copy counts when it leaves out none of the copy's links
+# or facet values.
+NONE_LEFT_OUT = {
+    "links_invalid": 0,
+    "facets_invalid": 0,
+    "links_refused": {},
+    "links_capped": 0,
+    "facets_dropped": 0,
+}
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -95,12 +104,20 @@ def _assign_notes(
 
 
 def qualify_revision(
-    base: str, admin: str, worker: str, org: str, *, held: str, digest: str, **sent: Any
+    base: str,
+    admin: str,
+    worker: str,
+    org: str,
+    *,
+    held: str,
+    digest: str,
+    reader: str = "pages",
+    **sent: Any,
 ) -> None:
     """Qualify the revision `digest` of `notes`'s spec, mounted beside the assigned `held`:
-    a namespace admin asks for it, and a worker holding both digests runs the turn bound
-    to it, whose report, with what `sent` adds to its last commit, is recorded for an
-    approval to carry."""
+    a namespace admin asks for it, and a worker of `reader` holding both digests runs the
+    turn bound to it, whose report, with what `sent` adds to its last commit, is recorded
+    for an approval to carry."""
     at = {"org": org, "namespace": HOME, "name": "notes"}
     asked = _post(
         base, admin, "knowledge.source.sync_now", {**at, "qualify": True, "profile_digest": digest}
@@ -108,7 +125,7 @@ def qualify_revision(
     assert asked.status_code == 200, asked.text[:300]
     poll = {
         "org": org,
-        "readers": ["pages"],
+        "readers": [reader],
         "profile_digests": [held, digest],
         "features": ["qualify_revision"],
     }
@@ -246,6 +263,7 @@ def test_claim_commit_and_list_agree(
         "enabled": True,
         "starts_after": "",
         "copies": "kept",
+        "requeued": None,
     }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(
@@ -731,7 +749,11 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
         "knowledge.source.worker.put",
         {**mine, **_upload("page-1", text, source_link=link)},
     )
-    assert again.status_code == 200 and again.json() == {"status": "unchanged", "source_uri": uri}
+    assert again.status_code == 200 and again.json() == {
+        "status": "unchanged",
+        "source_uri": uri,
+        **NONE_LEFT_OUT,
+    }
     assert "quillfeather" not in put.text + again.text
     # A member's own document at an address of the same form is not the source's: the
     # page does not list it, and an upload of that document id does not replace it.
@@ -1150,7 +1172,7 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
 
     moved = "https://pages.example.com/slipway/page-1"
     again = put(revision="r2", modified_at="2026-03-01T09:30:00+00:00", source_link=moved)
-    assert again == {"status": "unchanged", "source_uri": uri}
+    assert again == {"status": "unchanged", "source_uri": uri, **NONE_LEFT_OUT}
     # One document row and nothing else: no chunk row, and the copy's chunks still live.
     assert _chunk_rows(ch_client, org, uri) == chunk_rows
     assert _live_chunk_versions(ch_client, org, uri) == [before["version"]]
@@ -1175,12 +1197,16 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
     hit = _hit(control_plane_url, member, org, query, uri)
     assert (hit["title"], hit["source_link"]) == ("Slipway rota", moved)
     # The same upload again writes nothing.
-    assert put(revision="r2", source_link=moved) == {"status": "unchanged", "source_uri": uri}
+    assert put(revision="r2", source_link=moved) == {
+        "status": "unchanged",
+        "source_uri": uri,
+        **NONE_LEFT_OUT,
+    }
     assert _copy_row(ch_client, org, uri)["version"] == after["version"]
 
     # A changed tag is stored on the row and on new chunks, and the old ones are retired.
     retagged = put(revision="r3", tags=["label:slipway", "state:open"], source_link=moved)
-    assert retagged == {"status": "stored", "source_uri": uri}
+    assert retagged == {"status": "stored", "source_uri": uri, **NONE_LEFT_OUT}
     last = _copy_row(ch_client, org, uri)
     assert last["tags"][3:] == ["label:slipway", "state:open"]
     assert _live_chunk_versions(ch_client, org, uri) == [last["version"]]
@@ -1191,7 +1217,7 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
     # another text: it is stored whole, as sent.
     respaced = text.replace("is greased", "is  greased")
     spaced = put(respaced, revision="r4", tags=["label:slipway", "state:open"], source_link=moved)
-    assert spaced == {"status": "stored", "source_uri": uri}
+    assert spaced == {"status": "stored", "source_uri": uri, **NONE_LEFT_OUT}
     final = _copy_row(ch_client, org, uri)
     assert (final["content"], final["content_sha256"]) == (respaced, last["content_sha256"])
     assert _live_chunk_versions(ch_client, org, uri) == [final["version"]]
@@ -1497,4 +1523,4 @@ async def test_two_identical_puts_in_flight_leave_one_live_chunk_set(
         "knowledge.source.worker.put",
         {**at, "name": "notes", "claim": turn["claim"], **_upload("page-1", text)},
     )
-    assert stored.json() == {"status": "unchanged", "source_uri": uri}
+    assert stored.json() == {"status": "unchanged", "source_uri": uri, **NONE_LEFT_OUT}

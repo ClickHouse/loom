@@ -12,8 +12,13 @@ from typing import Any
 from server.core.vectors.private_first import best_similarity, each, search_private_first
 from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search import date_window
-from server.memory.app.search.context import SearchContext, entities_for, entity_groups_for
+from server.memory.app.search import date_window, type_check
+from server.memory.app.search.context import (
+    SearchContext,
+    entities_for,
+    entity_groups_for,
+    entity_names_for,
+)
 from server.memory.app.search.filters import leg_input, read_filters
 from server.memory.app.search.graph import _graph_via_path
 from server.memory.app.search.knobs import (
@@ -49,11 +54,15 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
     from server.memory.app.retrieval import SearchQuery
 
     input = leg_input(ctx.input, ns)
-    # Under `reviewed_only` or a date window a record or a chunk is never served, and one
-    # in the read's window would take the place of a row the check has yet to judge: the
-    # plan holds no record plane (`_plan_retrieval`), and chunk hits leave before the cut
-    # (`cap_chunk_share` at zero), after a long row's own chunks folded onto it.
-    rows_only = bool(getattr(input, "reviewed_only", False)) or date_window.asked(input)
+    # Under `reviewed_only`, a date window or an entity type a record or a chunk is never
+    # served, and one in the read's window would take the place of a row the check has yet
+    # to judge: the plan holds no record plane (`_plan_retrieval`), and chunk hits leave
+    # before the cut (`cap_chunk_share` at zero), after a long row's own chunks folded onto it.
+    rows_only = (
+        bool(getattr(input, "reviewed_only", False))
+        or date_window.asked(input)
+        or type_check.asked(input)
+    )
     return SearchQuery(
         org=input.org,
         namespace=ns,
@@ -64,6 +73,7 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         key_axis=getattr(input, "key_axis", None),
         entity_filter=entities_for(ctx, ns),
         entity_groups=entity_groups_for(ctx, ns),
+        entity_names=entity_names_for(ctx, ns),
         query_text=input.query,
         search_mode=input.search_mode,
         alpha=input.alpha,
@@ -90,6 +100,9 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         recency_pool_weight=_recency_pool_weight(input),
         chunk_max_share=0.0 if rows_only else getattr(input, "chunk_max_share", None),
         overlay=ctx.overlays.get(ns),
+        # A pass whose hits join its parent's answer (the quality recipe's retry) leaves
+        # the report to the parent's own fact statements.
+        reports_vector_leg=not getattr(input, "_merged_into_parent", False),
     )
 
 
@@ -322,6 +335,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
+    if entities := getattr(leg_hit, "entities", None):
+        wire_hit._row_entities = tuple(entities)  # type: ignore[attr-defined]
     if stored := getattr(leg_hit, "row_namespace", ""):
         wire_hit._row_namespace = stored  # type: ignore[attr-defined]
     if (label := getattr(leg_hit, "label", None)) is not None:

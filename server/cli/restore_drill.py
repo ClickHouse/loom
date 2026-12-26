@@ -436,12 +436,13 @@ async def warm_up(
     by_class: Mapping[str, Plane], deadline: float, errors: list[str]
 ) -> tuple[dict[str, float], bool]:
     """Each `hnsw` scope ready for its newest reset (`reached`, as `rebuild` reads it) with
-    its graphs loaded through one candidate read with a stored vector, as a replica's first
-    search loads them: seconds by `<class>:<org>/<namespace>`. A ready build of an older
-    reset is not loaded: `rebuild` named it, and its graphs predate the reset. And whether
-    every one still reads within the rescoring bound its build was called ready under: a
-    part whose graph files did not restore is scanned whole. A scope not reached by
-    `deadline` (monotonic) is not loaded, and their count goes to `errors`."""
+    its graphs loaded on every replica through one candidate read with a stored vector
+    (`build.keep_loaded`), as a replica's first search loads them: seconds by
+    `<class>:<org>/<namespace>`. A ready build of an older reset is not loaded: `rebuild`
+    named it, and its graphs predate the reset. And whether every one still reads within
+    the rescoring bound its build was called ready under: a part whose graph files did
+    not restore is scanned whole. A scope not reached by `deadline` (monotonic) is not
+    loaded, and their count goes to `errors`."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import build
     from server.core.vectors.index import domain as vi
@@ -463,16 +464,7 @@ async def warm_up(
                 scope = scope_id(cls, s)
                 start = time.monotonic()
                 try:
-                    for key in await store.sample(s.org, s.namespace, model=model, vectors=1):
-                        await store.load_probe(
-                            s.org,
-                            s.namespace,
-                            model=model,
-                            of=key,
-                            count=vi.CANDIDATE_COUNT,
-                            candidate_list=build.candidate_list(),
-                            seconds=vi.VERIFY_READ_SECONDS,
-                        )
+                    await build.keep_loaded(store, s.org, s.namespace, model=model)
                     parts = await store.parts(s.org, s.namespace, model=model)
                 except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
                     print(

@@ -171,6 +171,9 @@ class OpCapability(BaseModel):
     # Additive: every MCP toolset whose listing carries the op; empty for a hidden op
     # off the assistant roster.
     toolsets: list[str] = Field(default_factory=list)
+    # Additive: the op's stable contract number, which rises by one with each breaking
+    # change; 0 for an op that has none, or absent (an older build).
+    contract: int = 0
 
 
 class ExtractorRoute(BaseModel):

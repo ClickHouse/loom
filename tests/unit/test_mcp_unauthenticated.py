@@ -6,7 +6,8 @@ POST /mcp (and DELETE /mcp) answers HTTP 401 with an RFC 6750
 JSON-RPC error frame in the body echoes the request's id and is never
 `id: null` (MCP's `JSONRPCError.id` is string | number; the reference
 TypeScript SDK rejects null with a zod union error). Notifications answer
-202 with an empty body. Auth-off / `open` mode is unchanged.
+202 with an empty body. Auth-off / `open` mode serves a failed bearer as no
+token, except the ones the cases below refuse.
 """
 
 from __future__ import annotations
@@ -352,7 +353,8 @@ def test_an_unknown_auth_mode_fails_at_load(typo: str) -> None:
 )
 def test_auth_off_refuses_an_answer_token_that_fails_verification(monkeypatch, claims) -> None:
     """Served as no token, an answer's tool call would lose its one-namespace viewer
-    scope, so open mode refuses it rather than falling back."""
+    scope, so open mode refuses it rather than falling back: a request and the end of its
+    session alike."""
     import time
 
     c = _client(monkeypatch, auth_required=False)
@@ -366,13 +368,16 @@ def test_auth_off_refuses_an_answer_token_that_fails_verification(monkeypatch, c
         issued_at=int(time.time()) - 600,
         **claims,
     )
+    bearer = {"Authorization": f"Bearer {expired}"}
     r = c.post(
         "/mcp?toolset=assistant",
         json={"jsonrpc": "2.0", "id": 7, "method": "ping"},
-        headers={"Authorization": f"Bearer {expired}"},
+        headers=bearer,
     )
     _assert_challenge(r, invalid_token=True)
     _assert_frame_id_echoes(r, 7)
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    _assert_challenge(ended, invalid_token=True)
 
 
 def test_auth_off_still_serves_another_failed_bearer_as_no_token(monkeypatch) -> None:
@@ -395,3 +400,55 @@ def test_auth_off_still_serves_another_failed_bearer_as_no_token(monkeypatch) ->
     )
     assert r.status_code == 200, r.text
     assert r.json()["result"] == {}
+
+
+def test_auth_off_refuses_a_bot_whose_flags_this_server_does_not_enforce(monkeypatch) -> None:
+    """Served as no token, a narrowed bot's call would run as no bot at all. It is told
+    to retry, as on HTTP, until a replica that enforces its flags answers: a request and
+    the end of its session alike."""
+    c = _client(monkeypatch, auth_required=False)
+    pending = mint_token("sa:bot", "dev", ["n"], ["viewer"], bot_flags={"later": True})
+    bearer = {"Authorization": f"Bearer {pending}"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "ping"}, headers=bearer)
+    assert r.json()["id"] == 9
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    for route, refused in (("POST", r), ("DELETE", ended)):
+        assert refused.status_code == 503, (route, refused.text)
+        assert refused.headers.get("Retry-After") == "30", route
+        assert refused.json()["error"]["data"]["reason"] == "bot_flags_pending", route
+
+
+@pytest.mark.parametrize(
+    ("unread", "said"),
+    [
+        ("revocation list", "token revocation list not loaded yet"),
+        ("keyring", "the signing keyring is not loaded yet"),
+    ],
+)
+def test_auth_off_refuses_a_bearer_the_server_cannot_judge_yet(monkeypatch, unread, said) -> None:
+    """Served as no token, a token narrowed to one namespace would call with no narrowing
+    while this process has not read the revocation list or the signing keyring. It is
+    told to retry, as on HTTP, until the read lands: a request and the end of its session
+    alike."""
+    import dataclasses
+
+    import server.auth.keyring as keyring
+    import server.auth.revocation as rev
+
+    c = _client(monkeypatch, auth_required=False)
+    narrowed = mint_token("sa:reader", "dev", ["n"], ["viewer"], ttl_seconds=300)
+    if unread == "keyring":
+        monkeypatch.setattr(keyring, "_view", dataclasses.replace(keyring._view, loaded=False))
+    else:
+        monkeypatch.setattr(rev, "_loaded", False)
+    bearer = {"Authorization": f"Bearer {narrowed}"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 10, "method": "ping"}, headers=bearer)
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    assert (r.status_code, ended.status_code) == (503, 503), (r.text, ended.text)
+    assert r.json()["id"] == 10
+    for route, refused in (("POST", r), ("DELETE", ended)):
+        assert refused.headers.get("Retry-After") == "5", route
+        assert "WWW-Authenticate" not in refused.headers, route
+        error = refused.json()["error"]
+        assert error["data"]["code"] == "AUTH_UNAVAILABLE", route
+        assert said in error["message"], route

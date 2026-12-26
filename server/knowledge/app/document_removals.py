@@ -10,7 +10,7 @@ walk, and the state changes the purge worker and the release write."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -555,7 +555,7 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
 
 
 async def cancel_candidates_at(
-    org: str, namespace: str, uris: Collection[str], *, cause: str, change_id: str
+    org: str, namespace: str, uris: Set[str], *, cause: str, change_id: str
 ) -> int:
     """The open `candidate` of `cause` under `change_id` at any of `uris` written
     `cancelled`; a record of another change or in another state stays. Pages the change's
@@ -888,15 +888,18 @@ async def _defer_held(
     org: str, namespace: str, group: list[Removal], pass_id: str, deferrals: list[int]
 ) -> tuple[list[Removal], int]:
     """The records of `group` no active hold covers, and the addresses deferred: a record
-    a hold covers (by every source tag of its head, the record's source, or its address)
-    is written `deferred` with the holds' numbers and its `knowledge.document.deferred`
-    audit row. Each hold's count also goes to `deferrals` once its records are written,
-    before the next hold's and the audit row. HoldsUnreadable when the holds cannot be
-    read."""
+    a hold covers (by its address, by the record's source, or by every source tag of its
+    head, which is read as a decision statement) is written `deferred` with the holds'
+    numbers and its `knowledge.document.deferred` audit row. Each hold's count also goes
+    to `deferrals` once its records are written, before the next hold's and the audit
+    row. HoldsUnreadable when the holds cannot be read."""
     held = await legal_holds.held_set(org, namespace)
     if held.empty() or not group:
         return group, 0
-    facts = await document_state.head_facts(org, namespace, sorted({r.source_uri for r in group}))
+    with decision_reads():
+        facts = await document_state.head_facts(
+            org, namespace, sorted({r.source_uri for r in group})
+        )
     by_holds: dict[tuple[int, ...], list[Removal]] = {}
     for r in group:
         head = facts.get(r.source_uri)

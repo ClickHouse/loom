@@ -89,6 +89,14 @@ TRANSIENT_TABLES = {
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
     "run_reads": "a run older than run_reads_retention_days can no longer be cited",
+    "answer_feedback": (
+        "answer labels and notes, kept for the retention an admin sets"
+        " (answer_feedback_retention_days)"
+    ),
+    "decision_strata": (
+        "a measurement task's sample and labels (references, never an item's words), kept"
+        " for the task's fixed lifetime"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -539,6 +547,19 @@ def test_the_journal_files() -> None:
         "436_deployment_moves.sql",
         "437_person_address_history.sql",
         "438_github_boards_gate.sql",
+        "439_person_erasure_copies_gate.sql",
+        "440_documents_source_link_index.sql",
+        "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
+        "444_vector_staging_tables.sql",
+        "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
+        "448_vector_index_retention.sql",
+        "449_decision_revision_gate.sql",
+        "450_memory_vector_key_leg.sql",
+        "451_decision_strata.sql",
     ]
 
 
@@ -724,9 +745,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly two migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
-    two alone: every other vector search is an exact cosineDistance scan."""
+    """Exactly four migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors and loom.memory_vectors and of their staging tables, one index each,
+    and the schema holds those four alone: every other vector search is an exact
+    cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -740,7 +762,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 4
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

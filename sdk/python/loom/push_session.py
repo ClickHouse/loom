@@ -81,9 +81,6 @@ _ONE_ENTRY = frozenset(
 )
 # Entry statuses the commit's counts name; any other refusal counts `failed`.
 _COUNTED = frozenset({"too_large", "over_cap", "over_budget", "access_missing"})
-# Attention statuses of a source whose turns go on: the claim waits for its turn as for
-# one not due. Any other status waits for a person.
-_TURNS_GO_ON = frozenset({"qualification_required"})
 # The wait between claims, replaced in tests.
 _sleep = asyncio.sleep
 
@@ -257,9 +254,10 @@ class PushSession:
                 )
             if claimed:
                 break
-            # The claim names the source, so the attention it answers is that source's.
-            attention = answer.get("attention") or ()
-            if waiting := next((a for a in attention if a.get("status") not in _TURNS_GO_ON), None):
+            # The claim names the source, so the attention it answers is that source's, and
+            # each status in it waits for a person.
+            if attention := answer.get("attention"):
+                waiting = attention[0]
                 raise PushNotDue(
                     f"source {self.source!r} waits for a person: {waiting.get('status')}"
                     + (f" ({waiting['reason']})" if waiting.get("reason") else "")

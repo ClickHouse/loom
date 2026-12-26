@@ -27,6 +27,7 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
     stores_content_ops,
 )
@@ -114,6 +115,7 @@ OPEN_ENUMS = frozenset(
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
@@ -948,6 +950,14 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// enforced.\n"
         "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
+        + "\n];\n"
+        + "\n/// Each refusal reason with an error kind of its own, with the kind's name: the\n"
+        "/// kind extends the kind of the reason's code.\n"
+        "pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(reason)}, {rust_string(name)}),"
+            for reason, name in reason_classes().items()
+        )
         + "\n];\n"
         + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
         "/// keyed call, so a resend under the same key runs the operation again.\n"

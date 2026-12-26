@@ -23,7 +23,6 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, Final, NoReturn
-from urllib.parse import quote
 
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
@@ -31,6 +30,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
+from server.assistant.api.models_chat import (
+    ChatAnswerMessage,
+    ChatChoice,
+    ChatCompletionAnswer,
+    ChatLoomOptions,
+    ChatUsage,
+)
 from server.assistant.app import outcomes, runtime
 from server.assistant.domain.outcomes import validation_reason
 from server.auth import agents, reach, unmapped_person
@@ -54,7 +60,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.listed_names import names_fit
+from server.core.listed_names import header_names, names_fit
 from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
@@ -82,7 +88,7 @@ router = APIRouter()
 # The keys of the body's `loom` object the route reads: the answer's options and the
 # audience. It names any other in the answer's `ignored_args` as `loom.<key>`, as an op
 # names a key it does not read.
-_LOOM_KEYS: Final = frozenset({*AskOptions.model_fields, "audience"})
+_LOOM_KEYS: Final = frozenset(ChatLoomOptions.model_fields)
 
 # What a client that went away is recorded as: its own doing, not the server's.
 _CLIENT_CLOSED = "HTTP_499"
@@ -422,7 +428,7 @@ def _ignored_header(ignored: list[str]) -> dict[str, str]:
     percent-encoded and joined with commas as an op's are; none when it read them all."""
     if not ignored:
         return {}
-    return {"X-Loom-Ignored-Args": ",".join(quote(name, safe="") for name in ignored)}
+    return {"X-Loom-Ignored-Args": header_names(ignored)}
 
 
 async def _reach(auth: AuthInfo, org: str, audience: str, header: str) -> reach.Reach:
@@ -581,7 +587,7 @@ async def chat_completions(request: Request) -> Any:
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
-        chunks = runtime.stream(ticket, messages, held.answer, live=True, options=options)
+        chunks = runtime.stream(ticket, messages, held.answer, progress=True, options=options)
         return _AnswerStream(_streamed(chunks, held), held)
     return await _whole(runtime.stream(ticket, messages, held.answer, options=options), held)
 
@@ -637,37 +643,42 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
         _raise_failure(e, held.row.request_id)
     done = answer.completion
     assert done is not None, "an answer that ended passed its checks"
+    # Built through the route's pinned answer, which leaves out `mirrored`, `audience`,
+    # `live` and `ignored_args` unless set.
+    whole = ChatCompletionAnswer(
+        mirrored=answer.mirrored,
+        id=answer.run_id,
+        object="chat.completion",
+        # The model the answer ran on, not the one the settings name now.
+        model=done.model,
+        choices=[
+            ChatChoice(
+                index=0,
+                message=ChatAnswerMessage(role="assistant", content="".join(answer.text)),
+                finish_reason="stop",
+            )
+        ],
+        citations=answer.citations,
+        support=answer.support,
+        unknown_names=answer.unknown_names,
+        **runtime.read_echo(answer),
+        searched=answer.searched,
+        coverage=answer.coverage,
+        wrapped_up=answer.wrapped_up,
+        not_checked=answer.not_checked,
+        history_used=answer.history_used,
+        charts=answer.charts,
+        charts_dropped=answer.charts_dropped,
+        usage=ChatUsage(
+            prompt_tokens=answer.prompt_tokens,
+            completion_tokens=answer.completion_tokens,
+            total_tokens=answer.prompt_tokens + answer.completion_tokens,
+        ),
+        completion=done,
+        ignored_args=answer.ignored_args,
+    )
     return JSONResponse(
-        {
-            **({"mirrored": True} if answer.mirrored else {}),
-            "id": answer.run_id,
-            "object": "chat.completion",
-            # The model the answer ran on, not the one the settings name now.
-            "model": done.model,
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": "".join(answer.text)},
-                    "finish_reason": "stop",
-                }
-            ],
-            "citations": [c.model_dump() for c in answer.citations],
-            "support": answer.support,
-            "unknown_names": answer.unknown_names,
-            **runtime.read_echo(answer),
-            "searched": answer.searched,
-            "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
-            "wrapped_up": answer.wrapped_up,
-            "not_checked": [n.model_dump() for n in answer.not_checked],
-            "history_used": answer.history_used.model_dump(),
-            "usage": {
-                "prompt_tokens": answer.prompt_tokens,
-                "completion_tokens": answer.completion_tokens,
-                "total_tokens": answer.prompt_tokens + answer.completion_tokens,
-            },
-            "completion": done.model_dump(),
-            **({"ignored_args": answer.ignored_args} if answer.ignored_args else {}),
-        },
+        whole.model_dump(mode="json"),
         headers={"X-Request-Id": held.row.request_id, **_ignored_header(answer.ignored_args)},
     )
 

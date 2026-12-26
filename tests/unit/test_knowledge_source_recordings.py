@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections import defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -20,10 +21,13 @@ import pytest
 
 from server.clients import _http, recording
 from server.core.errors import BadConfigError
+from server.core.log_every import LogEvery
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     discussion_hits,
+    extractors,
     ingest_jobs,
+    media_sources,
     source_probes,
     source_sync,
     source_sync_recording,
@@ -84,6 +88,8 @@ class _Stores:
         self.recordings: dict[str, dict[str, Any] | None] = {}
         self.meeting_status: dict[str, int] = {}
         self.recording_status: dict[str, int] = {}
+        # The error code the body of an instance's `recording_status` answer names.
+        self.recording_codes: dict[str, int] = {}
         self.vtt = VTT
         self.on_download: Callable[[], None] | None = None
         self.token_status = 200
@@ -149,7 +155,8 @@ class _Stores:
         if path.startswith("meetings/") and path.endswith("/recordings"):
             uuid = unquote(unquote(request.url.raw_path.decode().split("/")[3]))
             if (status := self.recording_status.get(uuid, 200)) != 200:
-                return httpx.Response(status)
+                code = self.recording_codes.get(uuid)
+                return httpx.Response(status, json=None if code is None else {"code": code})
             found = self.recordings.get(uuid)
             if found is None:
                 return httpx.Response(404, json={"code": 3301})
@@ -1459,6 +1466,94 @@ def test_a_stored_instance_is_gone_only_when_the_store_says_so(stores: _Stores) 
     assert asyncio.run(source.gone("https://docs.google.com/document/d/1/edit")) is None
 
 
+TRASHED = "2026-12-12T09:00:00Z"  # a file's `deleted_time`
+# The success the reference gives "get meeting recordings" for a credential without the
+# permission.
+NO_PERMISSION = {"code": 200, "message": "You do not have the right permissions."}
+
+
+def _trashed(recording_found: dict[str, Any], *types: str) -> dict[str, Any]:
+    """The recording with its files of `types` (every file when none) marked deleted."""
+    files = [
+        {**f, "deleted_time": TRASHED} if not types or f["file_type"] in types else f
+        for f in recording_found["recording_files"]
+    ]
+    return {**recording_found, "recording_files": files}
+
+
+# Fails when an answer Zoom's reference defines as a deletion keeps the copy, or when one it
+# does not define (or that names the user, not the recording) retires it.
+@pytest.mark.parametrize(
+    ("found", "status", "code", "gone"),
+    [
+        (_zoom_recording(), 200, None, False),
+        (_zoom_recording(status="processing"), 200, None, False),  # no transcript yet
+        (_trashed(_zoom_recording()), 200, None, True),
+        (_trashed(_zoom_recording(), "TRANSCRIPT"), 200, None, True),
+        (_trashed(_zoom_recording(), "MP4"), 200, None, False),
+        (NO_PERMISSION, 200, None, None),  # a success that names a code
+        (None, 404, 3301, True),
+        (None, 404, 1001, None),
+        (None, 400, 1010, None),
+        (None, 404, None, None),
+        (None, 429, None, None),
+        (None, 401, 124, None),
+    ],
+)
+def test_a_stored_instance_is_gone_on_each_answer_zoom_defines_as_a_deletion(
+    stores: _Stores, found: dict[str, Any] | None, status: int, code: int | None, gone: bool | None
+) -> None:
+    if found is not None:
+        stores.recordings = {"rec1": found}
+    if status != 200:
+        stores.recording_status = {"rec1": status}
+    if code is not None:
+        stores.recording_codes = {"rec1": code}
+    address = "https://api.zoom.us/v2/meetings/rec1/recordings"
+    assert asyncio.run(_zoom_source().gone(address)) is gone
+
+
+# Fails when an answer that is no evidence passes unseen, or is logged once per transcript
+# a sweep asks about: an operator reads the source, status and code in at most one line a
+# minute, never the body.
+def test_answers_that_are_no_evidence_are_counted_into_a_line_naming_the_source(
+    stores: _Stores, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines: defaultdict[str, LogEvery] = defaultdict(lambda: LogEvery(60.0))
+    monkeypatch.setattr(recording, "_NO_EVIDENCE", lines)
+    stores.recording_status = {"rec1": 404, "rec2": 400}
+    stores.recording_codes = {"rec1": 1001, "rec2": 1010}
+    zoom = _zoom_source()
+    key = f"{zoom.src.org}/{zoom.src.namespace}/{zoom.src.name}"
+
+    def gone(uuid: str) -> bool | None:
+        return asyncio.run(zoom.gone(f"https://api.zoom.us/v2/meetings/{uuid}/recordings"))
+
+    stores.recordings = {"rec3": NO_PERMISSION}
+    with caplog.at_level("WARNING", logger=recording.__name__):
+        assert [gone("rec1"), gone("rec1"), gone("rec2"), gone("rec3")] == [None] * 4
+        lines[key].every_s = 0.0  # the minute has passed
+        assert gone("rec1") is None
+        lines[key].every_s = 60.0
+        assert gone("rec2") is None  # held: a line was just written
+        recording.flush_no_evidence(key)  # written as the source's slice ends
+    line = f"zoom recording: {key}: answers that are no evidence since the last line"
+    assert [r.getMessage() for r in caplog.records] == [
+        f"{line}: status 404 code 1001 x1",
+        f"{line}: status 404 code 1001 x2, status 400 code 1010 x1, status 200 code 200 x1",
+        f"{line}: status 400 code 1010 x1",
+    ]
+    assert key not in lines
+    caplog.clear()
+    stores.recording_status, stores.recording_codes = {}, {}
+    stores.recordings = {"rec1": _trashed(_zoom_recording())}
+    with caplog.at_level("WARNING", logger=recording.__name__):
+        assert gone("rec1") is True
+        stores.recordings = {}
+        assert gone("rec1") is True
+    assert caplog.records == []
+
+
 @pytest.mark.parametrize("uuid", ["/abc==", "ab//c+d=", "AbC+d/e=="])
 def test_a_stored_address_gives_back_its_instance_uuid(uuid: str) -> None:
     """Fails when an address `uuid_path` encoded once or twice does not decode to the uuid
@@ -1480,7 +1575,7 @@ def test_a_recordings_state_is_its_transcript_file_or_the_stores_404(stores: _St
     stores.recording_status = {"rec5": 403, "rec6": 429, "rec7": 502}
 
     def state(uuid: str) -> str:
-        return asyncio.run(recording.recording_state("tok", uuid))
+        return asyncio.run(recording.recording_state("tok", uuid, source="acme/legal/calls"))
 
     assert state("rec1") == "present"
     assert state("rec2") == "no_transcript"
@@ -1845,6 +1940,52 @@ def test_a_meeting_whose_start_does_not_read_is_never_transcribed(
     stores.meeting_transcripts = {"rec1": NOT_READY}
     asyncio.run(source_sync.run_sync())
     assert jobs == [] and world.docs == {}
+
+
+# Fails when a read before the job (the transcriber's capabilities here) that fails waits
+# a meeting given up for a code never submitted again: the wait replaces the code, which
+# then no longer keeps a later listing from handing the same audio to a paid job.
+def test_a_meeting_given_up_for_good_stays_given_up_when_a_read_before_its_job_fails(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queued: list[Any] = []
+    down = False
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        if down:
+            raise extractors.ExtractorUnavailable("no answer")
+        return object()
+
+    async def queue_item(
+        src: KnowledgeSource, ref: Any, *, f: dict[str, Any], turn: Any, **kw: Any
+    ) -> str:
+        """The job of the meeting's audio ended `no_speech`, a code never submitted again."""
+        queued.append(ref)
+        return source_sync.give_up(f, turn, media.transcription_failed("no_speech"))
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 0
+
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+    asyncio.run(source_sync.run_sync())
+    assert len(queued) == 1
+    # Every later turn is a periodic full listing, which grants a given-up item a retry.
+    monkeypatch.setattr(source_sync, "full_due", lambda detail: True)
+    down = True
+    asyncio.run(source_sync.run_sync())
+    down = False
+    asyncio.run(source_sync.run_sync())
+    assert len(queued) == 1
+    reason = _detail(world, "calls")["file_waits"]["rec1"][2]
+    assert reason == "transcription_failed:no_speech"
 
 
 def test_a_copy_of_the_stores_transcript_is_never_replaced_by_a_machine_one(

@@ -1,9 +1,10 @@
 """The citations an assistant answer writes, as its instructions ask for them:
 `[memory:<key>@v<version>]`, `[doc:<source_uri> § <section>]` (the section optional),
 `[help:<docs path> § <section>]` (a page of Loom's documentation, the section optional),
-`[code:<path>:<line>]`, and each fenced `sql` block, which holds a statement exactly as
-a query op (`QUERY_STATEMENTS`) ran it. Pure: the checks against Loom are in the app
-layer."""
+`[code:<path>:<line>]`, `[live:<12 to 64 hex>]` (the start of a `live.query` call's
+receipt digest, as its `cite` marker gives it), and each fenced `sql` block, which holds a
+statement exactly as a query op (`QUERY_STATEMENTS`) ran it. Pure: the checks against
+Loom are in the app layer."""
 
 from __future__ import annotations
 
@@ -22,15 +23,18 @@ _DOC = re.compile(
 )
 _HELP = re.compile(r"\[help:(?P<path>[^\]§\s]+?)(?:\s*§\s*(?P<section>[^\]]+?))?\s*\]")
 _CODE = re.compile(r"\[code:(?P<path>[^\]\s]+?):(?P<line>\d+)\]")
+# Twelve hex digits at least: a shorter marker stays plain text.
+_LIVE = re.compile(r"\[live:(?P<digest>[0-9a-f]{12,64})\]")
 _SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)
+_BRACKETED = (_MEMORY, _DOC, _HELP, _CODE, _LIVE)
 
 
 @dataclass(frozen=True)
 class Citation:
-    """One citation: its kind (`memory`, `doc`, `help`, `code`, `sql`), its text as
-    written, and what it names."""
+    """One citation: its kind (`memory`, `doc`, `help`, `code`, `sql`, `live`), its text
+    as written, and what it names."""
 
-    kind: Literal["memory", "doc", "help", "code", "sql"]
+    kind: Literal["memory", "doc", "help", "code", "sql", "live"]
     text: str
     key: str = ""
     source_uri: str = ""
@@ -38,11 +42,13 @@ class Citation:
     path: str = ""
     sql: str = ""
     revision: str = ""
+    # For live: the start of the receipt digest it names.
+    digest: str = ""
 
     @property
     def ref(self) -> str:
         """What a reader opens: the memory key, the document's source, the docs page or the
-        code path."""
+        code path; '' for sql and live, whose reference is what verified them."""
         return {
             "memory": self.key,
             "doc": self.source_uri,
@@ -98,6 +104,14 @@ def section_path(section: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in section.split(">") if part.strip())
 
 
+def strip(answer: str) -> str:
+    """`answer` without its bracketed citations, the forms `parse` reads; a fenced `sql`
+    block stays."""
+    for pattern in _BRACKETED:
+        answer = pattern.sub("", answer)
+    return answer
+
+
 def parse(answer: str) -> list[Citation]:
     """Every distinct citation in `answer`, in the order it first appears."""
     found: list[tuple[int, Citation]] = []
@@ -122,6 +136,8 @@ def parse(answer: str) -> list[Citation]:
         found.append((m.start(), Citation("help", m.group(0), path=m["path"], section=section)))
     for m in _CODE.finditer(answer):
         found.append((m.start(), Citation("code", m.group(0), path=m["path"])))
+    for m in _LIVE.finditer(answer):
+        found.append((m.start(), Citation("live", m.group(0), digest=m["digest"])))
     for m in _SQL.finditer(answer):
         found.append((m.start(), Citation("sql", m.group(0), sql=m["sql"])))
     seen: set[str] = set()

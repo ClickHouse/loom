@@ -69,7 +69,8 @@ of every replica, through the cluster the
 
 ### Patch parts
 
-The retention restamp writes a retention change onto older rows as a lightweight `UPDATE`
+On a ClickHouse older than 26.12 the retention restamp writes a retention change onto older
+rows as a lightweight `UPDATE`
 ([retention stamps](../architecture/clickhouse.md#retention-stamps)), which leaves a patch
 part beside the parts it changes. `BACKUP`, and the tools built on `ALTER TABLE … FREEZE`
 such as `clickhouse-backup`, copy no patch part
@@ -89,7 +90,8 @@ statement. Nor does it write one into a partition with a part that an unfinished
 other than a fold, such as an erasure's, has still to do: a fold runs on a part only after
 every older mutation of that part, so the patch would stay unfolded until the mutation
 ends. The pass leaves that statement for a later one and sends the next.
-A ClickHouse-only deployment runs no restamp and writes none. The
+A ClickHouse-only deployment runs no restamp and writes none. A restamp on ClickHouse 26.12
+and later writes none either: it rewrites the parts it changes. The
 [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
 patch parts, and needs no fold.
 
@@ -231,18 +233,22 @@ it with every server and worker of the deployment stopped, `LOOM_CH_DATABASE` se
 source's database (a backup holds each table under the name it was taken under), and the
 settings the migrations shape a table's definition from set as the source had them:
 `LOOM_EMBEDDING_DIM` (the width of the embedding model the source served, which sizes the
-vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`)
-and `LOOM_CH_REPLICATED_MERGETREE` (the table engine). The restore refuses a table whose
-definition differs from the one in the backup, and its message names the table. The target
-is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_path_prefix`
-is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
-database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
-whose Keeper paths the restored database takes. Keep the damaged copy until the reconcile
-and the census pass. The target server needs the named collection or backup disk that
-`backup_destination` names, defined as on the server the backups were taken on, and,
-where the source tiered its rows, a storage policy with the warm volume its TTLs move rows
-to (`LOOM_TIERING_WARM_VOLUME_NAME`): ClickHouse refuses to create a table whose TTL
-names a volume its policy lacks, and the restore names that volume.
+vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`),
+`LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
+whether the ClickHouse user may turn on `enable_quantized_codec` and
+`allow_suspicious_codecs` ([gated
+settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a
+table whose definition differs from the one in the backup, and its message names the
+table. The target is a fresh database, either on another ClickHouse whose Keeper or
+`keeper_map_path_prefix` is its own, or on the same server after
+`RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a
+`DROP TABLE` of each KeeperMap table of the renamed copy, whose Keeper paths the restored
+database takes. Keep the damaged copy until the reconcile and the census pass. The target
+server needs the named collection or backup disk that `backup_destination` names, defined
+as on the server the backups were taken on, and, where the source tiered its rows, a
+storage policy with the warm volume its TTLs move rows to (`LOOM_TIERING_WARM_VOLUME_NAME`):
+ClickHouse refuses to create a table whose TTL names a volume its policy lacks, and the
+restore names that volume.
 
 With `--apply` it:
 
@@ -987,10 +993,11 @@ says; then:
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
    `conflict` for a write or a delete with `expected_revision`), a privacy removal that
-   names it (409, with no removal record written), and a hold release, or the store leg or
-   the stale-copy step of a governance pass, that would close a removal record, or drop a
-   stale-copy entry, at its address (the namespace's release or the source's pass fails with
-   the same 409 and runs again after the reconcile); the reconcile publishes it again.
+   names it (409, with no removal record written), and a hold release, or the store leg, the
+   stale-copy step or the owed thread purges of a governance pass, that would close a
+   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
+   its address (the namespace's release or the source's pass fails with the same 409 and
+   runs again after the reconcile); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1004,6 +1011,10 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
+   After a Postgres restore, until the reconcile ended, such a head that still owes
+   ClickHouse its row is not served by a read of its namespace's own document while
+   ClickHouse holds no row of its address: the document reads as missing, and a write or
+   a delete of its source is refused (409, or `conflict` with `expected_revision`).
    A record holds the version of the head its removal read: a document written at the
    address above that version is not the purged document's, so its head is kept, its
    delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the
@@ -1242,10 +1253,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
   restored ledger row does not record. A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step, its thread and message head steps and its run reads step
+  extraction jobs step, its thread and message head steps and its two run reads steps
   (`pg_cell_jobs.delete`, `pg_threads.delete`, `pg_conversation_states.delete`,
-  `pg_run_reads.delete`) alone; `loom erasure-re-verify` counts a failed one by its
-  session, and `--resume` runs it again;
+  `pg_run_reads.delete`, `pg_run_read_items.delete`) alone; `loom erasure-re-verify`
+  counts a failed one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
@@ -1336,11 +1347,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   is one a publication does not send (below), or, where its text is past the
   [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
   says; under a head committed before the purge that is kept, the deliveries and
-  published copies of older versions are deleted. At the address of a record that holds
-  no version, a document written between the removal and the purge whose row ClickHouse
-  holds is kept, and one whose delivery ClickHouse has not taken carries another id, was
-  committed before the record entered `purged` and has no row in ClickHouse, so its
-  head, that delivery and its key are deleted.
+  published copies of older versions are deleted and the source's content key is rotated. At
+  the address of a record that holds no version, a document written between the removal and
+  the purge whose row ClickHouse holds is kept, and one whose delivery ClickHouse has not
+  taken carries another id, was committed before the record entered `purged` and has no row
+  in ClickHouse, so its head, that delivery and its key are deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
   restore's reconcile) judges a delivery as this step judges a head: it sends no
   delivery at such an address whose row carries the document id the record names, or a

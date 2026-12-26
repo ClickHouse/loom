@@ -67,7 +67,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.auth.machines import fleet_at_cached
 from server.clients._vendor import CredentialRefused, TooLarge, VendorError
 from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
@@ -91,6 +90,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.hashing import sha256_document_text
+from server.core.instances import fleet_at_cached
 from server.core.leases import LeaseLost
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
@@ -1179,8 +1179,9 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     publish over the source's newest row `prior` (`document_rules.judge`: the source is a
     repository's document, whose text is edited in its file, the job's agent publishes
     over a protected document or under a protected prefix, or over a published document
-    under Agent drafts, which holds text edits only, or the source is a new document at a
-    `catalog://` address, `card_address`, or at an `entity:` address, `entity_address`);
+    under Agent drafts, which holds text edits only, or the source is at a `code:closing/`
+    address, `closing_address`, or a new document at a `catalog://` address,
+    `card_address`, or at an `entity:` address, `entity_address`);
     JobFailed `legal_hold` when the publish drops a `source:*` tag of a held document,
     worded for any reader of the job's status, who may not read the holds."""
     org, ns, uri, tags = job["org"], job["namespace"], job["source_uri"], list(job["tags"])

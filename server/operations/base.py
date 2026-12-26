@@ -103,14 +103,14 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
-# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
-# address or a text of such a field only as a hash keyed by the root secret; a principal
-# requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
-# other readers and a longer life than the records that hold the value: a
-# namespace admin reads it through `erasure.export` but cannot read a crawl source's
-# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
-# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# a rule change's rules, a suite's cases, a crawl's people, a public grant's preview hash,
+# and an id that is an unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
+# The op's audit row holds an address or a text of such a field only as a hash keyed by
+# the root secret; a principal requester (`user:<id>`) it names in clear, as it names its
+# actor. The ledger row has other readers and a longer life than the records that hold the
+# value: a namespace admin reads it through `erasure.export` but cannot read a crawl
+# source's selectors, and an erasure keeps its digest (`_sha256`) after the value is gone.
+# That digest is unkeyed and names no scope, so with the value in it such a reader tests
 # guesses of the value offline. The `args` of the row and their digest are built without
 # the field, and without every argument the input does not declare, where such a value can
 # be sent under another name (`server.observability.event_args.read_args`). Written
@@ -226,6 +226,11 @@ class Operation:
     # the gate only asks that it hold the role somewhere in the org; the handler
     # decides, and hides a foreign row as not found.
     row_scoped: bool = False
+    # The op administers who has access to the namespace it names (the grant ops): an org
+    # admin's own token passes the gate on every namespace of its org but a personal
+    # collection, a restricted one, a repository and a shared collection included
+    # (`authz._administers_access`). Reading the namespace still needs a grant.
+    administers_access: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".
@@ -271,6 +276,10 @@ class Operation:
     # or a repository group): the gate then checks the caller alone on its target, and
     # the handler checks each namespace. None: the gate checks the audience too.
     audience_split: Callable[[Any], bool] | None = None
+    # Top-level keys the op accepts and never reads: a call carrying one is served, with
+    # the key named in `ignored_args` and never guessed in `did_you_mean`, so a write is
+    # not refused as having meant a field the key resembles (`arg_check.refusal`).
+    discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
     # caller that reads the namespace ends with it (`gates.authorize`, which both transports
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only

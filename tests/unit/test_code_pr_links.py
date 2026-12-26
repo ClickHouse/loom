@@ -134,6 +134,18 @@ def test_only_a_repository_named_with_its_owner_states_closure(
     assert pr_links.closable(repository) is closable
 
 
+def test_a_repository_named_with_its_host_closes_its_own_issues() -> None:
+    """An entry off GitHub names its repository `host/owner/name`: a bare `#12` is that
+    repository's issue, a strong link."""
+    repository = "git.example.org/Acme/Widgets"
+    (ref,) = pr_links.closing_refs("Closes #12", repository=repository)
+    own = "git.example.org/acme/widgets"
+    assert ref == pr_links.ClosingRef(own, 12, f"github://{own}/issues/12", True)
+    change = pr_links.change_address(repository, 7)
+    (link,) = pr_links.assertions(change, [ref], repository=repository, author="ada")
+    assert link.authority is Authority.STRONG and link.authority_rule == pr_links.TRUST_ID
+
+
 def test_numbers_are_read_from_the_repositorys_own_addresses() -> None:
     addresses = [
         "github://acme/widgets/issues/12",

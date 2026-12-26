@@ -193,13 +193,13 @@ from server.erasure.app.saga_steps import (
     erased_scope,
     folded_spellings,
     held_by_address,
-    pin_detail,
     pinning_in,
     record_held_waits,
     scrub_pg_document_people_beside_holds,
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.receipts import pin_detail
 from server.erasure.domain.scopes import (
     census_scope_type,
     parse_namespace_list,
@@ -275,8 +275,9 @@ def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs whole on the restored store, in saga order (the
     external backends and the census are never among them). Of a session saga's steps, a
     Postgres restore replays the deletion of its extraction jobs, its thread head, its
-    message heads and its run reads alone. After a Postgres restore `replay` adds the
-    Postgres side of a user erasure's name rewrite (`_scrub_restored_names`)."""
+    message heads, its run reads and their item entries alone. After a Postgres restore
+    `replay` adds the Postgres side of a user erasure's name rewrite
+    (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]

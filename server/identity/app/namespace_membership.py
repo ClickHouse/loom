@@ -19,10 +19,10 @@ from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import AuthInsufficientError, NotFoundError
-from server.core.grant_sql import LIVE_GRANT, unended_grant
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT, unended_grant
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import is_public
@@ -99,13 +99,13 @@ async def handle_namespace_join(
     collection and a repository `writer` join are refused. A new request emails the
     namespace's admins (`invites.tell_admins`), on a restricted one saying that only a
     token whose own role there is admin decides it. On a namespace with no admin it waits
-    on the org's admins (`grants.pending_for_me`), and one on a restricted namespace with
-    no admin, which no org authority reaches, is refused. The join decides over every live
-    row of the caller's, stored under any of their spellings
-    (`_caller_rows`), and writes over one of them rather than file a second one under the
-    spelling they signed in by: a row that already holds a request, which a new request
-    replaces, then the highest active grant, then the row spelled as the caller. A join
-    that would write over a row stored under the reserved subject `public` is refused.
+    on the org's admins (`grants.pending_for_me`), on a restricted one too, since an org
+    admin administers access there. The join decides over every live row of the caller's,
+    stored under any of their spellings (`_caller_rows`), and writes over one of them
+    rather than file a second one under the spelling they signed in by: a row that
+    already holds a request, which a new request replaces, then the highest active grant,
+    then the row spelled as the caller. A join that would write over a row stored under
+    the reserved subject `public` is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -356,18 +356,6 @@ async def _join(
         # carries org admin (an org sign-in connection's admin group gives it). Their email
         # says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
-        if restricted and not pending_admins:
-            # A request no namespace admin can decide waits on the org's admins, but no org
-            # authority reaches a restricted namespace: refused, not filed to wait unseen.
-            # The caller knows the name (a grant or request of theirs, or a listed
-            # repository), and that repository's listing already says it has no maintainer.
-            from server.core.errors import PreconditionFailedError
-
-            raise PreconditionFailedError(
-                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
-                "restricted no one else can approve a request; ask again once it has one",
-                reason="no_admin",
-            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and
@@ -877,7 +865,12 @@ _MEMBERSHIP_OWNED_SQL = f"""
 
 
 # `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
-# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`. The grants are read
+# per spelling (`pg_grants.person_grants`).
+_PERSON_GRANTS = pg_grants.person_grants(
+    "org, namespace, subject, role, status, pending_role, pending_since, granted_at, granted_by",
+    UNENDED_GRANT,
+)
 _PG_GRANT_ROWS = f"""
     SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
            g.granted_at AS joined_at, g.granted_by, g.subject,
@@ -885,10 +878,9 @@ _PG_GRANT_ROWS = f"""
            coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
            coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{{}}') AS tags,
            coalesce(n.classification, 'standard') AS classification, 0 AS owned
-    FROM loom.namespace_grants AS g
+    FROM {_PERSON_GRANTS} AS g
     LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND {unended_grant("g")}
-      AND coalesce(n.active, true)
+    WHERE coalesce(n.active, true)
 """
 _PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
 # `_MEMBERSHIP_OWNED_SQL` on the heads.

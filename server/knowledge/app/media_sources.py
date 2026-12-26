@@ -38,11 +38,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._checked_access import Credential
 from server.clients._vendor import CredentialRefused, VendorError
-from server.core import leases, org_quota
+from server.core import instances, leases, org_quota
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -919,7 +918,7 @@ async def submit(
     older revision still open runs first, since the queue runs an address's jobs one at a
     time, and ends `source_changed` or `superseded`. The row names neither the item nor its
     address outside its media record. A worker original's job holds `worker`."""
-    if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+    if not await instances.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
         return None
     job_id = str(uuid.uuid4())
     row = ingestions.ingestion_row(
@@ -989,7 +988,7 @@ async def queue_item(
     again only when `media.resubmits` says so, else the item is given up with
     `transcription_failed:<code>` until a full listing grants it a retry. With no job of
     this revision read, an item given up at its revision with a code never submitted again
-    is given up again (`_given_up_for_good`): its wait entry outlives the job, which
+    is given up again (`given_up_for_good`): its wait entry outlives the job, which
     expires. Anything else (no job, one that ended ready, one of another revision, open
     or not) is submitted, or `skipped` when the fleet gate refuses it, counted in
     `turn.skipped`. `rederive`: the item's copy is due before its rolling window ends; a
@@ -1018,7 +1017,7 @@ async def queue_item(
             ):
                 code = str(latest["error_code"] or "failed")
                 return source_sync.give_up(f, turn, media.transcription_failed(code))
-    elif reason := _given_up_for_good(f, turn):
+    elif reason := given_up_for_good(f, turn):
         return source_sync.give_up(f, turn, reason)
     job_id = await submit(src, ref, fmt=fmt, media_type=media_type)
     if job_id is None:
@@ -1094,18 +1093,20 @@ async def count_pending(src: KnowledgeSource, turn: TurnResult) -> None:
         )
 
 
-def _given_up_for_good(f: Mapping[str, Any], turn: TurnResult) -> str:
+def given_up_for_good(f: Mapping[str, Any], turn: TurnResult) -> str:
     """The reason the item's wait entry gave it up with at its listed revision, when its
-    job failed with a code never submitted again there (`media.terminal_reason`); '' for
-    any other item. The source's state keeps the entry, so it still names the code once
-    the job expired. An item whose job failed past a bound is submitted again then, as
-    `media.resubmits` submits one whose bound it cannot read."""
+    job failed with a code never submitted again there (`media.is_terminal_reason`); ''
+    for any other item. The source's state keeps the entry, so it still names the code
+    once the job expired; a kind whose turn can wait an item on another reason before it
+    reaches `queue_item` asks first, so that wait never replaces the code. An item whose
+    job failed past a bound is submitted again then, as `media.resubmits` submits one
+    whose bound it cannot read."""
     entry = turn.waits.get(str(f["id"]))
     if entry is None or failures.wait_passes(entry) is None:
         return ""
     reason = str(entry[2])
     same = entry[0] == str(f.get("modifiedTime") or "")
-    return reason if same and media.terminal_reason(reason) else ""
+    return reason if same and media.is_terminal_reason(reason) else ""
 
 
 async def job_open(src: KnowledgeSource, turn: TurnResult, address: str, revision: str) -> bool:
@@ -1148,6 +1149,7 @@ __all__ = [
     "charged_to",
     "count_pending",
     "deferred_of",
+    "given_up_for_good",
     "job_open",
     "media_source_of",
     "opened",

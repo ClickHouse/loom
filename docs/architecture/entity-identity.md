@@ -322,12 +322,12 @@ A sync write identifies each participant by its own identifiers alone
   `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
   store, so no other origin's record is read, and a record with names and no contact key
   links nothing: a display name never identifies anyone. A sync turn does not read again
-  a store id's record it has read, however many of its items the member is in. A link
-  needs a source that both syncs through `write_item` and has records written under its
-  own name by an identity stream, and no source kind does both yet: only a source
-  assigned to a worker runs an identity stream, and its maps arrive through
-  `record_turn_map`, which stamps nothing. Until one does, the read finds no record and
-  `upstream_id` counts no participant.
+  a store id's record it has read, however many of its items the member is in. Only a
+  source whose identity stream is on reads a record, so a link needs a source that both
+  syncs through `write_item` and runs an identity stream, and no source kind does both
+  yet: only a source assigned to a worker runs an identity stream, and its maps arrive
+  through `record_turn_map`, which stamps nothing. Until one does, no write reads a
+  record and `upstream_id` counts no participant.
 
 A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
 turn label, an unverified email and a directory alias are never read, so a participant
@@ -511,10 +511,10 @@ Each link then resolves in this order:
 A resolution names at most 10 records, by strength, namespace and address; a tie past that is cut
 there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
-resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
-for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
-edge (`entity`), and the live call of a node one record answers strongly
-([fetching an entity](#fetching-an-entity)).
+resolves strongly and `unresolved` otherwise: every links read sets it once the answer's links are
+served (`item_links_read._with_entities`, `entity_read.node_state`), so two reads never show two
+states for one link. A links read carries the resolution on each entity edge (`entity`), and the
+live call of a node one record answers strongly ([fetching an entity](#fetching-an-entity)).
 
 `describe_served` describes the record a read serves with the records joined to it: the others
 of its namespace and kind that hold one of its match keys or that a `same` decision in force
@@ -536,6 +536,10 @@ stores only declared identity columns, and the read stores nothing of the record
 entry, and no read receipt, since the record is no document. The one row it can leave is the
 audit row of a restricted namespace that holds the record, below. A `fields` that leaves the
 record out, as a cut graph's `next` does, reads neither the records joined to it nor its masking.
+The answer's `source_class` is the one the record's writer stored, as a document's answer names
+its own: `imported` for a catalogue's record and `external` for an identity stream's, so its label
+in `_meta.ifc` says it holds copied text with no live call run. The rows of a
+[fresh read](#fresh-reads-of-an-entity) make it `external`.
 
 The record's names and identity attributes are masked by the field classes its namespace hides
 from the reader, by each attribute's own name and by the column of the catalogue's live
@@ -612,8 +616,9 @@ The answer's `fresh` holds the rows the operation read, one object per row keyed
 broker served them to the caller (field classes masked, within the registration's byte bound), cut
 to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take the
 rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed` is
-false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so its
-label says the answer holds upstream text and MCP fences every text value. A call that does not read
+false: there is no stored copy to compare. Rows make the answer's `source_class` `external`,
+whatever class the record stores, so its label says the answer holds upstream text and MCP fences
+every text value. A call that does not read
 answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
 whose registration or operation is gone, or an operation that refuses the key before the call
 starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream
@@ -715,10 +720,11 @@ entity addresses for a namespace admin to decide on. It writes nothing until eve
 runs migration 379. Each pass walks the namespaces that hold an entity kind, from where the last
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
-ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
-or leaves a namespace a full window, is followed by the next after
-`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval,
-so a large catalogue write is planned a window at a time without waiting an interval per window.
+ends behind, its outcome recorded, and the next pass goes on from there. A namespace left a full
+window is passed again, a window at a time, while the pass has time, so a large catalogue write is
+planned without walking every other namespace again for each window. A pass that ends behind, or
+still leaves a namespace a full window, is followed by the next after
+`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -799,8 +805,11 @@ id; a speaker erasure by the person keys of the emails its confirmed scope store
 its first step, while the directory still ties them: in its ledger row (`detail`), and under
 Postgres in its Postgres ledger row (`person_hashes`) too. `personal.retire` unties them later
 in the saga, and the census, a resume, `loom erasure-re-verify` and a replay after a ClickHouse
-restore key the pinned ones. The plan (`server/memory/app/entity_person_erasure.py`) is read
-again on every run:
+restore key the pinned ones. The recovery pass copies into `person_hashes` a pin only
+ClickHouse's ledger holds, such as that of a row a Postgres restore, or a lost commit, left
+without the pin its saga wrote after recording it, and keeps a pin the row already has. The
+offline switch to Postgres copies each ended request with its pin itself. The plan
+(`server/memory/app/entity_person_erasure.py`) is read again on every run:
 
 - the person's records: every record a version of which held one of the person keys, or that was
   written under the user id, read without `FINAL` so an older version counts;
@@ -874,8 +883,9 @@ document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
-only the person's records included, and the namespaces of its stored scope under a namespace
-admin's; there, a mention link in a namespace outside the scope, and a record outside it, stay
+only the person's records included, and the namespaces of its stored scope and the mirrors it
+includes under a namespace admin's; there, a mention link in a namespace outside that reach, and a
+record outside it, stay
 until an org-wide confirmation, and the receipt neither counts nor names them. The user census
 counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
 principal). The census and the step read the two record columns apart, through `idx_user` and

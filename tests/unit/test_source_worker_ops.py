@@ -27,8 +27,8 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import authz, machines, service_accounts
-from server.core import grant_cache, leases, ratelimit, shielded
+from server.auth import authz, service_accounts
+from server.core import grant_cache, instances, leases, ratelimit, shielded
 from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
@@ -319,7 +319,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -2532,7 +2532,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
                 declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
                 await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
-            entry = {"source_uri": "doc-bulk", "content": TEXT}
+            entry = {"source_uri": "doc-bulk", "content": TEXT, "labels": []}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
 
     asyncio.run(write())
@@ -4150,6 +4150,33 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_an_upload_refused_before_it_is_stored_records_no_removal_entries(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's label state is stored before its write is judged: one the
+    embedding call's refusal answers `over_budget` would leave removal entries behind for
+    a copy never stored."""
+    world.assign()
+    claim = _claim().claim
+    recorded: list[str] = []
+    record_write = turns.write_labels.record_write
+
+    async def recording(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        recorded.append(target)
+        await record_write(org, target, label, actor=actor)
+
+    def refused() -> None:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(turns.write_labels, "record_write", recording)
+    library.embedder.during = refused
+    assert _put(claim).status == "over_budget"
+    assert recorded == []
+    library.embedder.during = None
+    assert _put(claim).status == "stored"
+    assert len(recorded) == 1
 
 
 def test_a_put_whose_embedding_call_was_not_sent_for_its_endpoint_raises_that_error(

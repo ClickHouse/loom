@@ -559,8 +559,12 @@ So a `commit_references` link from an issue to `github://acme/api/commit/<hash>`
 the pull request that holds that commit. A commit that several pull requests hold, as
 when a branch is opened again as a new pull request, resolves to the one that aliased it
 last; a derive that keeps an alias keeps the time it was first asserted. The commits
-past that bound are counted `commits_omitted` on the pull request's derivation. A read
-of the pull request's own links takes at most 64 of the addresses it is aliased by, its
+past that bound are counted `commits_omitted` on the pull request's derivation. A change
+of the bound derives no stored pull request again: each takes it at its next write. A
+commit the pull request is aliased by, such as its merge commit, gets no link from the
+pull request's own text, which would point at the pull request itself: it is counted
+`self_link`. A read of the pull request's own links takes at most 64 of the addresses it
+is aliased by, its
 own among them, in key order. With the bound raised past 63, a link from an issue that
 names one of its commits, the merge and head commits included, shows on the issue but
 may not on the pull request.
@@ -738,7 +742,7 @@ the change with a dry run and apply it with a new `version`; a shipped rule is n
 holding it inline, under its id, at a version above the shipped one. The admins' worklist
 lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
 `knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_pass` to an administrator. `sample` and `label` take a person's own
+`labels_to_promote` to an administrator. `sample` and `label` take a person's own
 `loom login` session; an agent's or a service token gets 403 `person_only`. From a
 terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
 answered:

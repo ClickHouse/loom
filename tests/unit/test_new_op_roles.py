@@ -102,6 +102,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
+            "knowledge.suites.decision_sample",
             "knowledge.vector_search_report",
             "live.catalogue.confirm",
             "live.query",

@@ -119,14 +119,16 @@ A read trusts the memberships only while the stream is on: once it is off, no
 membership of the source is read and its groups admit nobody, however recent the rows.
 An identity turn starts half the bound after the last whole one, so the memberships are
 read again before they expire; one that did not end whole leaves `read_at` where it was,
-and its unsent groups age out. The last page of a whole turn retires the groups it did
-not send. A claimed identity turn is recorded in the source's sync state as failed until
-its last page lands, with the users and groups it sent so far, so a turn whose lease
-lapses stays failed, waits as a failed one does and is counted failed when the next is
-claimed, and the source's document turns run meanwhile. The sync answer's `identities`
-shows the identity clock, how the last turn ended, and how it recorded its users
-(`users_status`: `kind_unknown` when the namespace defines no entity kind of the
-source's `identity_kind`).
+and its unsent groups age out. The next turn after it waits `min(interval, bound / 2)`,
+doubled for each such turn in a row up to 16 times, a partial turn counted as a failed
+one: a source whose groups pass what one turn stores ends partial every turn. The last
+page of a whole turn retires the groups it did not send. A claimed identity turn is
+recorded in the source's sync state as failed until its last page lands, with the users
+and groups it sent so far, so a turn whose lease lapses stays failed, waits as a failed
+one does and is counted failed when the next is claimed, and the source's document turns
+run meanwhile. The sync answer's `identities` shows the identity clock, how the last
+turn ended, and how it recorded its users (`users_status`: `kind_unknown` when the
+namespace defines no entity kind of the source's `identity_kind`).
 
 A reader in more of one source's groups than
 `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` is admitted there only by an entry that

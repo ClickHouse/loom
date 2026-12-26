@@ -9,10 +9,9 @@ window. Another model, namespace or org reuses nothing, and neither does a delet
 or held chunk. The lookup's cost is read from `system.query_log`: a first write of many
 new documents sends no lookup, a re-send reads its own addresses' granules, an edit's or a
 moved text's namespace-wide probe reads what the bloom filter keeps, and a probe past its
-row bound stops before reading a granule, whether the namespace's vectors are read from
-the chunks or from a complete coded copy of one cluster or of many. Over a complete copy a
-re-send reuses every vector from the copy, and a text only a retired version holds is
-embedded again. In a mirror, a source's first copy of an item
+row bound stops before reading a granule, whether the namespace's coded copy, which the
+vectors are read from, is of one cluster or of many. A re-send reuses every vector from
+the copy, and a text only a retired version holds is embedded again. In a mirror, a source's first copy of an item
 reuses every vector another source's copy of it holds, read in the same one statement, and
 no copy is read across a namespace, a mirror or an org.
 
@@ -543,20 +542,17 @@ async def test_only_a_live_stored_vector_is_reused(
     await written_again("doc/other")
 
 
-async def test_a_resend_over_a_complete_copy_reuses_its_vectors_and_no_retired_one(
+async def test_a_resend_reuses_the_copys_vectors_and_no_retired_one(
     ch: Any, embedder: TokenEmbedder, reuse: _Outcomes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Over a namespace whose coded copy is complete, a re-send of unchanged documents
-    from another replica calls the embedder for none of their windows, each lookup reading
-    the copy; once an edit retires a document's version, its old text written at another
-    address is embedded again: only the retired version's copy rows hold it. Fails when a
-    lookup over a complete copy reads the chunks, misses a window the copy holds, or
-    reuses a retired version's vector."""
+    """A re-send of unchanged documents from another replica calls the embedder for none
+    of their windows, each lookup reading the copy; once an edit retires a document's
+    version, its old text written at another address is embedded again: only the retired
+    version's copy rows hold it. Fails when a lookup reads the chunks, misses a window the
+    copy holds, or reuses a retired version's vector."""
     from server.knowledge.store import vector_copy as copy_repo
 
     org, docs = unique_org("vector-reuse-copy"), _docs(6)
-    _copy_vectors.copies_written(monkeypatch)
-    _copy_vectors.serving(monkeypatch, org)["on"] = True
     read_from: list[bool] = []
     unread = copy_repo.vectors_by_input
 
@@ -649,11 +645,11 @@ async def seeded_org(ch: Any) -> AsyncIterator[str]:
         assert left["n"] == 0, table
 
 
-async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder, *, clusters: int = 0) -> None:
+async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder, *, clusters: int = 1) -> None:
     """100,000 chunk rows of other addresses under the embedder's model, one an address
-    (`doc/<n>/a`, so `_uri(i)` sorts between two of them), over three months of parts, and
-    1,000,000 retired ingestions of those addresses. With `clusters`, the copy rows of
-    those chunks too, spread over that many clusters of the copy's sort key."""
+    (`doc/<n>/a`, so `_uri(i)` sorts between two of them), over three months of parts,
+    their copy rows, spread over `clusters` clusters of the copy's sort key, and 1,000,000
+    retired ingestions of those addresses."""
     params = {"org": org, "ns": ns, "em": embedder.model_name, "dim": embedder.dim}
     await ch.execute(
         "INSERT INTO loom.chunks (org, namespace, embedding_model, embedding_dim, source_uri,"
@@ -679,26 +675,25 @@ async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder, *, clusters
         " number % 10 + 2, now() FROM numbers(1000000)",
         params=params,
     )
-    if clusters:
-        await ch.execute(
-            "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band,"
-            " source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id,"
-            " label_set_id, reach_removed, embed_input_sha256, embedding)"
-            " SELECT org, namespace, embedding_model, 0,"
-            " toUInt32(cityHash64(source_uri) % {clusters:UInt32}), 0, source_uri, chunk_idx,"
-            " doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed,"
-            " embed_input_sha256, embedding FROM loom.chunks"
-            " WHERE org = {org:String} AND namespace = {ns:String}",
-            params={**params, "clusters": clusters},
-            settings={
-                "max_block_size": 8192,
-                "min_insert_block_size_rows": 8192,
-                "min_insert_block_size_bytes": 0,
-            },
-        )
+    await ch.execute(
+        "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band,"
+        " source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id,"
+        " label_set_id, reach_removed, embed_input_sha256, embedding)"
+        " SELECT org, namespace, embedding_model, 0,"
+        " toUInt32(cityHash64(source_uri) % {clusters:UInt32}), 0, source_uri, chunk_idx,"
+        " doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed,"
+        " embed_input_sha256, embedding FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params={**params, "clusters": clusters},
+        settings={
+            "max_block_size": 8192,
+            "min_insert_block_size_rows": 8192,
+            "min_insert_block_size_bytes": 0,
+        },
+    )
 
 
-@pytest.mark.parametrize("clusters", [0, 1, 32], ids=["chunks", "copy", "clustered-copy"])
+@pytest.mark.parametrize("clusters", [1, 32], ids=["copy", "clustered-copy"])
 async def test_lookup_rows_read(
     ch: Any,
     ch_client: Any,
@@ -716,18 +711,15 @@ async def test_lookup_rows_read(
 
     The namespace holds 100,000 other chunk rows under the model, one an address, each
     written address sorting between two of them, over three months of parts, and
-    1,000,000 retired ingestions of those addresses. The lookups read the chunks, or
-    (`clusters`) a complete coded copy that holds every one of those rows, in one cluster
-    or spread over 32, and every row the writes add."""
+    1,000,000 retired ingestions of those addresses. The lookups read the coded copy,
+    which holds every one of those rows, in one cluster or spread over 32 (`clusters`),
+    and every row the writes add."""
     from server.core.ch_errors import TOO_MANY_ROWS_CODE
     from server.knowledge.app.vector_reuse import PROBE_MAX
     from server.knowledge.store import vector_copy as copy_repo
 
     org = seeded_org
     await _seed(ch, org, NS, embedder, clusters=clusters)
-    if clusters:
-        _copy_vectors.copies_written(monkeypatch)
-        _copy_vectors.serving(monkeypatch, org)["on"] = True
     docs = _docs(DOCS)
     assert 2 * DOCS > PROBE_MAX
     with _tagged(f"reuse-first-{org}") as first:
@@ -741,17 +733,15 @@ async def test_lookup_rows_read(
     # and the 1,000-row part the first call wrote them in. A read that skipped the address
     # term would take the 100,000 seeded chunk rows.
     assert listed and code == 0 and read <= 2 * 2 * 8192 + 1000, read
-    assert _vectors_read(ch_client, ten) == {
-        _copy_vectors.logged("loom.chunk_ivf" if clusters else "loom.chunks")
-    }
+    assert _vectors_read(ch_client, ten) == {_copy_vectors.logged("loom.chunk_ivf")}
 
     with _tagged(f"reuse-all-{org}") as every:
         await _bulk_add(org, NS, docs)
     # One statement a call of 500 entries, and no probe. Its 500 addresses lie across the
-    # namespace, so each reads the namespace's rows under the model, from the chunks or
-    # the copy alike, and the side table's around its addresses, and no more: the
-    # failure-and-recovery page gives what the copy reads over more clusters.
-    held = await _namespace_rows(ch, org, "loom.chunk_ivf" if clusters else "loom.chunks")
+    # namespace, so each reads the namespace's copy rows under the model and the side
+    # table's around its addresses, and no more: the failure-and-recovery page gives what
+    # the copy reads over more clusters.
+    held = await _namespace_rows(ch, org, "loom.chunk_ivf")
     held += await _namespace_rows(ch, org, "loom.chunk_supersessions")
     lookups = _lookups(ch_client, every)
     assert [(listed, code) for listed, _, code in lookups] == [(True, 0)] * 2
@@ -772,9 +762,7 @@ async def test_lookup_rows_read(
     assert embedder.calls == [] and reuse.added == {("bulk_add", "hit"): 2}
     [(probed, read, code)] = _lookups(ch_client, moved)
     assert not probed and code == 0 and read <= copy_repo.PROBE_ROWS_READ, read
-    assert _vectors_read(ch_client, moved) == {
-        _copy_vectors.logged("loom.chunk_ivf" if clusters else "loom.chunks")
-    }
+    assert _vectors_read(ch_client, moved) == {_copy_vectors.logged("loom.chunk_ivf")}
 
     # Where the probe would read past its bound it stops before reading a granule, finds
     # nothing and fails nothing: the windows are embedded.

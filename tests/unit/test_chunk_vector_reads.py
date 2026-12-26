@@ -2,22 +2,22 @@
 
 The vector leg's scans, the lexical leg's distances and tie groups, a write's
 stored-vector lookup, the near-duplicate check and the `hnsw` build's recall check read the
-vectors of namespaces whose coded copy is complete from `loom.chunk_ivf`, and the chunks'
-own vectors of a namespace with none: one whose copy is incomplete, or a readable shadow,
-which never has one and is read beside the copy. Every statement this guard lists is such
-a read, an access mirror's read, or a fill's: an INSERT ... SELECT that copies the
-vectors, or the read that picks, counts or checks the chunk rows that carry one. The guard
-finds every string of the server, an f-string's text with each placeholder as `{}`, that
-names `FROM loom.chunks` and the `embedding` column, and every module-level string whose
-value, as its module renders it, names both: a statement composed of fragments, each of
-which names one. In a module that calls a keyed read (`source_candidates.chunks_at`, and
+vectors of every namespace but a derived shadow from `loom.chunk_ivf`, and a readable
+shadow's own vectors, which no copy holds, from its chunks beside the copy. Every
+statement this guard lists is such a read, an access mirror's read, a copy of a
+revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
+index, or the clear pass's count of the vectors the chunks still hold. The guard finds
+every string of the server, an f-string's text with each placeholder as `{}`, that names
+`FROM loom.chunks` and the `embedding` column, and every module-level string whose value,
+as its module renders it, names both: a statement composed of fragments, each of which
+names one. In a module that calls a keyed read (`source_candidates.chunks_at`, and
 `rows_at` over it), which adds `FROM loom.chunks` to the columns its caller passes, it
 also finds every string that measures a distance from `embedding` and names no table: a
 column of such a read. It fails on one whose module and function (or module-level name)
 `ALLOWED` does not list with its reason. A docstring is prose and is not read. The guard
 is a fast proxy over the text: it cannot see any other statement a function composes at
 call time from fragments that each name only one of the two, and a function that holds
-both a copy read and its fallback is listed for the fallback.
+both a copy read and a shadow's read is listed for the shadow's.
 """
 
 from __future__ import annotations
@@ -39,68 +39,51 @@ _KEYED_READ = re.compile(r"\b(?:chunks_at|rows_at)\(")
 _DISTANCE = re.compile(r"\bcosineDistance\(\s*embedding\b")
 _ANY_FROM = re.compile(r"\bFROM\b", re.IGNORECASE)
 
-_FALLBACK = (
-    "reads the chunks' own vectors of a namespace with no complete coded copy, a readable "
-    "shadow among them"
+_SHADOW = "reads the chunks' own vectors of a readable shadow, which has no copy"
+_COPY_MOVE = (
+    "an INSERT ... SELECT that copies a revision's vectors into the copy from the copy rows "
+    "of the chunk rows it picks"
 )
-_FILL = "an INSERT ... SELECT that copies the chunks' vectors into the copy"
 _INDEX_FILL = (
-    "an INSERT ... SELECT that copies the chunks' vectors into the index: it copies no chunk "
-    "an erasure stamped, a stamp the copy rows do not carry"
+    "an INSERT ... SELECT that copies vectors into the index from the copy rows of the chunk "
+    "rows it picks: it copies no chunk an erasure stamped, a stamp the copy rows do not carry"
 )
-_FILL_READ = (
-    "a fill's read of the chunk rows it copies, those that carry a vector the copy or the "
-    "index lacks: it picks, counts or reads them"
+_CLEAR = (
+    "the clear pass's count, a partition at a time, of the chunk rows that still carry a "
+    "vector their copy holds: it reads no vector's values"
 )
-_CHECK = (
-    "the copy back-fill's count and repair check of the chunk rows that carry a vector, "
-    "which the copy must hold"
-)
-_KEYED_FALLBACK = (
+_KEYED_SHADOW = (
     "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
-    "loom.chunks: the distance of a key of a namespace with no complete coded copy, a "
-    "readable shadow among them"
+    "loom.chunks: the distance of a key of a readable shadow, which has no copy"
 )
 
 # (module path, function or module-level name): why it reads the chunks' vectors.
 ALLOWED: dict[tuple[str, str], str] = {
     # Access mirrors keep their vectors in the chunks.
     ("server/knowledge/store/source_candidates.py", "statement"): "the mirror read",
-    # The rewrite leg's distance from the query: a column of the mirror read, of the scan
-    # of a namespace with no complete copy and of the keyed read of such a namespace's keys.
-    ("server/knowledge/store/source_candidates.py", "query_distance_column"): _KEYED_FALLBACK,
-    ("server/knowledge/store/vector_copy.py", "_chunk_vectors_sql"): _FALLBACK,
-    ("server/knowledge/store/lexical.py", "nearest_sql"): _FALLBACK,
-    ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_FALLBACK,
-    ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _FALLBACK,
-    ("server/knowledge/store/near_duplicates.py", "_section_chunks"): _FALLBACK,
+    # The rewrite leg's distance from the query: a column of the mirror read and of the
+    # scan of a readable shadow, and of the copy's ranking, which reads it from the copy.
+    ("server/knowledge/store/source_candidates.py", "query_distance_column"): _SHADOW,
+    ("server/knowledge/store/vector_copy.py", "_chunk_vectors_sql"): _SHADOW,
+    ("server/knowledge/store/lexical.py", "nearest_sql"): _SHADOW,
+    ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_SHADOW,
+    ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _SHADOW,
+    ("server/knowledge/store/near_duplicates.py", "_section_chunks"): _SHADOW,
     # The vector leg's scan, the rewrite leg's among them, and the audience count's.
-    ("server/knowledge/app/search.py", "nearest_rows"): _FALLBACK,
-    ("server/knowledge/app/search.py", "_cut_scan"): _FALLBACK,
-    # The `hnsw` build's recall check against an exact scan of the live chunks.
-    ("server/knowledge/store/vector_index.py", "EXACT_NEIGHBOURS"): _FALLBACK,
-    # The `ivf` build's sample of a namespace whose copy is still filling.
-    ("server/knowledge/store/vector_copy.py", "SAMPLE_CHUNKS"): _FALLBACK,
-    ("server/knowledge/store/vector_copy.py", "_from_chunks"): _FILL,
-    ("server/knowledge/store/vector_copy.py", "COPY_REVISION"): _FILL,
-    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _FILL,
-    ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS"): _FILL,
-    ("server/knowledge/store/vector_copy.py", "FILL_COPY"): _FILL,
-    ("server/knowledge/store/vector_copy.py", "_FILL_PICK"): _FILL_READ,
-    ("server/knowledge/store/vector_copy.py", "FILL_URIS"): _FILL_READ,
-    ("server/knowledge/store/vector_copy.py", "MISSING_COPY"): _FILL_READ,
-    ("server/knowledge/store/vector_copy.py", "FILL_ROWS"): _FILL_READ,
-    ("server/knowledge/store/vector_copy.py", "CHUNK_ROWS"): _CHECK,
-    ("server/knowledge/store/vector_copy.py", "_WRITTEN_SINCE"): _CHECK,
-    ("server/knowledge/store/vector_copy.py", "MISSING_SINCE"): _CHECK,
-    ("server/knowledge/store/vector_index.py", "_copy_revision"): _INDEX_FILL,
+    ("server/knowledge/app/search.py", "nearest_rows"): _SHADOW,
+    ("server/knowledge/app/search.py", "_cut_scan"): _SHADOW,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION"): _COPY_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS"): _COPY_MOVE,
     ("server/knowledge/store/vector_index.py", "COPY_REVISION"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "COPY_REVISION_SHOWN"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "COPY_REVISIONS"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL_VERSIONS"): _INDEX_FILL,
+    ("server/knowledge/store/vector_index.py", "FILL_VERSIONS_UNEXPIRED"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "_MISSING_ROWS"): _FILL_READ,
-    ("server/knowledge/store/vector_index.py", "MISSING"): _FILL_READ,
+    ("server/knowledge/store/vector_index.py", "FILL_STAGING"): _INDEX_FILL,
+    ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
 }
 
 
@@ -200,8 +183,8 @@ def _server_readers() -> frozenset[tuple[str, str]]:
 
 
 def test_every_read_of_a_chunks_vector_is_listed_with_its_reason() -> None:
-    """Fails on a statement that reads `embedding` from `loom.chunks` and is not listed: a
-    namespace whose copy is complete reads its vectors from the copy."""
+    """Fails on a statement that reads `embedding` from `loom.chunks` and is not listed:
+    every namespace but a derived shadow reads its vectors from its copy."""
     unlisted = sorted(_server_readers() - ALLOWED.keys())
     assert unlisted == [], "read the vector from the copy, or list the statement with why"
     assert all(ALLOWED.values())

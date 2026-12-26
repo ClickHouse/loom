@@ -32,13 +32,15 @@ from datetime import datetime
 from itertools import batched, chain
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state, rollout_refusal
+from server.auth.machines import ROLLOUT_INCOMPLETE, rollout_refusal
+from server.code.domain import pr_links
 from server.core import label_scope, rmt_carry
 from server.core.ch import decision_reads, get_client, query_step_tag, sequential_reads
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError
 from server.core.hashing import as_valid_unicode
+from server.core.instances import fleet_at_cached, fleet_state
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
@@ -63,6 +65,7 @@ from server.knowledge.domain.facets import (
     FacetKey,
     FacetResult,
     FacetRule,
+    LiveFacet,
     apply_dictionaries,
     dictionary_inputs,
     facet_diff,
@@ -275,7 +278,7 @@ def applied_digests(own: SourceProfile, applied: SourceProfile) -> dict[str, str
 
 async def links_open() -> bool:
     """True once every live replica runs the link writers (LINK_WRITE_MIGRATION), read at
-    most once per `machines.FLEET_CACHE_S` per process; False on any read error
+    most once per `instances.FLEET_CACHE_S` per process; False on any read error
     (`fleet_at` fails closed)."""
     return await fleet_at_cached(LINK_WRITE_MIGRATION)
 
@@ -295,7 +298,7 @@ async def may_hold_rows() -> bool:
 
 async def served_open() -> bool:
     """True once every live replica derives from the text a read serves
-    (SERVED_TEXT_MIGRATION), read at most once per `machines.FLEET_CACHE_S` per process;
+    (SERVED_TEXT_MIGRATION), read at most once per `instances.FLEET_CACHE_S` per process;
     False on any read error (`fleet_at` fails closed). From then on a record without the
     `text` part, which every derive of this build stamps, reads behind (`with_text`), so
     the sync's catch-up and a catch-up lap derive again every item an earlier build
@@ -362,6 +365,9 @@ class Entry:
     block_issues: Sequence[tuple[str, str]] = ()
     # its blocks as read, for a preview
     blocks: machine_blocks.Evaluated | None = None
+    # no stored row names the owner (`_entry_of`): it takes its record's label columns
+    # (`_headed`), and its link tombstones keep those of the rows they retire (`_link_rows`)
+    headless: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,7 +375,7 @@ class Owned:
     """What one owner's write does: its link, alias and facet diffs, its counts, its
     record as read (None: none, or not read), how many of its wanted links it keeps, the
     keys of its link inserts that rewrite a live link (a new payload) rather than add one,
-    the wanted facet keys it held live already, and for a lineage plan the keys of the
+    its facet rows as read, tombstones too, and for a lineage plan the keys of the
     write's asserters it holds, live or tombstoned, that the write does not keep."""
 
     entry: Entry
@@ -380,7 +386,7 @@ class Owned:
     kept: int = 0
     rewrites: frozenset[OwnedKey] = frozenset()
     facets: FacetDiff = FacetDiff()
-    facets_held: frozenset[FacetKey] = frozenset()
+    facets_live: Mapping[FacetKey, LiveFacet] = field(default_factory=dict)
     dropped: frozenset[OwnedKey] = frozenset()
 
     @property
@@ -573,23 +579,28 @@ async def plan(
     """What replaces the live rows of `entries` (owners of `namespace`) that `asserters`
     and `aliases` own, and with `facets` their facet values: one keyed read of the
     owners' links, and of their aliases, facets and records when asked; no read of links
-    for a write that states none and owns none. A pending record (`records`) rewrites
-    every wanted row and sends every owned link tombstone again, and so does one written
-    under other label columns than the owner head's (`_relabelled`) for the links and
-    facet values, which carry them; with `relabel`, a write that keeps no record does so
-    for an owner whose live links of `asserters` carry other label columns than its own
-    (`_links_relabelled`). With `retract` a live
-    row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
-    which lets its assertions state the decision relations. It writes nothing: a preview
-    runs it alone."""
+    for a write that states none and owns none. With `records` the facets are read only
+    for the owners that have a record: only a derive writes facet values, under the
+    record it wrote first, and a purge deletes them before the record. A pending record
+    (`records`) rewrites every wanted row and sends every owned link tombstone again,
+    and so does one written under other label columns than the owner head's
+    (`_relabelled`) for the links and facet values, which carry them; with `relabel`, a
+    write that keeps no record does so for an owner whose live links of `asserters`
+    carry other label columns than its own (`_links_relabelled`). An owner with no
+    stored row takes its record's (`_headed`). With `retract` a live row of a retired
+    relation is tombstoned too. Only decision lineage passes `lineage`, which lets its
+    assertions state the decision relations. It writes nothing: a preview runs it alone."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
     owners = [e.item.owner_uri for e in entries]
     reads_links = bool(asserters) or any(e.links for e in entries)
     with sequential_reads():
         live = await store.live_owned(org, namespace, owners) if reads_links else {}
         live_aliases = await store.live_aliases(org, namespace, owners) if aliases else {}
-        live_facets = await facets_store.live_facets(org, namespace, owners) if facets else {}
         stored = await store.derivation_records(org, namespace, owners) if records else {}
+        faceted = [u for u in owners if u in stored] if records else owners
+        live_facets = (
+            await facets_store.live_facets(org, namespace, faceted) if facets and faceted else {}
+        )
         indexes = {} if retract else await _indexes(org, entries, live, asserters)
     retired = {ns: _retired(index) for ns, index in indexes.items()}
     planned = []
@@ -619,6 +630,7 @@ async def plan(
         )
         kept, capped = cap(kept, max(0, settings.knowledge_links_per_item_max - others))
         record = stored.get(uri)
+        e = _headed(e, record)
         pending = record is not None and record.state == "pending"
         # An owner whose label columns changed writes its links and facet values again,
         # which carry them; an alias carries none.
@@ -676,7 +688,6 @@ async def plan(
         rewrites = frozenset(
             w.key for w in links.inserts if (r := owned.get(w.key)) is not None and not r.removed
         )
-        facets_held = frozenset(k for k, r in held_facets.items() if not r.removed)
         # what a lineage erase deletes (`Plan.dropped_keys`): no other writer reads it
         dropped = (
             frozenset(k for k, r in owned.items() if owns(r.asserter, asserters)) - kept.keys()
@@ -693,7 +704,7 @@ async def plan(
                 kept=len(kept),
                 rewrites=rewrites,
                 facets=facet,
-                facets_held=facets_held,
+                facets_live=held_facets,
                 dropped=dropped,
             )
         )
@@ -705,8 +716,9 @@ async def plan(
 
 def _link_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     e = o.entry
-    # A tombstone carries the owner head's label columns, as every new version does.
-    label = e.item.label_columns()
+    # A tombstone carries the owner head's label columns, as every new version does; with
+    # no head (`Entry.headless`), those of the row it retires, which the live read holds.
+    label = {} if e.headless else e.item.label_columns()
     return (
         [
             store.link_row(
@@ -794,6 +806,18 @@ def _recorded(o: Owned) -> dict[str, str]:
         if kept := digest_parts(o.record.profile_digest).get(KEYS_CLASS):
             digests[KEYS_CLASS] = kept
     return digests
+
+
+def _headed(e: Entry, record: DerivationRecord | None) -> Entry:
+    """`e`, a headless owner with its record's label columns: with no head to take them
+    from, the record it writes, pending or retracted, and its facet tombstones, whose live
+    read holds no label column, keep those its record was written under."""
+    if not e.headless or record is None:
+        return e
+    item = replace(
+        e.item, label_set_id=record.label_set_id, reach_removed=tuple(record.reach_removed)
+    )
+    return replace(e, item=item)
 
 
 def _relabelled(record: DerivationRecord, e: Entry) -> bool:
@@ -1366,9 +1390,9 @@ async def _contribute_beside[T](
 
     def one(i: DeriveInput, q: DeriveInput | None) -> Contribution:
         own = _merged([c.run(i) for c in run])
-        if q is None or not readers:
-            return own
-        return _with_quoted(own, _merged([c.run(q) for c in readers]), i.item.org)
+        if q is not None and readers:
+            own = _with_quoted(own, _merged([c.run(q) for c in readers]), i.item.org)
+        return _without_self_links(own, i.owner_address)
 
     def every() -> tuple[list[Contribution], list[T]]:
         read = [_with_blocks(i) for i in inputs]
@@ -1398,6 +1422,29 @@ def _with_quoted(own: Contribution, quoted: Contribution, org: str) -> Contribut
     counts = Counter(own.counts)
     counts["untrusted_links"] += len(leads)
     return replace(own, links=own.links + leads, counts=dict(counts))
+
+
+def _without_self_links(made: Contribution, owner: str) -> Contribution:
+    """`made` without the links between its owner and an address its own aliases name the
+    owner by, such as a pull request's text naming one of its own commits: each would
+    link the item to itself, so each is counted `self_link` as the registry counts a link
+    whose two ends are one address."""
+    names = {a.alias_address for a in made.aliases if a.canonical_address == owner}
+    if not names:
+        return made
+    kept = tuple(
+        a
+        for a in made.links
+        if not (
+            (a.from_address == owner and a.to_address in names)
+            or (a.to_address == owner and a.from_address in names)
+        )
+    )
+    if len(kept) == len(made.links):
+        return made
+    counts = Counter(made.counts)
+    counts["self_link"] += len(made.links) - len(kept)
+    return replace(made, links=kept, counts=dict(counts))
 
 
 def _worker_profile(stored: StoredProfile | None) -> StoredProfile:
@@ -1449,7 +1496,7 @@ class Extracting:
     contributors run, for its extractors and facet rules: the compiled extractors, the
     highest number known under each container prefix of the items, the ids of the
     extractors the profile names that this build does not run, the compiled container
-    rule, and the facet rules' compiled patterns and path lookups."""
+    rule, and the facet rules' compiled patterns and map lookups."""
 
     extractors: tuple[CompiledExtractor, ...] = ()
     known: Mapping[str, int] = field(default_factory=dict)
@@ -1473,7 +1520,9 @@ async def _extracting(
     are all keys is the write path's (`key_outputs`): the derive runs none. The facet
     rules' patterns and lookups whatever `link_edges` says (`compiled_facets`)."""
     p = profile.profile
-    compiled = source_profile.compiled_facets(profile, source=source[1])
+    compiled = await source_profile.compiled_facets(
+        profile, org=org, namespace=source[0], name=source[1]
+    )
     if not p.link_edges:
         return Extracting(facet_compiled=compiled)
     loaded = await source_profile.source_extractors(
@@ -1653,7 +1702,8 @@ async def _derive(
     kind's gate whose fleet cannot be read the gate's refusal (`source_profile.kind_gate`),
     and a failed read as the store raised it, before anything is written, so the wave's
     items read `pending`. An owner held back until every live build copies label columns
-    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`)."""
+    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`). That
+    gate's fleet unread refuses too, before anything is written."""
     pairs, held = await _held_back(pairs)
     items = await _derived_items(org, pairs)
     classes = derive_classes()
@@ -1667,15 +1717,16 @@ async def _derive(
     # sync wrote, and each kind's gate read once, its one answer for both
     rows = {d.source: d.row for d in items}
     kind_of = {s: source_fields.origin_kind(json_object(rows[s].metadata)) for s in named}
-    gates = await source_profile.kind_gates(kind_of[s] for s in named - workers)
-    if None in gates.values():
+    answered = await source_profile.kind_gates(kind_of[s] for s in named - workers)
+    if None in answered.values():
         # a derive under either answer would retract what the other asserts
         raise rollout_refusal()
+    gates = {kind: bool(gate) for kind, gate in answered.items()}  # each read open or shut
     rules = {
         s: source_profile.KindRules(_worker_profile(stored.get(s)))
         if s in workers
         else source_profile.kind_rules(
-            stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]] is True
+            stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]]
         )
         for s in named
     }
@@ -1761,30 +1812,38 @@ async def _derive(
 _DERIVE_WORKER: Final = "item_links"
 
 
-def _plain(row: DocumentRow) -> bool:
-    """Whether `row` derives before every live build copies an owner's label columns: no
-    shadow row, label set or removal (`labels.derivable`)."""
-    kept, _ = derivable([{"namespace": row.namespace, **_head_label(row)}], gated=False)
-    return bool(kept)
+async def held_back(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
+    """The positions of the owner `heads`, each a head's namespace and label columns, that
+    derive nothing yet: until every live build copies an owner head's label columns onto
+    the links, facet values and record derived from it (`labels.derivation_gate`), an
+    owner that is a shadow row or carries a label set or removals derives none, since an
+    older build's rewrite of one would drop them. Those held back are counted in
+    `loom.labels.derivation_skipped`; the gate is read only when there is one. A fleet
+    that cannot be read (the gate's None) raises the gate's refusal, since a held-back
+    owner's rows are withdrawn and a build that copies label columns may have written
+    them."""
+    held = frozenset(i for i, head in enumerate(heads) if not derivable([head], gated=False)[0])
+    if not held:
+        return frozenset()
+    gate = await labels.derivation_gate()
+    if gate is None:
+        raise rollout_refusal()
+    if gate:
+        return frozenset()
+    count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
+    return held
 
 
 async def _held_back(
     pairs: Sequence[tuple[DocumentRow, str]],
 ) -> tuple[list[tuple[DocumentRow, str]], list[tuple[DocumentRow, str]]]:
-    """`pairs` (row, actor) split into the owners that derive and those held back: until
-    every live build copies an owner head's label columns onto the links, facet values
-    and record derived from it (`labels.derivation_gated`), an owner that is a shadow row
-    or carries a label set or removals derives none, since an older build's rewrite of one
-    would drop them. Those held back are counted in `loom.labels.derivation_skipped`; the
-    gate is read only when there is one."""
-    kept: list[tuple[DocumentRow, str]] = []
-    held: list[tuple[DocumentRow, str]] = []
-    for pair in pairs:
-        (kept if _plain(pair[0]) else held).append(pair)
-    if not held or await labels.derivation_gated():
-        return list(pairs), []
-    count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
-    return kept, held
+    """`pairs` (row, actor) split into the owners that derive and those held back
+    (`held_back`)."""
+    held = await held_back([{"namespace": r.namespace, **_head_label(r)} for r, _ in pairs])
+    return (
+        [p for i, p in enumerate(pairs) if i not in held],
+        [p for i, p in enumerate(pairs) if i in held],
+    )
 
 
 async def _withhold(org: str, namespace: str, held: Sequence[tuple[DocumentRow, str]]) -> None:
@@ -1873,9 +1932,11 @@ async def _retract(
 
 def _entry_of(org: str, namespace: str, uri: str, row: DocumentRow | None, actor: str) -> Entry:
     """The owner at `uri` as its last stored row names it, so its record and tombstones
-    go with the row's user; with no row, the bare owner."""
+    go with the row's user; with no row, the bare owner, which keeps its record's label
+    columns (`_headed`)."""
     if row is None:
-        return Entry(ItemRef(org, namespace, uri, 0), Writer(actor=actor, source_class=""))
+        bare = ItemRef(org, namespace, uri, 0)
+        return Entry(bare, Writer(actor=actor, source_class=""), headless=True)
     return Entry(
         ItemRef(org, namespace, uri, row.revision, _source_key(row), **_head_label(row)),
         _writer(row, actor),
@@ -1910,35 +1971,113 @@ def _by_source(items: Iterable[_Derived]) -> dict[tuple[str, str], list[_Derived
     return out
 
 
-async def _wave(org: str, ctxs: Sequence[WriteContext]) -> None:
-    sourced: list[tuple[DocumentRow, str]] = []
-    others: list[DocumentRow] = []
-    gone: list[WriteContext] = []
-    keyed: dict[tuple[str, str], str] = {}
-    for c in ctxs:
-        if c.row is None:
-            gone.append(c)
-        elif written_by_source(c.row):
-            sourced.append((c.row, c.actor))
-            if c.keys_digest is not None:
-                keyed[(c.namespace, c.source_uri)] = c.keys_digest
-        else:
-            others.append(c.row)
-    derived = await _derive(org, sourced, keyed=keyed)
-    for ns, rows in _by_namespace(others).items():
+def _is_closing_owner(uri: str) -> bool:
+    """Whether a document at `uri` sits where the code plane owns a change's closing links
+    and derivation record (`pr_links.OWNER_PREFIX`): one an exempt route or an earlier
+    build stored, since every route but those and a removal refuses the address
+    (`document_review.refuse_reserved_address`)."""
+    return uri.startswith(pr_links.OWNER_PREFIX)
+
+
+class _Gone(NamedTuple):
+    """A document a wave finds deleted: where it was, the row before it (None: no row) and
+    who deleted it."""
+
+    namespace: str
+    source_uri: str
+    prior: DocumentRow | None
+    actor: str
+
+
+async def _at_closing_owner(
+    org: str, namespace: str, stored: Sequence[DocumentRow], gone: Sequence[_Gone]
+) -> None:
+    """The documents of `namespace` stored or deleted at a closing owner
+    (`_is_closing_owner`): a stored one is given its lookup alias and loses its own
+    source-written links and facet values as `unsourced` does, a deleted one loses every
+    row it owns as `_retract` does, and neither touches the code plane's links
+    (`Entry.held`) nor the derivation record at the address, which stays the change's."""
+    held = frozenset({pr_links.ASSERTER_CLASS})
+    written = [
+        Entry(
+            ItemRef(org, namespace, r.source_uri, r.revision, **_head_label(r)),
+            _writer(r, r.actor),
+            aliases=(_lookup(r),),
+            held=held,
+        )
+        for r in stored
+    ]
+    removed = [
+        replace(_entry_of(org, namespace, g.source_uri, g.prior, g.actor), held=held) for g in gone
+    ]
+    for entries, asserters, aliases, retract in (
+        (written, SOURCE_ASSERTERS, DERIVE_ALIAS_REASONS, False),
+        (removed, EVERY_ASSERTER, ALL_ALIAS_REASONS, True),
+    ):
+        if not entries:
+            continue
+        # its reads choose what is tombstoned
+        with decision_reads():
+            p = await plan(
+                org,
+                namespace,
+                entries,
+                asserters=asserters,
+                aliases=aliases,
+                records=False,
+                retract=retract,
+                facets=True,
+            )
+        await _write(p, records=None)
+
+
+async def _apply(
+    org: str,
+    stored: Sequence[tuple[DocumentRow, str]],
+    gone: Sequence[_Gone],
+    keyed: Mapping[tuple[str, str], str],
+) -> None:
+    """The links of a wave's documents, (row, actor) for each stored one: those a source
+    wrote derived (`keyed`: their `keys` digests by (namespace, address)), the others
+    given their lookup alias (`unsourced`), the deleted ones retracted, and those at a
+    closing owner, stored or deleted, kept apart from the code plane's rows there
+    (`_at_closing_owner`); last, what a source removed while they derived wrote is
+    retracted (`_after_removal`). Every route that derives a document's links goes
+    through it."""
+    others = [(r, a) for r, a in stored if not _is_closing_owner(r.source_uri)]
+    derived = await _derive(org, [(r, a) for r, a in others if written_by_source(r)], keyed=keyed)
+    for ns, rows in _by_namespace(r for r, _ in others if not written_by_source(r)).items():
         await unsourced(org, ns, rows)
-    for ns, group in _by_namespace(gone).items():
-        entries = [_entry_of(org, ns, c.source_uri, c.prior, c.actor) for c in group]
+    for ns, group in _by_namespace(g for g in gone if not _is_closing_owner(g.source_uri)).items():
+        entries = [_entry_of(org, ns, g.source_uri, g.prior, g.actor) for g in group]
         await _retract(org, ns, entries, EVERY_ASSERTER)
+    stored_at_closing = _by_namespace(r for r, _ in stored if _is_closing_owner(r.source_uri))
+    gone_at_closing = _by_namespace(g for g in gone if _is_closing_owner(g.source_uri))
+    for ns in sorted(stored_at_closing.keys() | gone_at_closing.keys()):
+        await _at_closing_owner(org, ns, stored_at_closing.get(ns, []), gone_at_closing.get(ns, []))
     await _after_removal(org, derived)
+
+
+async def _wave(org: str, ctxs: Sequence[WriteContext]) -> None:
+    await _apply(
+        org,
+        [(c.row, c.actor) for c in ctxs if c.row is not None],
+        [_Gone(c.namespace, c.source_uri, c.prior, c.actor) for c in ctxs if c.row is None],
+        {
+            (c.namespace, c.source_uri): c.keys_digest
+            for c in ctxs
+            if c.row is not None and c.keys_digest is not None and written_by_source(c.row)
+        },
+    )
 
 
 async def on_wave(ctxs: Sequence[WriteContext]) -> None:
     """Derive the wave's stored source documents, give its other stored documents their
     lookup alias, retract its deleted documents, and last retract what a source removed
-    while it derived wrote (`_after_removal`). While the gate reads closed only the
-    deletions run, and only when a row may exist (`may_hold_rows`). Never raises: the
-    documents are stored, and links come from stored rows a later derive reads again."""
+    while it derived wrote (`_apply`). While the gate reads closed only the deletions
+    run, and only when a row may exist (`may_hold_rows`). Never raises: the documents are
+    stored, and links come from stored rows a later derive reads again. A failed wave
+    marks its documents' records `pending` (`_mark_pending`)."""
     if ctxs and not await links_open():
         gone = [c for c in ctxs if c.row is None]
         ctxs = gone if gone and await may_hold_rows() else []
@@ -1967,25 +2106,34 @@ type _Failed = tuple[str, DocumentRow | None, DocumentRow | None, str, str | Non
 async def _mark_pending(
     org: str, namespace: str, failed: Sequence[_Failed], *, failed_alone: bool = False
 ) -> None:
-    """A `pending` record for every document of a failed wave, so a sync's catch-up, a
-    sync that marks copies behind or a repair finds it: named by its stored row or,
-    deleted, the row before it, and a stored row no source wrote under source name ''.
-    With `failed_alone` it counts `FAILED_ALONE`, so the catch-up leaves it for
-    FAILED_RETRY_S. It holds the `keys` digest the document's chunks were keyed or
-    checked under, which the derive that repairs it keeps (`_recorded`), or with none, as
-    for a write that stored no new chunks or a catch-up, the replaced record's `keys`
-    part, which still names the profile its chunks were keyed under. Best effort: its
-    own failure is logged."""
+    """A `pending` record for every document of a failed wave, so a sync's catch-up, a sync
+    that marks copies behind or a repair finds it: named by its stored row or, deleted, the
+    row before it (with neither, under its record's label columns, `_headed`), and a stored
+    row no source wrote under source name ''. With `failed_alone` it counts `FAILED_ALONE`,
+    so the catch-up leaves it for FAILED_RETRY_S. It holds the `keys` digest the document's
+    chunks were keyed or checked under, which the derive that repairs it keeps
+    (`_recorded`), or with none, as for a write that stored no new chunks or a catch-up, the
+    replaced record's `keys` part, which still names the profile its chunks were keyed
+    under. Best effort: its own failure is logged. None at a closing owner
+    (`_is_closing_owner`), whose record is the change's, so no repair reads a document there
+    again: a write there that failed leaves the document without its lookup alias until an
+    exempt route writes it again (the org's alias walk, a backfill that runs once, reaches
+    it only while unfinished), and a deletion there that failed leaves the rows the document
+    owned, at an address a reader finds no document at, until a privacy purge of it or the
+    namespace's erasure."""
+    failed = [f for f in failed if not _is_closing_owner(f[0])]
+    if not failed:
+        return
     try:
         counts = WriteCounts(reasons={FAILED_ALONE: 1} if failed_alone else {})
         now_ns = time.time_ns()
         stored = await store.derivation_records(org, namespace, [uri for uri, *_ in failed])
         rows = []
         for uri, row, prior, actor, keys in failed:
-            e = _entry_of(org, namespace, uri, row or prior, actor)
+            r = stored.get(uri)
+            e = _headed(_entry_of(org, namespace, uri, row or prior, actor), r)
             if row is not None and not written_by_source(row):
                 e = replace(e, item=replace(e.item, source_name=""))
-            r = stored.get(uri)
             if keys is None and r is not None:
                 keys = digest_parts(r.profile_digest).get(KEYS_CLASS)
             at = passing(now_ns, r.version) if r else now_ns
@@ -1996,15 +2144,27 @@ async def _mark_pending(
         log.warning("links of documents in %s not marked pending: %s", org, type(e).__name__)
 
 
-async def defer_links(org: str, namespace: str, rows: Sequence[DocumentRow]) -> None:
+async def defer_links(
+    org: str,
+    namespace: str,
+    rows: Sequence[DocumentRow],
+    *,
+    charged: AbstractSet[str] = frozenset(),
+) -> None:
     """Count deferred, and mark `pending` (`_mark_pending`), the stored copies `rows` of
     `namespace` a pass neither wrote nor derived, as a re-strip a later try may pass
     leaves them, so the sync's catch-up of every source kind finds each at a later turn,
-    whatever its listing marks."""
+    whatever its listing marks. A copy whose address `charged` holds failed on its own:
+    its record counts `FAILED_ALONE`, so the catch-up leaves it for FAILED_RETRY_S."""
     record_links_deferred(len(rows))
-    await _mark_pending(
-        org, namespace, [(r.source_uri, r, r, SYNC_WORKER_ACTOR, None) for r in rows]
-    )
+    for alone in (False, True):
+        if part := [r for r in rows if (r.source_uri in charged) is alone]:
+            await _mark_pending(
+                org,
+                namespace,
+                [(r.source_uri, r, r, SYNC_WORKER_ACTOR, None) for r in part],
+                failed_alone=alone,
+            )
 
 
 # ---- a source's removal, the sync's catch-up and a move ----
@@ -2413,7 +2573,8 @@ async def catch_up_wave(
 ) -> int | None:
     """One wave of `catch_up`, over stored items of any writer: under their claims, the
     heads read again, the live ones a source wrote derived, the other live ones given
-    their lookup alias (`unsourced`), and the deleted or absent ones retracted. The live
+    their lookup alias (`unsourced`), the deleted or absent ones retracted, and those at a
+    closing owner kept apart from the code plane's rows (`_apply`). The live
     items; None, with nothing done, while another writer holds a claim of the wave. A
     wave that fails marks its copies `pending`, a copy alone on a failure no retry would
     pass `FAILED_ALONE`. `refetch` gets, once the wave is derived, each live copy that a
@@ -2437,17 +2598,16 @@ async def catch_up_wave(
             if (checked := keys_checked.get(u)) is not None and checked[0] == r.revision
         }
         try:
-            derived = await _derive(
-                org, [(r, r.actor) for r in live.values() if written_by_source(r)], keyed=keyed
+            await _apply(
+                org,
+                [(r, r.actor) for r in live.values()],
+                [
+                    _Gone(namespace, u, prior.get(u), SYNC_WORKER_ACTOR)
+                    for u in uris
+                    if u not in live
+                ],
+                keyed,
             )
-            if rows := [r for r in live.values() if not written_by_source(r)]:
-                await unsourced(org, namespace, rows)
-            if gone := [u for u in uris if u not in live]:
-                entries = [
-                    _entry_of(org, namespace, u, prior.get(u), SYNC_WORKER_ACTOR) for u in gone
-                ]
-                await _retract(org, namespace, entries, EVERY_ASSERTER)
-            await _after_removal(org, derived)
         except Exception as e:  # as a failed document wave's, every copy's record reads pending
             failed = [
                 (u, live.get(u), prior.get(u), SYNC_WORKER_ACTOR, keyed.get((namespace, u)))

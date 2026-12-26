@@ -1391,8 +1391,9 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
 
 
 def _live_head_at(monkeypatch: pytest.MonkeyPatch, version: int) -> list[tuple[str, str, int]]:
-    """Every redacted version found on user `u-1`'s key `k`, whose live head is at
-    `version`: answers the versions looked up."""
+    """Stub the two store reads of the live-head check (`find_history_target`,
+    `get_by_key_for_write`): every redacted version is found on user `u-1`'s key `k`,
+    whose live head is at `version`. Answers the versions looked up."""
     import server.memory.store as memory_repo
 
     looked_up: list[tuple[str, str, int]] = []

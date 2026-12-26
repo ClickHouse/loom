@@ -42,6 +42,8 @@ from server.erasure.store.predicates import (
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
     ERASED_SAVED_EMBEDDINGS,
+    FEEDBACK_NS_EQ,
+    FEEDBACK_PERSON,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -61,6 +63,8 @@ from server.erasure.store.predicates import (
     RUN_READ_READER,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
+    STRATA_NS_EQ,
+    STRATA_PERSON,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
@@ -555,6 +559,75 @@ async def delete_read_receipts_by_user(
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await _delete_receipts(org, where, params, ch)
+
+
+# An assistant answer's record and its labels (`server.assistant.store.feedback.TABLE`).
+ANSWER_FEEDBACK_TABLE = "loom.answer_feedback"
+
+
+async def delete_answer_feedback_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of an answer asked in or reading the namespace: erasing a namespace the
+    answer only read removes the answer's record and labels from its home namespace too,
+    since the record names the namespace and the items it cited there."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_answer_feedback_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    labels and notes, the answers they asked, and answers for them alone."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
+
+
+# A namespace's deployment decision strata (`server.knowledge.store.decision_strata.TABLE`).
+DECISION_STRATA_TABLE = "loom.decision_strata"
+
+
+async def delete_decision_strata_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the namespace's tasks, and every row of an item stored in it: erasing a
+    mirror removes its items from the collection's task, with their labels."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_STRATA_TABLE,
+            org=org,
+            scope_where=STRATA_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_decision_strata_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    claims, labels and adjudications, and the tasks they drew."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_STRATA_TABLE,
+            org=org,
+            scope_where=STRATA_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
 
 
 # A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`). A

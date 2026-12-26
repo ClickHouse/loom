@@ -648,10 +648,7 @@ class FakeGitHub:
                 "nodes": said[start:],
             },
             "headRefOid": oids[-1] if oids else None,
-            "closingIssuesReferences": {
-                "totalCount": len(closes),
-                "nodes": self._refs(closes, closing_path, errors),
-            },
+            "closingIssuesReferences": {"nodes": self._refs(closes, closing_path, errors)},
             "commits": _commit_page(oids, None),
         }
         return _answer({"pullRequest": node}, errors)
@@ -668,8 +665,7 @@ class FakeGitHub:
             closing = self.closed_by.get((name, number), [])
             path = ["repository", "issue", "closedByPullRequestsReferences"]
             facts["closedByPullRequestsReferences"] = {
-                "totalCount": len(closing),
-                "nodes": self._refs(closing, path, errors, pulls=True),
+                "nodes": self._refs(closing, path, errors, pulls=True)
             }
         return facts
 

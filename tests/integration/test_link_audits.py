@@ -358,7 +358,7 @@ async def test_twelve_then_thirty_eight_labels_promote_and_settle(
         rest = await _label_next(org, 38)
         due_after = await _due(org)
         strong_after = await _extractor_links(org)
-    assert (first[-1].labels, first[-1].serving, first[-1].labels_to_pass) == (12, "lead", 38)
+    assert (first[-1].labels, first[-1].serving, first[-1].labels_to_promote) == (12, "lead", 38)
     [entry] = due
     assert (entry.ref, entry.state) == ("tickets/ticket_refs@1", "too_few_labels")
     assert entry.label.endswith("38 more correct labels to promote")
@@ -367,7 +367,7 @@ async def test_twelve_then_thirty_eight_labels_promote_and_settle(
     bounds = [a.lower_bound or 0.0 for a in [*first, *rest]]
     assert bounds == sorted(bounds)
     assert (rest[-1].labels, rest[-1].verdict, rest[-1].serving) == (50, "passing", "strong")
-    assert rest[-1].labels_to_pass is None and due_after == []
+    assert rest[-1].labels_to_promote is None and due_after == []
     assert set().union(*strong_after.values()) == {"strong"}
 
 

@@ -41,7 +41,7 @@ from server.llm.billing import Usage
 from server.llm.customer import ModelCallsDisabled
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.settings import settings
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, unlabelled
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -128,6 +128,13 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "input",
     ),
+    "default_namespaces": (
+        "misconfigured",
+        "This namespace's default answer set is longer than the limit of {limit}; an admin "
+        "must shorten it.",
+        False,
+        "configuration",
+    ),
     "turn_key": ("misconfigured", "The request's turn key is invalid.", False, "input"),
     "option": (
         "misconfigured",
@@ -179,6 +186,18 @@ def test_a_wait_fills_its_sentence_and_nothing_else_does() -> None:
     )
     # A code or reason the table does not name reads as any other error.
     assert outcomes.outcome_row("NO_SUCH_CODE", "no_such_reason") is outcomes.ROWS["other"]
+
+
+def test_a_limit_fills_its_sentence_and_nothing_else_does() -> None:
+    row = outcomes.outcome_row("VALIDATION_FAILED", "default_namespaces_over_limit")
+    assert outcomes.next_step(row, None, 16) == (
+        "This namespace's default answer set is longer than the limit of 16; an admin "
+        "must shorten it."
+    )
+    # A limit leaves the sentence of every row without one as it is.
+    for key, current in outcomes.ROWS.items():
+        if "{limit}" not in current.next_step:
+            assert outcomes.next_step(current, 5, 16) == current.next_step.replace("{n}", "5"), key
 
 
 def _expect(detail: dict[str, Any], key: str, *, retryable: bool | None = None) -> None:
@@ -471,7 +490,7 @@ def test_an_error_no_check_names_is_an_internal_error_naming_the_request(
     async def broken(*_: Any) -> dict[str, Any]:
         raise RuntimeError("probe-exception-text at /var/lib/loom/probe.db")
 
-    monkeypatch.setattr(tools.Tools, "_request", broken)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(broken))
     http, rows = client
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": stream})
     if stream:

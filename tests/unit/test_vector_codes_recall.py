@@ -17,9 +17,9 @@ from uuid import uuid4
 import pytest
 
 from scripts.ops import vector_codes_recall as vcr
-from server.core import runtime_overrides, secrets_at_rest, settings_overrides
+from server.core import naming, runtime_overrides, secrets_at_rest, settings_overrides
 from server.core.embedding_space import fingerprint
-from server.core.schema.vector_codec_ddl import CODED_TABLES
+from server.core.schema.vector_codec_ddl import CODED_BEFORE, CODED_TABLES
 from server.core.vectors import code_tables
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_runtime
@@ -50,10 +50,10 @@ class FakeCH:
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
         self.configs: list[dict[str, Any]] = []
         self.labels: list[tuple[str, int, int]] = [(CACHE, dim, 100)]
+        # an install made before `chunks` was created plain still holds it coded
+        coded = [*CODED_TABLES.items(), *((t, (("embedding",), None)) for t in CODED_BEFORE)]
         self.codecs = {
-            (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))"
-            for t, (cols, _) in CODED_TABLES.items()
-            for c in cols
+            (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))" for t, (cols, _) in coded for c in cols
         }
         self.patches: Any = lambda: 0
         self.sets: dict[str, list[tuple[str, str, int]]] = {}
@@ -718,6 +718,19 @@ def test_no_read_set_does_not_block_a_pass_but_none_anywhere_exits_2(capsys: Any
     assert rc == 2
 
 
+def test_the_knowledge_scan_measures_only_derived_shadows(capsys: Any) -> None:
+    """Every namespace but a derived shadow keeps its vectors in the copy alone, which
+    knowledge_copy probes: the chunks of no other namespace form a read set."""
+    ch = FakeCH()
+    counting(ch, "loom.chunks")
+    run(ch, "--read", "knowledge_scan", capsys=capsys)
+    [sets] = [sql for sql, _, _ in ch.calls if "GROUP BY o, ns" in sql]
+    assert sets.endswith(
+        f"AND {naming.shadow_name_sql()} GROUP BY o, ns HAVING n >= {{counting:UInt64}} "
+        "ORDER BY n DESC LIMIT {sets:UInt32}"
+    )
+
+
 def test_a_plain_column_is_reported_and_does_not_block(capsys: Any) -> None:
     ch = FakeCH()
     del ch.codecs[("chunks", "embedding")]
@@ -1079,11 +1092,11 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     ):
         passed = _passes_shadows_only(cut.file, caller, callee)
         assert passed, f"{caller} does not pass shadows_only to {callee}"
-    # A ranking over a complete copy is the scan's statement on the copy's values, in the
-    # scan and in the audience count alike, codes first where the scan's are and at full
+    # A ranking of the copy is the scan's statement on the copy's values, in the scan and
+    # in the audience count alike, codes first where the copy's column is coded and at full
     # precision where the scan reads so.
     ranked = _function_source(copied.file, copied.function)
-    assert "limit=limit, quantized=False if exact else copy_codes(), table=COPY_TABLE" in ranked
+    assert "limit=limit, quantized=False if exact else None, table=COPY_TABLE" in ranked
     assert re.search(r"\bcopy_repo\.ranked\b", _function_source(cut.file, "_nearest_in_copy"))
     for function in ("nearest_rows", "_cut_scan"):
         assert "_nearest_in_copy(" in _function_source(cut.file, function), function
@@ -1302,6 +1315,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     asyncio.run(_run_anchor_pool(anchored))
     assert pool.sent[0]["limit"] == _limit("anchor_pool")

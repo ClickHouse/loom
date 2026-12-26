@@ -47,6 +47,7 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
+from tests.unit._warm_graphs import every_graph_warm
 
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
@@ -110,6 +111,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     w = _World()
+    every_graph_warm(monkeypatch)
 
     async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
         w.state_reads += 1
@@ -283,8 +285,8 @@ async def test_a_namespace_whose_hnsw_is_the_default_alone_is_scanned_with_no_re
     one whose row says `hnsw` and whose build has not begun is `building`."""
     assert settings.vector_method_default_documents == "hnsw"
 
-    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
-        return {("set", "method"): "hnsw"}
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return index_state.SlotValues({("set", "method"): "hnsw"})
 
     monkeypatch.setattr(methods, "method_from", _METHOD_FROM)
     monkeypatch.setattr(index_state, "slot_values", slot_values)

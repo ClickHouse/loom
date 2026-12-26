@@ -1033,7 +1033,10 @@ async def _purge_owed(
     """The purges earlier visits' thread rewrites still owe: each runs once ClickHouse has
     its rewrite (no delivery of the head owed) and no hold covers the thread. Settled:
     those that ran, and those with nothing to purge, a document gone whole or a rewrite
-    that never committed (a head below its revision). Answers what stays owed."""
+    that never committed (a head below its revision). Under the Postgres authority the
+    step is refused (`HeadMoved`, 409) before it purges or settles while an address it
+    would settle with nothing purged has a head above the row the facts read answered,
+    or a head and no row there. Answers what stays owed."""
     if not owed:
         return {}
     uris = sorted(owed)
@@ -1049,6 +1052,8 @@ async def _purge_owed(
             settled[uri] = revision
         elif uri not in unpublished and not held.covers(source_names_of(head.tags), uri):
             due[uri] = revision
+    # Asked before the visit purges or drops: `settled` holds only what nothing is purged for.
+    await document_removals.refuse_unpublished(src.org, src.namespace, sorted(settled), heads)
     settled |= _except(due, await _purge_below(src, due))
     await _owe(src, drop=settled)
     return _except(owed, settled)

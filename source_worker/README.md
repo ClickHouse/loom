@@ -930,8 +930,10 @@ A body with another digest or of another shape answers `400 invalid` and reads n
 - `refused` with `mapping_changed`: the operation is not the one Loom approved, or the
   server does not advertise its tool once, read-only and as pinned; nothing is called.
 - `refused` with `param_invalid`: a parameter the schema refuses, or a path parameter
-  that is empty or holds a `.` or `..` segment once decoded, named in `parameter`;
-  nothing is sent. Each path parameter is one percent-encoded segment.
+  that is empty or holds a `.` or `..` segment once decoded, named in `parameter`; or
+  a request whose path and query pass 2,048 characters once percent-encoded, with
+  `parameter` null. Nothing is sent. Each path parameter is one percent-encoded
+  segment.
 - `rate_limited`: the upstream asked for a wait, in `retry_after_s` when it named one.
 - `unavailable` with `upstream_error`: the upstream failed or redirected.
 
@@ -1432,7 +1434,7 @@ request; an administrator passes that digest as `--profile-digest` when
 assigning a source. A profile with a field profile (`fields`) adds how many
 paths it keeps and redacts: `<digest>  wiki.json  fields keep=3 redact=1`. The
 worker claims only a source whose digest it holds. What a reader reaches comes
-from its profile alone: a claim names no address, root or credential. Two keys
+from its profile alone: a claim names no address, root or credential. Three keys
 are the same for every reader:
 
 - `origin`: the upstream's `https://host[:port]`, or `http://address[:port]` where
@@ -1440,6 +1442,11 @@ are the same for every reader:
 - `credential_file`: an absolute path to a file that holds a bearer credential,
   under the rules of the token file. It needs an `https` `origin`. The worker reads
   it before each request and sends it only to `origin`, following no redirect.
+- `credential`: in place of `credential_file`, the OAuth client credentials the
+  worker mints its bearer token with, a block that names the token endpoint, the
+  client id and the absolute path of its secret or private key, never a secret
+  itself. It needs an `https` `origin`
+  ([client credentials](../docs/guides/document-worker-as-a-service.md#client-credentials)).
 
 A `table` profile that reads a manifest of bucket objects (`body_format: object`) names
 a second file in its `objects` block: the bucket's credential, a JSON object with
@@ -1492,13 +1499,14 @@ approved: it connects with the profile's user and password file and prints one
 `PASS`, `FAIL` or `INFO` line a check (the profile, the connection, `readonly = 2`,
 the grants, the mapped columns' types and the columns `fields` keep, the access
 columns, the clock, unique ids, a snapshot table's count and a per-document table's
-access freshness). For a profile of objects it then checks the bucket hosts and the
-credential file, and reads the objects of the newest current rows (`--rows N`, 20
-by default) or of the rows `--row ID` names, each whole and checked against its row,
-up to `--max-bytes` (1 GiB by default), with an indented line under that check's line
-for each row that failed. A failed profile, connection, `readonly` or grant check runs no
-further one. It reads no settings file and calls no Loom op, and no line holds a
-row's value but a failed row's id, or a credential. It exits 0 when no check fails, 1
+access freshness). For a profile of objects it checks the object columns' types
+beside the mapped columns', then the bucket hosts and the credential file, and reads
+the objects of the newest current rows (`--rows N`, 20 by default) or of the rows
+`--row ID` names, each whole and checked against its row, up to `--max-bytes` (1 GiB
+by default), with an indented line under that check's line for each row that failed.
+A failed profile, connection, `readonly` or grant check runs no further one. It reads
+no settings file and calls no Loom op, and no line holds a row's value but a failed
+row's id, or a credential. It exits 0 when no check fails, 1
 when one does, and 2 when the profile file cannot be read or `--item` is not one of
 the profile's items
 ([check the table](../docs/guides/document-worker-as-a-service.md#check-the-table)).
@@ -1533,11 +1541,12 @@ endpoint: a source's status is read in Loom.
 A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
 claims a source of its own: the turn lease a claim takes holds a source to one
 turn. Each lane waits with its own jitter, and the turns share the namespace's
-rate limits and each upstream's budget. The turns of one mapped profile also share
-its mapping's `pacing`: its rate and its `concurrency` hold across them. Each turn holds its own uploads waiting
-for a batch, up to 16 MiB, and the answer its reader is reading, so the memory a
-process needs grows with its lanes. For more throughput beyond that run more
-processes under more service accounts.
+rate limits and each upstream's budget. The turns of one mapped profile also
+share its mapping's `pacing`: its rate and its `concurrency` hold across them.
+Each turn holds its own uploads waiting for a batch, up to 16 MiB, and the
+answer its reader is reading, so the memory a process needs grows with its
+lanes. For more throughput beyond that run more processes under more service
+accounts.
 
 In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
 `config.json`, and the CA roots when `loom_ca_file` names them, under

@@ -75,6 +75,24 @@ class AssistantOps:
             "_ops.AssistantAskOutput", await self._agent.call("assistant.ask", body, **options)
         )
 
+    async def feedback_list(
+        self, body: _ops.AssistantFeedbackListBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackListOutput:
+        """`assistant.feedback.list`."""
+        return cast(
+            "_ops.AssistantFeedbackListOutput",
+            await self._agent.call("assistant.feedback.list", body, **options),
+        )
+
+    async def feedback_submit(
+        self, body: _ops.AssistantFeedbackSubmitBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackSubmitOutput:
+        """`assistant.feedback.submit`."""
+        return cast(
+            "_ops.AssistantFeedbackSubmitOutput",
+            await self._agent.call("assistant.feedback.submit", body, **options),
+        )
+
 
 class AuditOps:
     """The `audit.*` operations."""
@@ -1616,6 +1634,34 @@ class FactsOps:
         )
 
 
+class GovernanceOps:
+    """The `governance.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def declassify(
+        self, body: _ops.GovernanceDeclassifyBody | None = None, /, **options: Any
+    ) -> _ops.GovernanceDeclassifyOutput:
+        """`governance.declassify`."""
+        return cast(
+            "_ops.GovernanceDeclassifyOutput",
+            await self._agent.call("governance.declassify", body, **options),
+        )
+
+    async def labelled_list(
+        self, body: _ops.GovernanceLabelledListBody | None = None, /, **options: Any
+    ) -> _ops.GovernanceLabelledListOutput:
+        """`governance.labelled_list`."""
+        return cast(
+            "_ops.GovernanceLabelledListOutput",
+            await self._agent.call("governance.labelled_list", body, **options),
+        )
+
+
 class GrantsOps:
     """The `grants.*` operations."""
 
@@ -2574,6 +2620,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.live", body, **options),
         )
 
+    async def source_locate(
+        self, body: _ops.KnowledgeSourceLocateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLocateOutput:
+        """`knowledge.source.locate`."""
+        return cast(
+            "_ops.KnowledgeSourceLocateOutput",
+            await self._agent.call("knowledge.source.locate", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:
@@ -2851,6 +2906,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSuitesAddDraftOutput",
             await self._agent.call("knowledge.suites.add_draft", body, **options),
+        )
+
+    async def suites_decision_sample(
+        self, body: _ops.KnowledgeSuitesDecisionSampleBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesDecisionSampleOutput:
+        """`knowledge.suites.decision_sample`."""
+        return cast(
+            "_ops.KnowledgeSuitesDecisionSampleOutput",
+            await self._agent.call("knowledge.suites.decision_sample", body, **options),
         )
 
     async def suites_dismiss_drafts(
@@ -5755,6 +5819,7 @@ _GROUPS: dict[str, Any] = {
     "experiment": ExperimentOps,
     "extraction_policy": ExtractionPolicyOps,
     "facts": FactsOps,
+    "governance": GovernanceOps,
     "grants": GrantsOps,
     "help": HelpOps,
     "hypothesis": HypothesisOps,
@@ -5821,6 +5886,7 @@ class OpsClient:
     experiment: ExperimentOps
     extraction_policy: ExtractionPolicyOps
     facts: FactsOps
+    governance: GovernanceOps
     grants: GrantsOps
     help: HelpOps
     hypothesis: HypothesisOps

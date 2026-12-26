@@ -70,7 +70,8 @@ async def told(
     """What `op`, addressed to `team`, says when it found nothing in `namespaces`. `whole`:
     those and the ones it ended before, when it can end before any. `unread`: the namespaces
     of its reads that failed. `notes`: what became of its read of the caller's private notes
-    about `team`."""
+    about `team`; notes an `entity_type` left unread (`untyped`) are not named to the caller,
+    whose `type_check` says why, and the team's sentence names them as read."""
     # Whether the read looks for this caller's notes; None when that is not known. After a
     # failed read of the notes the question would wait as long again.
     theirs = None if notes == "failed" else bool(notes)
@@ -79,7 +80,12 @@ async def told(
     named, cut = theirs is not False, notes == "cut"
     missed = named and (cut or theirs is None)
     return Told(
-        sentence(namespaces, private=named and not missed, unread=unread, private_unread=missed),
+        sentence(
+            namespaces,
+            private=named and not missed and notes != "untyped",
+            unread=unread,
+            private_unread=missed,
+        ),
         sentence(
             whole or namespaces,
             private=named and not cut,

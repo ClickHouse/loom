@@ -43,7 +43,7 @@ import {
   type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
-import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { LABELLED_KIND, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -92,7 +92,7 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
-import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
+import { PAGE_OP_MIN_ROLE, callReason, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
@@ -111,6 +111,7 @@ import {
 } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useMemoryById } from "../../lib/useMemoryById";
+import { isMemoryNamespace } from "../../lib/namespace";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
@@ -166,6 +167,9 @@ const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ de
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
 const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({ default: m.OtherDecisionsPanel })));
 const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default: m.LinkAuditsPanel })));
+// The Labelled outputs tab's code loads the same way, with its client and the declassify
+// dialog.
+const LabelledOutputsPanel = lazy(() => import("./LabelledOutputs").then((m) => ({ default: m.LabelledOutputsPanel })));
 
 /**
  * Review queue — what waits for a person in a namespace, in two groups.
@@ -201,6 +205,10 @@ const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default
  *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's
  *                  drafted answers
+ *   - Labelled outputs: the rows a run derived that stay hidden behind the namespaces it
+ *                  read, for a caller who holds a declassify role or answers for a target,
+ *                  each declassified after a dry run; also the one tab of a namespace that
+ *                  holds no memory
  *   - Other:       what else waits for a decision, by kind, each row opening where it is
  *                  settled
  *
@@ -235,6 +243,7 @@ type QueueTab =
   | "upstream"
   | "link_audits"
   | "entity_suggestions"
+  | "labelled"
   | "other";
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
@@ -280,6 +289,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   upstream: UPSTREAM_TAB,
   link_audits: "Link audits",
   entity_suggestions: "Entity suggestions",
+  labelled: "Labelled outputs",
   other: "Other",
 };
 
@@ -398,6 +408,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
+  { tab: "labelled", kinds: [LABELLED_KIND], icon: "lock" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
 /** The To decide tabs that also show history (exceptions, duplicate repairs and merges,
@@ -411,6 +422,7 @@ const ALSO_BROWSED: readonly QueueTab[] = [
   "reports",
   "meetings_chat",
   "link_audits",
+  "labelled",
 ];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
@@ -440,9 +452,51 @@ const REVIEW_TASKS: readonly [QueueTab, string][] = [
   ["corrections", "Check a proposed fix and its evidence"],
 ];
 
-function ReviewTasks({ onPick }: { onPick: (tab: QueueTab) => void }) {
+const NEEDS_NAMESPACE = "Needs a token that can read the whole namespace.";
+const LINK_SCOPE =
+  "Accepting a link needs access to the whole namespace. Writers can still accept individual kinds and reject suggestions.";
+const NARROW_TASKS: Partial<Record<QueueTab, string>> = {
+  reports: NEEDS_NAMESPACE,
+  corrections: NEEDS_NAMESPACE,
+  stewardship: NEEDS_NAMESPACE,
+  schema_checks: NEEDS_NAMESPACE,
+  curator: NEEDS_NAMESPACE,
+  definitions: NEEDS_NAMESPACE,
+  exceptions: NEEDS_NAMESPACE,
+  skills: NEEDS_NAMESPACE,
+  labelled: NEEDS_NAMESPACE,
+  upstream: NEEDS_NAMESPACE,
+  entity_suggestions: NEEDS_NAMESPACE,
+  meetings_chat: NEEDS_NAMESPACE,
+  learnings: NEEDS_NAMESPACE,
+  other: NEEDS_NAMESPACE,
+  suggestions: LINK_SCOPE,
+  proposals: "Decisions need a token that can read the whole namespace.",
+  conflicts: "You can check conflicts in scope. Resolving them needs a token that can read the whole namespace.",
+  duplicates: "Checking duplicate memories needs a token that can read the whole namespace.",
+  auto: "The audit history and undo need a token that can read the whole namespace.",
+};
+
+const NEEDS_USER =
+  "This list needs a token for one specific user or the whole namespace. It cannot choose a user or session for you.";
+const UNBOUND_TASKS = {
+  ...NARROW_TASKS,
+  conflicts: NEEDS_USER,
+  proposals: `To read your own proposals, use a token for one specific user. ${NARROW_TASKS.proposals}`,
+  auto: NEEDS_USER,
+  suggestions: NEEDS_USER,
+};
+
+function ReviewTasks({
+  onPick,
+  access,
+}: {
+  onPick: (tab: QueueTab) => void;
+  access: Partial<Record<QueueTab, string | null>>;
+}) {
   const [open, setOpen] = useState(false);
   const guide = useRef<HTMLDetailsElement>(null);
+  const taskId = useId();
   return (
     <details
       ref={guide}
@@ -459,15 +513,22 @@ function ReviewTasks({ onPick }: { onPick: (tab: QueueTab) => void }) {
                 type="button"
                 size="sm"
                 className="whitespace-normal text-left"
+                aria-label={task}
+                aria-describedby={`${taskId}-${destination}`}
                 onClick={() => {
                   if (guide.current) guide.current.open = false;
                   onPick(destination);
                   focusViewHeading();
                 }}
               >
-                {task}
+                <span className="block">
+                  {task}
+                  <span id={`${taskId}-${destination}`} className="block text-xs text-text-muted">
+                    <span className="block">{QUEUE_TABS[destination]}</span>{" "}
+                    {access[destination] && <span className="block">{access[destination]}</span>}
+                  </span>
+                </span>
               </Link>
-              <div className="text-xs text-text-muted">{QUEUE_TABS[destination]}</div>
             </div>
           ))}
         </nav>
@@ -478,6 +539,14 @@ function ReviewTasks({ onPick }: { onPick: (tab: QueueTab) => void }) {
 
 /** The worklist's answer for the page: null until it is read, `failed` when it could not be. */
 type Work = ReviewWork | "failed" | null;
+
+/** The answer on a namespace that holds no memory, whose worklist is not read: every memory
+ *  queue is shown none. */
+const NO_MEMORY_WORK: ReviewWork = {
+  counts: {},
+  hidden: DECIDE.flatMap((d) => (d.tab === "labelled" ? [] : d.kinds)),
+  unknown: [],
+};
 
 /** What a To decide tab holds by `work`: `hidden` when the caller's role is shown none of
  *  its kinds, `unknown` when no count is known, or the total is a floor of 0 (a read cut
@@ -498,6 +567,36 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
 /** Whether a To decide tab's count says something waits in it. */
 const waits = (w: ReturnType<typeof tabWork> | undefined): w is KindCount =>
   w !== null && typeof w === "object" && w.n > 0;
+function countNotice(
+  work: Work,
+  wholeNamespace: boolean,
+  tabs: readonly { tab: QueueTab; kinds: readonly string[]; work: ReturnType<typeof tabWork> }[],
+  reports: ReturnType<typeof tabWork>,
+  corrections: ReturnType<typeof tabWork>,
+): string | null {
+  if (!wholeNamespace) return "This token can read only part of the namespace. Queue counts are unavailable.";
+  if (work === "failed") return "Queue counts are unavailable. Open a list to check for work.";
+  const unknown = tabs.flatMap((d) => {
+    // The sidebar supplies the Labelled outputs count separately.
+    if (d.tab === "labelled") return d.work === "unknown" ? [QUEUE_TABS.labelled] : [];
+    // A known count for one list can mask a missing count on another.
+    if (d.tab !== "reports") {
+      const missing = d.kinds.filter((k) => tabWork(work, [k]) === "unknown");
+      if (!missing.length) return [];
+      if (d.tab === "suggestions" && missing.length === 1) {
+        const list = missing[0] === SUGGESTION_KIND ? "links and kinds" : "change requests";
+        return [`${QUEUE_TABS.suggestions} (${list})`];
+      }
+      return [QUEUE_TABS[d.tab]];
+    }
+    const missing: string[] = [];
+    if (reports === "unknown") missing.push(QUEUE_TABS.reports);
+    if (corrections === "unknown") missing.push(QUEUE_TABS.corrections);
+    return missing;
+  });
+  if (!unknown.length) return null;
+  return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
+}
 
 function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
   return waits(count) ? `${label} (${fmtInt(count.n)}${count.capped ? "+" : ""})` : label;
@@ -546,30 +645,46 @@ export function ReviewQueue() {
   const held = useStore((s) => s.reviewWork[scopeKey]);
   // A token narrowed below the namespace is refused the worklist, as the sidebar's badge
   // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
-  // count. The suggestions' panel reads within the token's scope.
-  const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
+  // count. The memory lists send no user or session ID, so only the token can supply it.
+  const { readScope, pinned } = memoryReadLimits(storedToken(), whoami);
+  const wholeNamespace = !readScope;
+  const readsMemory = wholeNamespace || (readScope === "own_user" && pinned);
+  const narrowTasks = readsMemory ? NARROW_TASKS : UNBOUND_TASKS;
+  // A namespace that holds no memory (a collection, a code index) has no memory queue: the
+  // page lists its labelled outputs alone, and reads no worklist count.
+  const myNamespaces = useStore((s) => s.myNamespaces);
+  const memory = isMemoryNamespace(identity.namespace, myNamespaces);
+  // The labelled outputs: counted by the sidebar's poll for a caller whose whoami says it
+  // reviews some, and offered to it and to a namespace's admin, who reaches the targets it
+  // answers for from there.
+  const declassifies = whoami?.declassifies === true;
+  const labelledCount = useStore((s) => s.adminBadges?.labelled);
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
   const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace) return;
+      if (!wholeNamespace || !memory) return;
       const scope = `${identity.org}/${identity.namespace}`;
       sharedSuggestionCount(identity, entityAdmin).then(
         (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
         () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin],
+    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin, memory],
   );
   const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
   const suggestedHere = here?.links;
   const entityHere = here?.entities;
   const work: Work = useMemo(
     () =>
-      wholeNamespace ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere) : "failed",
-    [wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
+      !memory
+        ? NO_MEMORY_WORK
+        : wholeNamespace
+          ? withEntitySuggestions(withSuggestions(held, suggestedHere), entityAdmin, entityHere)
+          : "failed",
+    [memory, wholeNamespace, held, suggestedHere, entityAdmin, entityHere],
   );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
@@ -578,11 +693,11 @@ export function ReviewQueue() {
   const [moved, setMoved] = useState("");
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace) return;
+      if (!wholeNamespace || !memory) return;
       const settled = () => live() && setReadFor(scopeKey);
       readReviewCounts({ org: identity.org, namespace: identity.namespace }).then(settled, settled);
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace],
+    [identity.org, identity.namespace, decisions, wholeNamespace, memory],
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
@@ -609,6 +724,8 @@ export function ReviewQueue() {
   const reads: Partial<Record<QueueTab, boolean>> = {
     conflicts: true,
     proposals: proposalsReason === null,
+    skills: callReason("skill.save", queueRole, whoami, identity.namespace) === null,
+    document_drafts: callReason("knowledge.draft_decide", queueRole, whoami, identity.namespace) === null,
     suggestions: callReason("memory.suggestions", queueRole, whoami, identity.namespace) === null,
     duplicates: duplicatesReason === null,
     definitions:
@@ -618,7 +735,21 @@ export function ReviewQueue() {
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
     link_audits: linkAuditsReason === null,
     entity_suggestions: entityAdmin,
+    labelled: wholeNamespace && (declassifies || role === "admin"),
   };
+  // What the Labelled outputs tab holds, which the worklist's answer does not count: the
+  // sidebar's poll counts it for a caller whose whoami says it reviews some, and nothing
+  // waits for any other caller's review.
+  const labelledWork: ReturnType<typeof tabWork> = !roleKnown
+    ? null
+    : !reads.labelled
+      ? "hidden"
+      : !declassifies
+        ? { n: 0, capped: false, settleRole: "" }
+        : typeof labelledCount === "number"
+          ? { n: labelledCount, capped: false, settleRole: "" }
+          : "unknown";
+  const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
@@ -630,7 +761,10 @@ export function ReviewQueue() {
   // The tab picked or asked for by the address (`?tab=`), so a link, a reload and Back
   // reopen it. With none, the page opens the first To decide tab that holds something once
   // the counts are read (`choose`), and null says nothing waits.
-  const [view, setTab] = useState<QueueTab | null>(readTab);
+  const [requested, setTab] = useState<QueueTab | null>(readTab);
+  // A link into a code or tracker namespace can only open labelled outputs.
+  // Check current access for an explicit link even if the initial lookup failed.
+  const view = memory ? requested : requested || (roleKnown && (declassifies || role === "admin")) ? "labelled" : null;
   const tab = parentTab(view);
   const [choose, setChoose] = useState(() => readTab() === null);
   // A link or browser history can change the tab without remounting the page. An address
@@ -640,18 +774,19 @@ export function ReviewQueue() {
     const sync = () => {
       // Settings owns `tab` too, and a navigation carries it between the two pages.
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
-      const next = readTab();
-      if (!next) return;
+      const linked = readTab();
+      if (!linked) return;
+      const next = memory ? linked : "labelled";
       // An address that names a tab while the first count is read keeps it.
       setChoose(false);
-      // A tab opened for a `correction` alone is written, so it outlives that correction.
-      if (next === "corrections" && urlParam("tab") === null) setViewParam("tab", next);
+      // Keep Back and reload on the same panel, including a link with only a correction.
+      if (next !== linked || (next === "corrections" && urlParam("tab") === null)) setViewParam("tab", next);
       setTab(next);
     };
     sync();
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
-  }, [navSeq]);
+  }, [navSeq, memory]);
   // A namespace switch starts over: the previous namespace's tab, and the filters that go
   // with their tabs, do not outlive it. The open tab stays while the new counts are read,
   // so its panel moves to the new namespace in place. The mount keeps the tab the address
@@ -673,7 +808,8 @@ export function ReviewQueue() {
   // waits in it, for a role that reads it, and again after a review made on that tab, the
   // one decision that marks or reopens one.
   const meetings = tabWork(work, ["discussion_decision"]);
-  const meetingsIdle = roleKnown && reads.meetings_chat === true && typeof meetings === "object" && meetings?.n === 0;
+  const meetingsIdle =
+    wholeNamespace && roleKnown && reads.meetings_chat === true && typeof meetings === "object" && meetings?.n === 0;
   const [marked, setMarked] = useState<{ scope: string; any: boolean } | null>(null);
   const [meetingsReviews, setMeetingsReviews] = useState(0);
   useAbortableEffect(
@@ -687,27 +823,35 @@ export function ReviewQueue() {
   );
   // A To decide tab shows while something of it waits, or while its count is not known to
   // a role not known to be refused it.
+  const readable = (d: { tab: QueueTab }) => !roleKnown || reads[d.tab] !== false;
+  const reports = tabWork(work, ["report"]);
+  const corrections = tabWork(work, ["correction"]);
   const offered = (d: (typeof DECIDE)[number]) => {
-    const w = tabWork(work, d.kinds);
-    return w === "unknown" ? !(roleKnown && reads[d.tab] === false) : waits(w);
+    const w = workOf(d.kinds);
+    if (d.tab === "reports" && w === "unknown" && roleKnown) {
+      return (canReadReports && reports === "unknown") || (canReadCorrections && corrections === "unknown");
+    }
+    return w === "unknown" ? readable(d) : waits(w);
   };
   // A queue that holds more than what waits is under Browse while nothing of it waits, and
   // while the counts are read, for a role that reads it.
   const browses = (t: QueueTab) =>
     ALSO_BROWSED.includes(t) &&
+    (memory || t === "labelled") &&
     roleKnown &&
     reads[t] === true &&
     (t !== "meetings_chat" || t === tab || (marked?.scope === scopeKey && marked.any));
   // The tab that is open stays, so the last decision in it does not take it away: under To
   // decide, unless Browse holds it and nothing waited in it while it was open (`keptOpen`).
-  const decide = DECIDE.map((d) => ({ ...d, work: tabWork(work, d.kinds) })).filter(
+  const decide = DECIDE.map((d) => ({ ...d, work: workOf(d.kinds) })).filter(
     (d) => offered(d) || (d.tab === tab && (!browses(d.tab) || keptOpen === `${scopeKey}/${d.tab}`)),
   );
   const browse = [
     ...BROWSE.filter(
       (b) =>
         b.tab === tab ||
-        (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true),
+        (memory &&
+          (b.tab === "auto" ? autoReadable : b.tab === "curator" ? roleKnown && curatorReason === null : true)),
     ),
     ...DECIDE.filter((d) => browses(d.tab) && !decide.some((x) => x.tab === d.tab)),
   ];
@@ -715,8 +859,6 @@ export function ReviewQueue() {
   // count is not known (a count cut short before it found any is not known), so a
   // namespace switch does not keep the previous namespace's tab. It waits for the role, so
   // a queue whose count is not known is not opened for a role refused it.
-  const reports = tabWork(work, ["report"]);
-  const corrections = tabWork(work, ["correction"]);
   // Prefer a known positive count, then a view whose count failed. Its list loads independently.
   const entryView = (t: QueueTab | null) => {
     if (t !== "reports" || !canReadCorrections) return t;
@@ -725,13 +867,18 @@ export function ReviewQueue() {
     if (waits(corrections)) return "corrections";
     return corrections === "unknown" && reports !== "unknown" ? "corrections" : "reports";
   };
-  const first = entryView((DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null);
-  const counted = !wholeNamespace || readFor === scopeKey;
+  // A namespace that holds no memory opens on Labelled outputs, its one tab.
+  const first =
+    entryView((DECIDE.find((d) => waits(workOf(d.kinds))) ?? DECIDE.find(offered))?.tab ?? null) ??
+    (!memory && roleKnown && reads.labelled ? "labelled" : null);
+  const counted = !memory || !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
-    if (!choose || work === null || !counted || queueRole.loading) return;
+    if (work === null || !counted || queueRole.loading) return;
+    // A later count can bring work to an empty queue. Keep an open list in place.
+    if (!choose && (tab !== null || first === null)) return;
     setChoose(false);
     setTab(first);
-  }, [choose, work, counted, first, queueRole.loading]);
+  }, [choose, tab, work, counted, first, queueRole.loading]);
   const group =
     tab !== null && browse.some((b) => b.tab === tab) && !decide.some((d) => d.tab === tab) ? "browse" : "decide";
   // The open tab moving to the other group, as a decision or a later count moves it, is
@@ -761,6 +908,12 @@ export function ReviewQueue() {
   // The open tab is scrolled into the strip's view, so an address that asks for the last
   // tab shows it.
   const strip = useRef<HTMLDivElement>(null);
+  // A count refresh can replace the empty page's shortcuts with tabs.
+  const shortcuts = useRef<HTMLElement | null>(null);
+  const attachShortcuts = useCallback((node: HTMLElement | null) => {
+    if (!node && shortcuts.current?.contains(document.activeElement)) focusViewHeading();
+    shortcuts.current = node;
+  }, []);
   useEffect(() => {
     strip.current
       ?.querySelector<HTMLElement>('[role="tab"][data-state="active"]')
@@ -807,11 +960,77 @@ export function ReviewQueue() {
         : DECIDE.find((d) => d.tab === view && d.tab !== "other");
   const decidesOwn =
     decides?.own !== undefined && callReason(decides.own, queueRole, whoami, identity.namespace) === null;
-  const decider = decides ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn) : null;
+  const decider =
+    decides && wholeNamespace ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn) : null;
   // The line under the tabs describes the open panel.
   const deciderId = useId();
   const describedBy = decider ? deciderId : undefined;
-  const help = view && TAB_HELP[view];
+  const narrowAccess = view && !wholeNamespace ? narrowTasks[view] : null;
+  const help = narrowAccess || (view && TAB_HELP[view]);
+  const panelIntro = (
+    <>
+      {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
+      {decider && (
+        <p id={deciderId} className="mt-0 mb-4 text-sm text-text-muted">
+          {decider}
+        </p>
+      )}
+    </>
+  );
+
+  // Each task opens a panel with the full reason. Keep pending membership
+  // and uncertain access distinct from a known role requirement.
+  const taskAccess = (op: keyof typeof PAGE_OP_MIN_ROLE) =>
+    needsLine(op, queueRole, whoami, identity.namespace)
+      ? `Needs ${PAGE_OP_MIN_ROLE[op]} access`
+      : callReason(op, queueRole, whoami, identity.namespace);
+  const needs = (op: GatedNamespaceOp) => needsLine(op, queueRole, whoami, identity.namespace) !== null;
+  // A member can read these lists without permission to act on them.
+  const proposalTask = () => {
+    if (proposalsReason) return proposalsReason;
+    if (role === "viewer") return "You can read proposals. Admins decide for the team.";
+    if (role === "writer")
+      return "Admins decide for the team. In your personal namespace you can keep your own session memories.";
+    return null;
+  };
+  const reportTask = () => {
+    if (!canReadReports) return taskAccess("knowledge.reports.list");
+    if (needs("knowledge.reports.submit"))
+      return "You can see your own reports. Writers file reports. Admins investigate.";
+    const submitReason = callReason("knowledge.reports.submit", queueRole, whoami, identity.namespace);
+    if (submitReason) return submitReason;
+    if (needs("knowledge.reports.update")) return "You can file and view your own reports. Admins investigate.";
+    return reports === "hidden" ? "The team total is hidden for this account." : null;
+  };
+  const access = !wholeNamespace
+    ? narrowTasks
+    : roleKnown
+      ? {
+          curator: taskAccess("curator.status"),
+          auto: autoReason,
+          duplicates: taskAccess("memory.dedup_list") ?? taskAccess("knowledge.dedup_list"),
+          proposals: proposalTask(),
+          skills: taskAccess("skill.save"),
+          reports: reportTask(),
+          corrections: taskAccess("knowledge.corrections.list"),
+          stewardship:
+            taskAccess("stewardship.list") ??
+            (needs("stewardship.assign") ? "Admins set the schedule. Signed-in writers can record reviews." : null),
+          schema_checks:
+            taskAccess("knowledge.schema_checks.list") ??
+            (needs("knowledge.schema_checks.set") ? "Writers can run checks. Admins attach them." : null),
+        }
+      : {};
+  const notice =
+    counted && group === "decide"
+      ? countNotice(
+          work,
+          wholeNamespace,
+          decide.filter(readable),
+          canReadReports ? reports : null,
+          canReadCorrections ? corrections : null,
+        )
+      : null;
 
   return (
     <PageContainer>
@@ -819,36 +1038,51 @@ export function ReviewQueue() {
         title="Review queue"
         tab={view ? QUEUE_TABS[view] : undefined}
         description={
-          help
-            ? undefined
-            : "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
+          !memory
+            ? "Only labelled outputs can be reviewed in this namespace."
+            : help
+              ? undefined
+              : "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
         }
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
-      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-5">
-        <ButtonGroup
-          aria-label="Review queue"
-          options={GROUPS}
-          selected={group}
-          onClick={(v) => {
-            if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
-          }}
-        />
-        <ReviewTasks key={scopeKey} onPick={pick} />
-        <p className="sr-only" aria-live="polite">
-          {moved}
+      {memory && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-5">
+          <ButtonGroup
+            aria-label="Review queue"
+            options={GROUPS}
+            selected={group}
+            onClick={(v) => {
+              if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
+            }}
+          />
+          <ReviewTasks key={scopeKey} onPick={pick} access={access} />
+          <p className="sr-only" aria-live="polite">
+            {moved}
+          </p>
+        </div>
+      )}
+      {notice && (
+        <p className="mt-0 mb-3 text-sm text-text-muted" role="note">
+          {notice}
         </p>
-      </div>
+      )}
       {tab === null ? (
-        choose || work === null ? (
+        choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />
         ) : (
           <>
             <p className="m-0 text-sm text-text-muted" role="status">
-              Nothing waits for a decision in {identity.namespace}.
+              {work !== "failed" && work.hidden.length > 0
+                ? `No decisions are waiting in the queues you can see in ${identity.namespace}.`
+                : `Nothing waits for a decision in ${identity.namespace}.`}
             </p>
-            <nav aria-label="Browse the review queue" className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
+            <nav
+              ref={attachShortcuts}
+              aria-label="Browse the review queue"
+              className="mt-4 flex flex-wrap gap-x-4 gap-y-2"
+            >
               {browse.map(({ tab: destination }) => (
                 <Link
                   component="button"
@@ -889,13 +1123,8 @@ export function ReviewQueue() {
                   ))}
             </Tabs.TriggersList>
           </div>
-          {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
-          {decider && (
-            <p id={deciderId} className="mt-0 mb-4 text-sm text-text-muted">
-              {decider}
-            </p>
-          )}
           <Tabs.Content value="conflicts" aria-describedby={describedBy}>
+            {panelIntro}
             <div className="mb-4">
               <ButtonGroup
                 aria-label="Conflict views"
@@ -909,70 +1138,92 @@ export function ReviewQueue() {
                 }}
               />
             </div>
-            {view === "exceptions" ? (
-              <AllowlistPanel
-                onDefinitions={() => {
-                  pick("definitions");
-                  focusViewHeading();
-                }}
-              />
-            ) : (
-              <ConflictsPanel />
-            )}
+            {view === "exceptions"
+              ? wholeNamespace && (
+                  <AllowlistPanel
+                    onDefinitions={() => {
+                      pick("definitions");
+                      focusViewHeading();
+                    }}
+                  />
+                )
+              : readsMemory && <ConflictsPanel key={String(wholeNamespace)} wholeNamespace={wholeNamespace} />}
           </Tabs.Content>
           <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
-            <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
-              <DiscussionReviewTab
-                key={scopeKey}
-                marked={markedFirst}
-                onReviewed={() => {
-                  reviewDecided();
-                  setMeetingsReviews((n) => n + 1);
-                }}
-              />
-            </Suspense>
+            {wholeNamespace && (
+              <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
+                <DiscussionReviewTab
+                  key={scopeKey}
+                  marked={markedFirst}
+                  onReviewed={() => {
+                    reviewDecided();
+                    setMeetingsReviews((n) => n + 1);
+                  }}
+                />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="learnings" aria-describedby={describedBy}>
-            <LearningsPanel resolves={resolves} onDecided={reviewDecided} />
+            {panelIntro}
+            {wholeNamespace && <LearningsPanel resolves={resolves} onDecided={reviewDecided} />}
           </Tabs.Content>
-          {autoReason && (
+          {(!readsMemory || autoReason) && (
             <Tabs.Content value="auto">
-              <p className="m-0 text-sm text-text-muted">{autoReason}</p>
+              {panelIntro}
+              {readsMemory && <p className="m-0 text-sm text-text-muted">{autoReason}</p>}
             </Tabs.Content>
           )}
-          {!autoReason && autoOpened && (
+          {readsMemory && !autoReason && (autoOpened || tab === "auto") && (
             // Kept mounted once opened, so its loaded pages and Undo outcomes survive a tab
             // switch; a namespace switch drops it.
             <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
+              {tab === "auto" && panelIntro}
               {/* Keyed by namespace: another namespace's rows are a new panel. */}
-              <AutoResolvedPanel key={scopeKey} active={tab === "auto"} />
+              <AutoResolvedPanel
+                key={`${scopeKey}/${wholeNamespace}`}
+                active={tab === "auto"}
+                wholeNamespace={wholeNamespace}
+              />
             </Tabs.Content>
           )}
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
-            {proposalsReason ? (
-              <p className="m-0 text-sm text-text-muted">{proposalsReason}</p>
-            ) : (
-              <ProposalsPanel key={scopeKey} />
-            )}
+            {readsMemory &&
+              (proposalsReason ? (
+                <p className="m-0 text-sm text-text-muted">{proposalsReason}</p>
+              ) : (
+                <ProposalsPanel
+                  key={`${scopeKey}/${wholeNamespace}`}
+                  scopeReason={wholeNamespace ? null : NEEDS_NAMESPACE}
+                />
+              ))}
           </Tabs.Content>
           <Tabs.Content value="suggestions" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's suggestions are a new panel. It reads
                 each time the tab opens. */}
-            <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
-              <SuggestionsPanel key={scopeKey} />
-            </Suspense>
+            {readsMemory && (
+              <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
+                <SuggestionsPanel key={scopeKey} linkReason={wholeNamespace ? null : LINK_SCOPE} />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="skills" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel lists
                 for a role that decides on a draft, and tells any other what it needs. It
                 reads each time the tab opens. */}
-            <Suspense fallback={<TableSkeleton label="Loading skill drafts" />}>
-              <SkillDraftsPanel key={scopeKey} />
-            </Suspense>
+            {wholeNamespace && (
+              <Suspense fallback={<TableSkeleton label="Loading skill drafts" />}>
+                <SkillDraftsPanel key={scopeKey} />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="document_drafts" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel reads
                 for a writer, and tells any other what it needs. It reads each time the tab
                 opens. */}
@@ -981,46 +1232,63 @@ export function ReviewQueue() {
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="duplicates" aria-describedby={describedBy}>
+            {panelIntro}
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
-              <DuplicatesPanel key={scopeKey} onDecided={reviewDecided} />
+              <DuplicatesPanel key={scopeKey} wholeNamespace={wholeNamespace} onDecided={reviewDecided} />
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>
-            <ReviewGuide view="definitions" />
-            {/* Keyed by namespace: another namespace's definitions are a new panel. Always
+            {panelIntro}
+            {wholeNamespace && (
+              <>
+                <ReviewGuide view="definitions" />
+                {/* Keyed by namespace: another namespace's definitions are a new panel. Always
                 mounted while the tab is open: the panel shows the reason itself. */}
-            <Suspense fallback={<TableSkeleton label="Loading definitions" />}>
-              <DefinitionsPanel
-                key={scopeKey}
-                listReason={definitionsReason}
-                onDecided={reviewDecided}
-                term={term}
-                onClearTerm={() => {
-                  setViewParam("term", null);
-                  setTermCleared((n) => n + 1);
-                }}
-              />
-            </Suspense>
+                <Suspense fallback={<TableSkeleton label="Loading definitions" />}>
+                  <DefinitionsPanel
+                    key={scopeKey}
+                    listReason={definitionsReason}
+                    onDecided={reviewDecided}
+                    term={term}
+                    onClearTerm={() => {
+                      setViewParam("term", null);
+                      setTermCleared((n) => n + 1);
+                    }}
+                  />
+                </Suspense>
+              </>
+            )}
           </Tabs.Content>
           <Tabs.Content value="stewardship">
-            <ReviewGuide view="stewardship" />
-            {/* Keyed by namespace: another namespace's stewards are a new panel. It reads each
+            {panelIntro}
+            {wholeNamespace && (
+              <>
+                <ReviewGuide view="stewardship" />
+                {/* Keyed by namespace: another namespace's stewards are a new panel. It reads each
                 time the tab opens. */}
-            <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
-              <StewardshipPanel key={scopeKey} />
-            </Suspense>
+                <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
+                  <StewardshipPanel key={scopeKey} />
+                </Suspense>
+              </>
+            )}
           </Tabs.Content>
           <Tabs.Content value="schema_checks">
-            <ReviewGuide view="schema_checks" />
-            {/* Keyed by namespace: another namespace's checks are a new panel. It reads each
+            {panelIntro}
+            {wholeNamespace && (
+              <>
+                <ReviewGuide view="schema_checks" />
+                {/* Keyed by namespace: another namespace's checks are a new panel. It reads each
                 time the tab opens. */}
-            <Suspense fallback={<TableSkeleton label="Loading schema checks" />}>
-              <SchemaChecksPanel key={scopeKey} />
-            </Suspense>
+                <Suspense fallback={<TableSkeleton label="Loading schema checks" />}>
+                  <SchemaChecksPanel key={scopeKey} />
+                </Suspense>
+              </>
+            )}
           </Tabs.Content>
           <Tabs.Content value="reports" aria-describedby={describedBy}>
+            {panelIntro}
             <div className="mb-4">
               <ButtonGroup
                 aria-label="Report views"
@@ -1034,40 +1302,49 @@ export function ReviewQueue() {
                 }}
               />
             </div>
-            {view === "reports" && canReadCorrections && corrections === "unknown" && (
+            {wholeNamespace && view === "reports" && canReadCorrections && corrections === "unknown" && (
               <p className="mt-0 mb-3 text-sm text-text-muted">
                 The correction count is unavailable. Open Corrections to check the list.
               </p>
             )}
-            {view === "corrections" && canReadReports && reports === "unknown" && (
+            {wholeNamespace && view === "corrections" && canReadReports && reports === "unknown" && (
               <p className="mt-0 mb-3 text-sm text-text-muted">
                 The report count is unavailable. Open Reports to check the list.
               </p>
             )}
-            <ReviewGuide key={view} view={view === "corrections" ? "corrections" : "reports"} />
-            {view === "corrections" ? (
-              <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
-                <CorrectionsPanel key={scopeKey} />
-              </Suspense>
-            ) : (
-              <Suspense fallback={<TableSkeleton label="Loading reports" />}>
-                <ReportsPanel key={scopeKey} />
-              </Suspense>
+            {wholeNamespace && (
+              <>
+                <ReviewGuide key={view} view={view === "corrections" ? "corrections" : "reports"} />
+                {view === "corrections" ? (
+                  <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
+                    <CorrectionsPanel key={scopeKey} />
+                  </Suspense>
+                ) : (
+                  <Suspense fallback={<TableSkeleton label="Loading reports" />}>
+                    <ReportsPanel key={scopeKey} />
+                  </Suspense>
+                )}
+              </>
             )}
           </Tabs.Content>
           <Tabs.Content value="curator">
+            {panelIntro}
             {/* Keyed by namespace: another namespace's findings are a new panel. It reads each
                 time the tab opens, and tells a role that cannot read the report what it needs. */}
-            <CuratorPanel key={scopeKey} />
+            {wholeNamespace && <CuratorPanel key={scopeKey} />}
           </Tabs.Content>
           <Tabs.Content value="upstream" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's notes are a new panel. It reads each
                 time the tab opens. */}
-            <Suspense fallback={<TableSkeleton label={UPSTREAM_LOADING} />}>
-              <UpstreamChangesPanel key={scopeKey} />
-            </Suspense>
+            {wholeNamespace && (
+              <Suspense fallback={<TableSkeleton label={UPSTREAM_LOADING} />}>
+                <UpstreamChangesPanel key={scopeKey} />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="link_audits" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's extractors are a new panel. */}
             {linkAuditsReason ? (
               <p className="m-0 text-sm text-text-muted">{linkAuditsReason}</p>
@@ -1078,17 +1355,33 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="entity_suggestions" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's pairs are a new panel. The panel lists
                 for a namespace admin, and tells any other role what it needs. */}
-            <Suspense fallback={<TableSkeleton label="Loading entity suggestions" />}>
-              <EntitySuggestionsPanel key={scopeKey} />
-            </Suspense>
+            {wholeNamespace && (
+              <Suspense fallback={<TableSkeleton label="Loading entity suggestions" />}>
+                <EntitySuggestionsPanel key={scopeKey} />
+              </Suspense>
+            )}
+          </Tabs.Content>
+          <Tabs.Content value="labelled" aria-describedby={describedBy}>
+            {panelIntro}
+            {/* Keyed by namespace: another namespace's labelled outputs are a new panel. It
+                reads each time the tab opens. */}
+            {wholeNamespace && (
+              <Suspense fallback={<TableSkeleton label="Loading labelled outputs" />}>
+                <LabelledOutputsPanel key={scopeKey} />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="other">
+            {panelIntro}
             {/* Keyed by namespace: another namespace's kinds are a new panel. */}
-            <Suspense fallback={<TableSkeleton label="Loading what else waits" />}>
-              <OtherDecisionsPanel key={scopeKey} kinds={OTHER_KINDS} />
-            </Suspense>
+            {wholeNamespace && (
+              <Suspense fallback={<TableSkeleton label="Loading what else waits" />}>
+                <OtherDecisionsPanel key={scopeKey} kinds={OTHER_KINDS} />
+              </Suspense>
+            )}
           </Tabs.Content>
         </Tabs>
       )}
@@ -1316,6 +1609,27 @@ function RelatedMemories({
   );
 }
 
+const REVIEW_REASON = {
+  retry: "The last decision needs another look. Check the current memories before deciding.",
+  protected: "A pinned or sensitive memory needs an individual decision.",
+  unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
+  unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
+  changed: "At least one memory has changed since the comparison. Check the current versions below.",
+  contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
+  different:
+    "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.",
+  individual: "The resolver flagged this update for individual review. Check which version still applies.",
+  noOrder: "Loom could not confirm when both claims took effect. Compare their sources and dates before deciding.",
+  older: "The suggested replacement is older. Check both sources before choosing which memory to keep.",
+  sameDay: "The two claims have the same effective date. Check the sources to decide which value applies.",
+  sameTime: "The dates do not establish which claim came first. Choose which memory still applies.",
+  restored:
+    "A reviewer reversed an earlier retirement of one of these memories. Compare both before making a new decision.",
+  tied: "Two comparisons have the same time. Review the memories before choosing which to keep.",
+  missing: "No recorded comparison was found for this pair. Check both sources before deciding.",
+};
+type ManualReason = keyof typeof REVIEW_REASON;
+
 /** Only a verified update of the same fact can retire another memory in bulk. */
 function whyReviewPair(
   target: ConflictRow,
@@ -1323,27 +1637,101 @@ function whyReviewPair(
   pair: Record<string, unknown>,
   judgedSha: string,
   unsettled: boolean,
-): string | null {
-  if (unsettled) return "The last decision needs another look. Check the current memories before deciding.";
-  if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high")
-    return "A pinned or sensitive memory needs an individual decision.";
-  if (pair.action !== "flag")
-    return "The last comparison found no update to apply. Check whether both claims can be true.";
+): ManualReason | null {
+  if (unsettled) return "retry";
+  if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high") return "protected";
+  if (pair.action !== "flag") return "unchanged";
   if (!judgedSha || !target.content_sha256 || !peer.content_sha256 || !pair.memory_sha256 || !pair.peer_sha256)
-    return "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.";
+    return "unknown";
   if (
     judgedSha !== target.content_sha256 ||
     pair.memory_sha256 !== target.content_sha256 ||
     pair.peer_sha256 !== peer.content_sha256
   )
-    return "At least one memory has changed since the comparison. Check the current versions below.";
-  if (pair.verdict === "contradiction")
-    return "The resolver found a contradiction. It could not tell which memory to keep.";
-  if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true)
-    return "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.";
-  if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence))
-    return "The resolver flagged this update for individual review. Check which version still applies.";
-  return null;
+    return "changed";
+  if (pair.verdict === "contradiction") return "contradiction";
+  if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true) return "different";
+  if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence)) return "individual";
+  return checkUpdateOrder(target, peer);
+}
+
+function validClaimTime(ns: string): boolean {
+  return typeof ns === "string" && /^-?\d{1,20}$/.test(ns);
+}
+
+function ClaimTime({ order, created }: { order?: ConflictRow["claim_order"]; created?: string | null }) {
+  if (order?.dated_day)
+    return (
+      <span>
+        Effective date <time dateTime={order.dated_day}>{order.dated_day}</time>
+      </span>
+    );
+  if (order && validClaimTime(order.asserted_ns)) {
+    const time = new Date(Number(BigInt(order.asserted_ns) / 1_000_000n)).toISOString();
+    return (
+      <span>
+        Value recorded <ListTime time={time} quiet />
+      </span>
+    );
+  }
+  return created ? (
+    <span>
+      Record created <ListTime time={created} quiet />
+    </span>
+  ) : null;
+}
+
+/** Bulk acceptance compares the effective time, then the first assertion
+ * of this text. A touch or pin can change a row's version after either. */
+function checkUpdateOrder(winner: ConflictRow, loser: ConflictRow): ManualReason | null {
+  const target = winner.claim_order;
+  const peer = loser.claim_order;
+  if (
+    !target ||
+    !peer ||
+    !validClaimTime(target.effective_ns) ||
+    !validClaimTime(peer.effective_ns) ||
+    !validClaimTime(target.asserted_ns) ||
+    !validClaimTime(peer.asserted_ns)
+  )
+    return "noOrder";
+  // Restoring either value protects this pair until one of the claims changes.
+  const restored = [target.restored?.[loser.memory_id], peer.restored?.[winner.memory_id]];
+  for (const ns of restored) {
+    if (ns === undefined) continue;
+    if (!validClaimTime(ns)) return "noOrder";
+    if (BigInt(ns) > BigInt(target.asserted_ns) && BigInt(ns) > BigInt(peer.asserted_ns)) return "restored";
+  }
+  if (target.dated_day && target.dated_day === peer.dated_day) return "sameDay";
+  const difference = BigInt(target.effective_ns) - BigInt(peer.effective_ns);
+  const order = difference || BigInt(target.asserted_ns) - BigInt(peer.asserted_ns);
+  if (order === 0n) return "sameTime";
+  return order < 0n ? "older" : null;
+}
+
+/** The backlog counts memories. An update requires a comparison of this exact pair. */
+function noUpdates(queued: QueuedConflict[], manual: Map<string, ManualReason>): string {
+  let pairs = 0;
+  const totals = { missing: 0, unchanged: 0, versions: 0, individual: 0 };
+  for (const { row, peer } of queued) {
+    if (!peer) continue;
+    pairs++;
+    const reason = manual.get([row.memory_id, peer.memory_id].sort().join("/")) ?? "missing";
+    if (reason === "missing" || reason === "unchanged") totals[reason]++;
+    else if (reason === "changed" || reason === "unknown") totals.versions++;
+    else totals.individual++;
+  }
+  if (!pairs) return "None of the loaded memories flag each other. Review them one at a time.";
+  if (pairs === totals.missing)
+    return "The resolver has no saved comparisons for these pairs. Compare the two memories below.";
+  if (pairs === 1) return "Check both memories before deciding.";
+  const parts = [
+    totals.missing && `${fmtInt(totals.missing)} without a saved comparison`,
+    totals.unchanged && `${fmtInt(totals.unchanged)} with no update to apply`,
+    totals.versions && `${fmtInt(totals.versions)} with changed or unverified versions`,
+    totals.individual && `${fmtInt(totals.individual)} needing an individual decision`,
+  ].filter(Boolean);
+  return `${fmtInt(pairs)} pairs checked. ${parts.join(" · ")}. Check each pair below.`;
 }
 
 interface DecisionScope {
@@ -1395,11 +1783,12 @@ function exceeds(count: ConflictCount, before: ConflictCount) {
   );
 }
 
-function ConflictsPanel() {
+function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const identity = useIdentity();
   const beginLookup = useMemoryLookup();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
-  const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
+  const roleReason = useOpReason("conflicts.resolve", identity.namespace);
+  const resolveReason = wholeNamespace ? roleReason : NEEDS_NAMESPACE;
   const [rows, setRows] = useState<ConflictRow[] | null>(null);
   const [settledPage, setSettledPage] = useState(false);
   // The next older page (conflicts.list is keyed by version), and how many the namespace
@@ -1447,7 +1836,8 @@ function ConflictsPanel() {
   const [lastDecision, setLastDecision] = useState<"counted" | "uncounted" | null>(null);
   // The rows flagged for restating a value another row replaced: read with the queue.
   const [newFlags, setNewFlags] = useState(0);
-  const restates = useRestates(identity.org, identity.namespace, reload, rows, newFlags);
+  // Only a namespace reader can check whether a row repeats a retired value.
+  const restates = useRestates(identity.org, identity.namespace, reload, wholeNamespace ? rows : [], newFlags);
   const rowsOnlyReload = useRef<number | null>(null);
   const queueSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);
@@ -2029,7 +2419,7 @@ function ConflictsPanel() {
   const other = flip ? picked.row : picked.peer;
   const suggestions = new Map<string, ResolverSuggestion>();
   const firstByPair = new Map<string, { ts: string; hash: string }>();
-  const manual = new Map<string, string>();
+  const manual = new Map<string, ManualReason>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
     const subject = parseAuditSubject(event.subject);
@@ -2045,7 +2435,7 @@ function ConflictsPanel() {
       if (first) {
         if (first.ts === event.ts && first.hash !== event.row_hash) {
           suggestions.delete(pairKey);
-          manual.set(pairKey, "Two comparisons have the same time. Review the memories before choosing which to keep.");
+          manual.set(pairKey, "tied");
         }
         continue;
       }
@@ -2436,7 +2826,7 @@ function ConflictsPanel() {
         These memories may disagree about the same fact. Compare their values and open either key for the full memory.
       </div>
       <BacklogSummary backlog={backlog} />
-      {!suggestionsAsked && (
+      {wholeNamespace && !suggestionsAsked && (
         <div className="mb-4">
           <Button
             type="secondary"
@@ -2454,12 +2844,7 @@ function ConflictsPanel() {
             "Could not check the full resolver history. Review each conflict individually."
           ) : (
             <>
-              <span>No verified updates to review in bulk.</span>{" "}
-              {!queued.some((q) => q.peer)
-                ? "None of the loaded memories flag each other. Review them one at a time."
-                : resolverEvents.length === 0
-                  ? "The resolver has no saved comparisons for these pairs."
-                  : "Only confirmed updates to the same fact can be accepted together. Check each pair below."}
+              <span>No verified updates to review in bulk.</span> {noUpdates(queued, manual)}
               {next !== null && " Load more conflicts to check additional pairs."}
             </>
           )}
@@ -2538,6 +2923,9 @@ function ConflictsPanel() {
                         {memory.capture_origin && (
                           <span className="break-all text-xs text-text-muted">{memory.capture_origin}</span>
                         )}
+                      </div>
+                      <div className="text-xs text-text-muted mt-1">
+                        <ClaimTime order={memory.claim_order} created={memory.created_at} />
                       </div>
                       <p className="m-0 mt-1 break-words text-sm">{truncate(formatValue(memory.value), 220)}</p>
                     </div>
@@ -2634,15 +3022,12 @@ function ConflictsPanel() {
           )}
         {pair && current.memory_key && peerKey && current.memory_key !== peerKey && (
           <p className="m-0 mb-3 text-sm text-text-muted">
-            Allow both saves an exception. It can cover any text under these keys, even after edits. Check its scope in
-            Exceptions.
+            Allow both usually saves an exception for these two values. Some exceptions cover any text under the keys,
+            even after edits. Check the scope in Exceptions.
           </p>
         )}
         {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
-          <p className="m-0 mb-3 text-sm">
-            {manual.get(selectedPair) ??
-              "No recorded comparison was found for this pair. Check both sources before deciding."}
-          </p>
+          <p className="m-0 mb-3 text-sm">{REVIEW_REASON[manual.get(selectedPair) ?? "missing"]}</p>
         )}
         <section
           ref={comparison}
@@ -2658,6 +3043,7 @@ function ConflictsPanel() {
             value={current.value}
             pinned={current.pinned}
             writtenAt={current.created_at}
+            order={current.claim_order}
             sensitive={current.sensitivity === "high"}
           />
           <PeerSide
@@ -2692,7 +3078,7 @@ function ConflictsPanel() {
         />
         {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none; a
             restatement is kept or removed, not revised. */}
-        {current.sensitivity !== "high" && !restate && (
+        {wholeNamespace && current.sensitivity !== "high" && !restate && (
           <RevisionHint
             key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
             memoryId={current.memory_id}
@@ -2858,7 +3244,8 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
           ))}
         </div>
         <p className="m-0 mt-2 text-xs text-text-muted">
-          These totals count memories. A memory can appear in several conflicts.
+          These totals count memories. A memory can appear in several conflicts. Comparing it with one memory doesn't
+          cover its other pairs.
         </p>
       </details>
     </div>
@@ -3386,13 +3773,15 @@ function mergeUndone(a: Map<string, string>, b: Map<string, string>): Map<string
   return out;
 }
 
-function AutoResolvedPanel({ active }: { active: boolean }) {
+function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeNamespace: boolean }) {
   const beginLookup = useMemoryLookup(active);
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // Undo stays in view for a role that cannot restore, with the role it needs.
-  const restoreReason = callReason("memory.restore", roleRead, whoami, identity.namespace);
+  const restoreReason = wholeNamespace
+    ? callReason("memory.restore", roleRead, whoami, identity.namespace)
+    : NEEDS_NAMESPACE;
   const [rows, setRows] = useState<AutoResolvedRow[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   // The tab showed because a row exists, so a failed read must not look like an empty list.
@@ -3497,7 +3886,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
 
   useAbortableEffect(
     (signal, live) => {
-      if (!oldest) return;
+      if (!wholeNamespace || !oldest) return;
       // Re-reads from the oldest row on show up to now (audit.list has no upper bound);
       // capped at UNSUPERSEDED_MAX_PAGES, and what is known stays on screen meanwhile.
       listUnsuperseded(
@@ -3516,7 +3905,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           if (live()) setUndoneSince(oldest);
         });
     },
-    [identity.org, identity.namespace, oldest, checkedVersion],
+    [identity.org, identity.namespace, oldest, checkedVersion, wholeNamespace],
   );
 
   // A row retired again after an undo is retired, so the undo must be the later event, and
@@ -3646,7 +4035,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
       (r.current?.status === "superseded" && r.current.superseded_by !== r.superseded_by)
     )
       return "gone";
-    return known(r) ? "undo" : "checking";
+    return !wholeNamespace || known(r) ? "undo" : "checking";
   };
   const opensMemory = (r: AutoResolvedRow) =>
     !unavailable(r.memory_id) ||
@@ -4044,6 +4433,7 @@ function PeerSide({
       value={peer.value}
       pinned={peer.pinned}
       writtenAt={peer.created_at}
+      order={listed?.claim_order}
       // A high peer's value is read by key in Memories, as side A's is.
       sensitive={peer.sensitivity === "high"}
     />
@@ -4138,6 +4528,7 @@ function Side({
   value,
   pinned,
   writtenAt,
+  order,
   peerId,
   sensitive,
 }: {
@@ -4149,6 +4540,7 @@ function Side({
   pinned?: boolean;
   /** When the memory was first written (`created_at`). */
   writtenAt?: string | null;
+  order?: ConflictRow["claim_order"];
   peerId?: string;
   sensitive?: boolean;
 }) {
@@ -4185,11 +4577,7 @@ function Side({
       </div>
       <div className="flex items-center gap-2 text-xs text-text-muted tabular">
         {pinned && <span>Pinned</span>}
-        {writtenAt && (
-          <span>
-            Written <ListTime time={writtenAt} quiet />
-          </span>
-        )}
+        <ClaimTime order={order} created={writtenAt} />
       </div>
       {resting && <div className="mt-1.5 text-xs text-text-muted">{restOnThis(resting.n)}</div>}
     </Panel>

@@ -1824,12 +1824,12 @@ and shared duplicate selection by phrase completion.
    concurrently. Across several unordered namespaces, private ones are searched first
    and public ones only when no private hit clears the relevance floor.
 
-   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-   | ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it. |
-   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                  |
-   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                          |
-   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+   | ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply, or over the keys a graph proposed: [vector methods](#vector-methods-of-memory-scopes)), rank computed beside it. |
+   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                                                                                    |
+   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
    Every chunk statement excludes a known parent that the read would not serve, using
    the canonical memory row's status and time predicates. The parent match includes
@@ -1945,6 +1945,77 @@ ranking](../concepts/retrieval-and-ranking.md).
 **Why the priors are capped.** Real embedders produce a narrow cosine band. A confidence
 term plus a tag boost can exceed the gap between a good and a mediocre match.
 `LOOM_MEMORY_PRIOR_CAP` bounds the group, so a prior only reorders near-ties.
+
+### Vector methods of memory scopes
+
+The fact statement ranks a scope by the namespace's memory vector method
+(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): its memory
+`method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
+are ranked by the scan of `memory_embeddings`, which reads the codes first by the class
+default and the table's patch parts (`patch_parts.fact_codes_first`); coverage names the
+scan as the statement reads it. A scope whose method row says `hnsw` and whose graph is
+ready and vouched for is ranked from its graph in
+[`memory_vectors`](clickhouse.md#the-memory-vector-index):
+
+1. The graph read takes the nearest rows of the scope's partition, of either leg (a
+   memory's value vector and its key vector), twice `vector_hnsw_rescore_multiplier`
+   per row of the fact statement and four at least, as a key's two rows can both be
+   among them, at most `vector_index_candidate_ceiling`, and folds them into one
+   candidate per memory key at the nearer of its rows' distances. The statement holds
+   four rows per row of the search's pool, at least 60, so at the defaults (8 and
+   1,000) a search whose statement holds 60 rows asks for 960 candidates, and a
+   standard search of ten (a pool of 30) is clamped to 1,000. The statement orders by the
+   value distance, so a key row adds a row to a page only where the read missed that
+   memory's value row ([two legs](clickhouse.md#the-memory-vector-index)).
+2. The fact statement ranks those keys' rows of `memory_embeddings`, the keys in its
+   identity `PREWHERE` and in the set its [head test](clickhouse.md#the-fact-legs-head-test)
+   reads, with the scan's rank expression, order and limit and every term of the
+   request. So only a key's live head is served: a key an old version proposed is
+   ranked by its head, or left out when it has none, and filters and label removals
+   the graph cannot see still decide. A scope's page moves with its method only where
+   the candidates leave a row out. The keys are bound to that statement alone.
+3. A page shorter than the statement's limit, from a graph that gave every candidate it
+   was asked for, is read again by the scan, named `filtered` (`permission` under label
+   removals alone). The index keeps a version whose `valid_to` or `expires_at` passed,
+   and a dead version until the audit, so such a page is no fault of the graph: it is
+   not noted in `degraded`, and the next search reads the graph again. A read clamped
+   to the ceiling whose keys leave the page short falls back the same way.
+
+The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
+when the request's mode ranks by more than the vector distance, it widens the statuses
+or types, or it reads a readable shadow (`filtered`); when the graph is not built
+(`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
+30 seconds (`failed`); when the statement's rows pass half
+`vector_index_candidate_ceiling`, which a read whose candidates are half key rows cannot
+fill (`page_size`: a pool above 125 at the defaults), or the rows the candidates rescore
+pass the bound (`merging`); when the label removals the request does
+not hold keep less than `vector_filter_postfilter_min_share` of the scope's rows
+(`permission`); and when the request's filters, with those removals, keep less than
+that (`filtered`). The base of both shares is the scope's value rows in the index, the
+rows its graph proposes from: one count of the partition's `leg` column, shared by
+every search of the scope. One count of the heads the removals keep is shared by every
+set of filters searched under the same removals, and one of the heads the filters and
+removals keep by the searches that send the same filters. The last takes the filters in
+its `WHERE`, so the primary key narrows it to the granules of the request's agent, user
+or session, and is not read under removals that already keep too little. Each count is
+kept a minute whatever the query, and a process sends one at a time: searches that miss
+it while it runs wait for its answer. A count fails after a quarter second rather than
+stop where it is: the table's sort key leads with the agent, the user and the session,
+so a stopped count would hold the rows of those that sort first. Such a share is
+unknown, kept a minute too: the graph serves with the larger candidate count below,
+and a page left short falls to the scan. A count that fails otherwise, or a scope with
+no index row, gives no share, and the scan serves, named `filtered` (`permission` under
+removals alone). Under filters or removals that keep more, the read asks for
+`vector_filter_fetch_multiplier` times the candidates. `unverified` and `failed` are
+also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
+fact statement: the supplemental legs of a search (its sub-queries and set-expansion
+phrases) and a pass merged into its answer (the quality recipe's retry) search the same
+namespaces and record nothing. A scope whose `hnsw` is the
+class default, with no method row, has no graph and is ranked by the scan with no
+reason. A namespace admin sets the memory `method` row with `knowledge.vector_search_set`
+and `vector_class` `memory`, which queues the graph's build for `hnsw`
+([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
+record time runs its own statement over the versions held then and reads no graph.
 
 ### Raw turns beside memories
 
@@ -3106,10 +3177,11 @@ each cluster that holds an erased row to the mean of the rows left, and every cl
 each namespace that serves a generation and holds a document of the user, or of the held
 namespaces, since the copy's retention TTL takes rows with no record; a namespace's with
 no hold deletes the namespace's centroids with its rows
-([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition of the table holds other namespaces' rows, so the step
-drops none. The census counts the table, so a copy row a write lands after the delete
-fails the saga and its resume runs the step again. A legal hold's release runs it for the
-released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
+([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition
+of the table holds other namespaces' rows, so the step drops none. The census counts the
+table, so a copy row a write lands after the delete fails the saga and its resume runs
+the step again. A legal hold's release runs it for the released documents
+([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
@@ -3124,27 +3196,26 @@ The step also resets the index it empties
 user it first waits out every fill statement of the org's index builds, so a namespace
 whose build was copying the user's chunks holds their rows when the step reads which
 namespaces to drop. It then writes a `reset` row to the index's state for each namespace
-before the drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s
-are for the searches: one that read the state before the first `reset` may still read
-the index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
-does not wait for a fill again: a fill
-statement that is still running began after the erasure reached the user's chunks and
-copies none of them. The first row says the drop is
-pending, so a saga that stopped between the two finds the namespace again on its resume,
-when no row of the user is left in the table to name it; no other writer's `reset`
-replaces a pending one. For a namespace it waits what is left of 120 s since the
+before the drop, waits 35.25 s, drops the partitions and writes a second `reset`. The
+35.25 s are for the searches: one that read the state before the first `reset` may still
+read the index, and none returns a chunk of the user, which `chunks.supersede` retired.
+The step does not wait for a fill again: a fill statement that is still running began
+after the erasure reached the user's chunks and copies none of them. The first row says
+the drop is pending, so a saga that stopped between the two finds the namespace again on
+its resume, when no row of the user is left in the table to name it; no other writer's
+`reset` replaces a pending one. For a namespace it waits what is left of 120 s since the
 namespace's last fill statement started, drops the partitions, then deletes the
-namespace's state rows, which the census lists
-under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
-move or a restore, withdraws its chunks and reads the state again, since index rows the
-write inserted first may remain: it writes a `reset` for the namespace when the
-namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
-when it has none, as after the erasure of the namespace itself. After such a drop it
-reads the state once more, and writes the `reset` when the namespace has an index by
-then. A namespace whose method was turned off and whose index the build has still to
-drop keeps its partitions for that drop, which waits until no search reads the index.
-The write drops nothing there and writes a `reset`, so an index whose method is turned
-on again before that drop is built again from an empty partition.
+namespace's state rows, which the census lists under `STEP_ONLY_TABLES`. A write that
+finds its document erased, whether an add, a move or a restore, withdraws its chunks and
+reads the state again, since index rows the write inserted first may remain: it writes a
+`reset` for the namespace when the namespace has an index, and drops the namespace's
+partitions of `loom.chunk_vectors` when it has none, as after the erasure of the
+namespace itself. After such a drop it reads the state once more, and writes the `reset`
+when the namespace has an index by then. A namespace whose method was turned off and
+whose index the build has still to drop keeps its partitions for that drop, which waits
+until no search reads the index. The write drops nothing there and writes a `reset`, so
+an index whose method is turned on again before that drop is built again from an empty
+partition.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another
@@ -3521,14 +3592,16 @@ through `guidance_heads`, which reads Postgres heads there.
   the file's markers name, in one read by identity key (Postgres heads under that
   authority). Removals and rewrites rest only on facts about the memory, never on who asks;
   a memory filed under another user, or outside the read scope, is never located and its
-  line is left alone. The text match that marks a stated rule is one way and admits only a
-  few filler words around the rule's words; an embedding match lists the pair as close and
-  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A
-  block `loom instructions sync` generated is read and never edited: its lines state rules
-  and its markers count, and the learned section ends at its header or is added above it,
-  so a plan leaves the copy current and below the lesson lines. The pure line logic
-  (parse, restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file
-  text is never logged or stored.
+  line is left alone. The read by key holds no label condition, so the plan judges each head
+  by the request's label scope (`label_scope.admits`): a memory whose head the scope leaves
+  out is not found by name, becomes no rule, and its line is left alone too. The text match
+  that marks a stated rule is one way and admits only a few filler words around the rule's
+  words; an embedding match lists the pair as close and never adds or marks, since a cosine
+  cannot tell a paraphrase from a contradiction. A block `loom instructions sync` generated
+  is read and never edited: its lines state rules and its markers count, and the learned
+  section ends at its header or is added above it, so a plan leaves the copy current and
+  below the lesson lines. The pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
@@ -3985,10 +4058,13 @@ pass's own share.
 ## Audit rows
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
-(`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict
-(`pending` for a write judged after its answer). The row hash and the checkpoint chain are
-described in [audit](../features/observability/audit.md).
+(`server/observability/audit.py`): no value, only identity, actor, key, id, content hash
+(none for a `high` row, `sensitivity.receipt_hash`), source class and verdict (`pending` for
+a write judged after its answer; a later verdict that marks a row leaves a row of its own,
+listed in [a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+The row hash and the checkpoint chain are described in
+[audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
 leaves on another live version of the key (`handlers.tombstone_unannounced`,

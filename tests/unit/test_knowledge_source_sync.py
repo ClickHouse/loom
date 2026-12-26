@@ -86,7 +86,7 @@ PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentatio
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 KEY = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
 # The rolling gate through the process's fleet cache, which the world fixture replaces.
-_FLEET_AT_CACHED = source_sync.machines.fleet_at_cached
+_FLEET_AT_CACHED = source_sync.instances.fleet_at_cached
 
 
 def _file(file_id: str, mime: str, modified: str, **kw: Any) -> dict[str, Any]:
@@ -429,7 +429,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.fleet_reads.append(migration)
         return w.rolling_fleet
 
-    monkeypatch.setattr(source_sync.machines, "fleet_at_cached", _fleet_at_cached)
+    monkeypatch.setattr(source_sync.instances, "fleet_at_cached", _fleet_at_cached)
 
     async def _record_passes(records: Any) -> None:
         w.passes.extend(records or ())  # its fleet gate and insert: `test_source_passes`
@@ -4104,7 +4104,7 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
             world.sources = []
         return source_sync.TurnResult(documents_seen=3, full=full["on"])
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
     monkeypatch.setattr(
         source_unread, "recorded", lambda summary: counted.append(summary.listing_id)
@@ -4160,7 +4160,9 @@ def test_a_mirrored_turn_records_unread_when_it_dates_its_last_full_listing(
 ) -> None:
     """Fails when the unread record of a mirrored source tests a walk time against a row
     other than the mirror row `last_full_at` is dated from: the namespace row keeps no
-    `full_listed_at`, so every turn would record while `last_full_at` stays."""
+    `full_listed_at`, so every turn would record while `last_full_at` stays; or when a
+    mirror row that cannot be read for the record fails the turn before its state is
+    written."""
     src = _source(access=MIRRORED_ACCESS)
     world.sources = [src]
     walked, later = "2026-03-01T10:00:00+00:00", "2026-03-01T11:00:00+00:00"
@@ -4177,7 +4179,7 @@ def test_a_mirrored_turn_records_unread_when_it_dates_its_last_full_listing(
     async def insert(rows: list[dict[str, Any]]) -> None:
         return None
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
     monkeypatch.setattr(
         source_unread, "recorded", lambda summary: counted.append(summary.listing_id)
@@ -4199,6 +4201,20 @@ def test_a_mirrored_turn_records_unread_when_it_dates_its_last_full_listing(
     moved = _end(later)
     assert moved["unread"]["private"]["counts"] == {"excluded": 1}
     assert moved["last_full_at"] != walked and len(counted) == 1
+    # A mirror row the record cannot read records nothing, and the state is still written.
+    read = source_sync.mirror_state
+    fails = [RuntimeError("down")]
+
+    async def mirror_state(source: Any, mirror: str) -> dict[str, str]:
+        if fails:
+            raise fails.pop()
+        return await read(source, mirror)
+
+    monkeypatch.setattr(source_sync, "mirror_state", mirror_state)
+    newest = "2026-03-01T12:00:00+00:00"
+    unrecorded = _end(newest)
+    assert unrecorded["full_listed_at"] == newest and not fails
+    assert unrecorded["unread"] == moved["unread"] and len(counted) == 1
 
 
 @pytest.mark.parametrize(
@@ -6268,9 +6284,9 @@ def test_a_rolling_turn_reads_the_gate_through_the_process_cache(
         reads.append(migration)
         return True
 
-    monkeypatch.setattr(source_sync.machines, "fleet_at_cached", _FLEET_AT_CACHED)
-    monkeypatch.setattr(source_sync.machines, "fleet_state", _fleet_state)
-    monkeypatch.setattr(source_sync.machines, "get_client", lambda: None)
+    monkeypatch.setattr(source_sync.instances, "fleet_at_cached", _FLEET_AT_CACHED)
+    monkeypatch.setattr(source_sync.instances, "fleet_state", _fleet_state)
+    monkeypatch.setattr(source_sync.instances, "get_client", lambda: None)
     asyncio.run(source_sync.run_sync())
     assert reads == [source_sync.GDRIVE_ROLLING_MIGRATION]
     assert _detail(world, "aaa")["rolling_since"] and _detail(world, "bbb")["rolling_since"]

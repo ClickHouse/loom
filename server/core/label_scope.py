@@ -40,7 +40,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, cast, get_args
@@ -250,6 +250,19 @@ def entry_namespace(entry: str) -> str:
     """The namespace of a label entry (`<namespace>` of `<namespace>#<incarnation>`); a
     person entry whole."""
     return entry_parts(entry)[0]
+
+
+def label_names(entries: Iterable[str]) -> tuple[list[str], bool]:
+    """What a reader is shown of a label: the namespaces its `entries` name, sorted, a
+    person's entry left out, and whether one of them names a person."""
+    names: set[str] = set()
+    person = False
+    for entry in entries:
+        if is_person_entry(entry):
+            person = True
+        else:
+            names.add(entry_namespace(entry))
+    return sorted(names), person
 
 
 def entry_parts(entry: str) -> tuple[str, int]:
@@ -558,13 +571,10 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
     `target_grants`, and each one's incarnation."""
     wanted = set(names)
     g = target_grants(target, wanted, p)
+    # Every field `TargetGrants` declares, so the lapse rule reads what a write reads.
+    shared = {f.name: getattr(g, f.name) for f in fields(TargetGrants)}
     return GrantFacts(
-        target=g.target,
-        default_label=g.default_label,
-        public_reachable=g.public_reachable,
-        granted_public=g.granted_public,
-        granted_everyone=g.granted_everyone,
-        org_readable=g.org_readable,
+        **shared,
         incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)}),
     )
 
@@ -1816,6 +1826,16 @@ _RUN_READS = (
     "the namespaces each run read and the people it read as or for: names and subjects, "
     "no content, read only to label the run's writes"
 )
+_ANSWER_FEEDBACK = (
+    "an assistant answer's record and its labels: the answer's hash, the names and item "
+    "keys of the namespaces it read, and each labeler's own note; never served as content, "
+    "and a namespace erasure deletes every row that names the namespace"
+)
+_DECISION_SAMPLE = (
+    "a namespace admin's decision sample: its rule, and items named by address, revision "
+    "and memory key, no text; a reply lists an item only when the reader's label condition "
+    "admits its document or the reader's access list admits its copy at its exact address"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -1823,6 +1843,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.shared_versions": _PROMOTED,
         "loom.chunk_vectors": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
+        # A build's copies before it moves them into the index table; no search reads them.
+        "loom.chunk_vectors_staging": _INDEX_COPY,
+        "loom.memory_vectors_staging": _INDEX_COPY,
         "loom.vector_centroids": (
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
@@ -2068,5 +2091,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.run_reads": _RUN_READS,
+        "loom.answer_feedback": _ANSWER_FEEDBACK,
+        "loom.decision_strata": _DECISION_SAMPLE,
     }
 )

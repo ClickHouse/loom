@@ -34,10 +34,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._vendor import RateLimited, VendorError
-from server.core import upstream_budget
+from server.core import instances, upstream_budget
 from server.core.datetimes import utc_now
 from server.core.document_formats import routed_format_of
 from server.knowledge.api.models_sources import KnowledgeSourceTranscription
@@ -70,7 +69,7 @@ ASSUMED_BYTES_PER_S = 16_000  # not a setting: 128 kbit/s, for media the store g
 # gate judges it by (`source_gate.meta_of`).
 _FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,size,videoMediaMetadata(durationMillis)"
 # The pages of one person's dated listing it reads.
-_PAGES = -(-PROJECTION_FILES // recording.RECORDINGS_PAGE) + 1
+_PAGES = recording.recordings_pages(PROJECTION_FILES)
 
 Route = Literal["local", "remote", "none", "unpriced", "unread"]
 
@@ -96,6 +95,19 @@ class _Read:
         self.seconds += seconds
         self.estimated = self.estimated or estimated
 
+    def scale(self, users_in_scope: int) -> float:
+        """The factor from the people read to a scope's `users_in_scope`, marking the count
+        by it: more people than were read (past `source_probes.PROJECTION_USERS`, or a cut)
+        scale it, an estimate (`scaled`, `estimated`) and never a floor; with no one read,
+        the count is cut, its hours a floor."""
+        if users_in_scope <= self.users_read:
+            return 1.0
+        if not self.users_read:
+            self.cut = True
+            return 1.0
+        self.scaled = self.estimated = True
+        return users_in_scope / self.users_read
+
 
 async def project(
     src: KnowledgeSource,
@@ -106,9 +118,10 @@ async def project(
     """The projection of `src`, a source that transcribes (`media_sources.transcribes`),
     read with its shared `credential` from what `probe` read and within its deadline; None
     when a read failed but for the deadline, a rate limit, a refused page token or a Drive
-    file the store no longer finds. A Drive source's gate is `governance`, the retention
+    item the store no longer finds. A Drive source's gate is `governance`, the retention
     controls and exclusion rules an add sets, else the stored source's."""
-    rs = recording_scope.stored_or_none(src.config) if src.kind == "recording" else None
+    # A recording source that transcribes holds a config this build reads (`transcribes`).
+    rs = recording_scope.parse(src.config)[0] if src.kind == "recording" else None
     read = _Read()
     route: Route = "unread"
     backend = ""
@@ -184,7 +197,7 @@ def _recording_answer(
     )
     seconds = read.seconds * recording_scope.WINDOW_DAYS / listed_days
     if rs.scope != "ids":
-        seconds = _scaled(seconds, probe.users or 0, read)
+        seconds *= read.scale(probe.users or 0)
     return _answer(
         read,
         route,
@@ -199,26 +212,17 @@ def _recording_answer(
     )
 
 
-def _scaled(seconds: float, users_in_scope: int, read: _Read) -> float:
-    """A scope's `seconds` from the people read, for every person it reads: more people
-    than were read (past `source_probes.PROJECTION_USERS`, or a cut) scale it, an
-    estimate and never a floor; with no one read, the answer is cut, its hours a floor."""
-    if users_in_scope <= read.users_read:
-        return seconds
-    if not read.users_read:
-        read.cut = True
-        return seconds
-    read.scaled = read.estimated = True
-    return seconds * users_in_scope / read.users_read
-
-
 async def _route(src: KnowledgeSource) -> tuple[Route, str]:
     """The route the source's media goes to, read once before any listing, and the backend
     its cost is read for: `none` when no route takes any format it transcribes, or before
-    every live replica transcribes a source's media; `unread` when a route's capabilities
-    could not be read; `unpriced` for a remote route with no price set, else `remote` or
-    `local`. A remote route among the formats' routes decides the cost."""
-    if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+    every live replica transcribes a source's media; `unread` when the replicas or a
+    route's capabilities could not be read; `unpriced` for a remote route with no price
+    set, else `remote` or `local`. A remote route among the formats' routes decides the
+    cost."""
+    fleet = await instances.fleet_state_cached(media.SOURCE_MEDIA_MIGRATION)
+    if fleet is None:
+        return "unread", ""
+    if not fleet:
         return "none", ""
     try:
         routes = [r for fmt, mt in _formats(src) if (r := await extractors.media_route(fmt, mt))]
@@ -271,7 +275,9 @@ async def _drive(
     one query of every folder item (`gdrive.MAX_PARENTS` a query), one of each shared
     drive and filter, each of files changed since the source's retention cutoff when it
     keeps older files out, then each file item's metadata, until `PROJECTION_FILES`. A
-    recursive folder's subfolders are not walked: the count is cut."""
+    recursive folder's subfolders are not walked: the count is cut. A shared drive or file
+    item the account no longer finds counts nothing, as a turn notes it and lists the
+    rest; any other listing it does not find fails the projection, as it fails a turn."""
     token = await gdrive.access_token(gdrive.parse_service_account(credential))
     include = include_in(src.config)
     read.cut = any(i["type"] == "folder" and i.get("recursive") for i in src.items)
@@ -281,9 +287,19 @@ async def _drive(
         if read.full():
             return
         left = PROJECTION_FILES - read.files
-        found, whole = await gdrive.list_query(
-            token, query, drive_id=drive_id, modified_after=after, fields=_FILE_FIELDS, limit=left
-        )
+        try:
+            found, whole = await gdrive.list_query(
+                token,
+                query,
+                drive_id=drive_id,
+                modified_after=after,
+                fields=_FILE_FIELDS,
+                limit=left,
+            )
+        except gdrive.NotFound:
+            if not drive_id:
+                raise
+            continue  # a shared drive the account left
         # More than `left` files: the listing may have stopped with pages left, which a
         # count of files not yet seen can stay under.
         read.cut = read.cut or not whole or len(found) > left
@@ -334,9 +350,10 @@ def _count_files(
     found: Iterable[dict[str, Any]], seen: set[str], read: _Read, gate: source_gate.Gate
 ) -> None:
     """Count each file of `found` not yet `seen` that `gate` lets through, as a turn's
-    does before it fetches the file, until `PROJECTION_FILES`: a video of its own length,
-    any other of its size at `ASSUMED_BYTES_PER_S`, estimated, and one the store gives
-    neither for as none, a floor (`_count_by_size`)."""
+    does before it fetches the file, and that a job may transcribe (`_transcribable`),
+    until `PROJECTION_FILES`: a video of its own length, any other of its size at
+    `ASSUMED_BYTES_PER_S`, estimated, and one the store gives neither for as none, a floor
+    (`_count_by_size`)."""
     for f in found:
         file_id = str(f.get("id") or "")
         if file_id in seen:
@@ -348,10 +365,14 @@ def _count_files(
             continue  # past the retention, or excluded by a rule: never fetched
         meta = f.get("videoMediaMetadata")
         millis = _whole(meta.get("durationMillis")) if isinstance(meta, Mapping) else None
-        if millis is not None:
-            read.add(millis / 1000)
+        seconds = None if millis is None else millis / 1000
+        size = source_sync.listed_size(f)
+        if not _transcribable(seconds, size):
+            continue
+        if seconds is not None:
+            read.add(seconds)
         else:
-            _count_by_size(_whole(f.get("size")), read)
+            _count_by_size(size, read)
 
 
 async def _recording(
@@ -365,7 +386,7 @@ async def _recording(
     person after the first, in the probe's order, up to `source_probes.PROJECTION_USERS`
     read in all. A person the store does not know counts as read, with no meeting, as a
     turn counts them."""
-    ids = [str(f["id"]) for f in probe.listed] if rs.scope == "ids" else []
+    ids = probe.listed_ids if rs.scope == "ids" else []
     others = probe.scope_users[1 : source_probes.PROJECTION_USERS] if rs.scope != "ids" else []
     if not (ids or others):
         return
@@ -397,8 +418,8 @@ async def _recording(
 
 def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
     """Count each meeting a transcriber would take: one with a media file and no completed
-    transcript file, of its listed length in minutes, else its media file's size at
-    `ASSUMED_BYTES_PER_S` (`_count_by_size`)."""
+    transcript file, that a job may transcribe (`_transcribable`), of its listed length in
+    minutes, else its media file's size at `ASSUMED_BYTES_PER_S` (`_count_by_size`)."""
     for m in meetings:
         files = source_sync_recording.media_files(m)
         if not files or source_sync_recording.has_transcript(m):
@@ -406,10 +427,23 @@ def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
         if read.full():
             return
         minutes = _whole(m.get("duration"))
-        if minutes:
-            read.add(minutes * 60.0)
+        seconds = minutes * 60.0 if minutes else None
+        if not _transcribable(seconds, files[0].size):
+            continue
+        if seconds is not None:
+            read.add(seconds)
         else:
             _count_by_size(files[0].size, read)
+
+
+def _transcribable(seconds: float | None, size: int | None) -> bool:
+    """Whether a turn hands a file of `seconds` (None: not known) and `size` bytes (None:
+    not known) to a job that may transcribe it: one past knowledge_stt_max_media_bytes is
+    given up `too_large` before any job, and a job fails one past
+    knowledge_stt_max_media_seconds `too_long`."""
+    return (size is None or size <= settings.knowledge_stt_max_media_bytes) and (
+        seconds is None or seconds <= settings.knowledge_stt_max_media_seconds
+    )
 
 
 def _count_by_size(size: int | None, read: _Read) -> None:

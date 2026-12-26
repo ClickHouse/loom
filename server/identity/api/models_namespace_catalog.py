@@ -542,15 +542,16 @@ class _OntologyEntry(BaseModel):
     entity: EntitySpec | None = None
     # entity_type: the entity type this one is a kind of; '' for a top-level type.
     parent_type: str = ""
-    # relation_verb: the rule a relation computed at read follows; null for a relation
-    # links are stored under.
+    # relation_verb: the rule a relation computed at read follows, with no steps for a
+    # rule stored in a form this server cannot read; null for a relation links are stored
+    # under.
     derived: _OntologyDerivedRule | None = None
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.
     sha256: str = "absent"
-    # True: Loom writes this relation from decision lineage. A namespace cannot give it
-    # relation fields, and no source profile, extractor, block, push or agent finding
-    # asserts it.
+    # True: a relation reserved for decision lineage, which only Loom's lineage writer may
+    # assert. A namespace cannot give it relation fields, and no source profile,
+    # extractor, block, push or agent finding asserts it.
     reserved: bool = False
     # True: this namespace holds a live relation of its own (with relation fields or a
     # derived rule) that shares a spelling with a decision relation, and links read that
@@ -638,8 +639,8 @@ class NamespaceListOntologyOutput(AudienceEcho):
     # accepted than extraction offers per input.
     section_warnings: list[TermWarning] = Field(default_factory=list)
     # With `counts`, the entities of each accepted entity type, approximate (each entity
-    # under the type most of its rows give it); null without `counts` or when the count
-    # failed.
+    # under the type most of its rows give it by their latest typing); null without
+    # `counts` or when the count failed.
     type_counts: dict[str, int] | None = None
 
 

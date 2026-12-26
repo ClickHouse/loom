@@ -18,7 +18,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     Target,
 )
-from loom_chat_app.adapters.testing import MemoryPlatform, member
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
@@ -174,21 +174,36 @@ async def test_a_guest_asker_is_refused(
 
 
 @embedded
-@pytest.mark.parametrize("kind", ["public", "private"])
-async def test_a_mention_in_a_channel_that_passes_every_check_is_not_set_up_yet(
-    store: Store,
-    platform: MemoryPlatform,
-    fake_loom: FakeLoom,
-    make_runner: Callable[..., Runner],
-    kind: str,
+async def test_a_mention_in_a_public_channel_is_answered_in_its_thread_for_everyone(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    info = ConversationInfo(kind, external=False)  # type: ignore[arg-type]
+    info = ConversationInfo("public", external=False)
     done, posts = await refused_in(store, platform, make_runner(), info, kind="mention")
-    assert (done.state, done.outcome, done.reason) == ("failed", "misconfigured", "no_audience")
-    [note] = posts
-    assert (note.payload.entry, note.private_to) == ("not_set_up", "member-1")
-    assert note.text == "Answers in this conversation aren't set up yet."
-    assert fake_loom.requests == [] and fake_loom.who_asked == []
+    assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "thread")
+    [answer] = posts
+    assert (answer.payload.entry, answer.target) == ("answer", Target("channel-1", "m1"))
+    assert fake_loom.options[-1]["audience"] == "everyone"
+
+
+@embedded
+async def test_a_mention_in_a_private_channel_is_answered_to_the_asker_alone(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    info = ConversationInfo("private", external=False)
+    done, posts = await refused_in(store, platform, make_runner(), info, kind="mention")
+    assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "asker")
+    answer, pointer = posts
+    # In the direct conversation the progress message, posted there first, recorded.
+    assert (answer.payload.entry, answer.target) == (
+        "answer",
+        Target(dm_conversation("member-1"), ""),
+    )
+    assert (pointer.payload.entry, pointer.target) == (
+        "delivered_pointer",
+        Target("channel-1", "m1"),
+    )
+    assert pointer.private_to == "member-1"
+    assert "audience" not in fake_loom.options[-1]
 
 
 async def test_admission_reads_the_conversation_once_and_never_keeps_a_failure() -> None:

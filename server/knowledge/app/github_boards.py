@@ -3,30 +3,18 @@ its repository items select become `member_of` links from each board item the so
 stores to the board, and its board rules' matches are proposed for approval
 (`server.knowledge.domain.kinds.github_boards`).
 
-A selected board is listed whole, every BOARD_REFRESH_S at most, whether or not its last
-listing ended, the board whose last listing started longest ago first, while the pass has
-time. A complete listing plans its items (`github_boards.plan`) and writes each changed
-member's link, its status and field values as attributes, and tombstones the link of each
-item gone from it, as the source's asserter of that board, which owns neither another
-board's rows nor those another source of the namespace writes for the same board
-(`item_links_write.assert_batch`); a board whose links the writer refused reads `failed`.
-A listing a failed page, a rate limit, the page bound or the pass cut short writes nothing
-and removes nothing, and a board whose item count is past the bound is not read past its
-first page; an item listed but not stored yet keeps its live link. Each link and tombstone
-carries its item head's label columns, and a member whose head carries a label set or
-removals has no link until every live build copies them (docs/architecture/labels.md,
-"Derived rows"). A board no item selects any more has its links retracted and its entry
-dropped, so a board's entry is stored before its first listing. A proposal lists the
-owners' boards, titles only, every PROPOSAL_REFRESH_S at most and at the first turn after
-the rules change: a proposed board's items are never read. Without the installation's
-organization projects read, no board is read, every selected board reads `no_permission`,
-and nothing is removed but the links of a board no item selects any more.
+Each turn proposes boards when due (`_propose`), then lists each selected board due a
+listing whole (`_list`, `_refresh`) and writes its members' links as the source's asserter
+of that board, which owns neither another board's rows nor those another source of the
+namespace writes for the same board (`item_links_write.assert_batch`). A board no item
+selects any more has its links retracted and its entry dropped, so a board's entry is
+stored before its first listing. Without the installation's organization projects read,
+no board is read, every selected board reads `no_permission`, and nothing is removed but
+the links of a board no item selects any more.
 
 The state of the boards is the source's own row (`store.source_boards`), read on every
-replica's writes and written only when the step changed it, under the namespace's sources
-lease while the source is still registered, so a turn still running when its source is
-removed writes nothing back over the emptied state; whether it holds anything is kept in
-the sync state (HELD), so a source with no board reads no row.
+replica's writes and written only when the step changed it (`_save`); whether it holds
+anything is kept in the sync state (HELD), so a source with no board reads no row.
 """
 
 from __future__ import annotations
@@ -64,9 +52,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import source_boards
 from server.knowledge.store.source_boards import BoardsState
-from server.memory.app import labels
-from server.memory.domain.labels import derivable
-from server.observability.metrics import count_labels_derivation_skipped, record_board_items
+from server.observability.metrics import record_board_items
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -79,9 +65,6 @@ NO_PERMISSION_NOTE: Final = "boards: organization projects read missing"
 # The columns of a board item's head its link is written with: the revision asserted at,
 # and the label columns every row derived from the item copies.
 _HEAD_COLUMNS: Final = ("revision", *label_scope.DEPENDENT_COLUMNS)
-# The derivation a held-back member counts under (`loom.labels.derivation_skipped`), as
-# the item's other links do.
-_DERIVE_WORKER: Final = "item_links"
 _closed_logged = False  # the links' write gate read closed: logged once a process
 
 
@@ -113,6 +96,11 @@ async def step(
     with query_step_tag("knowledge.github_boards"):
         with sequential_reads():  # a replica behind the last turn's write would undo it
             state = await source_boards.read(src.org, src.namespace, src.name, src.source_id)
+        if source_boards.written_later(state):
+            # A later build's state, which this build would write over with less: its
+            # boards and its links are that build's turn's.
+            result.kind_state[HELD] = True
+            return
         before = source_boards.encoded(state)
         boards = state["boards"]
         fresh = {b.text() for b in chosen} - boards.keys()
@@ -135,9 +123,8 @@ async def step(
             if fresh and await _save(src, state):
                 before, fresh = source_boards.encoded(state), set()
             listed = [b for b in chosen if b.text() not in fresh]
-            await _read(
-                src, inst, inside, chosen, listed, rules, state, run, result, complete=complete
-            )
+            if await _propose(src, inst, chosen, rules, state, run, result):
+                await _list(src, inst, inside, listed, state, run, result, complete=complete)
         await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
         if source_boards.encoded(state) != before:
             await _save(src, state)
@@ -162,30 +149,21 @@ async def _save(src: KnowledgeSource, state: BoardsState) -> bool:
         return False
 
 
-async def _read(
+async def _list(
     src: KnowledgeSource,
     inst: Installation,
     inside: frozenset[str],
-    chosen: Sequence[BoardId],
     listed: Sequence[BoardId],
-    rules: Sequence[str],
     state: BoardsState,
     run: sync.Pass,
     result: sync.TurnResult,
     *,
     complete: bool,
 ) -> None:
-    """The proposals when due, then each board of `listed`, those of the selected boards
-    `chosen` whose entry is stored, due a listing, the one whose last listing started
-    longest ago first, while the pass has time and no rate limit ended the step."""
+    """Refresh each board of `listed`, the selected boards whose entry is stored, due a
+    listing, the one whose last listing started longest ago first, while the pass has
+    time and no rate limit ended the step."""
     now = utc_now()
-    # Rules changed since the last listing list the owners' boards again at once.
-    if rules and (
-        state["proposal_rules"] != list(rules)
-        or due(state["proposals_tried_at"], github_boards.PROPOSAL_REFRESH_S, now)
-    ):
-        if not await _propose(src, inst, chosen, rules, state, run, result):
-            return
     boards = state["boards"]
     order = sorted(listed, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
     for b in order:
@@ -206,7 +184,8 @@ async def _propose(
     run: sync.Pass,
     result: sync.TurnResult,
 ) -> bool:
-    """Propose each open board of the repositories' owners whose title a rule matches and
+    """When the rules changed since the last listing or it is PROPOSAL_REFRESH_S old,
+    propose each open board of the repositories' owners whose title a rule matches and
     that no item selects, titles only, up to the room selection leaves
     (`knowledge_boards_per_source_max`); the rest are counted by owner in
     `capped_by_owner`. A board kept proposed keeps its `first_seen`. An owner the
@@ -217,6 +196,11 @@ async def _propose(
     they were, so changed rules list the owners again at the next turn.
     `proposals_tried_at` is stamped once an owner is asked, so a pass already cut leaves
     the proposals due. False when a rate limit ended the step."""
+    if not rules or (
+        state["proposal_rules"] == list(rules)
+        and not due(state["proposals_tried_at"], github_boards.PROPOSAL_REFRESH_S, utc_now())
+    ):
+        return True
     now = utc_now().isoformat()
     taken = set(chosen)
     found: list[tuple[BoardId, str, str]] = []
@@ -475,19 +459,12 @@ def _holds(end: OwnedEnd | None, attrs: Mapping[str, str], owner: ItemRef) -> bo
 
 async def _held_back(namespace: str, owners: Sequence[ItemRef]) -> frozenset[str]:
     """The members whose links wait until every live build copies an owner head's label
-    columns onto the rows derived from it (`labels.derivation_gated`): one whose head
-    carries a label set or removals, which an older build's rewrite would drop, as
-    `item_links_write` holds such an item's other links back. Counted in
-    `loom.labels.derivation_skipped`; the gate is read only when there is one."""
-    held = frozenset(
-        o.owner_uri
-        for o in owners
-        if not derivable([{"namespace": namespace, **o.label_columns()}], gated=False)[0]
+    columns onto the rows derived from it, as `item_links_write` holds such an item's
+    other links back (`item_links_write.held_back`)."""
+    held = await item_links_write.held_back(
+        [{"namespace": namespace, **o.label_columns()} for o in owners]
     )
-    if not held or await labels.derivation_gated():
-        return frozenset()
-    count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
-    return held
+    return frozenset(owners[i].owner_uri for i in held)
 
 
 async def _live(src: KnowledgeSource, board: str, cls: str) -> dict[str, OwnedEnd] | None:

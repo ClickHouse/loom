@@ -23,7 +23,13 @@ import pytest
 from tests.fixtures.office_files import pdf
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
-from tests.integration.test_source_worker_turn_ch import HOME, _assigned, _claimed, _post
+from tests.integration.test_source_worker_turn_ch import (
+    HOME,
+    NONE_LEFT_OUT,
+    _assigned,
+    _claimed,
+    _post,
+)
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -173,7 +179,12 @@ def test_a_document_original_is_asked_for_then_extracted_and_kept_as_its_origina
 
     # The same bytes need no upload; a new title writes the text again, read from no file.
     again = _post(base, worker, PUT, {**mine, **_original(PAGE)})
-    assert again.json() == {"status": "unchanged", "source_uri": uri, "format": "pdf"}
+    assert again.json() == {
+        "status": "unchanged",
+        "source_uri": uri,
+        "format": "pdf",
+        **NONE_LEFT_OUT,
+    }
     retitled = _post(base, worker, PUT, {**mine, **_original(PAGE, title="Spring tides")})
     assert retitled.json()["status"] == "stored", retitled.text[:300]
     assert downloaded() == PAGE

@@ -32,8 +32,6 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 
 # {path: places inside `except ... as e` that format `e` outside a logging call}.
 BASELINE = {
-    # OverLimit's count and limit: two integers Loom counted, no name the request sent
-    "server/assistant/app/answer_set.py": 2,
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
     # read_link: open_artifact's refusal, which quotes only the link the caller sent, kept
@@ -135,6 +133,8 @@ BASELINE = {
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/identity/app/public_grant.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/identity/app/scim_groups.py": 2,
@@ -183,7 +183,12 @@ BASELINE = {
     # capabilities read's ExtractorUnavailable: an exception's type, or of the service's answer
     # its status or 20 characters of its encoding header, as source_sync.py's wait keeps it.
     "server/knowledge/app/source_sync_recording.py": 4,
-    "server/knowledge/app/sources.py": 5,
+    # _check_key_patterns: compile_caller_regex's refusal of the caller's own key pattern,
+    # Loom-written around RE2's fragment of that pattern, as reference_rules.py's.
+    "server/knowledge/app/source_unfurl.py": 1,
+    # _store_refusals' PermissionMissing: Loom-written, it names the read a github
+    # installation lacks and how to grant it, and quotes nothing the upstream answered.
+    "server/knowledge/app/sources.py": 6,
     "server/knowledge/app/upload_routes.py": 3,
     # A put's recording options (`MediaOptionsInvalid`) and its transcript's form
     # (`TranscriptInvalid`): Loom-written, each names a field or a path and quotes no value.
@@ -248,6 +253,9 @@ BASELINE = {
     "server/memory/workers/observe_extract.py": 2,
     "server/memory/workers/orphan_vector_reconcile.py": 4,
     "server/memory/workers/structured_profile.py": 1,
+    # load's YAML error quotes the operator's own census file (a line, a column, a snippet),
+    # and only `loom contracts` prints it, to the operator who ran it.
+    "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
     "server/settings/catalog.py": 1,

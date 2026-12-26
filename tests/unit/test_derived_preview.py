@@ -31,8 +31,10 @@ import pytest
 from server.auth import namespace_labels
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core.label_scope import ItemRef
+from server.core.per_item_scope import Rows
 from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
 from server.erasure.app import speaker_derived, speaker_outside, speaker_preview
+from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import title_token_sequences
 from server.erasure.store import derived_rows
@@ -40,7 +42,7 @@ from server.knowledge.app import speaker_documents
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as label_state
 from tests.unit._fake_credentials import AWS_KEY_ID
-from tests.unit.speaker_world import WHEN
+from tests.unit.speaker_world import BEN, DEMO, WHEN, meeting
 
 ORG = "acme"
 NS = "eng"
@@ -341,24 +343,35 @@ async def test_a_row_in_a_mirror_a_block_offers_is_in_the_erasures_reach(
 ) -> None:
     """A namespace admin's request may include a mirror line of its preview, and the
     confirmation then reaches the mirror's derived rows (`scopes.in_reach`): such a
-    row is listed, never counted outside the reach; one in a mirror no line offers is."""
+    row is listed, never counted outside the reach; one in a mirror no line offers is.
+    The mirror's document behind an offered line is loaded, and its turn map, which names
+    only another speaker, keeps it a derived row rather than a copy of the person's."""
+    loaded: list[tuple[str, list[str]]] = []
 
-    async def no_copies(*_args: Any) -> set[tuple[str, str]]:
-        return set()  # the mirror's document names no one: no copy of the person's
+    async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        loaded.append((ns, list(uris)))
+        return {u: meeting(u, [("Ben Ode", DEMO)], (BEN,), ns=ns) for u in uris}
 
-    monkeypatch.setattr(speaker_preview, "_copies_found", no_copies)
+    monkeypatch.setattr(speaker_documents, "load_current", load_current)
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING, ns="eng-copies")
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
     await finder.page(_runs(), [PLANNING])
     lines = [SpeakerMirrorLine(code="eng-copies", sources=["meetings"])] if offered else []
     block = SpeakerPreviewNamespace.model_construct(namespace=NS, documents=[], mirrors=lines)
+    person = sm.ClearPerson.of(["ana@example.com"], [], ["Ana Ruiz"])
     ctx = SimpleNamespace(
-        input=SimpleNamespace(org=ORG), may_admin=_admin, record=_Record(), counts_mirrors=False
+        input=SimpleNamespace(org=ORG),
+        may_admin=_admin,
+        record=_Record(),
+        counts_mirrors=False,
+        person=person,
+        ids=SimpleNamespace(person=lambda p, _ns: p),
     )
     await speaker_preview._derived(ctx, [block], {NS: finder}, org_reach=False)  # type: ignore[arg-type]
     assert [r.namespace for r in block.derived_rows] == (["eng-copies"] if offered else [])
     assert block.derived_outside_scope == (0 if offered else 1)
     assert len(ctx.record.rows) == 1
+    assert loaded == ([("eng-copies", ["wiki://acme/notes"])] if offered else [])
 
 
 async def test_a_row_in_reach_the_caller_cannot_administer_is_counted_not_listed(
@@ -394,6 +407,25 @@ async def test_rows_past_the_cap_are_counted_and_recorded(
     assert [r.kind for r in rows.listed] == ["document", "memory"]
     assert rows.more == 1
     assert sorted(_states(rows).values()) == ["listed", "listed", "past_cap"]
+
+
+async def test_the_heads_of_derived_documents_are_read_a_page_at_a_time(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every document a page of items links to is read in one call, so the
+    preview holds more bodies than a page at once."""
+    for i in range(saga.PAGE + 1):
+        fake.page(f"wiki://acme/p{i:02}", f"Page {i}: {SAID}", PLANNING)
+    heads, asked = speaker_documents.derived_heads, []
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
+        asked.append(len(uris))
+        return await heads(org, ns, uris)
+
+    monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
+    rows = await _finish(fake)
+    assert sorted(asked) == [1, saga.PAGE]
+    assert len(rows.listed) == saga.PAGE + 1
 
 
 async def test_the_persons_own_listed_item_is_not_its_own_derived_row(fake: Fake) -> None:
@@ -542,7 +574,7 @@ def _per_item(fake: Fake, key: str = "notes/ship", label: int = 9, *items: ItemR
 
 async def _finish_lines(
     fake: Fake,
-    lines: Sequence[str] = (MIRROR,),
+    codes: Sequence[str] = (MIRROR,),
     *,
     in_reach: Callable[[str], bool] = _org_reach,
     may_admin: Callable[[str], Any] = _admin,
@@ -550,7 +582,7 @@ async def _finish_lines(
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
     await finder.page(_runs(), [PLANNING])
     rows = await speaker_derived.finish_blocks(
-        ORG, [finder], {(NS, PLANNING)}, in_reach=in_reach, may_admin=may_admin, lines=lines
+        ORG, [finder], {(NS, PLANNING)}, in_reach=in_reach, may_admin=may_admin, mirror_codes=codes
     )
     return rows[NS]
 
@@ -642,7 +674,7 @@ async def test_a_hidden_row_with_no_line_in_reach_is_recorded_and_counted_nowher
     fake: Fake,
 ) -> None:
     _per_item(fake)
-    rows = await _finish_lines(fake, lines=(OTHER_MIRROR,))
+    rows = await _finish_lines(fake, codes=(OTHER_MIRROR,))
     assert _shown(rows) == ([], 0, 0) and rows.lines == {}
     [value] = _recorded(rows).values()
     assert (value["state"], value["line"]) == ("per_item", "")
@@ -650,7 +682,7 @@ async def test_a_hidden_row_with_no_line_in_reach_is_recorded_and_counted_nowher
 
 async def test_a_row_with_items_behind_two_lines_counts_once_on_the_first(fake: Fake) -> None:
     _per_item(fake, "notes/ship", 9, ItemRef(OTHER_MIRROR, "drive://acme/a"), ITEM)
-    rows = await _finish_lines(fake, lines=(OTHER_MIRROR, MIRROR))
+    rows = await _finish_lines(fake, codes=(OTHER_MIRROR, MIRROR))
     assert rows.lines == {MIRROR: 1}
 
 
@@ -776,7 +808,7 @@ async def test_an_unverifiable_check_hides_every_per_item_row(
 async def test_a_none_ceiling_checks_no_item(fake: Fake) -> None:
     _per_item(fake)
     fake.admitted = {ITEM}
-    with speaker_derived.label_scope.per_item_ceiling("none"):
+    with speaker_derived.label_scope.per_item_ceiling(Rows.NONE):
         rows = await _finish_lines(fake)
     assert rows.listed == [] and rows.lines == {MIRROR: 1} and fake.checks == []
 
@@ -786,18 +818,8 @@ async def test_a_mirror_line_carries_its_derived_figure_for_a_platform_admin_alo
 ) -> None:
     """The preview sums each block's hidden per-item rows on the mirror lines of its
     answered blocks; only a caller who sees a line's count sees its figure."""
-    from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
-    from server.erasure.app import speaker_preview
-
     _per_item(fake)
     _per_item(fake, "notes/two", 10)
-
-    class Record:
-        def __init__(self) -> None:
-            self.rows: list[Any] = []
-
-        async def add(self, rows: Sequence[Any]) -> None:
-            self.rows += rows
 
     async def answer(platform: bool) -> SpeakerPreviewNamespace:
         block = SpeakerPreviewNamespace.model_construct(
@@ -810,7 +832,7 @@ async def test_a_mirror_line_carries_its_derived_figure_for_a_platform_admin_alo
         ctx = SimpleNamespace(
             input=SimpleNamespace(org=ORG),
             may_admin=_admin,
-            record=Record(),
+            record=_Record(),
             counts_mirrors=platform,
         )
         await speaker_preview._derived(ctx, [block], {NS: finder}, org_reach=True)  # type: ignore[arg-type]
@@ -825,8 +847,6 @@ async def test_a_mirror_line_carries_its_derived_figure_for_a_platform_admin_alo
 def test_the_preview_hash_covers_no_mirror_line_figure() -> None:
     """A row added behind a mirror between a platform admin's preview and its
     confirmation moves the line's figures, never the hash the confirmation checks."""
-    from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
-    from server.erasure.app import speaker_preview
 
     def block(count: int, derived: int) -> SpeakerPreviewNamespace:
         line = SpeakerMirrorLine(code=MIRROR, sources=["Team Drive"], count=count, derived=derived)
@@ -883,53 +903,57 @@ async def _finish_mirrored(
     await finder.mirrored_shadows(MIRROR, {u: mirrored[u] for _m, u in carried})
     own = {(NS, u) for u in listed}
     rows = await speaker_derived.finish_blocks(
-        ORG, [finder], own, in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
+        ORG, [finder], own, in_reach=_org_reach, may_admin=_admin, mirror_codes=(MIRROR,)
     )
     return rows[NS]
 
 
-async def test_a_row_built_only_from_a_copy_is_recorded_mirrored_in_no_figure(
+async def test_a_row_built_only_from_a_copy_is_judged_on_the_copy_and_hidden_on_its_line(
     fake: Fake,
 ) -> None:
     """A shadow row whose label carries the copy, a document whose link names it and a
     shadow row an older version of which carried it, while its head's label carries no
-    item: each quotes the person's words there, but the confirmation judges a row against
-    its listed items alone, so each is recorded `mirrored`, per-item by the copy for the
-    export, and is listed and counted nowhere, whoever the copy's list admits. No per-item
-    check runs for them."""
+    item: each quotes the person's words there, which a confirmation that includes the
+    line erases, so each is judged on the copy as on a listed item. Per-item by the copy,
+    each is hidden and counted on the line for a requester the copy's list does not
+    admit, and listed for one it admits, and marked as built only from copies, so it
+    covers no added row of its key."""
     _carrying(fake, "notes/ship", 9, COPY)
     fake.page("wiki://acme/notes", f"Summary: {SAID}", COPY.source_uri, item_ns=MIRROR)
     older = fake.memo("notes/older", f"Decided: {SAID}", ns=SHADOW, label=5)
     fake.sets[SHADOW] = (*fake.sets[SHADOW], ShadowSet(5, ("eng#0",)))
     fake.older.append((older.key, 9))
-    for admitted in (set(), {COPY}):
-        fake.admitted = admitted
-        rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
-        assert _shown(rows) == ([], 0, 0) and rows.lines == {}
-        recorded = _recorded(rows)
-        assert len(recorded) == 3
-        for value in recorded.values():
-            assert (value["state"], value["basis"], value["path"]) == (
-                "mirrored",
-                "quotes",
-                "derived_from",
-            )
-            assert (value["per_item"], value["line"]) == (True, MIRROR)
-            assert value["sources"] == [[MIRROR, COPY.source_uri]]
-    assert fake.checks == []
+    hidden = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert _shown(hidden) == ([], 0, 0) and hidden.lines == {MIRROR: 3}
+    recorded = _recorded(hidden)
+    assert len(recorded) == 3
+    for value in recorded.values():
+        assert (value["state"], value["basis"], value["path"]) == (
+            "per_item",
+            "quotes",
+            "derived_from",
+        )
+        assert (value["per_item"], value["line"]) == (True, MIRROR)
+        assert value["sources"] == [[MIRROR, COPY.source_uri]]
+        assert value[speaker_derived.FROM_COPIES] is True
+    assert fake.checks == [[COPY]]
+    fake.admitted = {COPY}
+    listed = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert len(listed.listed) == 3 and listed.lines == {}
+    for value in _recorded(listed).values():
+        assert (value["state"], value[speaker_derived.FROM_COPIES]) == ("listed", True)
 
 
 async def test_a_row_is_judged_against_the_copies_its_label_carries_alone(fake: Fake) -> None:
     """The page's other copy holds the words the row quotes, but its label carries only
-    the copy that does not: it holds nothing of the person, and is recorded `mirrored`
-    as a row built only from copies."""
+    the copy that does not: it holds nothing of the person, and is recorded `kept`."""
     _carrying(fake, "notes/ship", 9, OTHER_COPY)
     page = {COPY.source_uri: _hashes(SAID), OTHER_COPY.source_uri: _hashes(OTHER)}
     rows = await _finish_mirrored(fake, page)
     assert rows.listed == [] and rows.lines == {}
     [value] = _recorded(rows).values()
     assert (value["state"], value["basis"], value["sources"]) == (
-        speaker_derived.MIRRORED,
+        "kept",
         "",
         [[MIRROR, OTHER_COPY.source_uri]],
     )
@@ -942,7 +966,8 @@ async def test_a_row_built_from_a_listed_item_and_a_copy_is_per_item_by_the_copy
     to the listed item whose label carries the copy: judged on the listed item's words,
     hidden and counted on the copy's line for a requester the copy's list does not admit,
     listed for one it admits, with the listed item's address and never the copy's in its
-    path."""
+    path. Its basis holds on the listed item whatever lines the confirmation includes, so
+    it is not marked as resting on copies."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
     fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
     _carrying(fake, "notes/ship", 9, COPY, froms=[PLANNING])
@@ -952,6 +977,7 @@ async def test_a_row_built_from_a_listed_item_and_a_copy_is_per_item_by_the_copy
     for value in _recorded(hidden).values():
         assert (value["state"], value["basis"], value["line"]) == ("per_item", "quotes", MIRROR)
         assert value["path"] == f"derived_from {PLANNING}"
+        assert speaker_derived.FROM_COPIES not in value
     assert fake.checks[-1] == [COPY]
     fake.admitted = {COPY}
     listed = (await _finish_mirrored(fake, copies, listed=[PLANNING])).listed
@@ -961,33 +987,43 @@ async def test_a_row_built_from_a_listed_item_and_a_copy_is_per_item_by_the_copy
     ]
 
 
-async def test_a_row_quoting_only_a_copy_beside_a_listed_item_is_not_listed_as_quoting(
+async def test_a_row_quoting_only_a_copy_beside_a_listed_item_quotes_the_person(
     fake: Fake,
 ) -> None:
     """Built from a listed item whose words it does not quote and from a copy whose words
-    it does: the confirmation judges it on the listed item alone, so the preview records
-    it `kept`, with the copy's basis for the export, and lists it nowhere, even to a
-    requester the copy's list admits."""
+    it does: its basis counts the copy, so it is hidden and counted on the copy's line for
+    a requester the copy's list does not admit, and listed as quoting for one it admits.
+    Its basis rests on the copy, which a confirmation that leaves the line keeps, so it is
+    marked as resting on copies whatever its state."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", RETRO)
     fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 1}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"]) == ("per_item", "quotes")
+    assert value["sources"] == [[MIRROR, COPY.source_uri], [NS, RETRO]]
+    assert value[speaker_derived.FROM_COPIES] is True
     fake.admitted = {COPY}
     rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
-    assert _shown(rows) == ([], 0, 0) and rows.lines == {}
+    assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "quotes")]
     [value] = _recorded(rows).values()
-    assert (value["state"], value["basis"]) == ("kept", "quotes")
-    assert value["sources"] == [[MIRROR, COPY.source_uri], [NS, RETRO]]
+    assert (value["state"], value["basis"]) == ("listed", "quotes")
+    assert value[speaker_derived.FROM_COPIES] is True  # it covers no added row of its key
 
 
 async def test_a_listed_row_is_recorded_with_the_basis_it_is_listed_with(fake: Fake) -> None:
-    """Naming the person beside a listed item whose words it does not quote, and quoting
-    a copy's: listed as naming, and recorded so, for the export to serve as listed."""
-    fake.page("wiki://acme/notes", f"Ana Ruiz: {SAID}", RETRO)
+    """Naming the person, and quoting neither a listed item's words nor a copy's: listed
+    as naming, and recorded so, for the export to serve as listed. A name holds on the
+    listed item whatever lines the confirmation includes: not marked as resting on
+    copies."""
+    fake.page("wiki://acme/notes", "Ana Ruiz owns the follow-up", RETRO)
     fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
     fake.admitted = {COPY}
     rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
     assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "names")]
     [value] = _recorded(rows).values()
     assert (value["state"], value["basis"]) == ("listed", "names")
+    assert speaker_derived.FROM_COPIES not in value
 
 
 async def test_a_document_linked_past_the_search_bound_is_hidden_on_the_line(
@@ -1056,10 +1092,10 @@ async def test_a_label_set_carrying_copies_on_two_pages_is_read_once_a_block(
     await finder.mirrored_shadows(MIRROR, {OTHER_COPY.source_uri: _hashes(OTHER)})
     await finder.mirrored_shadows(MIRROR, {COPY.source_uri: _hashes(SAID)})
     rows = await speaker_derived.finish_blocks(
-        ORG, [finder], set(), in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
+        ORG, [finder], set(), in_reach=_org_reach, may_admin=_admin, mirror_codes=(MIRROR,)
     )
     [value] = _recorded(rows[NS]).values()
-    assert (value["state"], value["basis"]) == ("mirrored", "quotes")
+    assert (value["state"], value["basis"]) == ("per_item", "quotes")
     assert fake.labelled_asks == [[(SHADOW, 9)]]
 
 

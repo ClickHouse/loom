@@ -86,13 +86,19 @@ test("a maintainer adds a group, then makes the repository readable outside the 
   await grants.getByLabel("Group", { exact: true }).fill("group:qa");
   await grants.getByRole("button", { name: "Add group" }).click();
   await expect(grants.getByText("group:qa", { exact: true })).toBeVisible();
-  expect(posted[0]).toEqual({ org: "dev", namespace: "code-clickhouse", audience_grants: ["group:eng", "group:qa"] });
+  expect(posted[0]).toEqual({
+    consumer: "loom-ui",
+    org: "dev",
+    namespace: "code-clickhouse",
+    audience_grants: ["group:eng", "group:qa"],
+  });
 
   await grants.getByRole("button", { name: ACTION }).click();
   const step = grants.getByRole("region", { name: TITLE });
   await expect(step.getByText("Code chunks: 1,200")).toBeVisible();
   await expect(step.getByText("Rows written for no one user: 7")).toBeVisible();
   expect(posted[1]).toEqual({
+    consumer: "loom-ui",
     org: "dev",
     namespace: "code-clickhouse",
     audience_grants: ["group:eng", "group:qa", "public"],
@@ -106,6 +112,7 @@ test("a maintainer adds a group, then makes the repository readable outside the 
   // The list had not moved, so the card names nothing the confirm put back.
   await expect(grants.getByRole("status")).toHaveCount(0);
   expect(posted[2]).toEqual({
+    consumer: "loom-ui",
     org: "dev",
     namespace: "code-clickhouse",
     audience_grants: ["group:eng", "group:qa", "public"],

@@ -1,6 +1,6 @@
 """code/domain/pr_lexemes.py — the PR text the history leg scores: template boilerplate
-stripped, the row builder writes every persisted column, and a fetched PR's row keeps
-the issues its description closes."""
+stripped, the row builder writes every persisted column, and a fetched PR's lexemes take
+the titles of the issues its description closes."""
 
 from __future__ import annotations
 
@@ -106,26 +106,12 @@ def test_pr_history_row_writes_every_persisted_column() -> None:
         author="alice",
         files=["src/Foo.cpp", "src/Foo.h"],
         merged_at=datetime(2026, 9, 1, tzinfo=UTC),
-        linked=[116268],
     )
     assert set(row) == set(CODE_PR_COLS)
-    assert row["linked_issues"] == [116268]
+    # closure lives in links: the column keeps its default, whatever the description closes
+    assert row["linked_issues"] == []
     assert "foo" in row["lexemes"].split(" ") and "crash" in row["lexemes"].split(" ")
     assert row["version"] > 0 and row["files"] == ["src/Foo.cpp", "src/Foo.h"]
-    # the builder parses no text: a row with no list given links no issue
-    assert (
-        pr_history_row(
-            org="o",
-            namespace="n",
-            pr_number=1,
-            title="t",
-            body_excerpt=_BODY,
-            author="a",
-            files=["src/a.cpp"],
-            merged_at=datetime(2026, 9, 1, tzinfo=UTC),
-        )["linked_issues"]
-        == []
-    )
 
 
 @pytest.mark.parametrize(
@@ -185,13 +171,12 @@ async def _row(body: str, repository: str = "acme/widgets") -> dict[str, Any]:
     return row
 
 
-async def test_a_pr_row_links_an_issue_url_of_its_own_repository_only() -> None:
+async def test_a_pr_row_takes_the_title_of_an_issue_of_its_own_repository_only() -> None:
     other = await _row("Fixes https://github.com/other/project/issues/77")
-    assert other["linked_issues"] == []
     assert other["lexemes"] == pr_lexemes("t", other["body_excerpt"])
     own = await _row("Fixes https://github.com/acme/widgets/issues/77")
-    assert own["linked_issues"] == [77]
     assert own["lexemes"] == pr_lexemes("t", own["body_excerpt"], ["Issue 77"])
+    assert other["linked_issues"] == own["linked_issues"] == []
 
 
 async def test_category_ignores_the_block() -> None:
@@ -207,13 +192,12 @@ async def test_category_ignores_the_block() -> None:
     assert category_of([], bare["body_excerpt"]) == ("", "")
 
 
-async def test_linked_issues_ignore_the_block() -> None:
-    """AC 8: a closing reference inside the block, even one a person typed into it, links
-    no issue, and the block adds no lexeme."""
+async def test_closing_references_ignore_the_block() -> None:
+    """A closing reference inside the block, even one a person typed into it, closes no
+    issue whose title joins the lexemes, and the block adds no lexeme."""
     block = _decisions_block("Close the export bug, fixes #12")
     typed = block.replace("**Loom key:**", "fixes #13\n**Loom key:**")
     row = await _row(f"fixes #3\n\n{typed}\n")
-    assert row["linked_issues"] == [3]
     assert row["lexemes"] == pr_lexemes("t", "fixes #3", ["Issue 3"])
     stripped = strip_pr_template(f"fixes #3\n\n{typed}")
     assert "fixes #3" in stripped and "13" not in stripped

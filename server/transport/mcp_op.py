@@ -112,6 +112,9 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
+    # A pinned op names its contract: the number rises only with a breaking change.
+    if op.contract >= 1:
+        row["contract"] = op.contract
     return row
 
 
@@ -464,6 +467,15 @@ _INSTEAD: dict[str, str] = {
         "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
         "(the SDK CLI)",
     ),
+    "governance.declassify": person_decision(
+        "on the dashboard's Review queue → Labelled outputs → Declassify, which shows the dry "
+        "run first",
+        "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
+    ),
+    "governance.labelled_list": operator_read(
+        "on the dashboard's Review queue → Labelled outputs",
+        "the CLI's `loom call` with this operation",
+    ),
     "knowledge.source.held": person_decision(
         "on the dashboard's Document sources page, where a source's Held link lists each "
         "held value masked",
@@ -506,6 +518,21 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
         "the CLI's `loom call` with this operation, the bot and the group",
     ),
+    "assistant.feedback.submit": person_decision(
+        "over HTTP or an SDK, where the person who read an answer labels its run with "
+        "their own credential",
+        "the CLI's `loom call` with this operation, the answer's run id and the label",
+    ),
+    "assistant.feedback.list": operator_read(
+        "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
+        "assistant answers",
+        "the CLI's `loom call` with this operation and the namespace",
+    ),
+    "knowledge.suites.decision_sample": operator_read(
+        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
+        "sample of the namespace",
+        "the CLI's `loom call` with this operation, the namespace and the action",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
@@ -544,10 +571,10 @@ _INSTEAD: dict[str, str] = {
         "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the sealing root from "
         "--source-secret-file"
     ),
-    "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
-        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
-        "remove`: tell the user"
+    "erasure.suppressions_remove": person_decision(
+        "on the Erasures tab of Holds and erasures, under Words kept out after erasures, "
+        "where a namespace admin removes an entry or lets one document back in",
+        "`loom erasure suppressions remove` (`--address` for one document)",
     ),
     "erasure.speaker_preview": person_decision(
         "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "

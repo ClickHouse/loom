@@ -28,8 +28,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import machines
-from server.core import ch, pg
+from server.core import ch, instances, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
 from server.memory.app import for_file
@@ -222,6 +221,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.access.explain": (
         "knowledge.access.explain",
         {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
+    ),
+    # The namespace's sources are read from the registry, Postgres's under its authority,
+    # before any document head or stored link.
+    "knowledge.source.locate": (
+        "knowledge.source.locate",
+        {"org": "o", "namespace": "n", "entries": ["notion:x"]},
     ),
     # The source it names is read from the registry, Postgres's under its authority,
     # before any held row is read or written.
@@ -418,6 +423,10 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.source.import_archive",
+            # A draw and a close pass the fleet gate first, which reads the heartbeats; a get
+            # reads the task's rows, ClickHouse's alone, then its items' document heads and
+            # decision records, Postgres's under its authority.
+            "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
             # Its kinds gate reads the heartbeats, Postgres's under its authority, and an
             # unread fleet refuses.
@@ -763,7 +772,7 @@ def _no_fleet_question(monkeypatch: pytest.MonkeyPatch) -> None:
     async def not_asked(_migration: int) -> bool:
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", not_asked)
+    monkeypatch.setattr(instances, "fleet_at_cached", not_asked)
 
 
 def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(

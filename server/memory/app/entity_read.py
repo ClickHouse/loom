@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -27,10 +27,10 @@ from typing import Final, Literal, cast
 
 from server.auth.authz import readable_among
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.core import keyed_hash, namespace_write_marks
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import kind_namespaces, load_entity_kinds
 from server.knowledge.app.entity_link_reads import AliasRow, context_facets, entity_alias_rows
 from server.knowledge.domain.addresses import EntityRef, key
@@ -57,7 +57,7 @@ from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations, metrics
 from server.settings import settings
 
-log = logging.getLogger("server.memory.app.entity_read")
+log = logging.getLogger(__name__)
 
 MAX_ADDRESSES: Final = 500  # not a setting: one resolve call's addresses; callers batch
 TARGETS_MAX: Final = 10  # not a setting: the tied records one resolution names
@@ -133,8 +133,9 @@ class AssumedDecision:
 
 def node_state(resolution: Resolution) -> Literal["live", "unresolved"]:
     """The state an entity end shows: `live` when one record or a verified join answers
-    it strongly, `unresolved` otherwise. Every link read takes an entity node's state
-    from here, so the graph and a fetch never show two states for one link."""
+    it strongly, `unresolved` otherwise. Every links read sets an entity node's state
+    from here once the answer's links are served (`item_links_read._with_entities`), so
+    two reads never show two states for one link."""
     return "live" if resolution.strength == "strong" else "unresolved"
 
 
@@ -220,10 +221,12 @@ async def _picked(
     org: str, refs: Mapping[str, EntityRef], readable: Mapping[str, Sequence[str]]
 ) -> dict[str, EntityRecord]:
     """Each address of `refs` -> the record a read of it serves among its kind's
-    `readable` namespaces (`_served`); one with none is absent. One key read per kind."""
+    `readable` namespaces (`_last_changed`); one with none is absent. One key read per kind."""
     held = await _records(org, readable, _keys(refs.values()))
     return {
-        a: _served(found) for a, ref in refs.items() if (found := held.get((ref.kind, ref.key)))
+        a: _last_changed(found)
+        for a, ref in refs.items()
+        if (found := held.get((ref.kind, ref.key)))
     }
 
 
@@ -509,9 +512,7 @@ async def _break_ties(
     """(address, owner namespace, owner uri) of each link to a tied address -> the
     record its namespace's tie rule picks, `strong`, or the tie: the tie's context is
     `given`, else the owner's facet the rule names, read once for every tied link."""
-    nss = sorted({ns for a in ties for ns in found[a].by_ns})
-    loaded = await asyncio.gather(*(load_entity_kinds(org, ns) for ns in nss))
-    kinds = dict(zip(nss, loaded, strict=True))
+    kinds = await _specs(org, (ns for a in ties for ns in found[a].by_ns))
     specs: dict[str, EntitySpec] = {}
     for a in ties:
         [ns] = found[a].by_ns
@@ -561,10 +562,8 @@ async def _suggested(
     kinds = sorted({found[a].ref.kind for a in names})
     nss = sorted({ns for k in kinds for ns in readable.get(k, ())})
     settled = [d.suggestion for d in assume if d.suggestion is not None]
-    out = set(
-        await entity_pairs.open_suggestion_forms(
-            org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
-        )
+    out = await entity_pairs.open_suggestion_forms(
+        org, nss, kinds, names, skip=[(s.namespace, s.kind, s.left, s.right) for s in settled]
     )
     for d in assume:
         if d.opens and d.row.namespace in readable.get(d.row.kind, ()):
@@ -634,8 +633,8 @@ async def preview_links(
 
 
 def _counted(answers: list[Resolution]) -> list[Resolution]:
-    for got in answers:
-        metrics.record_entity_resolution(got.outcome)
+    for outcome, n in Counter(got.outcome for got in answers).items():
+        metrics.record_entity_resolution(outcome, n)
     return answers
 
 
@@ -736,7 +735,7 @@ async def resolve(
     return dict(zip(wanted, got, strict=True))
 
 
-def _served(found: Iterable[EntityRecord]) -> EntityRecord:
+def _last_changed(found: Iterable[EntityRecord]) -> EntityRecord:
     """Of the readable records of one address, the one a read serves: the one last
     changed, by namespace on a tie."""
     return max(found, key=lambda r: (r.last_seen, r.namespace))
@@ -754,7 +753,7 @@ class Served:
 async def served_records(org: str, addresses: Sequence[str]) -> dict[str, Served]:
     """Each entity address of `addresses` -> the record a read of it serves the caller:
     of its records in the namespaces of its kind the caller may read, the one last
-    changed (`_served`), with its live call. An address with no readable record is
+    changed (`_last_changed`), with its live call. An address with no readable record is
     absent. One key read per kind, and each serving namespace's specs from the namespace
     cache. ValueError past MAX_ADDRESSES."""
     parsed, readable = await _readable_refs(org, addresses)

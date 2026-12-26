@@ -41,13 +41,13 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from server.auth.context import current_auth
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
-from server.auth.machines import fleet_at_cached
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
+from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
     Applied,
@@ -2393,12 +2393,15 @@ async def owned_ends(
     """The caller's own live links in `namespace` whose `direction` end is one of `ends`,
     by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
     `authority` filters. Neither another writer's rows on the same end nor the serving
-    rule of an extractor's audit apply: a reader reads those through `neighbours`. No
-    reach check: the caller's own gate admitted `namespace` (a worker for its own source,
-    an op for the namespace it serves). No label condition: the writer rewrites or
-    retracts every row it holds, whatever a reader may see, so no answer serves these
-    rows. `limit` rows at most in all. ValueError for an empty class or an empty entry of
-    one, which would read other writers' rows."""
+    rule of an extractor's audit apply: a reader reads those through `node_links`. No
+    reach check: the caller's own gate admitted `namespace` (a github source's board step
+    for its own source, the code plane's closure readers for the repository's). No label
+    condition: the board step rewrites or retracts rows that carry their owner head's
+    label columns and serves none of them, and the closure readers (`closing._closure`)
+    serve rows owned under `code:closing/`, which carry no label columns and where a
+    caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
+    rows at most in all. ValueError for an empty class or an empty entry of one, which
+    would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")

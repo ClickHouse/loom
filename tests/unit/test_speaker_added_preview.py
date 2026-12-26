@@ -17,12 +17,12 @@ namespaces accepted, an org-wide continuation refused a namespace its first call
 or reading across the org again, a row listed to a caller who no longer reads its
 namespace, a first call's added row labelled before the call's own rows are written, an
 added row taken as covered by a recorded row the per-item check hides or one built only
-from the person's copies, an added row the hash does not cover, a page that cannot be followed, a later page that reads
-the whole record again, a cursor or a carried leave-out that names a row its caller is
-not shown, a page of such rows that ends the list, an added document labelled while its
-namespace's holds cannot be read or refused as a bare server error, or a namespace or
-memory id whose grant could not be read left out, answered `missing` or labelled
-`not_erased_outside` unsaid."""
+from the person's copies, an added row the hash does not cover, a page that cannot be
+followed, a later page that reads the whole record again, a cursor or a carried leave-out
+that names a row its caller is not shown, a page of such rows that ends the list, an
+added document labelled while its namespace's holds cannot be read or refused as a bare
+server error, or a namespace or memory id whose grant could not be read left out,
+answered `missing` or labelled `not_erased_outside` unsaid."""
 
 from __future__ import annotations
 
@@ -975,40 +975,62 @@ async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written
     assert (row.key, row.label, row.erases) == (sheet, "covered_by_selection", False)
 
 
+# A derived row's sources as the preview records them: a listed item, one of the person's
+# copies behind a mirror line, or both.
+_LISTED = [[NS, "drive://eng/notes"]]
+_COPIES = [[MIRROR, "drive://acme/standup-copy"]]
+_BOTH = _COPIES + _LISTED
+
+
 @pytest.mark.parametrize(
-    ("state", "label"),
+    ("state", "sources", "from_copies", "label"),
     [
-        ("kept", "covered_by_selection"),
-        ("listed", "covered_by_selection"),
-        (speaker_derived.HIDDEN_PER_ITEM, "erased_whole"),
-        (speaker_derived.MIRRORED, "erased_whole"),
+        ("kept", _LISTED, False, "covered_by_selection"),
+        ("listed", _LISTED, False, "covered_by_selection"),
+        ("listed", _BOTH, False, "covered_by_selection"),
+        (speaker_derived.HIDDEN_PER_ITEM, _BOTH, False, "erased_whole"),
+        (speaker_derived.MIRRORED, _COPIES, False, "erased_whole"),
+        ("listed", _COPIES, True, "erased_whole"),
+        ("kept", _COPIES, True, "erased_whole"),
+        ("listed", _BOTH, True, "erased_whole"),
     ],
 )
-async def test_a_row_hidden_or_built_only_from_copies_covers_no_added_row(
-    world: World, state: str, label: str
+async def test_a_row_hidden_or_resting_on_copies_covers_no_added_row(
+    world: World, state: str, sources: list[list[str]], from_copies: bool, label: str
 ) -> None:
     """A document of a namespace the requester reads, which the preview recorded as a
-    derived row the per-item check hides (per-item only through a copy among its sources)
-    or as one built only from the person's copies behind a mirror line, covers no added
-    row of its key: the key is labelled as one the preview never recorded, so the label
-    tells nothing of the hidden row, and `speaker.added` erases it whole. A recorded row
-    the requester is shown or the confirmation keeps on its listed sources still covers
+    derived row the per-item check hides (per-item only through a copy among its sources),
+    as one whose basis rests on the person's copies behind a mirror line (built only from
+    them, or quoting the person in a copy and in none of its listed items), which a
+    confirmation that leaves their lines keeps, or which an earlier build recorded
+    `mirrored`, covers no added row of its key: the key is labelled as one the preview
+    never recorded, so the label tells nothing of the hidden row, and `speaker.added`
+    erases it whole whatever lines the request includes. A recorded row the requester is
+    shown, or one the confirmation keeps, with a basis on a listed source still covers
     it."""
     sheet = "drive://eng/sheet"
     unrecorded = await speaker_preview.speaker_preview(
         _input(added_rows=[AddedRowsPage(namespace=NS, documents=[sheet])]), caller=None
     )
-    value = speaker_items.dumps({"kind": "document", "state": state, "basis": "quotes"})
+    recorded: dict[str, Any] = {
+        "kind": "document",
+        "state": state,
+        "basis": "quotes",
+        "sources": sources,
+    }
+    if from_copies:
+        recorded[speaker_derived.FROM_COPIES] = True
     world.item_store[
         (PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, derived_rows.document_key(NS, sheet))
-    ] = value
+    ] = speaker_items.dumps(recorded)
     out = await speaker_preview.speaker_preview(
         _input(added_rows=[AddedRowsPage(namespace=NS, documents=[sheet])]), caller=None
     )
     [row] = out.added_rows
     assert (row.key, row.label) == (sheet, label)
-    assert (label in ar.ERASING) is (state in speaker_derived.NOT_COVERING)
-    if state in speaker_derived.NOT_COVERING:
+    uncovered = from_copies or state in speaker_derived.NOT_COVERING
+    assert (label in ar.ERASING) is uncovered
+    if uncovered:
         assert out.added_rows == unrecorded.added_rows
 
 

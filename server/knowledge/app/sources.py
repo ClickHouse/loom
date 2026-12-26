@@ -85,7 +85,6 @@ from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
     ErasureRunningError,
-    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     SourcePausedError,
@@ -265,6 +264,7 @@ from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue, source_boards
 from server.knowledge.store import document_removals as removals_store
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items as held_store
 from server.knowledge.store import link_audits as audit_store
 from server.knowledge.store import source_controls as controls_store
@@ -766,7 +766,8 @@ def _probe_options(
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
     the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
-    whether it has board rules (`source_probes.GITHUB_BOARD_RULES`)."""
+    whether it has board rules or boards on items the probe does not read
+    (`source_probes.GITHUB_BOARD_RULES`)."""
     if kind != "github":
         return config
     return {
@@ -950,9 +951,7 @@ def _require_kind(kind: str) -> None:
 async def _source_or_404(org: str, namespace: str, name: str) -> KnowledgeSource:
     src = await store.get_source(org, namespace, domain.normalize_name(name))
     if src is None:
-        raise NotFoundError(
-            f"no document source {domain.shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
-        )
+        raise domain.source_not_found(namespace, name)
     return src
 
 
@@ -1799,10 +1798,8 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
     A worker source shows none of its private details, and whether the caller owns a
     source worker's registration is `_worker_registration`'s answer."""
-    if domain.is_worker_source(src):
-        return False, False
-    if src.credential_mode == "shared":
-        return False, True
+    if domain.is_worker_source(src) or src.credential_mode == "shared":
+        return False, _details_for_any_reader(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 
@@ -2103,7 +2100,8 @@ async def handle_knowledge_source_list(
     await _count_held(input.org, input.namespace, found, entries)
     await _fill_mailboxes(found, entries, states, viewer, op="knowledge.source.list")
     await legal_holds.fill_sources(input.org, input.namespace, entries)
-    await _fill_governance(found, entries, views, viewer)
+    _fill_governance(found, entries, views)
+    await _fill_tiers(found, entries, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
     await _fill_coverage(
         input.org,
@@ -2447,16 +2445,14 @@ async def _governance(
     return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
 
 
-async def _fill_governance(
+def _fill_governance(
     found: list[KnowledgeSource],
     entries: list[Any],
     views: Mapping[str, GovernanceView],
-    viewer: _WorkerViewer,
 ) -> None:
     """The retention, window, reaction and exclusion rule fields of each source with a
     view, and a recording source's held store deletions in its sync block; a source whose
-    retention or rules cannot be read shows blocked. Then each source's tier
-    (`_fill_tiers`), whose `tier_mismatch` heads those blocked reasons."""
+    retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
@@ -2471,7 +2467,6 @@ async def _fill_governance(
         elif view.rules_unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RULES_UNREADABLE
-    await _fill_tiers(found, entries, viewer)
 
 
 async def _fill_controls(
@@ -2480,10 +2475,10 @@ async def _fill_controls(
     views: Mapping[str, GovernanceView],
     viewer: _WorkerViewer,
 ) -> None:
-    """The inspect fields of the source's controls: its governance and tier fields
+    """The inspect fields of the source's controls: its governance fields
     (`_fill_governance`), then its `unfurl` option (`source_unfurl.view`, from the
     controls its governance view read, when it has one)."""
-    await _fill_governance([src], [output], views, viewer)
+    _fill_governance([src], [output], views)
     output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
 
 
@@ -2491,8 +2486,9 @@ async def _fill_tiers(
     found: list[KnowledgeSource], entries: list[Any], viewer: _WorkerViewer
 ) -> None:
     """Each source's `tier` and `tier_check` (`source_tiers.tier_view`), after the
-    governance fill: a held source reads blocked with `tier_mismatch`, the first reason. The
-    caller's admin role is read once, and only when an override's reason may be shown."""
+    governance fill (`_fill_governance`): a held source reads blocked with `tier_mismatch`,
+    the first reason. The caller's admin role is read once, and only when an override's
+    reason may be shown."""
     checks = [source_tiers.check_of(s) for s in found]
     admin = any(c.state == "override" for c in checks) and await viewer.admin(found[0])
     for src, c, entry in zip(found, checks, entries, strict=True):
@@ -2738,6 +2734,7 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_profile(src, output, counts=details and domain.served(src))
         await _fill_controls(src, output, views, viewer)
+        await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, viewer, details=details)
         return output
@@ -2780,8 +2777,9 @@ async def _fill_documents(
     details: bool,
 ) -> None:
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
-    caller may read, with its permission evidence for an owner of a connected one, or a
-    served source's stored documents with their item times and holds."""
+    caller may read, with its permission evidence for an owner of a connected one, or the
+    stored documents of a served source a read serves the caller (`_served_documents`),
+    with their item times and holds."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
             plan, src.namespace, limit=200, source_id=src.source_id
@@ -2805,7 +2803,7 @@ async def _fill_documents(
             # After the titles: a plan that failed while they were read is not `fresh`.
             output.permission_evidence = source_access.listing_state(plan, src)
     elif domain.served(src):
-        docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
+        docs = await _served_documents(src)
         held = await legal_holds.fill_sources(src.org, src.namespace, [output])
         uris = [str(d.get("source_uri") or "") for d in docs]
         precisions = await _fill_turn_times(src, output, uris) if details else {}
@@ -2826,6 +2824,19 @@ async def _fill_documents(
             doc.on_hold, doc.hold_ids = legal_holds.document_hold_fields(
                 held, doc.source_uri, d.get("tags") or ()
             )
+
+
+async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
+    """The stored documents of a source shown to every reader of its namespace
+    (`store.source_documents`), less those a read leaves out for the caller: a source
+    withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
+    condition hides (`documents.label_hidden`). Every reader of the namespace calls
+    inspect, so it names no document a search would not serve them."""
+    docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
+    uris = [str(d.get("source_uri") or "") for d in docs]
+    served = await copy_freshness.served(src.org, src.namespace, uris)
+    kept = set(served) - await documents_repo.label_hidden(src.org, src.namespace, served)
+    return [d for d, uri in zip(docs, uris, strict=True) if uri in kept]
 
 
 async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:
@@ -5421,10 +5432,17 @@ async def _update_plan(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
     probe = KnowledgeSourceProbe()
+    # A board a held item selects, or a board rule, needs the projects read as an added
+    # item's boards do, though the probe reads the added items alone.
+    boards = bool(github_boards.selected(pending.items)) or bool(
+        pending.kind_options.get(github.BOARD_RULES.key)
+    )
     options = (
         {"include": include}
         if include is not None
-        else _probe_options(src.kind, src.config, github.attested_ids(src.kind_options))
+        else _probe_options(
+            src.kind, src.config, github.attested_ids(src.kind_options), board_rules=boards
+        )
     )
     probed = new
     if new and probe_added:
@@ -5711,10 +5729,7 @@ async def _source_to_remove(input: KnowledgeSourceRemoveInput, name: str) -> Kno
         # A retired source (removed keeping its documents, or retired with its namespace).
         src = await store.latest_source(input.org, input.namespace, name)
     if src is None:
-        raise NotFoundError(
-            f"no document source {domain.shown(name)} in {input.namespace!r}",
-            code="SOURCE_NOT_FOUND",
-        )
+        raise domain.source_not_found(input.namespace, name)
     await require_manager(src)
     return src
 

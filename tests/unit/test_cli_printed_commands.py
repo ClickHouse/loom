@@ -105,6 +105,8 @@ _NO_OPTIONS = {
     "instance_export._owed_refusal": _SENTENCE,
     "knowledge._record": _LABEL,
     "knowledge_source.<module>": _HELP,
+    "knowledge_source._card_update": _SENTENCE,
+    "knowledge_source._cmd_assign": _SENTENCE,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
     "restore._signed": _SENTENCE,

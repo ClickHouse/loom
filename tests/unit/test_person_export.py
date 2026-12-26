@@ -8,12 +8,12 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from server.auth.jwt import AuthInfo
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.erasure.app import person_export as pe
 from server.erasure.app import speaker_added
 from server.erasure.domain import added_rows as ar
@@ -82,15 +82,16 @@ class Record:
     def put(self, kind: str, ns: str, key: str, value: dict[str, Any]) -> None:
         self.rows.setdefault((kind, ns), {})[key] = json.dumps(value)
 
-    async def items(self, org, preview_id, kind, after, limit, **_k):
-        """Every namespace's rows of `kind` in (namespace, key) order after `after`."""
+    async def items(self, org, preview_id, kind, after, limit, *, namespaces=(), **_k):
+        """The rows of `kind` of every namespace, or of those of `namespaces`, in
+        (namespace, key) order after `after`."""
         assert (org, preview_id) == (ORG, PREVIEW)
         self.reads += 1
         self.limits.append(limit)
         rows = sorted(
             (ns, key, value)
             for (k, ns), held in self.rows.items()
-            if k == kind
+            if k == kind and (not namespaces or ns in namespaces)
             for key, value in held.items()
         )
         return [(kind, *r) for r in rows if after is None or r[:2] > after][:limit]
@@ -280,11 +281,18 @@ async def test_a_section_pages_through_the_record_in_namespace_and_key_order(
     record: Record, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page ends at `limit` record rows and names the last one; the next page starts
-    after it, crossing into the next namespace. The record is read across its namespaces
-    in one statement a batch of the rows the page has room for and one past them, and a
-    namespace it no longer holds serves nothing: its rows take another statement."""
+    after it, crossing into the next namespace. The record is read in one statement bound
+    to the exported namespaces, the rows the page has room for and one past them: a
+    namespace it no longer holds, and a mirror under which the preview records the
+    person's copies, are not read."""
     record.marked = {"sales", "support"}
-    for ns, uri in (("legal", "x"), ("sales", "a"), ("sales", "b"), ("support", "c")):
+    for ns, uri in (
+        ("legal", "x"),
+        (MIRROR, "drive://acme/copy"),
+        ("sales", "a"),
+        ("sales", "b"),
+        ("support", "c"),
+    ):
         record.put(speaker_items.PREVIEW_DOC, ns, uri, {"turns": []})
 
     async def _load(org, ns, uris):
@@ -295,10 +303,10 @@ async def test_a_section_pages_through_the_record_in_namespace_and_key_order(
     assert p.unchecked == ("legal",)
     first, after = await pe.page(p, "items", None, 2)
     assert [r["source_uri"] for r in first] == ["a", "b"] and after == {"ns": "sales", "key": "b"}
-    assert record.limits == [3, 1]
+    assert record.limits == [3]
     second, after = await pe.page(p, "items", after, 2)
     assert [r["source_uri"] for r in second] == ["c"] and after is None
-    assert record.limits == [3, 1, 3]
+    assert record.limits == [3, 3]
 
 
 @pytest.mark.parametrize("batch", [None, 1])
@@ -308,7 +316,8 @@ async def test_a_page_that_fills_before_rows_that_serve_nothing_is_the_last(
     """A full page that looks ahead, followed only by recorded rows that serve nothing
     (left out, gone since), names no next page, so the section reads the same as without
     them; a row that serves after them gives it a next page, also past the batch the page
-    ended in. A page that does not look ahead names one on any later recorded row."""
+    ended in, and the rows past a full page are read a batch at a time, not one at a time.
+    A page that does not look ahead names one on any later recorded row."""
     if batch is not None:
         monkeypatch.setattr(pe, "_BATCH", batch)
     recorded: list[pe.Recorded] = [
@@ -318,7 +327,10 @@ async def test_a_page_that_fills_before_rows_that_serve_nothing_is_the_last(
         ("support", "d", {"left_out": True}),
     ]
 
+    wants: list[int] = []
+
     async def read(after: pe.Position, want: int) -> list[pe.Recorded]:
+        wants.append(want)
         return [r for r in recorded if after is None or (r[0], r[1]) > after][:want]
 
     async def serve(rows: Any) -> pe.Served:
@@ -328,12 +340,38 @@ async def test_a_page_that_fills_before_rows_that_serve_nothing_is_the_last(
 
     rows, after = await pe._walk(read, serve, None, 2, look_ahead=True)
     assert [r["key"] for r in rows] == ["a", "b"] and after is None
+    if batch is None:  # the look-ahead past the full page reads a batch, not a row
+        assert wants == [3, pe._BATCH + 1]
     assert (await pe._walk(read, serve, None, 2))[1] == {"ns": "sales", "key": "b"}
     recorded.append(("support", "e", {}))
     rows, after = await pe._walk(read, serve, None, 2, look_ahead=True)
     assert [r["key"] for r in rows] == ["a", "b"] and after == {"ns": "sales", "key": "b"}
     rows, after = await pe._walk(read, serve, ("sales", "b"), 2, look_ahead=True)
     assert [r["key"] for r in rows] == ["e"] and after is None
+
+
+@pytest.mark.parametrize("look_ahead", [False, True])
+async def test_rows_that_serve_nothing_are_read_a_batch_at_a_time(look_ahead: bool) -> None:
+    """A page with room for one row reads one, and once a read served nothing the rows
+    after it are read a batch at a time: rows that serve nothing load no text, and one
+    statement each would make a section with many of them cost a read per row. Fails when
+    every read is sized by the room the page has left."""
+    recorded: list[pe.Recorded] = [("sales", f"k{n:02d}", {"left_out": True}) for n in range(30)]
+    recorded.append(("sales", "z", {}))
+    asked: list[int] = []
+
+    async def read(after: pe.Position, want: int) -> list[pe.Recorded]:
+        asked.append(want)
+        return [r for r in recorded if after is None or (r[0], r[1]) > after][:want]
+
+    async def serve(rows: Any) -> pe.Served:
+        for i, (_ns, key, v) in enumerate(rows):
+            if not v.get("left_out"):
+                yield i, {"key": key, "text": ""}
+
+    rows, after = await pe._walk(read, serve, None, 1, look_ahead=look_ahead)
+    assert [r["key"] for r in rows] == ["z"] and after is None
+    assert asked == [2, pe._BATCH + 1]
 
 
 async def test_a_derived_row_found_in_two_namespaces_is_served_once(
@@ -902,6 +940,11 @@ async def test_a_continuation_reads_the_loom_user_ids_its_cursor_carries(
         page = await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
         assert asked == ["Ana@example.com"] and page.memory is not None
         assert positions[-1] == ((("user_id", "ana"),), {"u": "ana", "k": ["x"]})
+        # A requester who lost the org-wide role is refused 403, not told the cursor of a
+        # per-user section was never issued.
+        set_current_auth(_auth(Role.ADMIN, namespaces=("sales", "support")))
+        with pytest.raises(AuthInsufficientError, match="section 'memory' of a person"):
+            await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
     finally:
         set_current_auth(None)
 
@@ -928,7 +971,11 @@ IN_MIRROR = (MIRROR, "bot", "-", "-", "copied")
 SHADOW_OPEN = ("sales~derived", "bot", "-", "-", "open")  # a label the scope admits
 SHADOW_ITEMS = ("sales~derived", "bot", "-", "-", "withheld")  # one whose items it does not
 SHADOW_COPY = ("sales~derived", "bot", "-", "-", "from-copy")  # an admitted label
+SHADOW_PER_ITEM = ("sales~derived", "bot", "-", "-", "items-admitted")  # items it admits
 MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
+DECISION_OPEN = ("sales", "loom-decisions", "-", "-", "decision-open")
+# a decision whose label carries items every list admits
+DECISION_PER_ITEM = ("sales~derived", "loom-decisions", "-", "-", "decision-items")
 
 
 async def _export_rows(
@@ -956,7 +1003,13 @@ async def _export_rows(
             speaker_items.key_text(MIRROR_DECISION),
             decision,
         )
-    labels = {SHADOW_OPEN: 3, SHADOW_ITEMS: 9, SHADOW_COPY: 3}
+    labels = {
+        SHADOW_OPEN: 3,
+        SHADOW_ITEMS: 9,
+        SHADOW_COPY: 3,
+        SHADOW_PER_ITEM: 7,
+        DECISION_PER_ITEM: 7,
+    }
 
     async def heads_at(org, keys, **_k):
         return {
@@ -989,8 +1042,10 @@ async def _export_rows(
         }
 
     async def scope(org, targets):
-        # The label scope's per-item check admits label set 3 and leaves out 9.
-        return SimpleNamespace(shadows={"sales~derived": (3,)})
+        # The label scope's per-item check admits label set 3 and leaves out 9. Set 7
+        # carries items every list admits: let in only where a read lets in per-item rows.
+        ids = (3, 7) if label_scope.lets_in_per_item() else (3,)
+        return SimpleNamespace(shadows={"sales~derived": ids})
 
     async def admin(org, ns, role):
         return True
@@ -1059,6 +1114,100 @@ async def test_a_row_built_from_a_mirrored_copy_is_exported_only_where_the_copy_
     copied = {"wiki://acme/notes", "from-copy"}
     assert {r["key"] for r in rows} == {"plain", "open"} | (copied if admitted else set())
     assert after is None and checked == ([] if check == "none_ceiling" else [[copy]])
+
+
+def _asked(sent: bool | str) -> Any:
+    """The per-item scope of an export request that sends `include_per_item` as `sent`."""
+    from server.core import per_item_scope as pis
+
+    facts = pis.RequestFacts(op="erasure.export", transport="http", own_actor="human:ops")
+    return pis.bound(pis.resolve(pis.CensusClass.READ, cast(Any, sent), facts))
+
+
+@pytest.mark.parametrize("sent", [True, False, "own"])
+async def test_an_export_that_asks_for_no_per_item_row_serves_none(
+    record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool | str
+) -> None:
+    """A row built from one of the person's copies, a shadow row and a decision whose
+    label carries items, each admitted by every list: served when the request sends
+    `include_per_item` true, and absent, with no check run, when it sends false or "own"
+    (the export reads no row's writer, so the requester's own writes go too): the
+    sections read as for a person with no per-item row."""
+    from server.auth import namespace_labels
+
+    checked: list[Any] = []
+
+    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+        checked.append(list(items))
+        return frozenset(items)
+
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    sources = [["sales", "zoom://acme/planning"], [MIRROR, "drive://acme/standup-copy"]]
+    for key, kind, stored, of in (
+        (derived_rows.document_key("sales", "wiki://acme/notes"), "document", "sales", sources),
+        (derived_rows.memory_key_text("shadow", SHADOW_PER_ITEM), "shadow", "sales~derived", []),
+    ):
+        value = {"kind": kind, "basis": "quotes", "namespace": stored, "sources": of}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    for decision in (DECISION_OPEN, DECISION_PER_ITEM):
+        value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(decision), value)
+    with _asked(sent):
+        (rows, after), (decisions, then) = await _export_rows(
+            record, monkeypatch, hidden=False, limit=10
+        )
+    per_item = {"wiki://acme/notes", "items-admitted"} if sent is True else set()
+    assert {r["key"] for r in rows} == {"plain", "open"} | per_item and after is None
+    per_item_decision = {"decision-items"} if sent is True else set()
+    assert {r["key"] for r in decisions} == {"decision-open"} | per_item_decision
+    assert then is None
+    assert bool(checked) is (sent is True)
+
+
+@pytest.mark.parametrize("sent", [True, False])
+async def test_an_export_that_asks_for_no_per_item_row_leaves_out_such_an_added_row(
+    record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
+) -> None:
+    """An added document and an added memory the preview recorded as per-item derived
+    rows (built from one of the person's copies): served as added rows when the request
+    sends `include_per_item` true, left out when it sends false; another added row is
+    served either way."""
+    memory = ("sales", "bot", "-", "-", "notes")
+    for kind, key in (
+        ("document", derived_rows.document_key("sales", "drive://sales/notes")),
+        ("memory", derived_rows.memory_key_text("memory", memory)),
+    ):
+        value = {"kind": kind, "state": "per_item", "per_item": True, "line": MIRROR}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    recorded = [
+        ("sales", "drive://sales/notes", {"kind": "document", "label": ""}),
+        ("sales", "drive://sales/plan", {"kind": "document", "label": ""}),
+        (
+            "sales",
+            "m-1",
+            {"kind": "memory", "label": "", "mkey": list(memory[1:]), "memory_id": "m-1"},
+        ),
+    ]
+
+    async def _recorded(org, preview_id, after, limit):
+        return [r for r in recorded if after is None or r[:2] > after][:limit]
+
+    async def _exported(org, rows, forms):
+        return [{"namespace": ns, "key": key, "added": True} for ns, key, _v in rows]
+
+    async def preview_keys(org, preview_id, kind, keys, *, flag="", **_k):
+        held = record.rows.get((kind, "sales"), {})
+        return {k for k in keys if k in held and (not flag or json.loads(held[k]).get(flag))}
+
+    monkeypatch.setattr(pe.speaker_added, "recorded_page", _recorded)
+    monkeypatch.setattr(pe.speaker_added, "exported", _exported)
+    monkeypatch.setattr(speaker_items, "preview_keys", preview_keys)
+    p = await pe.person(ORG, _scope(), None)
+    with _asked(sent):
+        rows, after = await pe.page(p, "added_rows", None, 10)
+    every = ["drive://sales/notes", "drive://sales/plan", "m-1"]
+    assert [r["key"] for r in rows] == (every if sent else ["drive://sales/plan"])
+    assert after is None
 
 
 async def test_a_row_linked_past_the_search_bound_is_never_exported(

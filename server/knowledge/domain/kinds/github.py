@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ValidationError
@@ -104,6 +105,10 @@ _USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ADDRESS_RE = re.compile(r"github://([^/#]+)/([^/#]+)/(issues|pull)/([1-9][0-9]*)")
+# The hosts an issue's or a pull request's web link lives on, and its path there, any
+# page of the item included (`/pull/<n>/files`).
+LINK_HOSTS: Final = frozenset({"github.com", "www.github.com"})
+_LINK_PATH_RE = re.compile(r"/([^/]+)/([^/]+)/(issues|pull)/([1-9][0-9]*)(?:/.*)?")
 COMMIT_SEGMENT = "commit"  # a commit's address segment
 SHA_RE: Final = re.compile(r"[0-9a-f]{40}")  # a full commit hash, as an alias stores it
 # The metadata keys of the facts the kind's default link rules read, each a list of
@@ -170,6 +175,27 @@ def address(full_name: str, number: int) -> str:
 def pull_address(full_name: str, number: int) -> str:
     """`github://<owner>/<repo>/pull/<number>`."""
     return f"{ADDRESS_ROOT}{full_name}/{PULL_SEGMENT}/{number}"
+
+
+def link_addresses(link: str) -> tuple[str, ...]:
+    """The addresses an issue's or a pull request's web link may name the item by: the
+    form its segment names, then the other, since an issue and a pull request share one
+    sequence of numbers and the host serves either at both links. The repository is
+    lower-cased, as the sync stores it. () for any other link."""
+    try:
+        url = urlsplit(link.strip())
+    except ValueError:
+        return ()
+    found = _LINK_PATH_RE.fullmatch(url.path)
+    if url.scheme not in ("https", "http") or url.hostname not in LINK_HOSTS or not found:
+        return ()
+    try:
+        full_name = repository(f"{found[1]}/{found[2]}").lower()
+    except FeedInputError:
+        return ()
+    number = int(found[4])
+    forms = (address(full_name, number), pull_address(full_name, number))
+    return forms[::-1] if found[3] == PULL_SEGMENT else forms
 
 
 def commit_address(full_name: str, sha: str) -> str:
@@ -550,18 +576,23 @@ def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
+# The reason a turn leaves a private repository no person attested `no_access` for, which a
+# fresh read takes as not public whatever the entry's `private` says (`readable_id`).
+PRIVATE_UNATTESTED: Final = "private_unattested"
+
+
 def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, Any]) -> int | None:
     """GitHub's id of the repository `key` (`repo_id_in`) when its issues are read as a turn
     reads them: its last turn found it public, or the stored attestation covers its id
     (`attested_ids`). None otherwise, for an entry that records no privacy too: a
     repository made private, or made again as private, after a person's statement is
-    never read. An entry left `private_unattested` is not public whatever its `private`
+    never read. An entry left PRIVATE_UNATTESTED is not public whatever its `private`
     says, since a turn that records no privacy keeps the one an earlier turn wrote."""
     repo_id = repo_id_in(detail, key)
     if repo_id is None:
         return None
     entry = detail["github_repositories"][key]
-    public = entry.get("private") is False and entry.get("status_reason") != "private_unattested"
+    public = entry.get("private") is False and entry.get("status_reason") != PRIVATE_UNATTESTED
     return repo_id if public or repo_id in attested_ids(kind_options) else None
 
 
@@ -783,10 +814,10 @@ def derive_pull(
     aliases (`commit_aliases`, at most `commits_max`) and, while `link_edges` is on, its
     backport link (`backport_links` under `backports`). Nothing for an issue, or for an
     item no sync wrote: no other writer may claim a commit."""
-    found = document_id(inp.owner_address, inp.metadata)
-    if not inp.writer_is_sync or found is None or not is_pull(inp.owner_address):
+    found = _ADDRESS_RE.fullmatch(inp.owner_address)
+    if not inp.writer_is_sync or found is None or found[3] != PULL_SEGMENT:
         return Contribution()
-    owner, repo, number = found["owner"], found["repo"], int(found["number"])
+    owner, repo, number = found[1], found[2], int(found[4])
     aliases, omitted = commit_aliases(inp, f"{owner}/{repo}", commits_max)
     made = (
         backport_links(inp, backports, owner, repo, number)
@@ -923,8 +954,10 @@ __all__ = [
     "GITHUB_LINKS_MIGRATION",
     "HEAD_REF_KEY",
     "ITEM_TYPE",
+    "LINK_HOSTS",
     "MAX_DOCUMENT_ID_CHARS",
     "PRIVATE_REPOSITORIES_ATTESTED",
+    "PRIVATE_UNATTESTED",
     "PULLS_PERMISSION",
     "PULL_SEGMENT",
     "SHA_RE",
@@ -957,6 +990,7 @@ __all__ = [
     "ignored_label",
     "is_pull",
     "issue_facts",
+    "link_addresses",
     "login_of",
     "node_metadata",
     "nodes_of",

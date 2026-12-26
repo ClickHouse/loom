@@ -7,9 +7,9 @@ while another org's row of the same key is left as it is; a bounded `memory.clea
 tombstones only the rows written before it; a redaction of a version the restore made the
 live head again is listed, not applied; a user's erasure runs again in-process and its
 residue census counts nothing left; and a dry run of a revocation, a clear and an erasure
-leaves every table of the org as it was. Under the Postgres authority, on a database of the test's own, the outbox
-rows the journal lacks are appended under the drainer's lease, and the grant's Postgres head
-takes the revocation as an update guarded by its version.
+leaves every table of the org as it was. Under the Postgres authority, on a database of
+the test's own, the outbox rows the journal lacks are appended under the drainer's lease,
+and the grant's Postgres head takes the revocation as an update guarded by its version.
 
 The journal is a bucket store whose objects are held in memory (`tests/fixtures/governance`),
 signed and sealed as on a bucket.

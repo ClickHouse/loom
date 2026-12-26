@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.core import instances
 from server.core.errors import LoomServerError
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerMailboxEvidence
@@ -57,7 +57,7 @@ class _Pass:
             return Facts(frozenset(self.persons))
 
         monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(mail_guard, "facts_for", facts_for)
         monkeypatch.setattr(
             mail_guard, "record_mail_mailbox_refused", lambda *, rule: self.refused.append(rule)
@@ -220,6 +220,38 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
 # ---- through the claim and the commit ----
 
 
+class _MailSource:
+    """A source assigned to the worker whose mail column every read answers: `mail`, which
+    names the mailboxes given until a case replaces it, with each read's keys in `reads`."""
+
+    def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch, *boxes: str) -> None:
+        self.src = world.assign()
+        self.mail = MailConfig(rules.SHAPE, boxes).as_json()
+        self.reads: list[Any] = []
+
+        async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+            self.reads.append(keys)
+            return {(self.src.name, self.src.source_id): self.mail}
+
+        monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+
+
+def _no_person_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every person store answers, with no person."""
+
+    async def facts_for(org: str, addresses: Any) -> Facts:
+        return Facts()
+
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+
+
+def _every_process_reads_mail(world: _World) -> None:
+    """Every live process runs the mail sources migration from now, the cached answer of an
+    earlier claim dropped."""
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    instances._fleet.clear()
+
+
 def test_a_claim_whose_mailboxes_cannot_be_decided_holds_no_budget_share(
     world: _World, upstream_budgets: FakeBudgets, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -251,8 +283,7 @@ def test_a_card_a_later_build_wrote_blocks_its_source_alone(
         return {k: '{"shape": "later_shape"}' for k in keys if k[0] == later.name}
 
     monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    machines._fleet.clear()
+    _every_process_reads_mail(world)
     answer = _claim()
     assert answer.status == "claimed" and answer.source.name == "board"
     waiting = _claim()
@@ -268,25 +299,13 @@ def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
     """Fails when the claim answers `mail_sources` before every process reads mail
     sources, names no mailbox of a mail source, or when the last commit's evidence is not
     stored as the source's entries."""
-    src = world.assign()
-    card = MailConfig(rules.SHAPE, (A, B)).as_json()
-    reads: list[Any] = []
-
-    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
-        reads.append(keys)
-        return {(src.name, src.source_id): card}
-
-    async def facts_for(org: str, boxes: Any) -> Facts:
-        return Facts()
-
-    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+    source = _MailSource(world, monkeypatch, A, B)
+    _no_person_found(monkeypatch)
     answer = _claim()
     assert mail_guard.FEATURE not in answer.server_features
-    assert answer.source.mailboxes is None and reads == []
+    assert answer.source.mailboxes is None and source.reads == []
     _done(answer.claim)
-    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    machines._fleet.clear()  # the cached answer of the first claim
+    _every_process_reads_mail(world)
     world.now += timedelta(days=1)
     answer = _claim()
     assert mail_guard.FEATURE in answer.server_features
@@ -308,23 +327,13 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     writes anything first: the sync state, a retirement of a copy it reports gone, or
     the turn's end, which gives up its lease. Once the card reads again the same commit
     lands."""
-    src = world.assign()
-    card = {"mail": MailConfig(rules.SHAPE, (A,)).as_json()}
-
-    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
-        return {(src.name, src.source_id): card["mail"]}
-
-    async def facts_for(org: str, boxes: Any) -> Facts:
-        return Facts()
-
-    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
-    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    machines._fleet.clear()
+    source = _MailSource(world, monkeypatch, A)
+    _no_person_found(monkeypatch)
+    _every_process_reads_mail(world)
     answer = _claim()
     assert [m.address for m in answer.source.mailboxes] == [A]
-    uri = library.seed(src.source_id, "page-1")
-    card["mail"] = json.dumps({"shape": "later_shape"})
+    uri = library.seed(source.src.source_id, "page-1")
+    source.mail = json.dumps({"shape": "later_shape"})
     before = (world.state_writes, dict(world.states), dict(world.leases), list(world.queued))
     commit = {
         "mailbox_evidence": [{"address": A, "type": "shared", "credential_scope": "mailboxes"}],
@@ -340,7 +349,7 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     }
     assert (world.state_writes, world.states, world.leases, world.queued) == before
     assert uri in library.docs and library.deletes == []
-    card["mail"] = MailConfig(rules.SHAPE, (A,)).as_json()
+    source.mail = MailConfig(rules.SHAPE, (A,)).as_json()
     assert _done(answer.claim, **commit).status == "ok"
     assert library.deletes == [[uri]]
     assert world.detail()[mail_guard.STATE_KEY][A]["verdict"] == "ok"
@@ -353,25 +362,16 @@ def test_a_revoked_last_commit_on_a_card_a_later_build_wrote_retires_its_copies(
     build wrote, which the worker does not retry and whose source no claim starts again,
     so its copies stay served, or when it stores the evidence it sent: the entries the
     last readable pass stored stay."""
-    src = world.assign()
-    card = {"mail": MailConfig(rules.SHAPE, (A,)).as_json()}
-
-    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
-        return {(src.name, src.source_id): card["mail"]}
-
-    async def facts_for(org: str, boxes: Any) -> Facts:
-        return Facts()
-
-    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
-    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    machines._fleet.clear()
+    source = _MailSource(world, monkeypatch, A)
+    src = source.src
+    _no_person_found(monkeypatch)
+    _every_process_reads_mail(world)
     _done(_claim().claim, mailbox_evidence=[{"address": A, "type": "shared"}])
     stored = world.detail()[mail_guard.STATE_KEY]
     world.now += timedelta(days=1)
     claim = _claim().claim
     library.seed(src.source_id, "page-1")
-    card["mail"] = json.dumps({"shape": "later_shape"})
+    source.mail = json.dumps({"shape": "later_shape"})
     answer = _done(
         claim,
         error="access_revoked",
@@ -390,19 +390,9 @@ def test_a_revoked_last_commit_stores_no_evidence_on_a_readable_card(
     """Fails when a last commit that reports revoked access stores the evidence it sent
     while the card reads: its credential just lost access, so the entries the last pass
     stored stay until a turn after the source is written again reports evidence."""
-    src = world.assign()
-    card = MailConfig(rules.SHAPE, (A,)).as_json()
-
-    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
-        return {(src.name, src.source_id): card}
-
-    async def facts_for(org: str, boxes: Any) -> Facts:
-        return Facts()
-
-    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
-    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    machines._fleet.clear()
+    src = _MailSource(world, monkeypatch, A).src
+    _no_person_found(monkeypatch)
+    _every_process_reads_mail(world)
     shared = {"address": A, "type": "shared", "credential_scope": "mailboxes"}
     _done(_claim().claim, mailbox_evidence=[shared])
     stored = world.detail()[mail_guard.STATE_KEY]
@@ -433,13 +423,7 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
 ) -> None:
     """Fails when a reader who is no namespace admin is shown a mail source's mailboxes,
     or when an admin is shown verdicts other than the last check's."""
-    src = world.assign()
-    card = MailConfig(rules.SHAPE, (A, B)).as_json()
-
-    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
-        return {(src.name, src.source_id): card}
-
-    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    src = _MailSource(world, monkeypatch, A, B).src
     checked = {A: {**_entry(MailboxEvidence(type="user")), "rule": "user_mailbox"}}
     states = {src.name: {"detail": json.dumps({mail_guard.STATE_KEY: checked})}}
     entry = SimpleNamespace(mailboxes=None)

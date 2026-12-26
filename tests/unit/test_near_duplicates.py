@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from server.core.ch_params import chunks_multi
+from server.core.naming import shadow_of
 from server.knowledge.app import near_duplicates as app
 from server.knowledge.domain import near_duplicates as nd
 from server.knowledge.domain.section_split import SEPARATOR
@@ -310,7 +311,6 @@ class FakeStore:
         self.more = False
         self.other = 0
         self.calibrated: float | None = None
-        self.copies: set[str] = set()  # the namespaces whose complete copy a read takes
         self.calls: dict[str, list[dict[str, object]]] = {}
         self.floors: list[float] = []
         p = monkeypatch.setattr
@@ -323,7 +323,6 @@ class FakeStore:
         p(app.store, "section_vectors", self.section_vectors)
         p(app.document_parses, "identical_bodies", self.identical_bodies)
         p(app.document_parses, "sections_of_many", self.sections_of_many)
-        p(app.vector_copy_fill, "copies_serve", self.copies_serve)
         floor = nd.candidate_floor
         p(nd, "candidate_floor", lambda t: self.floors.append(t) or floor(t))
 
@@ -355,10 +354,6 @@ class FakeStore:
             for uri, _ in versions
             for i in range(len(self.docs[uri]))
         ]
-
-    async def copies_serve(self, org: str, namespaces: list[str], *, model: str) -> bool:
-        self._call("copies_serve", namespaces=list(namespaces), model=model)
-        return set(namespaces) <= self.copies
 
     async def section_vectors_page(
         self, org: str, namespace: str, *, model: str, dim: int, page: nd.VectorPage, copy: bool
@@ -411,8 +406,10 @@ def _twin(uri: str, *others: str) -> document_parses.IdenticalBody:
     return document_parses.IdenticalBody(body_sha256="h", documents=len(places), places=places)
 
 
-async def _find(source_uri: str = "", *, full: bool = False) -> app.NearDuplicates:
-    return await app.find("acme", "docs", source_uri=source_uri, full=full)
+async def _find(
+    source_uri: str = "", *, full: bool = False, namespace: str = "docs"
+) -> app.NearDuplicates:
+    return await app.find("acme", namespace, source_uri=source_uri, full=full)
 
 
 @pytest.mark.asyncio
@@ -509,17 +506,16 @@ async def test_a_report_of_one_document_keeps_its_groups_only(fake: FakeStore) -
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("copies", "copy"), [(set(), False), ({"docs"}, True)])
-async def test_the_vectors_come_from_the_copy_once_the_namespace_holds_a_complete_one(
-    fake: FakeStore, copies: set[str], copy: bool
+@pytest.mark.parametrize(("namespace", "copy"), [("docs", True), (shadow_of("docs"), False)])
+async def test_the_vectors_come_from_the_copy_of_every_namespace_but_a_shadow(
+    fake: FakeStore, namespace: str, copy: bool
 ) -> None:
-    """Fails when the comparison reads a copy that is not complete, asks for another
-    namespace's copy, or projects from one table and verifies from the other."""
+    """Fails when the comparison reads the chunks' vectors of a namespace whose vectors
+    are in its copy, reads a copy for a derived shadow, which has none, or projects from
+    one table and verifies from the other."""
     fake.docs = {"a.md": [E1], "b.md": [E1]}
-    fake.copies = copies
-    out = await _find()
+    out = await _find(namespace=namespace)
     assert len(out.groups) == 1
-    assert fake.calls["copies_serve"] == [{"namespaces": ["docs"], "model": "m-1"}]
     assert {c["copy"] for c in fake.calls["section_vectors_page"]} == {copy}
     assert [c["copy"] for c in fake.calls["section_vectors"]] == [copy]
 

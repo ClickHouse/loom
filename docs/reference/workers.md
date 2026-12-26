@@ -129,6 +129,19 @@ workers' own process, leader or not, reads it at its start and again every
 `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, so a revocation takes effect on a web
 replica without workers within that interval.
 
+### Queues drained in the server process
+
+Two sampled judges are not rows of the table: each drains a bounded in-memory queue (200
+items) on the event loop of the process that served the request, whether it runs the
+supervisor or not, so `LOOM_BACKGROUND_WORKERS=off` does not stop them. The retrieval
+judge grades a sample of searches (`retrieval_judge_sample_rate`), and the online answer
+judge a sample of finished, recorded assistant answers (`answer_judge_sample_rate`,
+[online answer judge](../architecture/assistant.md#online-answer-judge)). Both are off by
+default, book their spend as `worker.retrieval_judge` and `worker.answer_judge` in
+`loom.agent_events`, and report their queue and counts in `/v1/health`
+(`langfuse.retrieval_judge`, `answer_judge`). A full queue drops the new item, and
+shutdown drops the backlog without grading it; both drops are counted.
+
 ## Turning a worker on or off
 
 1. Find the worker's switch in the **Switched on by** column below and set it
@@ -297,6 +310,7 @@ adding its row.
 | `adoption_telemetry` | Send live domain snapshots and completed adoption reports to the event collector. | `LOOM_ADOPTION_TELEMETRY_ENABLED` | True | fixed | 300 |
 | `audit_verifier` | Audit tamper-detection worker. | `LOOM_AUDIT_VERIFIER_ENABLED` | True | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | 3600 |
 | `auth_pg_retention_sweep` | Postgres retention worker for the auth tables: deletes each `loom.auth_attempts` bucket once it has left the longest window its kind counts over (a day for `attempts.DAY_KINDS`, an hour for every… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `chunk_vector_clear` | The clear pass: empties the vectors `loom.chunks` still holds for the namespaces whose vector is in `loom.chunk_ivf` (`vector_copy.drops_vector`), one partition a pass. | always on |  | fixed | 300 |
 | `code_backport_gaps` | Nightly set-wide backport report: for every merged trunk PR of the last `LOOM_CODE_BACKPORT_GAPS_DAYS` that the maintainers labelled for backport (`pr-must-backport*` on loom's ledger, QA's… | `LOOM_CODE_BACKPORT_GAPS_ENABLED` + `LOOM_CODE_PR_HISTORY_ENABLED` | True | `LOOM_CODE_BACKPORT_GAPS_INTERVAL_SECONDS` | 86400.0 |
 | `code_calibration` | Calibration for the code plane: a namespace gets its own thresholds once it is embedded, again when the embedder changes, and again when a row taken from the fixed corpus is outgrown by the… | `LOOM_CODE_CALIBRATION_ENABLED` | False | `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | 3600 |
 | `code_coverage_import` | Daily measured-coverage import (`server.code.app.index.coverage_import`). | `LOOM_CODE_COVERAGE_IMPORT_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | False | `LOOM_CODE_COVERAGE_IMPORT_INTERVAL_SECONDS` | 86400.0 |
@@ -322,6 +336,7 @@ adding its row.
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`; needs a server-side LLM | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
 | `content_key_retire` | content_key_retire — retires the content key wraps that key deletes made owed, so the keys an erasure, a purge or a document's key drop deleted cannot be unwrapped (storage-authority.md, "Content… | always on under the Postgres memory authority |  | fixed | 10 |
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
+| `conversation_embed_repair` | Conversation embedding repair: embed the recent turns left without a vector. | `LOOM_CONVERSATION_EMBED_REPAIR_ENABLED` | True | `LOOM_CONVERSATION_EMBED_REPAIR_INTERVAL_SECONDS` | 60 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED`; needs a server-side LLM | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
 | `credential_upkeep` | credential_upkeep — counts, each hour, the deployment's stored credentials older than `credential_max_age_days`, by kind, for `loom.credentials.overdue` and the alert `LoomCredentialRotationDue`… | always on |  | fixed | 3600 |

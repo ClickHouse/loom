@@ -11,8 +11,10 @@ from typing import Any
 from server.core import lease_writes
 from server.core.ch import write_attempts, write_limit_s
 from server.core.leases import SlotGroup
+from server.core.naming import is_shadow
 from server.core.repo_base import _CHClient
-from server.memory.domain.admission import admit
+from server.memory.domain.admission import admit, other_names
+from server.memory.domain.proposal_review import other_name
 from server.memory.store import protection_gate, review_gate, suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
@@ -62,6 +64,9 @@ async def checked_write(
     driver alone, so nothing between Loom and ClickHouse may send a request again by
     itself.
     An expected head no row writes is a guard: fenced and checked, not written.
+    A row stored in a derived shadow takes the fence of its key under the target too, so a
+    check that reads a key under both names (`admission.other_names`) excludes a write
+    under either. A row of the target takes its own fence alone.
     """
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
@@ -71,6 +76,7 @@ async def checked_write(
     from server.memory.store import refusals
 
     names = {lease_name(key) for key in fenced_keys}
+    names.update(lease_name(other_name(k)) for k in keys if is_shadow(k[1]))
     gates: Sequence[str] = ()
     slots: Sequence[SlotGroup]
     if refuse_values:
@@ -96,7 +102,10 @@ async def checked_write(
     ):
         with traced("memory.write.heads"):
             current = await memory_rows_by_identity_keys(
-                list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
+                list(fenced_keys.union(other_names(rows, *rules, required))),
+                ch=ch,
+                sequential=True,
+                include_tombstoned=True,
             )
         admit(
             rows,

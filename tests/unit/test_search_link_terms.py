@@ -20,7 +20,7 @@ from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.search import HybridSearchQuery, _common_where, filtered, hybrid_search
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -52,9 +52,11 @@ SETUP = [
     "SET enable_quantized_codec = 1",
     ddl("chunks"),
     ddl("chunk_supersessions"),
+    ddl("chunk_ivf"),
     _chunk("issues/1.md"),
     _chunk("issues/2.md"),
     _chunk("issues/1.md", ns="team"),
+    COPIED_CHUNKS,
 ]
 
 
@@ -288,22 +290,15 @@ async def test_a_search_compiles_onto_its_input_for_the_glossarys_pass(
         assert knowledge_search._link_docs(each)["unlinked_docs"] == (("ns", "issues/2.md"),)
 
 
-async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_refs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _parked(monkeypatch: pytest.MonkeyPatch) -> list[HybridSearchQuery]:
+    """A parked page's reads over namespace `ns`: every chunk its refs name, at its
+    version, readable; the statement scope of each read, returned."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    from server.knowledge.app import link_filters, parked_reads
+    from server.knowledge.app import parked_reads
 
-    compiled: list[list[tuple[str, str]]] = []
-    scopes: list[tuple[Any, Any]] = []
-
-    async def compile_link_filters(
-        input: KnowledgeSearchInput, namespaces: list[str], selection: Any, *, among: Any
-    ) -> LinkFilterTerms:
-        compiled.append(sorted(among))
-        return LinkFilterTerms(None, (("ns", "issues/2.md"),))
+    scopes: list[HybridSearchQuery] = []
 
     async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
         return SearchScope(("ns",), ())
@@ -312,7 +307,7 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
         return set(namespaces)
 
     async def where(q: HybridSearchQuery, ch: Any) -> Any:
-        scopes.append((q.linked_docs, q.unlinked_docs))
+        scopes.append(q)
         return ["1"], {}
 
     async def chunks_at(keys: Any, fields: Any, where: Any, params: Any, *, ch: Any) -> Any:
@@ -334,8 +329,8 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
         return hits
 
-    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
     monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    monkeypatch.setattr(parked_reads, "resolve_scope", resolve_scope)
     monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads.search, "_where", where)
@@ -343,6 +338,24 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
     monkeypatch.setattr(parked_reads, "get_client", lambda: object())
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    return scopes
+
+
+async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import link_filters, parked_reads
+
+    compiled: list[list[tuple[str, str]]] = []
+
+    async def compile_link_filters(
+        input: KnowledgeSearchInput, namespaces: list[str], selection: Any, *, among: Any
+    ) -> LinkFilterTerms:
+        compiled.append(sorted(among))
+        return LinkFilterTerms(None, (("ns", "issues/2.md"),))
+
+    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
+    queries = _parked(monkeypatch)
     # A page rebuilds its search from the call's arguments: no compiled filters on it.
     asked = KnowledgeSearchInput.model_validate(
         _input(not_linked={"relations": ["fixes"], "direction": "in"}).model_dump()
@@ -352,7 +365,7 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
     assert [(hit.namespace, hit.source_uri) for _, hit in served] == [("ns", "issues/1.md")]
     assert failed == 0
-    assert scopes == [(None, (("ns", "issues/2.md"),))]
+    assert [(q.linked_docs, q.unlinked_docs) for q in queries] == [(None, (("ns", "issues/2.md"),))]
     # `not_linked` reads the links of the page's own documents alone, and the page's
     # input stays uncompiled for the next window, which serves other refs.
     assert compiled == [[("ns", "issues/1.md")]] and asked._links is None
@@ -364,3 +377,38 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     monkeypatch.setattr(parked_reads, "readable_subset", none_readable)
     served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
     assert (served, failed, len(compiled)) == ([], 1, 1)
+
+
+async def test_a_page_of_a_faceted_search_reads_its_refs_under_its_facet_conditions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a parked page reads its chunks without the search's facet conditions:
+    an item whose facet values no longer pass would be served on it rather than counted
+    changed since the first page. The page resolves the conditions alone, not the fields
+    the first page counted, and leaves its input uncompiled for the next window."""
+    from server.knowledge.app import facet_reads, parked_reads
+    from server.knowledge.domain.docset import FacetPredicate
+
+    condition = FacetPredicate("component", ("billing",))
+    resolved: list[tuple[Any, Any]] = []
+
+    async def resolve(
+        org: str, namespaces: Any, facets: Any, fields: Any, values: Any, **_: Any
+    ) -> Any:
+        resolved.append((facets, fields))
+        return facet_reads.FacetAsk(filters=(condition,))
+
+    monkeypatch.setattr(facet_reads, "resolve", resolve)
+    queries = _parked(monkeypatch)
+    asked = KnowledgeSearchInput.model_validate(
+        _input(facets={"component": "billing"}, facet_counts=["component"]).model_dump()
+    )
+    refs: list[Any] = [(0, {"ns": "ns", "uri": "issues/1.md", "chunk": 0, "doc_version": 1})]
+
+    served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
+    assert [(hit.namespace, hit.source_uri) for _, hit in served] == [("ns", "issues/1.md")]
+    assert failed == 0 and len(resolved) == 1
+    (facets, fields), (q,) = resolved[0], queries
+    assert list(facets) == ["component"] and fields is None
+    assert q.docset is not None and q.docset.facets == (condition,)
+    assert asked._facets is None
