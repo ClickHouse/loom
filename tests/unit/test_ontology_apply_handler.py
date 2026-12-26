@@ -21,14 +21,17 @@ three-way plan still plans the term; a base's ref takes its id form from its rep
 alone, so one written as a path, or whose code is gone, is removed when the file drops or
 replaces it, one in no repository the caller reads stays text, and a base's terms do not
 count against the refs bound; a file's ref that names a stored ref in another form is not
-read in the index; and the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule."""
+read in the index; the facet fields a derived rule projects are read once per plan,
+before the claim when the file states the rule; and an export at the document bound
+applies back, while one past it is refused with how to apply it in parts, each of which
+applies back."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -44,13 +47,14 @@ from server.core.errors import BackendUnavailableError, OverloadedError, Validat
 from server.identity.api.models_ontology_files import (
     NamespaceApplyOntologyInput,
     NamespaceApplyOntologyOutput,
+    NamespaceExportOntologyInput,
     NamespacePlanOntologyInput,
     NamespacePlanOntologyOutput,
 )
-from server.identity.app import code_refs, namespace_kinds, ontology_lease
+from server.identity.app import code_refs, namespace_kinds, ontology_files, ontology_lease
 from server.identity.app import namespace_ontology as onto
 from server.identity.app import ontology_plan_apply as opa
-from server.identity.domain import relation_map, relations
+from server.identity.domain import ontology_doc, relation_map, relations
 from server.identity.store import ontology_files as files_store
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
@@ -945,3 +949,40 @@ async def test_the_facets_a_rule_projects_are_read_once_per_plan_before_the_clai
     edited = _doc({**plain, "description": "Issues a change reaches."})
     [row] = [r for r in (await _plan(edited, base=_doc(plain))).rows if r.name == "affects"]
     assert (row.action, held) == ("change", [False])
+
+
+async def test_an_export_at_the_document_bound_applies_back_and_one_past_it_in_parts(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an export at the document bound does not apply back, or when the refusal
+    of one past it does not say how to apply it. The bound is lowered to the export's size,
+    where the export plans every term `same`; a byte lower it is refused, and its parts,
+    each a run of its terms under the file's head, apply back, each planning its own terms
+    `same` and leaving the others untouched."""
+    names = ("customer", "invoice", "order", "refund")
+    for name in names:
+        await _register(kind="entity_type", name=name, description=f"A {name} of the shop.")
+    exported = await ontology_files.handle_namespace_export_ontology(
+        NamespaceExportOntologyInput(org="acme", namespace="eng")
+    )
+    text = exported.document
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", len(text.encode()))
+    planned = await _plan(text, format="yaml")
+    assert {r.name: r.action for r in planned.rows} == dict.fromkeys(names, "same")
+    assert (await _apply(text, format="yaml")).applied.written == 0
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", len(text.encode()) - 1)
+    with pytest.raises(ValidationError) as caught:
+        await _apply(text, format="yaml")
+    assert caught.value.extra["reason"] == "document_too_large"
+    assert caught.value.message.endswith(
+        "split the file into parts of at most 2 MiB and apply each without prune."
+    )
+    head, *terms = re.split(r"(?m)^(?=  - kind: )", text)
+    assert len(terms) == len(names)
+    for held, run in ((names[:2], terms[:2]), (names[2:], terms[2:])):
+        part = head + "".join(run)
+        assert len(part.encode()) <= ontology_doc.MAX_BYTES
+        planned = await _plan(part, format="yaml")
+        actions = {r.name: r.action for r in planned.rows}
+        assert actions == {n: "same" if n in held else "untouched" for n in names}
+        assert (await _apply(part, format="yaml")).applied.written == 0

@@ -146,7 +146,10 @@ async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     assert caught.value.extra["document"] == what
     said = "the base" if base else "the document"
     # rounded up: one byte past 2 MiB never reads as 2.0
-    assert caught.value.message.startswith(f"Not applied: {said} is 2.1 MiB, past the 2 MiB")
+    assert caught.value.message == (
+        f"Not applied: {said} is 2.1 MiB, past the 2 MiB a plan reads; split the file into "
+        "parts of at most 2 MiB and apply each without prune."
+    )
 
 
 async def test_a_yaml_parse_waits_for_the_slot_then_is_told_to_retry(

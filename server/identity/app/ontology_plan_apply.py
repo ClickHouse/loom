@@ -121,7 +121,8 @@ _MS: Final = timedelta(milliseconds=1)
 
 _TEXT: Final = {
     "too_large": (
-        "Not applied: {what} is {size} MiB, past the 2 MiB a plan reads; split it by kind."
+        "Not applied: {what} is {size} MiB, past the 2 MiB a plan reads; split the file into "
+        "parts of at most 2 MiB and apply each without prune."
     ),
     "parse_busy": "another ontology file is being read; retry shortly",
     "keep_source": (
