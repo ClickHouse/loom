@@ -206,6 +206,12 @@ PLAIN_ONLY = "only chunks moves off the codec: its vectors are in chunk_ivf"
 CHUNKS_STAY_PLAIN = "chunks keeps a plain vector column; use --plain"
 PLAIN_FLEET = "every replica must run this release before chunks gives up its vectors"
 _PARTITION = re.compile(r"[\w-]+")
+# The partitions of table `{t}` that hold an active part, from the parts' metadata: a
+# read of the rows' `_partition_id` would open every part of the table.
+PARTITIONS_SQL = (
+    "SELECT DISTINCT partition_id FROM system.parts "
+    "WHERE database = currentDatabase() AND table = {t:String} AND active"
+)
 
 
 def pad(dim: int) -> str:
@@ -1362,10 +1368,10 @@ class VectorRebuild:
     def copy_parts(self) -> list[str]:
         """The WHERE of each copy statement: one for the whole table, or under `--plain`
         one per partition of the live table, oldest first, so the abort file stops the
-        copy between two partitions."""
+        copy between two partitions. The partitions are read from the parts' metadata."""
         if not self.plain:
             return [""]
-        parts = [str(p) for (p,) in self.q(f"SELECT DISTINCT _partition_id FROM loom.{self.t}")]
+        parts = [str(p) for (p,) in self.q(PARTITIONS_SQL, {"t": self.t})]
         wheres = []
         for part in sorted(parts):
             if not _PARTITION.fullmatch(part):

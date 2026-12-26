@@ -21523,9 +21523,13 @@ in ClickHouse as before.
      Once a chunk was stored without its vector or a partition was cleared, N-1 loses
      those chunks at its next revision copy (a move, a re-flag or a tag rewrite), which
      takes the vector from `chunks.embedding` and writes no copy or index row for a
-     chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
-     point needs an embedding rebuild of the affected namespaces, and a rollback to a
-     build before N-1, which ranks `chunks.embedding`, is not supported.
+     chunk that holds none, and its `hnsw` index fill skips them. N-1 also searches a
+     namespace from `chunks.embedding` until its `copy/documents` row says `ready`
+     (rule 878), and N writes that row at its daily count (`vector_copy_state`): a
+     namespace N first wrote after its last count answers N-1's searches without vector
+     hits until a `ready` row is written for it. A rollback past that point needs an
+     embedding rebuild of the affected namespaces, and a rollback to a build before N-1,
+     which ranks `chunks.embedding`, is not supported.
      `tests/unit/test_copy_fill_before_migration.py` checks the fill,
      `tests/unit/test_chunk_copy_writes.py` the write gate,
      `tests/unit/test_chunk_vector_clear.py` the clear pass,

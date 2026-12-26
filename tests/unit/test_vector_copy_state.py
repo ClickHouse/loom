@@ -6,12 +6,15 @@ an org that takes no work; a row written again when it already says the count; a
 of the row lost to the count other than a walk's; the ready time stamped again on a
 row that was already ready; one namespace's failed write costing the others theirs; rows
 written one after another, or all at once; a count read every pass, or a failed read
-retried every pass or failing the worker's pass.
+retried every pass or failing the worker's pass; a count begun or written on past the end
+of the pass's budget the upkeep takes, or one cut short or with a failed write that waits
+a day for the rest.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -21,6 +24,7 @@ from server.core.naming import shadow_of
 from server.core.vectors.index import build
 from server.core.vectors.index import domain as vi
 from server.knowledge.app import vector_copy_state as copy_state
+from server.knowledge.app import vector_ivf_maintenance
 
 MODEL = "fake-ngram-4"
 
@@ -76,8 +80,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-def _after(refused: list[str] | None = None) -> build.AfterPass:
-    return build.AfterPass(states=[], started=0.0, refused=refused, flights=None)  # type: ignore[arg-type]
+def _after(refused: list[str] | None = None, *, started: float | None = None) -> build.AfterPass:
+    """A pass that began now, or at `started` (`time.monotonic()`)."""
+    began = time.monotonic() if started is None else started
+    return build.AfterPass(states=[], started=began, refused=refused, flights=None)  # type: ignore[arg-type]
 
 
 def test_a_count_keeps_every_key_but_a_walks_and_is_none_when_the_row_says_it() -> None:
@@ -139,6 +145,59 @@ async def test_one_failed_write_costs_no_other_namespace_its_row(world: _World) 
     world.fail_write = {"docs"}
     assert await copy_state.run_once(_after([])) == {"copy.failed": 1, "copy.counted": 1}
     assert [ns for _, ns, _, _ in world.written] == ["notes"]
+
+
+async def test_a_failed_write_is_tried_again_after_the_retry_wait(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+    world.fail_write = {"docs"}
+    assert await copy_state.run_once(_after([])) == {"copy.failed": 1, "copy.counted": 1}
+    world.fail_write = set()
+    now[0] += copy_state.COUNT_RETRY_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 1
+    now[0] += 1
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+    now[0] += copy_state.COUNT_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 2
+
+
+async def test_a_pass_whose_budget_is_spent_reads_no_count(world: _World) -> None:
+    """The `ivf` builds took the budget up to the end the upkeep keeps: the count waits
+    for the next pass, still due."""
+    spent = time.monotonic() - (build.PASS_BUDGET_SECONDS - vector_ivf_maintenance.UPKEEP_SECONDS)
+    assert await copy_state.run_once(_after([], started=spent)) == {}
+    assert world.reads == 0 and world.written == []
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+
+
+async def test_a_count_the_budget_cuts_short_writes_the_rest_after_the_retry_wait(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No row is written past the budget, and the next count, due after the retry wait,
+    writes the rows left: those written say their count already."""
+    now = [100.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+    write_ready = copy_state.write_ready
+
+    async def spending(
+        org: str, ns: str, detail: dict[str, Any], *, actor: str, stamp: tuple[str, ...] = ()
+    ) -> None:
+        await write_ready(org, ns, detail, actor=actor, stamp=stamp)
+        world.rows.append({"org": org, "namespace": ns, "value": vi.READY, "detail": detail})
+        now[0] += build.PASS_BUDGET_SECONDS  # each write spends a whole budget
+
+    monkeypatch.setattr(copy_state, "write_ready", spending)
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 1, "copy.deferred": 1}
+    assert [ns for _, ns, _, _ in world.written] == ["docs"]
+    now[0] += copy_state.COUNT_RETRY_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 1
+    now[0] += 1
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 1}
+    assert [ns for _, ns, _, _ in world.written] == ["docs", "notes"]
+    now[0] += copy_state.COUNT_SECONDS - 1
+    assert await copy_state.run_once(_after([])) == {} and world.reads == 2
 
 
 async def test_an_unread_count_is_tried_again_after_its_retry_wait(

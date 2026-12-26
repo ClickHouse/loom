@@ -176,10 +176,17 @@ async def test_a_table_with_nothing_left_is_read_again_an_hour_later(
 
 
 def test_the_gap_between_two_clears_outlasts_each_purge_that_yields_to_one() -> None:
-    """A purge that meets an unfinished mutation of loom.chunks waits its whole interval,
-    so a gap no shorter than the longest lets each run a pass between two clears."""
+    """A purge that meets an unfinished mutation of loom.chunks waits its whole interval
+    (the document purge, the retired-version purge and the source governance worker's
+    revocation purge), so a gap no shorter than the longest lets each run a pass between
+    two clears, whatever its interval."""
     from server.workers.registry import worker_spec
 
+    assert set(worker.YIELDS_TO) == {
+        "knowledge_document_purge",
+        "knowledge_retired_purge",
+        "knowledge_source_governance",
+    }
     gap = worker.yield_seconds()
     intervals = [float(worker_spec(name).interval_seconds) for name in worker.YIELDS_TO]
     assert gap == max(intervals) and gap >= 3600
