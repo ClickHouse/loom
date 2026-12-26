@@ -22440,7 +22440,7 @@ in ClickHouse as before.
      `reset/memory/<scope>` rows, and its `knowledge.vector_search_set` takes the memory
      class with the scope `private` or `shared` and writes that scope's rows alone. N-1
      builds a namespace whole under the namespace-wide `build` row, which no build of N
-     reads, and takes the memory class with the scope `''` alone. So 454 is the memory
+     reads, and takes the memory class with the scope `''` alone. So 458 is the memory
      index's migration and its staging gate (`MEMORY_INDEX.migration`,
      `MEMORY_INDEX.staging_migration`): while a process below it is live, N begins and
      moves no memory build, turns no scope off and sweeps none, since a scope's build
@@ -22477,7 +22477,7 @@ in ClickHouse as before.
      forward
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_memory_vector_writes.py` checks that the index's migration is
-     454's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
+     458's and the copy into N-1's graph, `tests/unit/test_vector_staging_structure.py`
      that the staging gate is no earlier, `tests/unit/test_memory_vector_scope_units.py`
      the hold, the deletion of the namespace-wide `build` row once N-1 is gone, the
      budget's count of N-1's builds and that each statement of a scope's build reads
