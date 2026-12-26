@@ -81,7 +81,7 @@ const NETWORK_CODES = new Set([
   "ETIMEDOUT",
   "TIMEOUT",
 ]);
-// A full spool is trimmed to this share of each cap, so one rewrite serves many appends.
+// A spool past a cap is trimmed to this share of both, so one rewrite serves many appends.
 const TRIM_TO = 0.9;
 // The server keeps the answer of a key for 24 h from the first request that claimed
 // or stored it, which follows the send. A line at most this old when a pass starts is
@@ -217,9 +217,10 @@ function distinct(list) {
   });
 }
 
-/** Drop what is expired, then the oldest lines past `events` or `bytes`:
- *  {keep, expired, evicted}, `keep` oldest first. */
-function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES } = {}) {
+/** Drop what is no line, expired or a second copy; then, only when what is left is past
+ *  MAX_EVENTS or MAX_BYTES, its oldest lines down to TRIM_TO of both: {keep, expired,
+ *  evicted}, `keep` oldest first. The newest line stays when it fits MAX_BYTES alone. */
+function settle(lines, now) {
   let expired = 0;
   const keep = distinct(
     lines
@@ -232,9 +233,11 @@ function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES }
   );
   let bytes = keep.reduce((n, l) => n + l.bytes, 0);
   let evicted = 0;
-  while (keep.length > events || bytes > maxBytes) {
-    bytes -= keep.shift().bytes;
-    evicted += 1;
+  if (keep.length > MAX_EVENTS || bytes > MAX_BYTES) {
+    while (keep.length > MAX_EVENTS * TRIM_TO || bytes > MAX_BYTES * (keep.length > 1 ? TRIM_TO : 1)) {
+      bytes -= keep.shift().bytes;
+      evicted += 1;
+    }
   }
   return { keep, expired, evicted };
 }
@@ -266,32 +269,26 @@ function holdsOldLine(file, now) {
 
 /** Enforce the caps on the spool of one server and token. A spool within
  *  them costs a stat and a read of the file (scanLines, at most MAX_BYTES),
- *  with no JSON parse. Only a spool past MAX_EVENTS lines or MAX_BYTES, or
- *  holding a line a day old, is parsed. It is claimed by
- *  rename and put back cut to TRIM_TO of both caps, oldest lines first, so a
- *  line another process appends meanwhile lands in a new file, kept, and a
- *  full spool is rewritten once in many appends. */
+ *  with no JSON parse. Only a file past MAX_EVENTS lines or MAX_BYTES, or
+ *  holding a line a day old, is parsed: it is claimed by rename and what
+ *  settle keeps is put back, so a line another process appends meanwhile lands
+ *  in a new file, kept. The file also counts fragments, expired lines and second
+ *  copies, so its size only says when to parse, never what to evict; put back,
+ *  it is within the caps and holds none of them. */
 function trim(srv, tid, { tmp, now }) {
   const file = spoolPath(srv, tid, tmp);
-  let full;
   try {
     const { size } = fs.statSync(file);
     const { count, oldest } = scanLines(file);
-    full = size > MAX_BYTES || count > MAX_EVENTS;
-    if (!full && now - oldest <= MAX_AGE_MS) return;
+    if (size <= MAX_BYTES && count <= MAX_EVENTS && now - oldest <= MAX_AGE_MS) return;
   } catch {
     return; // claimed since the append, even between the stat and a read: its claimer settles the lines
   }
   const taken = claimOf(file, tmp);
   if (!taken) return;
-  // A spool past a cap is cut below it; one only a day old loses its expired lines.
-  const share = full ? TRIM_TO : 1;
   const read = claimLines(taken);
   if (!read) return; // the claim stays whole: a later replay or sweep takes it over
-  const { keep, expired, evicted } = settle(read, now, {
-    events: Math.floor(MAX_EVENTS * share),
-    bytes: Math.floor(MAX_BYTES * share),
-  });
+  const { keep, expired, evicted } = settle(read, now);
   mergeBack(file, keep, { tmp });
   removeFile(taken);
   addDrops(srv, tid, { expired, evicted }, { tmp, now });
@@ -368,8 +365,7 @@ function countLost(srv, tid, { tmp, now }) {
  * `authorization` and any cookie dropped from `headers`. Nothing is written for
  * a line with no `tid` (a token with no jti), one that holds `bearer`, the
  * token the request was sent with (given, never read or written here), or one
- * over the size a trim cuts the spool to, which would evict every line and then
- * itself (counted as evicted). Returns whether the line was written;
+ * over MAX_BYTES (counted as evicted). Returns whether the line was written;
  * never throws, and never reads the network or renews a token, so it may run
  * in a process's exit.
  */
@@ -393,7 +389,7 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       body: line.body,
     });
     if (bearer && raw.includes(bearer)) return false;
-    if (Buffer.byteLength(raw) + 2 > MAX_BYTES * TRIM_TO) {
+    if (Buffer.byteLength(raw) + 2 > MAX_BYTES) {
       countLost(line.srv, line.tid, { tmp, now });
       return false;
     }

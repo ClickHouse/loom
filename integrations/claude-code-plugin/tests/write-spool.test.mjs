@@ -291,18 +291,101 @@ test("a spool over 8 MiB drops its oldest lines; one line over 8 MiB is dropped"
     assert.equal(spoolBacklog({ tmp, now }).events, b.events);
   }));
 
-test("a line over the size a trim cuts to is refused, and what waits stays; one just under it stays", () =>
+test("a line of 90 to 100% of the byte cap stays: alone, beside what fits with it, and as the newest of too much", () =>
   inTmp(({ tmp }) => {
     const now = Date.now();
-    const sized = (key, share) =>
-      appendWrite(write({ key, body: { big: "x".repeat(Math.floor(MAX_BYTES * share)) }, ts_ms: now }), { tmp, now });
-    seed(tmp, [{ key: "waits", ts_ms: now - 1000 }]);
-    assert.equal(sized("over", 0.95), false);
-    assert.deepEqual(keys(tmp), ["waits"]);
-    assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 1);
-    assert.equal(sized("under", 0.89), true);
-    assert.equal(sized("next", 0.89), true);
-    assert.deepEqual(keys(tmp), ["next"], "the oldest lines go, never the newest");
+    const sized = (key, share, ts_ms) =>
+      appendWrite(write({ key, body: { big: "x".repeat(Math.floor(MAX_BYTES * share)) }, ts_ms }), { tmp, now });
+    const evicted = () => spoolBacklog({ tmp, now }).drops.evicted;
+    assert.equal(sized("large", 0.95, now - 3000), true);
+    assert.equal(appendWrite(write({ key: "small", ts_ms: now - 2000 }), { tmp, now }), true);
+    assert.deepEqual([keys(tmp), evicted()], [["large", "small"], 0]);
+    assert.equal(sized("larger", 0.96, now - 1000), true);
+    assert.deepEqual([keys(tmp), evicted()], [["larger"], 2]);
+  }));
+
+/** The spool's live keys, its drops, and whether an append of `line` rewrote the file. */
+function appended(tmp, now, line) {
+  const { ino } = fs.statSync(spoolFile(tmp));
+  assert.equal(appendWrite(write(line), { tmp, now }), true);
+  const { events, drops } = spoolBacklog({ tmp, now });
+  return { events, expired: drops.expired, evicted: drops.evicted, rewrote: fs.statSync(spoolFile(tmp)).ino !== ino };
+}
+const many = (count, ts_ms) => Array.from({ length: count }, (_, i) => ({ key: `live-${i}`, ts_ms: ts_ms + i }));
+
+test("a line that expires in a full spool leaves room for one write: 2,000 stay and none is evicted", () =>
+  inTmp(({ tmp }) => {
+    const sent = Date.now();
+    assert.equal(appendWrite(write({ key: "first", ts_ms: sent }), { tmp, now: sent }), true);
+    seed(tmp, many(MAX_EVENTS - 1, sent + 10_000));
+    const now = sent + MAX_AGE_MS + 1000;
+    assert.equal(spoolBacklog({ tmp, now }).events, MAX_EVENTS - 1);
+    const out = appended(tmp, now, { key: "last", ts_ms: now });
+    assert.deepEqual(out, { events: MAX_EVENTS, expired: 1, evicted: 0, rewrote: true });
+    assert.equal(lines(tmp).length, MAX_EVENTS, "the expired line left the file");
+  }));
+
+for (const [what, extra] of [
+  ["a fragment", '{"v":1,"ts_ms":17\n'],
+  ["a second copy of a write", null],
+]) {
+  test(`${what} in a full spool evicts no write`, () =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      seed(tmp, many(MAX_EVENTS - 1, now - HOUR));
+      fs.appendFileSync(spoolFile(tmp), extra ?? `${fs.readFileSync(spoolFile(tmp), "utf8").split("\n")[0]}\n`);
+      const out = appended(tmp, now, { key: "last", ts_ms: now });
+      assert.deepEqual(out, { events: MAX_EVENTS, expired: 0, evicted: 0, rewrote: true });
+      assert.equal(lines(tmp).length, MAX_EVENTS);
+    }));
+}
+
+test("bytes that are no live line do not evict one from a spool near the byte cap", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const big = (share) => ({ big: "x".repeat(Math.floor(MAX_BYTES * share)) });
+    seed(tmp, [
+      { key: "stale", ts_ms: now - 25 * HOUR, body: big(0.05) },
+      { key: "one", ts_ms: now - 3000, body: big(0.45) },
+      { key: "two", ts_ms: now - 2000, body: big(0.45) },
+    ]);
+    // The expired line, a fragment and blank lines take the file past the cap; what is live is at 95% of it.
+    fs.appendFileSync(spoolFile(tmp), `{"v":1,"body":"${"y".repeat(MAX_BYTES * 0.05)}\n${"\n".repeat(1000)}`);
+    const out = appended(tmp, now, { key: "last", ts_ms: now, body: big(0.05) });
+    assert.deepEqual(out, { events: 3, expired: 1, evicted: 0, rewrote: true });
+    assert.deepEqual(keys(tmp), ["one", "two", "last"]);
+    assert.ok(fs.statSync(spoolFile(tmp)).size <= MAX_BYTES);
+  }));
+
+test("a spool at exactly 2,000 writes is not rewritten; one more cuts it to 1,800", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, many(MAX_EVENTS - 1, now - HOUR));
+    const full = appended(tmp, now, { key: "last", ts_ms: now });
+    assert.deepEqual(full, { events: MAX_EVENTS, expired: 0, evicted: 0, rewrote: false });
+    const over = appended(tmp, now, { key: "over", ts_ms: now + 1 });
+    assert.deepEqual(over, { events: 1800, expired: 0, evicted: 201, rewrote: true });
+    assert.deepEqual(keys(tmp).slice(-2), ["last", "over"]);
+    assert.equal(appended(tmp, now, { key: "next", ts_ms: now + 2 }).rewrote, false);
+  }));
+
+test("a put-back that meets an expired line among newer appends evicts no live write", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const half = MAX_EVENTS / 2;
+    seed(tmp, many(half, now - 2 * HOUR));
+    const post = async () => {
+      seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
+      seed(
+        tmp,
+        many(half, now - HOUR).map((l) => ({ ...l, key: `new-${l.key}` })),
+      );
+      return DOWN;
+    };
+    await replayWrites({ tmp, now, post, isOff: () => false });
+    assert.equal(lines(tmp).length, MAX_EVENTS);
+    const { drops } = spoolBacklog({ tmp, now });
+    assert.deepEqual([drops.expired, drops.evicted], [1, 0]);
   }));
 
 test("a line older than 24 h is not counted as waiting, and a trim drops it as expired", () =>
