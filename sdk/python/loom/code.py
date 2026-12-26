@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom.file_catalog import FileCatalog, catalog_request, from_files
 from loom.file_selection import (
     FileSelection,
     definition_request,
@@ -138,6 +139,20 @@ class CodeClient:
         if not include_lessons:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)
+
+    async def file_catalog(
+        self, *, namespace: str, path_prefix: str = "", extension: str = ""
+    ) -> FileCatalog | None:
+        """Fetch declaration owners once for repeated questions about a small repository.
+
+        Restrict suggestions to one directory (for example, src/) or extension (.go).
+        Returns None for an incomplete or stale listing. Use file_selection for a
+        single question or whenever the catalog has no clear suggestion.
+        """
+        org = self._agent.org
+        request = catalog_request(org, namespace, path_prefix, extension)
+        reply = await self._agent.transport.post("/v1/code.files", request)
+        return from_files(org, namespace, reply, path_prefix=path_prefix, extension=extension)
 
     async def file_selection(self, query: str, *, namespace: str) -> FileSelection:
         """Locate an implementation in one code namespace, without text generation.
@@ -306,6 +321,7 @@ class CodeClient:
         stem: str = "",
         path_prefix: str = "",
         limit: int = 50,
+        include_declarations: bool = False,
     ) -> dict[str, Any]:
         """Indexed files by NAME: an rg-style glob, a
         basename stem (exact or leading prefix: `05138_with_fill` finds
@@ -314,13 +330,18 @@ class CodeClient:
         indexed_commit, reference (a test's indexed expected-output file or
         None)}], exact stem matches first, `total` before
         `limit`. grep matches content, not paths; this answers "does test
-        NNNNN exist, and where"."""
+        NNNNN exist, and where".
+        With `include_declarations`, each file can carry a `declarations` list of
+        indexed callables and types. A truncated, oversized or unverified listing
+        omits the field on every file."""
         body: dict[str, Any] = {
             "glob": glob,
             "stem": stem,
             "path_prefix": path_prefix,
             "limit": limit,
         }
+        if include_declarations:
+            body["include_declarations"] = True
         return await self._agent.transport.post("/v1/code.files", body)
 
     async def enclosing(

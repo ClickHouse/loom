@@ -169,6 +169,66 @@ and reads that cannot confirm freshness use regular database queries.
 Loom computes vector scores when requested and verifies excerpts against
 the indexed source.
 
+### Reuse a file catalog at one commit
+
+A host answering several questions about the same checkout can request a
+bounded list of declaration owners once. A catalog contains names and paths.
+Keep it in the host process, outside the model prompt. Building it can cost
+more than looking up one name.
+
+```python
+catalog = await bot.code.file_catalog(
+    namespace="code-repo", path_prefix="src/", extension=".py"
+)
+for question in questions:
+    paths = catalog.shortlist(question, expected_commit=checkout_sha) if catalog else ()
+    if paths:
+        print(paths)
+    else:
+        choice = await bot.code.file_selection(question, namespace="code-repo")
+        print(choice.shortlist, choice.preview)
+```
+
+Use the full commit hash from the checkout. The optional directory prefix
+ends with a slash and the optional extension starts with a dot. A suggestion
+applies only to that scope. The live lookup in this example searches the
+whole code namespace.
+
+The SDK requests `code.files` with `include_declarations=true` and up to
+500 files. An incomplete or stale listing returns `None`. An empty tuple
+means the commit differs or the catalog could not settle the question.
+A name can identify an implementation file, two named endpoints can
+identify two files, and a topic can match a module and its declarations.
+These are suggestions for what to inspect. Verify the relevant source
+before editing or explaining a dependency.
+
+Each local lookup uses the original snapshot and makes no request. A
+same-commit repair, erasure or change to access can make that snapshot
+outdated. Keep it with the reader and repository that requested it. Discard
+it when the reader, grants, index or checkout change. For current access and
+freshness checks on every question, use the live lookup.
+
+## List declarations across files
+
+Use `await agent.code.files(glob="**", limit=500, include_declarations=True)`
+to request declarations in the current code namespace. The glob includes files at
+the repository root. Use a narrower glob such as `**/*.py` to limit the listing
+to Python files. The default listing contains file metadata only.
+
+Each file's `declarations` list gives the `kind`, `qualified_name`, `name`,
+`start_line`, `end_line` and `tier` of each indexed declaration. The kinds are
+function, method, fixture, class, struct, interface, enum, type, trait and record.
+The tier identifies the source of the line span. An empty list means the index has
+no declaration of those kinds for that file. Each span belongs to the file's
+`indexed_commit`, which can predate the repository head for an unchanged file.
+
+Loom omits `declarations` from every file if the listing is truncated, an index
+error affects any listed file, or freshness or line spans cannot be confirmed.
+The listing must fit the reply budget, a 2 MiB serialized size limit and a total
+of 8,192 declaration rows across both tiers before duplicates are combined.
+Check that the response is complete and every file has the field before using
+the declarations. A filtered listing says nothing about files outside the filter.
+
 ## Read bounded results
 
 The returned JSON contains `op`, `request_id`, `scope` and the server's `data`. Request IDs

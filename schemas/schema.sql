@@ -2110,6 +2110,22 @@ ORDER BY (org, namespace, ran_at, run_id)
 TTL ran_at + toIntervalDay(180)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.content_screen_terms
+CREATE TABLE IF NOT EXISTS loom.content_screen_terms
+(
+    `org` LowCardinality(String),
+    `term_id` String,
+    `term` String,
+    `action` LowCardinality(String),
+    `author` String,
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `removed` UInt8 DEFAULT 0,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, term_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.context_blobs
 CREATE TABLE IF NOT EXISTS loom.context_blobs
 (

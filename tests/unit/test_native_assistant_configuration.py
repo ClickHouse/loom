@@ -12,6 +12,7 @@ import pytest
 from server.assistant.app import agent, runtime, service
 from server.core.errors import AssistantUnavailableError, AssistantUpstreamError, classified
 from server.llm import agent as models
+from server.llm import customer
 from server.llm.billing import Usage
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
@@ -256,7 +257,7 @@ def test_configuration_refuses_before_admission_reads(configured, monkeypatch, c
     org_budget = AsyncMock(
         side_effect=AssertionError("configuration must refuse before spend reads")
     )
-    monkeypatch.setattr(runtime, "switched_off", org_budget)
+    monkeypatch.setattr(customer, "switched_off", org_budget)
     with pytest.raises(AssistantUnavailableError):
         asyncio.run(runtime._afford("example", "personal"))
     org_budget.assert_not_awaited()
@@ -441,7 +442,7 @@ def test_with_auth_off_the_assistant_reports_the_state_its_answer_tokens_are_che
     assert revocation.readiness_check().ok and keyring.readiness_check().ok
     if reason:
         spend = AsyncMock(side_effect=AssertionError("the token state must refuse before spend"))
-        monkeypatch.setattr(runtime, "switched_off", spend)
+        monkeypatch.setattr(customer, "switched_off", spend)
         with pytest.raises(AssistantUnavailableError) as refused:
             asyncio.run(runtime._afford("example", "personal"))
         spend.assert_not_awaited()
