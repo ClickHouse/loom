@@ -2,8 +2,8 @@
 written, on every path that checks one: the write path's matcher (`memory.set`,
 `memory.update`, `memory.bulk_set`, proposals, copies, extraction and the derived-text
 stores all call `blacklist_guard.find_match`), an import's source refusals
-(`match_value`), and the sweep, in its SQL and in the matcher that judges a head changed
-since.
+(`match_value`), and the sweep, in its SQL and in the matcher it judges the authority's
+heads with.
 
 These tests fail when "User prefers" refuses "User prefers tabs" but stores "user prefers
 tabs", when a regex is folded, or when the sweep finds other rows than a write refuses."""

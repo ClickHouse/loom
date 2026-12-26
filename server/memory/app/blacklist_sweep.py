@@ -19,14 +19,14 @@ Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
 the in-process check) and `match(value, pattern)` for a regex, as written. Both regex
 matchers run RE2, and the write path compiles with `.` matching a newline as ClickHouse
 does, so a sweep tombstones the rows a write of the same value would be refused for. The
-match reads with sequential consistency. A head read for its tombstone that was rewritten
-or redacted since the match is judged again in process, and stays when the pattern no
+match reads with sequential consistency, and each head read for its tombstone is judged
+again in process: one whose text a writer has changed since stays when the pattern no
 longer matches it.
 
 Under the Postgres authority ClickHouse may trail it. The sweep first waits until
 ClickHouse holds the memory rows committed in the pattern's scope (503
 PROJECTION_BEHIND past the bound), then reaches the live heads ClickHouse keeps refusing
-(a parked delivery) a page at a time, and the heads it reads are the authority's.
+(a parked delivery) a page at a time, and the heads it judges are the authority's.
 """
 
 from __future__ import annotations
@@ -173,7 +173,7 @@ class _Tombstoner:
             ch=self.ch,
             namespace=ns,
             skip=stays,
-            # `stays` judges the current version, and after a refused commit the one that
+            # `stays` judges the current text, and after a refused commit the version that
             # commit judged.
             strong=True,
         )
@@ -236,8 +236,8 @@ async def sweep_pattern(
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    # ClickHouse's match() is RE2: a pattern the write path cannot run is the caller's to
-    # fix, and the reason names only the pattern.
+    # A regex the write path cannot run is the caller's to fix, and the reason names only
+    # the pattern.
     try:
         matches = _matcher(pattern, pattern_type)
     except ValidationError as e:
@@ -262,8 +262,7 @@ async def sweep_pattern(
             # cannot read never takes a read one's place or reads as more to sweep.
             rows = await ch.query_all(
                 f"""
-                SELECT memory_id, namespace, version, {served} AS served
-                FROM loom.memory FINAL
+                SELECT memory_id, namespace, {served} AS served FROM loom.memory FINAL
                 WHERE {where}
                 -- the rows a person stands behind come last: the sweep leaves them where
                 -- the rule is on
@@ -283,14 +282,7 @@ async def sweep_pattern(
             pattern_id, 0, 0, False, error=f"the match query failed ({caller_text(e)})"
         )
 
-    seen_at = {(str(r["namespace"]), str(r["memory_id"])): int(r["version"]) for r in rows}
-
     def no_match(head: Any) -> bool:
-        # The statement's match stands for the version it saw, and for an older one that a
-        # lagging replica answers with. A redaction rewrites a version in place.
-        seen = seen_at.get((str(head.namespace), str(head.memory_id)))
-        if seen is not None and int(head.version) <= seen and head.redacted_at is None:
-            return False
         return not matches(stored_value_text(head))
 
     read = [(str(r["namespace"]), str(r["memory_id"])) for r in rows if r["served"]]
