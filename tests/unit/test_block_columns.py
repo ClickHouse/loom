@@ -343,7 +343,7 @@ class _Async:
         return {"value": self.lightweight}
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        if sql == preflight.replicas_sql("version()"):
+        if sql == preflight.replicas_sql("version()", reachable=True):
             return [{"version": version} for version in self.versions]
         assert sql == bc.CARRIERS_SQL and params == {"db": "loom"}
         self.catalog_reads += 1
@@ -383,6 +383,30 @@ async def test_a_restamp_patches_no_table_once_a_replica_refuses_a_patch_of_a_st
     assert ch.catalog_reads == 0
     # The table still takes a lightweight UPDATE of a column no TTL reads.
     assert await retention_state.lightweight_tables(ch) == {"loom.memory"}
+
+
+async def test_a_replica_that_does_not_answer_does_not_stop_the_restamps_path_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the release read of a restamp needs every replica to answer: one
+    unreachable replica would then fail every table's pass and the admission answers,
+    though only a replica that answers can run the statement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_cluster", "prod")
+    sent: list[str] = []
+
+    class Replicas(_Async):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append(sql)
+            return await super().query_all(sql, params)
+
+    tables = await retention_state.restamp_patches(Replicas("1", ["memory"]))
+    assert tables == {"loom.memory"}
+    assert "clusterAllReplicas('prod', system.one)" in sent[0]
+    assert sent[0].endswith("SETTINGS skip_unavailable_shards = 1")
+    # A read that verifies every replica still refuses to skip one.
+    assert preflight.replicas_sql("version()").endswith("SETTINGS skip_unavailable_shards = 0")
 
 
 def test_the_doctor_names_a_table_that_kept_its_layout(monkeypatch: pytest.MonkeyPatch) -> None:
