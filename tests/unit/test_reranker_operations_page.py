@@ -123,6 +123,11 @@ def test_profile_text_names_the_excerpt_and_harness() -> None:
     chars = Settings.model_fields["knowledge_search_rerank_excerpt_chars"].default
     assert f"LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` ({chars})" in text
     assert "bench/rerank_profile.py" in text
+    # a deployment with another excerpt length measures at its own
+    measured_at = "`LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` when it is not"
+    assert f"`--excerpt-chars` equal to the deployment's {measured_at} {chars}:" in _text(
+        "## Measure your node"
+    )
 
 
 def test_example_entry() -> None:

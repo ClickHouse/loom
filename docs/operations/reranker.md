@@ -114,6 +114,11 @@ PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace d
   --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
 ```
 
+The harness cannot read the deployment's settings, so pass `--excerpt-chars` equal to the
+deployment's `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` when it is not 800: a shorter
+excerpt than your searches send gives a p95, and so a `timeout_s`, that is too low. The
+JSON records the length as `excerpt_chars`.
+
 The run sends real titles, breadcrumbs and text of `--namespace` to the endpoint, and
 does not know whether the namespace is restricted. So it refuses an endpoint off loopback
 over plain HTTP or with no token in `LOOM_RERANK_PROFILE_TOKEN`, which a search refuses

@@ -3,23 +3,15 @@ a knowledge search's head, at fixed head sizes, as the rows of the measured CPU 
 in `docs/operations/reranker.md`.
 
 The protocol: each query of `--queries` is searched once through `knowledge.search` in a
-namespace the token reads, at the largest head: unreranked (`rerank: "none"`, so a
-deployment default reranker does not run during the fetch), before sections collapse (the
-reranker reads chunks) and with no literal pass (`literal: "off"`). The fetch reads the
-vector index wherever a search reranking that head does (`page_rows`): from a head of 15
-it asks the legs for the same rows as that search; below 15 it asks for fewer, since a
-search that folds sections asks for three times the default `top_k`. The fetched head is
-the served order, which can differ from the head a search reranks by two kinds of hit.
-The served order moves noise sections below the last close hit, and a search reranks its
-head before that move. The served order also holds the identifier matches that a
-`search.query` section's literal pass pins ahead of its head and never sends. Either kind
-is a passage of the namespace, cut as any other. Each hit becomes an excerpt by the
-search's own function (`rerank_excerpt`), from what the hit serves: the title and section
-breadcrumb as its context, then its text, cut at `--excerpt-chars`; a hit serves no
-document description, so the excerpt leaves that out. Then, per head, every query with at
-least that many hits sends its first `head` excerpts straight to the endpoint in the
-common shape's body (`common_shape_body`), shortest first as the search sends them, after
-`--warm` calls that are not counted. A row is the head's p50 and p95 by nearest rank over
+namespace the token reads, at the largest head, unreranked, before sections collapse and
+with no literal pass (`fetch_heads`). Each hit becomes an excerpt by the search's own
+function (`rerank_excerpt`): the title and section breadcrumb as its context, then its
+text, cut at `--excerpt-chars`. The harness cannot read the deployment's settings, so a
+deployment whose `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` is not the default passes
+it there. Then, per head, every query with at least that many hits sends its first
+`head` excerpts straight to the endpoint in the common shape's body
+(`common_shape_body`), shortest first as the search sends them, after `--warm` calls
+that are not counted. A row is the head's p50 and p95 by nearest rank over
 the measured calls, the pairs a second (head × calls ÷ wall seconds), the timeout the
 page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s`
 allows at that rate.
@@ -173,7 +165,8 @@ def read_queries(path: Path) -> list[str]:
 
 def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
     """What a search sends its reranker of each hit (`rerank_excerpt`), from what the hit
-    serves: its title and breadcrumb, then its text."""
+    serves: its title and breadcrumb, then its text. A hit serves no document
+    description, so the excerpt leaves that out."""
     return [
         rerank_excerpt(
             chunk_context(h["title"], "", SEPARATOR.join(h["section_path"])),
@@ -187,9 +180,21 @@ def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
 def fetch_heads(
     post: SyncPost, org: str, namespace: str, queries: Sequence[str], head: int, chars: int
 ) -> list[list[str]]:
-    """Each query's first `head` served hits as rerank excerpts, fetched unreranked, before
-    sections collapse and with no literal pass. SystemExit when the server ignored a
-    field, so the fetch did not run as sent."""
+    """Each query's first `head` served hits as rerank excerpts, fetched unreranked
+    (`rerank: "none"`, so a deployment's default reranker does not run during the fetch),
+    before sections collapse (the reranker reads chunks) and with no literal pass
+    (`literal: "off"`). SystemExit when the server ignored a field, so the fetch did not
+    run as sent.
+
+    The fetch reads the vector index wherever a search reranking that head does
+    (`page_rows`): from a head of 15 it asks the legs for the same rows as that search;
+    below 15 it asks for fewer, since a search that folds sections asks for three times
+    the default `top_k`. The fetched head is the served order, which can differ from the
+    head a search reranks by two kinds of hit. The served order moves noise sections
+    below the last close hit, and a search reranks its head before that move. The served
+    order also holds the identifier matches that a `search.query` section's literal pass
+    pins ahead of its head and never sends. Either kind is a passage of the namespace,
+    cut as any other."""
     out = []
     for query in queries:
         answer = post(
@@ -399,7 +404,8 @@ def main(argv: list[str] | None = None) -> int:
         "--excerpt-chars",
         type=int,
         default=Settings.model_fields[_EXCERPT].default,
-        help=f"{EXCERPT_MIN}-{EXCERPT_MAX}",
+        help=f"the deployment's LOOM_{_EXCERPT.upper()} (default %(default)s), "
+        f"{EXCERPT_MIN}-{EXCERPT_MAX}",
     )
     ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--warm", type=int, default=5, help="uncounted calls before each head")
