@@ -1268,6 +1268,7 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it(
     """The fact leg fails: the chunk, lexical and record legs beside it are cancelled before
     the slot goes back, so no scan runs on uncounted."""
     from server.memory.app.retrieval import search as retrieval_search
+    from server.memory.app.retrieval.pool import SetRowsAhead
     from server.memory.domain.search_types import SearchQuery
 
     stopped = asyncio.Event()
@@ -1295,8 +1296,9 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it(
         execution_planes=("fact", "chunk"),
     )
     monkeypatch.setattr(retrieval_search, "_search_memory_chunks", chunks)
+    no_ch: Any = None  # every leg that would read is replaced or fails first
     with pytest.raises(RuntimeError, match="fact leg failed"):
-        await retrieval_search._gather_legs(None, q, {}, failing())  # type: ignore[arg-type]
+        await retrieval_search._gather_legs(no_ch, q, {}, failing(), SetRowsAhead())
     assert stopped.is_set()
 
 

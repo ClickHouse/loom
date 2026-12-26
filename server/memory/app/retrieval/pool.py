@@ -5,8 +5,9 @@ chunk-share cap and floor on the window.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
@@ -39,6 +40,7 @@ from server.memory.domain.search_types import (
     row_key_of,
     row_namespace,
 )
+from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
 from server.observability import degradations
@@ -132,7 +134,7 @@ async def _recency_backfill(
     return hits + out
 
 
-_SET_CHUNK_PREFIX = "chunk:memory.set:"
+_SET_CHUNK_PREFIX = f"chunk:{SESSION_PREFIX}"
 
 
 def _is_set_chunk(h: Any) -> bool:
@@ -308,82 +310,141 @@ def _chunk_id(h: SearchHit) -> ChunkId | None:
     return ChunkId(h.identity[0], h.identity[1], str(h.parent_memory_key), index, h.chunk_sha256)
 
 
-async def _set_chunk_rows(
-    ch: _CHClient, q: SearchQuery, hits: list[SearchHit]
-) -> dict[ChunkId, SetChunkRow]:
-    """The served row each pooled set chunk was cut from: of the writer's served rows of the
-    key with the newest vectors (`memory_search_set_chunk_rows` of them; a status change
-    re-writes a vector too), the first whose current value cuts that chunk
-    (`set_chunk_identities`). A chunk none of them cuts, or every chunk when a
-    read fails, names none. Two writers whose values cut one chunk share its `memory_chunks`
-    row, stamped with the last of them, so the chunk names that writer's memory row. Private
-    scope only (`fold_shared_set_chunks` reads no row)."""
-    pooled = {cid for h in hits if _is_set_chunk(h) and (cid := _chunk_id(h)) is not None}
-    if not pooled:
-        return {}
+type WriterKey = tuple[str, str, str]  # a memory.set row's agent, user and key
+
+
+class SetRows(NamedTuple):
+    """The served rows with the newest vectors of some writer keys, and the rows' current
+    values (`read_set_rows`)."""
+
+    taken: frozenset[WriterKey]  # the writer keys the read took
+    served: list[dict[str, Any]]  # newest first
+    values: dict[RowKey, tuple[str, str]]
+
+
+def set_chunk_keys(rows: Iterable[Mapping[str, Any]]) -> set[WriterKey]:
+    """The writer key of each memory.set chunk among the chunk leg's stage 1 rows."""
+    return {
+        (str(r["agent"]), str(r["user_id"]), str(r["parent_memory_key"]))
+        for r in rows
+        if r.get("parent_memory_key") and str(r["session_id"]).startswith(SESSION_PREFIX)
+    }
+
+
+class SetRowsAhead:
+    """The read of the rows behind the set chunks among the chunk leg's stage 1
+    candidates, started there so it runs beside stage 2 (`start`), for the fold of a
+    private-scope pool to take up (`_set_chunk_rows`). It is a task of the search, so its
+    statements keep the search's blocks and scan account, as the legs' do. `close` stops a
+    read nobody took up."""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task[SetRows] | None = None
+
+    def start(self, ch: _CHClient, q: SearchQuery, candidates: Iterable[Mapping[str, Any]]) -> None:
+        if q.scope != "private":
+            return
+        keys = set_chunk_keys(candidates)
+        if keys:
+            self.task = asyncio.create_task(read_set_rows(ch, q, keys))
+
+    async def close(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+
+
+async def read_set_rows(ch: _CHClient, q: SearchQuery, keys: Iterable[WriterKey]) -> SetRows:
+    """Of each writer key's served rows, those with the newest vectors
+    (`memory_search_set_chunk_rows` of them; a status change re-writes a vector too), and
+    their current values. The keys past one form field are left out of the read and of its
+    `taken`. A failed read raises."""
     # served whatever its vector: a row whose embedding is still pending has its chunks
     where, params = _build_where(q, ranked=False)
-    # one form field: a chunk of a writer and key past it names no row and drops
-    params["set_rows"] = fitting(sorted({(c.agent, c.user_id, c.memory_key) for c in pooled}))
+    taken = fitting(sorted(set(keys)))
+    params["set_rows"] = taken
     params["per_key"] = int(settings.memory_search_set_chunk_rows)
     # the names prune; the namespace condition in `where` decides each key's newest row
     names = names_key_sql(q, params)
+    served = await ch.query_all(
+        f"""
+        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
+               e.memory_key AS memory_key, max(e.version) AS version,
+               argMax(e.tags, e.version) AS tags,
+               argMax(e.source_class, e.version) AS source_class,
+               argMax(e.verified, e.version) AS verified
+        FROM loom.memory_embeddings AS e FINAL
+        WHERE e.org = {{org:String}}
+          AND {names}
+          AND (e.agent, e.user_id, e.memory_key)
+              IN {{set_rows:Array(Tuple(String, String, String))}}
+        GROUP BY e.agent, e.user_id, e.session_id, e.memory_key
+        HAVING argMax({" AND ".join(where)}, e.version)
+        ORDER BY version DESC, agent, user_id, session_id  -- ties keep one order
+        LIMIT {{per_key:UInt32}} BY agent, user_id, memory_key
+        """,
+        params=params,
+    )
+    return SetRows(frozenset(taken), served, await _row_values(ch, q, served))
+
+
+async def _set_chunk_rows(
+    ch: _CHClient,
+    q: SearchQuery,
+    hits: list[SearchHit],
+    set_rows: Awaitable[SetRows] | None = None,
+) -> dict[ChunkId, SetChunkRow]:
+    """The served row each pooled set chunk was cut from: of the writer's served rows of the
+    key with the newest vectors (`read_set_rows`), the first whose current value cuts that
+    chunk (`set_chunk_identities`). The rows come from `set_rows`, the read stage 1 of the
+    chunk leg started, and from a read of the writer keys it left out. A chunk none of them
+    cuts, or every chunk when a read fails, names none. Two writers whose values cut one
+    chunk share its `memory_chunks` row, stamped with the last of them, so the chunk names
+    that writer's memory row. Private scope only (`fold_shared_set_chunks` reads no row)."""
+    pooled = {c for h in hits if _is_set_chunk(h) and (c := _chunk_id(h)) is not None}
+    if not pooled:
+        return {}
+    by_key: dict[WriterKey, list[ChunkId]] = {}
+    for c in pooled:
+        by_key.setdefault((c.agent, c.user_id, c.memory_key), []).append(c)
     try:
-        served = await ch.query_all(
-            f"""
-            SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
-                   e.memory_key AS memory_key, max(e.version) AS version,
-                   argMax(e.tags, e.version) AS tags,
-                   argMax(e.source_class, e.version) AS source_class,
-                   argMax(e.verified, e.version) AS verified
-            FROM loom.memory_embeddings AS e FINAL
-            WHERE e.org = {{org:String}}
-              AND {names}
-              AND (e.agent, e.user_id, e.memory_key)
-                  IN {{set_rows:Array(Tuple(String, String, String))}}
-            GROUP BY e.agent, e.user_id, e.session_id, e.memory_key
-            HAVING argMax({" AND ".join(where)}, e.version)
-            ORDER BY version DESC, agent, user_id, session_id  -- ties keep one order
-            LIMIT {{per_key:UInt32}} BY agent, user_id, memory_key
-            """,
-            params=params,
-        )
-        values = await _row_values(ch, q, served)
+        reads = [await set_rows] if set_rows is not None else []
+        left = by_key.keys() - {k for read in reads for k in read.taken}
+        if left:
+            reads.append(await read_set_rows(ch, q, left))
     except Exception as e:  # noqa: BLE001 — naming a chunk's row never fails a search
         degradations.partial("memory.search", "set_chunks_dropped", e)
         log.warning("set chunk rows read failed; this pool's set chunks are dropped: %s", e)
         return {}
-    by_writer: dict[tuple[str, str, str], list[ChunkId]] = {}
-    for c in pooled:
-        by_writer.setdefault((c.agent, c.user_id, c.memory_key), []).append(c)
     out: dict[ChunkId, SetChunkRow] = {}
     # rows of a key written in many sessions often hold one value: chunk it once
     cuts_of: dict[tuple[str, str, str], frozenset[tuple[int, str]]] = {}
-    for r in served:  # newest first: the first row whose value cuts a chunk names it
-        row = row_key_of(q.namespace, r)
-        if row not in values:
-            continue
-        text, memory_type = values[row]
-        # the key changes the excerpt's room, so the cut is per key too
-        cut_key = (text, memory_type, row.memory_key)
-        if cut_key not in cuts_of:
-            cuts_of[cut_key] = set_chunk_identities(
-                parse_memory_value(text), memory_type, row.memory_key
-            )
-        cuts = cuts_of[cut_key]
-        for c in by_writer.get((row.agent, row.user_id, row.memory_key), []):
-            if (c.chunk_index, c.sha) in cuts:
-                identity = (row.agent, row.user_id, row.session_id)
-                out.setdefault(
-                    c,
-                    SetChunkRow(
-                        identity,
-                        int(r["version"]),
-                        tuple(r["tags"]),
-                        str(r.get("source_class") or ""),
-                        bool(int(r.get("verified") or 0)),
-                    ),
+    for read in reads:
+        for r in read.served:  # newest first: the first row whose value cuts a chunk names it
+            row = row_key_of(q.namespace, r)
+            chunks = by_key.get((row.agent, row.user_id, row.memory_key))
+            if not chunks or row not in read.values:
+                continue
+            text, memory_type = read.values[row]
+            # the key changes the excerpt's room, so the cut is per key too
+            cut_key = (text, memory_type, row.memory_key)
+            if cut_key not in cuts_of:
+                cuts_of[cut_key] = set_chunk_identities(
+                    parse_memory_value(text), memory_type, row.memory_key
                 )
+            cuts = cuts_of[cut_key]
+            for c in chunks:
+                if (c.chunk_index, c.sha) in cuts:
+                    out.setdefault(
+                        c,
+                        SetChunkRow(
+                            (row.agent, row.user_id, row.session_id),
+                            int(r["version"]),
+                            tuple(r["tags"]),
+                            str(r.get("source_class") or ""),
+                            bool(int(r.get("verified") or 0)),
+                        ),
+                    )
     return out
 
 
@@ -416,16 +477,21 @@ async def _row_values(
     return {row_key_of(q.namespace, r): (str(r["value"]), str(r["memory_type"])) for r in found}
 
 
-async def _finish_pool(ch: _CHClient, hits: list[SearchHit], q: SearchQuery) -> list[SearchHit]:
-    """The fused pool's last steps, once per namespace: the newest rows in a
-    tag-scoped recency read join the pool (`_recency_backfill`), the recency
-    pool re-rank when the query carries a recency cue and
-    the namespace (or request) set a weight — the SQL term 0.25/(1+age_years)
-    tips ties between days, not months — then the chunk share cap and floor
-    and the window cut. No LLM rerank here: it runs
-    once, in the handler, on the cross-namespace pool."""
+async def _finish_pool(
+    ch: _CHClient,
+    hits: list[SearchHit],
+    q: SearchQuery,
+    set_rows: Awaitable[SetRows] | None = None,
+) -> list[SearchHit]:
+    """The fused pool's last steps, once per namespace. Its memory.set chunks fold onto
+    their rows, under private scope from `set_rows`, the read the chunk leg started
+    (`SetRowsAhead`). Then the newest rows in a tag-scoped recency read join the pool
+    (`_recency_backfill`), the recency pool re-rank runs when the query carries a recency
+    cue and the namespace (or request) set a weight — the SQL term 0.25/(1+age_years) tips
+    ties between days, not months — and then the chunk share cap and floor and the window
+    cut. No LLM rerank here: it runs once, in the handler, on the cross-namespace pool."""
     if q.scope == "private":
-        hits = fold_set_chunks(hits, await _set_chunk_rows(ch, q, hits))
+        hits = fold_set_chunks(hits, await _set_chunk_rows(ch, q, hits, set_rows))
     else:
         hits = fold_shared_set_chunks(hits)
     hits = await _recency_backfill(ch, q, hits)

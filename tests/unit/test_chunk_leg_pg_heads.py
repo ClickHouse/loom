@@ -151,7 +151,7 @@ async def test_clickhouse_chunk_statements_keep_the_parent_filter_and_its_dates(
     for sql in (sql1, sql2):
         assert "NOT IN (SELECT agent, if(user_id = '', '-', user_id)" in sql
         assert "FROM loom.memory FINAL" in sql
-    assert "c.agent AS agent" not in sql1
+    assert "c.agent AS agent" in sql1 and "c.user_id AS user_id" in sql1
     assert ") AS pd ON pd.pd_memory_key = c.parent_memory_key" in sql2
     assert "toString(coalesce(ss.session_date, pd.temporal_anchor, toDateTime(0)))" in sql2
 
