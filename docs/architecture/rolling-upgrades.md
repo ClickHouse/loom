@@ -21934,29 +21934,6 @@ in ClickHouse as before.
      one. `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
      file, and `tests/unit/test_decision_ops.py` checks that a write before it stamps
      nothing; the mixed-version gate does not check this rule.
-901. **A namespace's decision categories are set only once every live build keeps them**
-     (`452_namespace_decision_categories.sql`, `175_namespace_decision_categories.sql`;
-     `decision_categories.DECISION_CATEGORIES_MIGRATION`). The migrations add
-     `decision_categories` to `loom.namespaces` in both stores, defaulting to an empty
-     list, which reads as the neutral defaults. N-1's `namespace.register` rewrites a
-     registry row field by field without the column, which resets a stored list, so N
-     answers a `namespace.register` or `collection.settings_set` that sends the list with
-     503 `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30 seconds until
-     `machines.fleet_at` says every live process runs migration 452; a call that sends no
-     list reads nothing. N-1 names `decision_categories` in `ignored_args` and serves none
-     on `namespace.get` or `collection.list`. N mines a conversation under the discussion
-     profile with the stored list from the first request, and N-1 mines it as a design
-     document; a decision N reads that restates one already recorded from the document
-     keeps that decision's category, so a decision N-1 mined keeps its key. N never
-     writes the mining agent as a maker, before or after the people mark: it stores a
-     mined decision's people only once `decision_gates.people_ready` holds, and before it
-     stores no decision maker either; once it holds, a decision N restates gains the
-     people its quotes state. N-1 writes the mining agent as the maker of what it
-     mines until it stops, and a read serves that value as no one (`read_people`). A
-     rollback keeps the column: a list stored stays, and an N-1 `namespace.register`
-     during the rollback resets it; set it again after rolling forward.
-     `tests/unit/test_decision_extract_discussion.py` checks the gate's call, and the
-     mixed-version gate does not check this rule.
 
 901. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
      `put_batch` in the `server_features` of every `knowledge.source.worker.claim`
@@ -22107,6 +22084,30 @@ in ClickHouse as before.
      `tests/unit/test_procedure_reads_name_their_class.py` and
      `tests/unit/test_procedure_fork.py` check N's side; the mixed-version gate does not
      check this rule.
+
+906. **A namespace's decision categories are set only once every live build keeps them**
+     (`452_namespace_decision_categories.sql`, `175_namespace_decision_categories.sql`;
+     `decision_categories.DECISION_CATEGORIES_MIGRATION`). The migrations add
+     `decision_categories` to `loom.namespaces` in both stores, defaulting to an empty
+     list, which reads as the neutral defaults. N-1's `namespace.register` rewrites a
+     registry row field by field without the column, which resets a stored list, so N
+     answers a `namespace.register` or `collection.settings_set` that sends the list with
+     503 `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30 seconds until
+     `machines.fleet_at` says every live process runs migration 452; a call that sends no
+     list reads nothing. N-1 names `decision_categories` in `ignored_args` and serves none
+     on `namespace.get` or `collection.list`. N mines a conversation under the discussion
+     profile with the stored list from the first request, and N-1 mines it as a design
+     document; a decision N reads that restates one already recorded from the document
+     keeps that decision's category, so a decision N-1 mined keeps its key. N never
+     writes the mining agent as a maker, before or after the people mark: it stores a
+     mined decision's people only once `decision_gates.people_ready` holds, and before it
+     stores no decision maker either; once it holds, a decision N restates gains the
+     people its quotes state. N-1 writes the mining agent as the maker of what it
+     mines until it stops, and a read serves that value as no one (`read_people`). A
+     rollback keeps the column: a list stored stays, and an N-1 `namespace.register`
+     during the rollback resets it; set it again after rolling forward.
+     `tests/unit/test_decision_extract_discussion.py` checks the gate's call, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

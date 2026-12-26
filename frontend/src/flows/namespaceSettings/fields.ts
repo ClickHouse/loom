@@ -24,15 +24,7 @@ import type { SettingsSubject, SettingsTab } from "./tabs";
  *  caller reads, a list of words, an allow-or-deny or an on-or-off choice, each edited in
  *  place and sent by the tab's Save, a list of people changed through its own dry run and
  *  confirm, or the label settings, whose own panel saves them. */
-export type ControlKind =
-  | "date"
-  | "namespaces"
-  | "checklist"
-  | "words"
-  | "emails"
-  | "allow_deny"
-  | "on_off"
-  | "labels";
+export type ControlKind = "date" | "namespaces" | "checklist" | "words" | "emails" | "allow_deny" | "on_off" | "labels";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */

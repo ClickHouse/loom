@@ -102,7 +102,7 @@ _PR_NUMBER = re.compile(r"^(?:#|PR\s*#?)\d+$", re.I)
 _SETTING_NAME = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 _BARE_CAMEL = re.compile(r"^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*$")
 
-# The entities key of both read prompts, the kinds the entity extractor's prompt asks
+# The entities key of every read prompt, the kinds the entity extractor's prompt asks
 # for. A mined decision is written with the names its quotes hold (`named_entities`), read
 # in the call that mines it, and the entity extractor spends no call on a row that has some.
 _ENTITIES_KEY: Final = (
@@ -170,7 +170,7 @@ DISCUSSION_SYSTEM: Final = (
     "its speaker's name where the text names one.\n"
     'Reply with one JSON object, {"decisions": [...]}, each item with the keys category, '
     "scenario, outcome, evidence, reasons, rejected, is_constraint, stage, mentions, "
-    "decision_maker, owner and due.\n"
+    "entities, decision_maker, owner and due.\n"
     "- category: exactly one of {categories}; other when none fits.\n"
     "- scenario: the specific situation decided, one short clause, specific enough that "
     "another conversation's decision does not share it.\n"
@@ -188,7 +188,8 @@ DISCUSSION_SYSTEM: Final = (
     "unsure, proposed.\n"
     "- mentions: the class, function, file and setting names the conversation names for "
     "the decision, as written.\n"
-    '- decision_maker: {"name": ..., "evidence": <quote>} only when a quote says who '
+    + _ENTITIES_KEY
+    + '- decision_maker: {"name": ..., "evidence": <quote>} only when a quote says who '
     'decided: "P decided", "P made the call", "P signed off", "P approved", '
     '"we agreed with P\'s call", or "I decided" said by P. Never who announced, '
     "summarised or proposed it. null otherwise.\n"

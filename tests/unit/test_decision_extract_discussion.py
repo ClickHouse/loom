@@ -81,6 +81,15 @@ def test_the_prompt_lists_the_namespace_categories() -> None:
     )
 
 
+def test_a_conversation_s_read_asks_for_the_names_its_quotes_write() -> None:
+    """Fails when a conversation's read prompt leaves out the entities key: its decisions
+    would be written with no names, and the entity extractor would spend a call on each."""
+    prompt = dx.system_prompt(3, profile="discussion", categories=("billing",))
+    assert "mentions, entities, decision_maker" in prompt and dx._ENTITIES_KEY in prompt
+    (cand,) = _parsed(_reply(entities=["Refunds", "Dana"]), ("billing",))
+    assert cand.entities == ["Refunds", "Dana"]
+
+
 def test_the_read_prompt_names_a_conversation_s_recorded_decisions() -> None:
     known = [("billing", "how refunds are approved")]
     prompt = dx.system_prompt(3, known, profile="discussion", categories=("billing",))
@@ -271,18 +280,18 @@ async def test_mining_reads_the_stored_list_else_the_defaults(
 
     read: list[tuple[str, ...]] = []
 
-    async def registry_columns(
+    async def directory_columns(
         org: str, namespaces: list[str], columns: tuple[str, ...]
     ) -> dict[str, dict[str, Any]]:
         read.append(columns)
-        stored = {"plans": {"decision_categories": ["billing"]}}
+        stored = {"plans": {"namespace": "plans", "decision_categories": ["billing"]}}
         return {ns: stored[ns] for ns in namespaces if ns in stored}
 
-    monkeypatch.setattr(namespaces_repo, "registry_columns", registry_columns)
+    monkeypatch.setattr(namespaces_repo, "directory_columns", directory_columns)
     assert await categories_app.of("acme", "plans") == ("billing",)
     assert await categories_app.of("acme", "unregistered") == DEFAULT_CATEGORIES
     # The registry read names the list's column, not the whole row.
-    assert read == [("decision_categories",)] * 2
+    assert read == [("namespace", "decision_categories")] * 2
 
 
 # ------------------------------------------------------------------ people
