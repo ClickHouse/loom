@@ -686,7 +686,8 @@ For each source, under its turn lease:
    authority, before a visit purges or settles any of them, it asks, in the read a list
    delete uses, whether an address it would settle with nothing purged has a head above
    the row it read, or a head and no row; with one the source's pass fails with 409
-   (`HeadMoved`), no purge of the visit runs and every one stays owed ([storage
+   (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read), no
+   purge of the visit runs and every one stays owed ([storage
    authority](storage-authority.md#knowledge-documents)). A thread whose purge is
    still owed is not rewritten again until it ran, and while more than 1,000 purges are
    owed (`OWED_MAX`) the leg rewrites nothing until fewer are. The sync owes the purge
@@ -709,7 +710,8 @@ For each source, under its turn lease:
    Under the Postgres authority, before an entry whose address holds no live copy of the
    source leaves, the leg asks, in the read a list delete uses, whether that address has
    a head above the row it read, or a head and no row; with one the source's pass fails
-   with 409 (`HeadMoved`) and every entry stays
+   with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that
+   read) and every entry stays
    ([storage authority](storage-authority.md#knowledge-documents)).
 4. On a recording source that follows the store, remove what Zoom deleted: the
    candidates of an applied `store_check` change and those of its follow sweeps
@@ -1418,10 +1420,10 @@ tombstone); a live head is removed only when it still carries the source's tag a
 record names a document id, that id; any other is cancelled, since the sync writes a
 transcript again only when Zoom lists it. Under the Postgres authority, before the leg
 cancels a candidate it asks, in the read a list delete uses, whether its address has a
-head above the row it read; with one the source's pass fails with 409 (`HeadMoved`) and
-the candidate stays a candidate
-([storage authority](storage-authority.md#knowledge-documents)). A controls version that
-moved between batches stops the leg until the next pass.
+head above the row it read; with one the source's pass fails with 409 (`HeadUnpublished`,
+or `HeadMoved` for a head a write committed since that read) and the candidate stays a
+candidate ([storage authority](storage-authority.md#knowledge-documents)). A controls
+version that moved between batches stops the leg until the next pass.
 
 Each verdict counts on `loom.knowledge.store_check.checked`, by `mode` (`check` or
 `follow`) and `verdict`; the pass's public counts are `checked`, `missing` and `failed`
