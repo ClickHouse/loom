@@ -137,12 +137,31 @@ function titleOf(entry) {
   return { t: chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS).join("")}…` : chars.join(""), scope };
 }
 
+const keptIn = (row) => row?.withheld?.kept_in;
+
+/** The rows a write's answer `body` says were kept in the person's own memories
+ *  alone (`withheld.kept_in`): its written rows, else the answer itself. */
+function keptRows(body) {
+  const rows = (Array.isArray(body?.written) ? body.written : []).filter(keptIn);
+  return rows.length ? rows : [body].filter(keptIn);
+}
+
 /** The keys of the rows a write's answer `body` says were kept in the person's own
- *  memories alone (`withheld.kept_in`): its written rows', else the answer's own. */
+ *  memories alone: keptRows'. */
 export function asideKeys(body) {
-  const keptAside = (row) => Boolean(row?.withheld?.kept_in);
-  const rows = (Array.isArray(body?.written) ? body.written : []).filter(keptAside);
-  return (rows.length ? rows : [body].filter(keptAside)).map(keyOf);
+  return keptRows(body).map(keyOf);
+}
+
+/** Where a write's answer `body` says it kept rows (keptRows'), each
+ *  {namespace, user_id} once. */
+export function keptHomes(body) {
+  const homes = new Map();
+  for (const { namespace, user_id } of keptRows(body).map(keptIn)) {
+    if (typeof namespace === "string" && typeof user_id === "string") {
+      homes.set(JSON.stringify([namespace, user_id]), { namespace, user_id });
+    }
+  }
+  return [...homes.values()];
 }
 
 /** A done event's fields for the memory.list `entries` of a save's rows:

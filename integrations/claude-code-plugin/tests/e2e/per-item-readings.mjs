@@ -10,13 +10,14 @@
 // "invalid") and the line the SessionStart primer says of it under
 // `automatic_per_item: setting` (endpointPerItemNotice, "" for none). For each
 // write's answer, the keys a save report counts as kept in the person's own
-// memories alone (asideKeys). The report, on standard output, is
-// {"endpoints": [{url, setting, reading, notice}], "aside": [[key]]}.
+// memories alone (asideKeys) and where it lists them (keptHomes). The report,
+// on standard output, is {"endpoints": [{url, setting, reading, notice}],
+// "aside": [[key]], "homes": [[{namespace, user_id}]]}.
 import { fileURLToPath } from "node:url";
 
 import { parseEndpoint } from "../../lib/mcp-endpoint.mjs";
 import { endpointPerItemNotice } from "../../lib/plugin-options.mjs";
-import { asideKeys } from "../../lib/save-report.mjs";
+import { asideKeys, keptHomes } from "../../lib/save-report.mjs";
 
 const CC = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -38,5 +39,6 @@ process.stdout.write(
       notice: endpointPerItemNotice(install(url, setting), {}),
     })),
     aside: writes.map((answer) => asideKeys(answer)),
+    homes: writes.map((answer) => keptHomes(answer)),
   }),
 );

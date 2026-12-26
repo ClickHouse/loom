@@ -528,7 +528,9 @@ for at most 10 minutes from the post's answer (`SAVE_POLL_MS`), each request bou
   token, or that is not done by the deadline reads as could not confirm.
 - **Inline** (an answer with no queue id): the flusher lists the rows at once, and the line names
   what was kept, what waits for review, or that nothing was new; a list that fails reads
-  as could not confirm.
+  as could not confirm. A row the answer names as kept in the person's own memories alone
+  (`withheld.kept_in`) is stored under that person's user id, so the flusher lists that
+  namespace and user id too (`keptHomes` in `lib/save-report.mjs`).
 - **Pending**: a save with no outcome yet is said to be still being processed, once,
   and its outcome comes with a later prompt. A flusher that died writes no outcome, so
   its save reads as could not confirm 60 seconds (`UNCONFIRMED_GRACE_MS`) past the

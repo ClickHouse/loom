@@ -633,11 +633,12 @@ The server keeps a memory in your own memories alone when it drew on per-item co
 not every reader of the namespace may see, and names it so on the write's answer
 (`withheld.kept_in`). The answer to `loom: save "<sentence>"` says so after the key it
 kept, and the report of a bare `loom: save` says so of each memory its write's answer
-names, by key. Its list of what the save kept reads per-item rows as `automatic_per_item`
-says: with `false` that list leaves those memories out, and the report counts them apart
-from the ones it lists. A save the server extracts later has no answer to read: with
-`false`, its report counts only the memories its list returns, and where the list returns
-none, it says Loom could not confirm what the save kept.
+names, by key. It lists what the save kept in the save's own scope and, beside it, where
+the answer says those memories are kept, and its lists read per-item rows as
+`automatic_per_item` says: with `false` they leave those memories out, and the report
+counts them apart from the ones it lists. A save the server extracts later has no answer
+to read: with `false`, its report counts only the memories its list returns, and where the
+list returns none, it says Loom could not confirm what the save kept.
 
 ## Requirements
 

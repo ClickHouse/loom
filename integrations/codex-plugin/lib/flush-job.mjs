@@ -59,6 +59,7 @@ import {
   STATUS_POLL_MS,
   appendNotice,
   asideKeys,
+  keptHomes,
   keptOf,
   queuedSince,
   readNoticeFile,
@@ -364,15 +365,19 @@ export async function queueStatus(post, report, queueIds, headers) {
   };
 }
 
-/** One memory.list of the rows a save inserted, the only rows its tag is on:
- *  keptOf's {n, proposed, titles, keys}, with the rows of `aside` (the keys the
- *  write kept in the person's own memories alone) it did and did not return, or
- *  null when the call failed. It
- *  reads the window's own identity, never "*": extracted rows carry the
- *  capture's session id, and a user_id the window did not send reads as the
- *  same default on both. Held rows are included, or the review line would
- *  never show. */
-export async function listSaved(post, report, headers, aside = []) {
+// The user_id the server reads for a body that sends none.
+const NO_USER = "-";
+
+/** The memory.list of the rows a save inserted, the only rows its tag is on, in
+ *  the window's own identity and, at once, in each other one the write's answer
+ *  `written` says it kept rows in (keptHomes'): keptOf's {n, proposed, titles,
+ *  keys}, with the rows the write kept in the person's own memories alone
+ *  (asideKeys') it did and did not return, or null when a call failed. The
+ *  window's list never reads "*": extracted rows carry the capture's session
+ *  id, and a user_id the window did not send reads as the same default on both.
+ *  A kept row is stored under its person's user_id, which only its own list
+ *  reads. Held rows are included, or the review line would never show. */
+export async function listSaved(post, report, headers, written = null) {
   const body = {
     org: report.org,
     namespace: report.namespace,
@@ -384,8 +389,18 @@ export async function listSaved(post, report, headers, aside = []) {
     limit: 50,
     preview_chars: 120,
   };
-  const out = bodyOf(await post("memory.list", body, headers, REPORT_REQUEST_MS).catch(() => null));
-  return Array.isArray(out?.entries) ? keptOf(out.entries, aside) : null;
+  const user = report.user_id ?? NO_USER;
+  const homes = keptHomes(written).filter((h) => h.namespace !== report.namespace || h.user_id !== user);
+  const outs = await Promise.all(
+    [body, ...homes.map((home) => ({ ...body, ...home }))].map(async (b) =>
+      bodyOf(await post("memory.list", b, headers, REPORT_REQUEST_MS).catch(() => null)),
+    ),
+  );
+  if (!outs.every((out) => Array.isArray(out?.entries))) return null;
+  return keptOf(
+    outs.flatMap((out) => out.entries),
+    asideKeys(written),
+  );
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -449,9 +464,10 @@ export async function runReport(
     if (status === "done") listed = await listSaved(post, report, headers);
     if (perItem === false && listed && !listed.n && !listed.proposed) listed = null;
   } else {
-    // Rows kept in the person's own memories alone are named by the write's answer:
-    // the list reads per-item rows as the setting says, so it may leave them out.
-    listed = await listSaved(post, report, headers, asideKeys(result.body));
+    // Rows kept in the person's own memories alone are named by the write's answer,
+    // which says where: the lists read per-item rows as the setting says, so they
+    // may leave them out.
+    listed = await listSaved(post, report, headers, result.body);
   }
   write(listed ? { e: "done", ...listed } : { e: "unknown" });
 }
