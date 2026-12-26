@@ -16,7 +16,9 @@ its versions reach ClickHouse.
 
 No sort key orders the rows by their actor: each ClickHouse statement reads the org's
 rows of a table, which the `actor_subject_bloom` index narrows to the granules holding
-the user. The Postgres statements run once per user erasure over the org's shared rows.
+the user. The Postgres statements run once per user erasure over the org's shared rows,
+after one read of the values of the org's memory writers that a fold under "C" can leave a
+capital in (`pg_spellings.wide_values`), which scans every identity's rows.
 """
 
 from __future__ import annotations

@@ -214,10 +214,11 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
     """Up to `EXAMPLES_MAX` proven queries of the live source `row` over `tables` (lower-case
     `db.table`) that the request may read (`label_scope`), one per shape, the most tables in
     common first, then the newest, each with the record the request is served it from: a
-    record whose value is not a proven query's, or that a registration of the same name
-    removed since wrote, is left out, of the `EXAMPLE_KEYS_READ` the store reads. Only
-    those a refusal lists are served (`note_served`). Best effort: a store that fails
-    answers none. Its statements carry the request's tag and this step's."""
+    record whose value is not a proven query's, that a registration of the same name
+    removed since wrote, or whose head the row read finds in the namespace's shadow, is left
+    out, of the `EXAMPLE_KEYS_READ` the store reads. Only those a refusal lists are served
+    (`note_served`). Best effort: a store that fails answers none. Its statements carry the
+    request's tag and this step's."""
     tags = table_tags(tables)
     if not tags:
         return []
@@ -229,7 +230,9 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
             found = {r.memory_key: r for r in await shared_rows(row.org, row.namespace, keys)}
         offered: list[tuple[MemoryRow, ProvenValue]] = []
         for key in keys:
-            if (record := found.get(key)) is None:
+            # A head the row read finds in the namespace's shadow is left out, as the
+            # candidate read leaves the shadow out: an offer's receipt names the namespace.
+            if (record := found.get(key)) is None or record.namespace != row.namespace:
                 continue
             try:
                 value = ProvenValue.model_validate(record.value)

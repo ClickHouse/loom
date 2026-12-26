@@ -411,8 +411,8 @@ def test_no_statement_literal_table_or_run_reaches_the_log(
         assert secret not in text
 
 
-def _record(key: str, value: dict[str, Any]) -> Any:
-    return SimpleNamespace(memory_key=key, value=value)
+def _record(key: str, value: dict[str, Any], namespace: str = NS) -> Any:
+    return SimpleNamespace(memory_key=key, value=value, namespace=namespace)
 
 
 def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
@@ -426,13 +426,15 @@ def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
         "k5": _record("k5", proven_value(example={"p1": 9})),
         "k6": _record("k6", proven_value(example={"p1": 6})),
         "k7": _record("k7", proven_value(example={"p1": 5})),
+        # A head the row read found in the namespace's shadow.
+        "k8": _record("k8", proven_value(example={"p1": 8}), naming.shadow_of(NS)),
     }
 
     async def example_keys(
         org: str, ns: str, name: str, source_id: str, tags: list[str], **_: Any
     ) -> list[str]:
         asked.append((org, ns, name, source_id, tags))
-        return ["k5", "k1", "k2", "k3", "k4", "k6", "k7"]
+        return ["k8", "k5", "k1", "k2", "k3", "k4", "k6", "k7"]
 
     async def shared_rows(org: str, ns: str, keys: list[str]) -> list[Any]:
         return [held[k] for k in keys if k in held]
