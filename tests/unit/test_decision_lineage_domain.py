@@ -301,6 +301,7 @@ def test_a_principals_delete_is_a_tombstone_of_the_live_edges_row_by_no_cascade(
     edge = _Edge("m1")
     assert lineage.deleted_by_principal(edge, "m1", True, "")
     assert lineage.deleted_by_principal(edge, "m1", True, "memory.delete_version:4")
+    assert lineage.deleted_by_principal(edge, "m1", True, "memory.withdraw_version:4")
     assert not lineage.deleted_by_principal(edge, "m1", False, "")  # standing
     assert not lineage.deleted_by_principal(edge, "m2", True, "")  # another row's tombstone
     assert not lineage.deleted_by_principal(edge, "m1", True, "decision_cascade:deleted")

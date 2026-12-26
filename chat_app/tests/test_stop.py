@@ -1,0 +1,263 @@
+"""Stop: the asker's click on the Stop button, or the platform's stop of the session,
+closes the Loom stream within two seconds and posts `Stopped.`; anyone else's click is
+refused privately and the answer goes on. Each case runs on both stores."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import pytest
+from conftest import eventually
+from core.turns import TTL, put, turn
+from fake_loom import FakeLoom
+from loom_chat_app import intake, metrics
+from loom_chat_app.adapters.base import MessageRef, PlatformEvent
+from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.lifecycle import Runner
+from loom_chat_app.store.base import Store
+
+
+@pytest.fixture
+def stops(monkeypatch: pytest.MonkeyPatch) -> Counter[tuple[str, str]]:
+    """`loom.chat_app.stops` by source and result, counted during the test."""
+    seen: Counter[tuple[str, str]] = Counter()
+
+    class Recorder:
+        def add(self, amount: int, attributes: dict[str, str]) -> None:
+            seen[attributes["source"], attributes["result"]] += amount
+
+    monkeypatch.setattr(metrics, "STOPS", Recorder())
+    return seen
+
+
+def click(platform: MemoryPlatform, turn_id: str, by: str = "member-1") -> PlatformEvent:
+    """A click on the turn's progress message's Stop button."""
+    [message] = [p for p in platform.posts if p.metadata.get("part") == "progress"]
+    return action(message.posted.conversation, message.posted.key, turn_id, by)
+
+
+def action(conversation: str, key: str, turn_id: str, by: str) -> PlatformEvent:
+    return PlatformEvent(
+        "action",
+        "testing",
+        "workspace-1",
+        conversation,
+        key,
+        key,
+        by,
+        datetime.now(UTC),
+        False,
+        "",
+        "tag-click",
+        action="stop",
+        value=turn_id,
+    )
+
+
+def session_stopped(thread: str, by: str = "member-1") -> PlatformEvent:
+    """The platform's stop of the session in `thread` of the direct conversation."""
+    return PlatformEvent(
+        "stop", "testing", "workspace-1", "dm-1", "", thread, by, datetime.now(UTC), False, "", "t"
+    )
+
+
+async def running(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, runner: Runner
+) -> tuple[str, asyncio.Task[None]]:
+    """A turn whose answer Loom holds open, and the task running it."""
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    fake_loom.gate.clear()
+    task = asyncio.create_task(runner.run_turn(answering))
+    await eventually(lambda: tid in fake_loom.open_keys())
+    return tid, task
+
+
+def texts(platform: MemoryPlatform) -> list[str]:
+    return [p.text for p in platform.posts]
+
+
+async def assert_stopped(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, tid: str, source: str
+) -> None:
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("posted", "stopped", source)
+    assert texts(platform) == ["Stopped."]
+    assert platform.marks == [(MessageRef("dm-1", "m1"), "white_check_mark")]
+    assert platform.statuses[-1][1] == "idle"
+    assert done.marks["open"] == {}
+    assert fake_loom.completions[tid] == 0
+
+
+async def test_the_asker_s_button_closes_the_stream_within_two_seconds(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid, task = await running(store, platform, fake_loom, runner)
+    clicked = click(platform, tid)
+    started = asyncio.get_running_loop().time()
+    await intake.take(clicked, store, platform, lambda: None, on_stop=runner.progress.on_stop)
+    await eventually(lambda: fake_loom.disconnects[tid] == 1, 2)
+    await task
+    assert asyncio.get_running_loop().time() - started < 2
+    assert platform.acks[-1] == clicked
+    await assert_stopped(store, platform, fake_loom, tid, "button")
+    assert stops == {("button", "stopped"): 1}
+
+
+async def test_the_platform_s_stop_of_the_session_stops_the_answer(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid, task = await running(store, platform, fake_loom, runner)
+    # The session of a question at the top of the conversation is the question's thread.
+    await runner.progress.stop(session_stopped("m1"))
+    await asyncio.wait_for(task, 2)
+    assert fake_loom.disconnects[tid] == 1
+    await assert_stopped(store, platform, fake_loom, tid, "platform")
+    assert stops == {("platform", "stopped"): 1}
+
+
+async def test_a_stop_by_anyone_else_is_refused_privately_and_the_answer_goes_on(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid, task = await running(store, platform, fake_loom, runner)
+    await runner.progress.stop(click(platform, tid, by="member-2"))
+    await runner.progress.stop(session_stopped("m1", by="member-2"))
+    refused = [p for p in platform.posts if p.private_to]
+    assert [(p.payload.entry, p.private_to) for p in refused] == [("stop_refused", "member-2")]
+    fake_loom.gate.set()
+    await task
+    done = await turn(store, tid)
+    assert (done.state, done.outcome) == ("posted", "ok")
+    assert stops == {("button", "refused"): 1, ("platform", "ended"): 1}
+
+
+async def test_a_stop_while_the_turn_waits_ends_it_with_no_loom_call(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    assert (await turn(store, tid)).state == "admitted"
+    await runner.progress.stop(click(platform, tid))
+    await assert_stopped(store, platform, fake_loom, tid, "button")
+    assert fake_loom.requests == [] and await store.pick(runner.holder, TTL) is None
+    assert stops == {("button", "stopped"): 1}
+
+
+async def test_a_stop_on_another_replica_reaches_the_answer_at_its_next_poll(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    a, b = make_runner("replica-a"), make_runner("replica-b")
+    tid, task = await running(store, platform, fake_loom, a)
+    await b.progress.stop(click(platform, tid))
+    assert (await turn(store, tid)).stop_requested_at is not None
+    await asyncio.sleep(0.2)
+    assert not task.done()  # replica A has not polled yet
+    await a.progress.poll_stops()
+    await asyncio.wait_for(task, 2)
+    await assert_stopped(store, platform, fake_loom, tid, "remote")
+
+
+async def test_a_turn_picked_after_its_stop_ends_with_no_loom_call(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # The Stop reached the store while a replica held the turn and was then lost.
+    assert await store.request_stop(tid) == "admitted"
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    await assert_stopped(store, platform, fake_loom, tid, "remote")
+    assert fake_loom.requests == []
+
+
+async def test_a_click_on_a_finished_turn_s_leftover_message_deletes_it(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    # A process stopped between posting a progress message and recording it.
+    vars = {"label": "Searching…", "stop": tid}
+    target = runner.answer_target(admitting)
+    left = await runner.post(admitting, target, "progress", vars, part="progress")
+    assert left is not None
+    await runner.run_turn(admitting)
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    assert (await turn(store, tid)).state == "posted"
+    await runner.progress.stop(action(left.conversation, left.key, tid, "member-1"))
+    assert left in platform.deleted
+    assert [p.metadata["part"] for p in platform.posts] == ["answer"]
+    # Clicked again, or after its turn's own clear: nothing is left, and nothing fails.
+    await runner.progress.stop(action(left.conversation, left.key, tid, "member-1"))
+    assert stops == {("button", "ended"): 2}
+
+
+async def test_any_other_click_or_event_reaches_no_stop(
+    store: Store, platform: MemoryPlatform
+) -> None:
+    handed: list[PlatformEvent] = []
+    other = PlatformEvent(
+        "action",
+        "testing",
+        "workspace-1",
+        "dm-1",
+        "m1",
+        "m1",
+        "member-1",
+        datetime.now(UTC),
+        False,
+        "",
+        "tag-other",
+        action="approve",
+        value="x",
+    )
+    await intake.take(other, store, platform, lambda: None, on_stop=handed.append)
+    stop = session_stopped("m1")
+    await intake.take(stop, store, platform, lambda: None, on_stop=handed.append)
+    assert handed == [stop] and platform.acks == [other, stop]

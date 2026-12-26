@@ -16,8 +16,8 @@ on an unreadable directory denies on it too.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Protocol
 
@@ -25,7 +25,7 @@ from server.core.repo_base import _CHClient
 
 
 class ClassificationUnavailable(RuntimeError):
-    """The restricted set for an org could not be read and no snapshot exists."""
+    """The restricted set for an org could not be read and no snapshot may stand in."""
 
 
 class DirectoryNotWired(ClassificationUnavailable):
@@ -46,7 +46,7 @@ class CodeEntry(Protocol):
 class NamespaceDirectory(Protocol):
     async def is_restricted(self, org: str, namespace: str) -> bool:
         """Raises `ClassificationUnavailable` when the directory cannot be
-        read and no snapshot exists."""
+        read and no snapshot may stand in."""
         ...
 
     async def restricted_set(self, org: str) -> frozenset[str]:
@@ -76,6 +76,13 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entry for (org, namespace). No I/O."""
         ...
 
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        """A block inside which the reads of the configured code-plane entries
+        (`config_classification`, `code_entry` and the rest) derive them once. They read no
+        store, but outside it each call derives every entry again: a parse of the
+        configuration and a `realpath` and a `stat` of each clone directory."""
+        ...
+
     async def is_repository(
         self, org: str, namespace: str, *, self_service_off_too: bool = False
     ) -> bool:
@@ -98,9 +105,11 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entries of `org` classified restricted. No I/O."""
         ...
 
-    def org_readable_code_namespaces(self, org: str) -> set[str]:
-        """The configured code-plane entries of `org` that anyone in the org reads: not
-        restricted, and org-readable (`authz.is_org_readable_code_namespace`). No I/O."""
+    async def org_readable_code_namespaces(self, org: str) -> set[str]:
+        """The configured code-plane entries of `org` that anyone in the org reads:
+        org-readable (`authz.is_org_readable_code_namespace`) and restricted by neither the
+        entry nor its directory row (`is_restricted`, which the gate asks first). Raises
+        `ClassificationUnavailable` like `is_restricted`."""
         ...
 
     async def trunk_of(self, org: str, namespace: str) -> str:
@@ -109,9 +118,17 @@ class NamespaceDirectory(Protocol):
         branch inheritance. Raises `ClassificationUnavailable` like `is_restricted`."""
         ...
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        """The branches that take `trunk`'s readers, as `trunk_of` would answer from the
-        org's cached snapshot: none without one. No I/O."""
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """Each of `trunks` whose branches take its readers, with those branches, as
+        `trunk_of` would answer from the org's cached snapshot: none without one. One read
+        of the repository entries for all of them, and no store read."""
+        ...
+
+    async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
+        """The repository namespaces of `org` whose own audience grants (`group:<id>`,
+        `public`) name one of `grants`, each trunk without the branches that take its
+        readers. Kept per org until a change in it; raises `ClassificationUnavailable` like
+        `is_restricted`, also when the grants cannot be read."""
         ...
 
     async def fanout_namespaces(
@@ -195,11 +212,18 @@ def repositories_read() -> dict[str, frozenset[str]] | None:
     return _repositories.get()
 
 
+def code_entries_once() -> AbstractContextManager[None]:
+    """`NamespaceDirectory.code_entries_once` of the wired directory, for a caller about to
+    ask the gate about many namespaces; an empty block without one."""
+    return nullcontext() if _directory is None else _directory.code_entries_once()
+
+
 __all__ = [
     "ClassificationUnavailable",
     "CodeEntry",
     "DirectoryNotWired",
     "NamespaceDirectory",
+    "code_entries_once",
     "directory",
     "repositories_read",
     "repositories_read_once",

@@ -106,8 +106,18 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   switch (event_type) {
     case "namespace.register": {
       const ns = s("namespace");
-      const vis = s("visibility") || "private";
-      return `Created namespace ${ns} (${vis})`;
+      // A call that wrote nothing, whether or not the namespace was registered: a dry run, or
+      // a previewed change sent without the dry run's value, which answers `registered: false`.
+      if (subject["dry_run"] === true || subject["registered"] === false) {
+        return `Previewed a registration of namespace ${ns}`;
+      }
+      // `created` says whether the call created the namespace or wrote a registered one's
+      // settings. A row a server stored without it says neither, so it reads as either.
+      const sent = s("visibility");
+      if (subject["created"] === true) return `Created namespace ${ns} (${sent || "private"})`;
+      // The row holds a visibility only when the call sent one; the stored one stays otherwise.
+      const did = subject["created"] === false ? "Changed the settings of" : "Created or changed";
+      return sent ? `${did} namespace ${ns} (${sent})` : `${did} namespace ${ns}`;
     }
     case "namespace.join": {
       const ns = s("namespace");
@@ -241,7 +251,18 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "conflicts.resolve":
       return `Resolved conflict — kept ${s("kept_memory_key") || s("winner")}`;
     case "grants.create":
-      return `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
+      // A dry run of a grant to public counts what it would open and grants nothing.
+      return subject["dry_run"] === true
+        ? `Previewed granting ${s("role")} on ${s("namespace")} to ${s("subject")}`
+        : `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
+    case "grants.public_preview": {
+      // The dry run's record its confirm reads back: counts only, the place is the row's.
+      // It counts only the documents with no removal entry: a lower bound of what the grant opens.
+      const counts = isRecord(subject["counts"]) ? subject["counts"] : {};
+      const n = Number(counts["items_without_removals"]);
+      const docs = Number.isFinite(n) ? ` (${n} document${n === 1 ? "" : "s"} with no removal entry)` : "";
+      return `Previewed granting a collection to public${docs}`;
+    }
     case "grants.revoke":
       // A dry run counts what the revoke would withhold and changes nothing.
       return subject["dry_run"] === true
@@ -1030,6 +1051,19 @@ export function Audit() {
             rows.length === 0 &&
             (narrowed ? (
               <ListState kind="filtered" things="events" onClear={clearFilters} />
+            ) : older ? (
+              // The server can answer a page with no row for this caller while older pages remain.
+              <ListState
+                kind="empty"
+                icon="history"
+                title={
+                  termIgnored
+                    ? words.NO_EVENTS_LOADED
+                    : term
+                      ? words.noEventsLoadedFor(term.name)
+                      : words.noEventsLoadedIn(periodName)
+                }
+              />
             ) : term ? (
               <ListState kind="empty" icon="history" title={words.noEventsFor(term.name)}>
                 {/* The registry is the namespace's: an org-wide read names no one namespace. */}

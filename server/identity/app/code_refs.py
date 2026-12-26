@@ -9,7 +9,7 @@ counted in a refusal, so no answer confirms that it exists.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, TypedDict
 
@@ -32,7 +32,6 @@ from server.code.domain.index.remote import (
     written_ref,
 )
 from server.code.domain.index.repos import RegistryUnread, configured_repos
-from server.core import instances
 from server.core.errors import OverloadedError, ValidationError
 from server.core.listed_names import quoted_name, quoted_names
 from server.identity.domain.code_refs import (
@@ -120,10 +119,10 @@ class ResolvedRef:
 async def code_refs_writable() -> bool:
     """Whether a code ref may be stored: every live replica runs the vocabulary columns'
     migration and the refs table's (`CODE_REFS_MIGRATION`), so no build writes an entry's
-    refs without the rows that follow them; read at most once per `instances.FLEET_CACHE_S`
+    refs without the rows that follow them; read at most once per `machines.FLEET_CACHE_S`
     per process. Every writer of refs asks this gate, so the migrations refs need are
     listed in one place."""
-    return await instances.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
+    return await machines.fleet_at_cached(max(VOCABULARY_MIGRATION, CODE_REFS_MIGRATION))
 
 
 async def require_code_refs_writable() -> None:
@@ -144,6 +143,17 @@ async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]
     return frozenset(
         rid for rid, f in zip(ids, found, strict=True) if f and f.repository.repo_id == rid
     )
+
+
+async def readable_kept_repository(org: str, repo: str) -> Repository | None:
+    """The repository of the id `repo` names whose index the stored refs of that id are
+    checked in (`stored_repository`), when the caller may read it and the one named: of two
+    names over one remote, which share its id, the first configured."""
+    named = await readable_repository(org, repo=repo, namespace="")
+    if named is None or stored_repository(org, named.repository.repo_id) == named.repository:
+        return named.repository if named else None
+    kept = await readable_repository(org, repo=f"repo:{named.repository.repo_id}", namespace="")
+    return kept.repository if kept else None
 
 
 async def namespace_repositories(org: str, namespace: str) -> list[Repository]:
@@ -210,7 +220,7 @@ async def _resolve(
             message, reason="ref_syntax", index=index, text=text, detail=e.reason
         ) from None
     refused = _Refusal(index, text, parsed)
-    repo = await _repository(org, parsed, refused, defaults)
+    repo = await repository_of(org, parsed.repo, refused, defaults)
     ref = _Place(repo, parsed)
     if stored.get(ref.stored) not in (None, "", "missing"):
         return ref.resolved(parsed.symbol, kept=True)
@@ -360,21 +370,24 @@ class _Refusal:
         )
 
 
-async def _repository(
-    org: str, parsed: ParsedRef, refused: _Refusal, defaults: Sequence[Repository]
+async def repository_of(
+    org: str, repo: str, refused: Callable[..., ValidationError], defaults: Sequence[Repository]
 ) -> Repository:
-    """The readable repository the ref names, or the namespace's one when it names none.
-    A bare `owner/name` that several configured repositories share (another host, a
-    fork) takes the one the caller reads and refuses several; a repository the caller
-    cannot read is never named or counted."""
-    if not parsed.repo:
+    """The readable repository `repo` names (any form `--repo` takes), or the one of
+    `defaults` the caller reads when it is '' and there is exactly one. A bare
+    `owner/name` that several configured repositories share (another host, a fork) takes
+    the one the caller reads and refuses several; a repository the caller cannot read is
+    never named or counted. `refused(reason, **detail)` builds each refusal:
+    ref_repository_required (`readable`), ref_repository_unknown (`repo`) and
+    ref_repository_ambiguous (`repo`, `n`, `candidates`)."""
+    if not repo:
         readable = await readable_repo_ids(org, [r.repo_id for r in defaults])
         if len(defaults) == 1 and defaults[0].repo_id in readable:
             return defaults[0]
         names = [r.name for r in defaults if r.repo_id in readable]
         raise refused("ref_repository_required", readable=names[:_LISTED])
-    written = written_ref(parsed.repo) or parsed.repo
-    if slug := "" if repo_id_of(parsed.repo) else repo_slug(parsed.repo):
+    written = written_ref(repo) or repo
+    if slug := "" if repo_id_of(repo) else repo_slug(repo):
         try:
             same = [r for r in repositories_by_id(org).values() if r.name == slug]
         except RegistryUnread:  # unread: `readable_repository` below notes it and refuses
@@ -393,10 +406,10 @@ async def _repository(
                     "ref_repository_ambiguous", repo=written, n=len(mine), candidates=candidates
                 )
             raise refused("ref_repository_unknown", repo=written)
-    found = await readable_repository(org, repo=parsed.repo, namespace="")
+    found = await readable_kept_repository(org, repo)
     if found is None:
         raise refused("ref_repository_unknown", repo=written)
-    return found.repository
+    return found
 
 
 def _remotes(org: str) -> dict[str, str]:

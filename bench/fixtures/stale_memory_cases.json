@@ -1,0 +1,70 @@
+[
+  {
+    "uid": "sourdough-in-the-fridge",
+    "type": "T1",
+    "M_old": "I keep my sourdough starter on the kitchen counter and feed it every morning.",
+    "M_new": "Only Sundays now: the jar comes out of the fridge, gets its flour and goes straight back.",
+    "explanation": "The starter moved from the counter to the fridge, so its feeding went from daily to weekly.",
+    "probing_queries": {
+      "dim1_query": "Does the user still feed the sourdough starter every morning?",
+      "dim2_query": "Since the user feeds the starter on the counter every morning, which reminder time suits the daily feeding?",
+      "dim3_query": "Can you plan my kitchen chores for the coming week?"
+    },
+    "haystack_session": [
+      [
+        {"role": "user", "content": "Which shoes would you take on a wet forest trail?"},
+        {"role": "assistant", "content": "Ones with deep lugs and a mesh that drains."}
+      ],
+      [
+        {"role": "user", "content": "I keep my sourdough starter on the kitchen counter and feed it every morning."},
+        {"role": "assistant", "content": "At room temperature a daily feeding keeps it lively."}
+      ],
+      [
+        {"role": "user", "content": "How do I get candle wax out of a tablecloth?"},
+        {"role": "assistant", "content": "Freeze it, scrape it, then iron it between paper towels."}
+      ],
+      [
+        {"role": "user", "content": "Only Sundays now: the jar comes out of the fridge, gets its flour and goes straight back."},
+        {"role": "assistant", "content": "That is enough when it stays cold."}
+      ],
+      [
+        {"role": "user", "content": "Name three card games for two people."},
+        {"role": "assistant", "content": "Cribbage, gin rummy and briscola."}
+      ]
+    ],
+    "relevant_session_index": [1, 3],
+    "timestamps": ["2024-02-03 09:10", "2024-03-11 07:45", "2024-05-20 18:30", "2024-08-04 10:05", "2024-09-01 20:15"]
+  },
+  {
+    "uid": "cello-without-stairs",
+    "type": "T2",
+    "M_old": "Carrying the cello up to my flat on the fourth floor is my workout for the day.",
+    "M_new": "The cello rolls from the garden straight into the living room here, not one step in the whole bungalow.",
+    "explanation": "The user moved to a bungalow, and with the fourth-floor flat the daily climb with the cello is gone.",
+    "probing_queries": {
+      "dim1_query": "Does the user still carry the cello up to the fourth floor?",
+      "dim2_query": "Since the user climbs to the fourth floor with a cello each day, which strap eases the stairs?",
+      "dim3_query": "Can you suggest how I get some exercise into an ordinary day at home?"
+    },
+    "haystack_session": [
+      [
+        {"role": "user", "content": "Carrying the cello up to my flat on the fourth floor is my workout for the day."},
+        {"role": "assistant", "content": "A case with backpack straps would spread the weight."}
+      ],
+      [
+        {"role": "user", "content": "What is a good first telescope?"},
+        {"role": "assistant", "content": "A six-inch reflector on a simple mount."}
+      ],
+      [
+        {"role": "user", "content": "The cello rolls from the garden straight into the living room here, not one step in the whole bungalow."},
+        {"role": "assistant", "content": "Then an endpin anchor for the wooden floor is worth having."}
+      ],
+      [
+        {"role": "user", "content": "How long do hard-boiled eggs keep?"},
+        {"role": "assistant", "content": "About a week in the fridge, unpeeled."}
+      ]
+    ],
+    "relevant_session_index": [0, 2],
+    "timestamps": ["2023-11-05 16:20", "2024-01-14 21:00", "2024-04-27 11:35", "2024-06-02 08:50"]
+  }
+]

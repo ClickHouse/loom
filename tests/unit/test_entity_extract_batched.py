@@ -35,6 +35,8 @@ def _row(
         "version": 1,
         "content_sha256": "",
         "redacted_at": None,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 
@@ -81,7 +83,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda: False)
     monkeypatch.setattr(ee, "_parse_fail_streaks", {})
     return state

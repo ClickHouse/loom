@@ -38,13 +38,11 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     """The real operations, gates and handlers on a server that requires a token, in this
     process, every replica current."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from fastapi import FastAPI
-
-    from server.auth import revocation
+    from server.auth import machines, revocation
     from server.auth.context import set_current_auth
-    from server.core import instances
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -52,10 +50,10 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

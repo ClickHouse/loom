@@ -38,7 +38,9 @@ def _answer() -> dict[str, Any]:
     )
     shut = KnowledgeSourceLocateMatch(source="drive", kind="gdrive", listing_state="fresh")
     nothing = KnowledgeSourceLocateUnrecognised(
-        message="link not recognised", kinds_not_reading=["slack"]
+        message="link not recognised",
+        kinds_not_reading=["slack"],
+        sources_without_pattern=["pages", "tables\nsecond"],
     )
     return KnowledgeSourceLocateOutput(
         entries=[
@@ -69,6 +71,7 @@ def test_the_text_form_prints_each_entry_and_its_documents(
         "x [2J",
         "  link not recognised",
         "  kinds whose link forms do not read it: slack",
+        "  sources with no link pattern: pages, tables second",
     ]
 
 

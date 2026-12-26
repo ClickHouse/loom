@@ -3,8 +3,10 @@ use clickhouse_loom::{tool_definitions, ToolFormat, TOOL_NAMES};
 
 mod run_notes;
 
+// From a server that labels blocks, so the label fields a note sends are applied.
 fn note_receipt() -> Value {
-    json!({"block_key":"scratchpad","version":VERSION,"char_limit":4000,"value_length":400,"fill_ratio":0.1})
+    json!({"block_key":"scratchpad","version":VERSION,"char_limit":4000,"value_length":400,
+        "fill_ratio":0.1,"label_checked":true})
 }
 
 fn offload_receipt(pointer: &str) -> Value {
@@ -346,7 +348,7 @@ async fn six_verbs_execute_with_application_identity() {
         ),
         (
             "loom_note",
-            json!({"addition":"Plan next step"}),
+            json!({"addition":"Plan next step","labels":[]}),
             "working_memory.append",
         ),
     ];
@@ -375,6 +377,10 @@ async fn six_verbs_execute_with_application_identity() {
             assert_eq!(sent.body["files"], json!([]));
             assert_eq!(sent.body["tags"], json!(["tag"]));
             assert_eq!(sent.body["source_resource_id"], "source");
+            assert_eq!(sent.body["wait_for_verdict"], true);
+        }
+        if name == "loom_note" {
+            assert_eq!(sent.body["labels"], json!([]));
         }
     }
     let stored: Value = serde_json::from_str(&outputs[0]).unwrap();

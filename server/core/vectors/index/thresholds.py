@@ -1,19 +1,20 @@
-"""The method thresholds of each vector class: the rows of one scope past which a scan of
-it no longer meets the search latency bar.
+"""The scan threshold of each vector class: the rows of one namespace past which a scan
+of its coded copy no longer meets the search latency bar.
 
-The scan threshold (`scan_rows`) is that of a codes-first scan, the exact threshold
-(`exact_rows`) that of a full-precision one. Every report of a class against its
-threshold reads these numbers, so a scope told to move at the threshold is measured at
-the same size. The levels the threshold watch's last pass found are kept here for the
-gauges.
+Clustering an `ivf` copy, the probe clamp of an `ivf` read and every later report of a
+class against its threshold read this one number, so a namespace told to move at the
+threshold is clustered at the same size.
 """
 
 from __future__ import annotations
 
-from typing import NamedTuple
-
 from server.core.vectors.index.classes import VectorClass
 from server.settings import settings
+
+
+def setting(cls: VectorClass) -> str:
+    """The name of the setting that holds the scan threshold of `cls`."""
+    return f"vector_method_threshold_{cls}"
 
 
 def scan_rows(cls: VectorClass) -> int:
@@ -34,46 +35,3 @@ def scan_rows(cls: VectorClass) -> int:
         case "other":
             return settings.vector_method_threshold_other
     raise ValueError(f"unknown vector class {cls!r}")
-
-
-def exact_rows(cls: VectorClass) -> int:
-    """The exact-scan threshold of `cls`, read at call time: the seven settings are live."""
-    match cls:
-        case "documents":
-            return settings.vector_method_threshold_exact_documents
-        case "memory":
-            return settings.vector_method_threshold_exact_memory
-        case "code":
-            return settings.vector_method_threshold_exact_code
-        case "conversations":
-            return settings.vector_method_threshold_exact_conversations
-        case "entities":
-            return settings.vector_method_threshold_exact_entities
-        case "tracker":
-            return settings.vector_method_threshold_exact_tracker
-        case "other":
-            return settings.vector_method_threshold_exact_other
-    raise ValueError(f"unknown vector class {cls!r}")
-
-
-class Levels(NamedTuple):
-    """What the threshold watch's last pass in this process found, for the gauges: the
-    largest share and the rows by (class, serving method), and the scopes whose graph is
-    not helping by class."""
-
-    share: dict[tuple[str, str], float]
-    rows: dict[tuple[str, str], int]
-    not_helping: dict[str, int]
-
-
-_levels: list[Levels | None] = [None]
-
-
-def record_levels(levels: Levels | None) -> None:
-    """Keep the levels of this process's last pass; None when its pass stood aside for
-    another process's lease, so only the lease holder reports."""
-    _levels[0] = levels
-
-
-def levels() -> Levels | None:
-    return _levels[0]

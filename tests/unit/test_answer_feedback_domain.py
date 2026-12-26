@@ -31,7 +31,8 @@ from server.assistant.store.feedback import OPEN_REPORT_SQL
 from server.knowledge.domain import reports as report_rules
 
 ROOT = Path(__file__).resolve().parents[2]
-DDL = (ROOT / "schemas/migrations/408_answer_feedback.sql").read_text()
+[MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
+DDL = MIGRATION.read_text()
 
 
 @pytest.mark.parametrize(

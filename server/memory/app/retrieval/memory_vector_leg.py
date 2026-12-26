@@ -122,16 +122,13 @@ class MemoryLegPlan:
     fact_keys: tuple[FactKey, ...] | None = None
     # The graph gave every candidate asked for: more keys lie past them.
     full: bool = False
-    # The memory scope the leg reads, `private` or `shared`.
-    scope: str = "shared"
 
     def fell(self) -> MemoryLegPlan:
         """The plan once the graph's page came back short: the scan, named with the
         reason the plan gave a short page, else `filtered`: the clock's terms and the
         heads' state filter what the graph proposes."""
         reason = self.leg.fallback or vi.SKIP_FILTERED
-        leg = LegPlan(self.leg.namespace, self.scan, reason, would_skip=self.leg.would_skip)
-        return MemoryLegPlan(leg, self.scan, scope=self.scope)
+        return MemoryLegPlan(LegPlan(self.leg.namespace, self.scan, reason), self.scan)
 
 
 class FactRows(NamedTuple):
@@ -208,7 +205,7 @@ async def _scan(ch: _CHClient) -> Method:
 
 
 def _scanned(q: SearchQuery, scan: Method, reason: str | None = None) -> MemoryLegPlan:
-    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan, scope=q.scope)
+    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan)
 
 
 def _widened(q: SearchQuery) -> bool:
@@ -229,7 +226,7 @@ def _request_reason(q: SearchQuery) -> str:
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
     # The graph holds the namespace's own rows: a readable shadow's are in no partition.
-    if label_scope.names_read(label_of(q)) != [q.namespace]:
+    if label_scope.read_names(label_of(q)) != [q.namespace]:
         return vi.SKIP_FILTERED
     return ""
 
@@ -257,7 +254,7 @@ def _candidate_count(limit: int, key_axis: bool) -> int | None:
     ceiling = settings.vector_index_candidate_ceiling
     if limit > ceiling:
         return None
-    count = max(vi.candidate_count(limit), 2 * limit)
+    count = max(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), 2 * limit)
     return min(count if key_axis else 2 * count, ceiling)
 
 
@@ -270,22 +267,7 @@ async def plan_leg(
     ch: _CHClient,
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, on the key axis
-    or off it, ranks the request's scope, with why a graph could not serve it whatever
-    the scope's method (`LegPlan.would_skip`). An unreadable state serves the scan."""
-    plan = await _plan_leg(q, where, params, key_axis=key_axis, ch=ch)
-    narrowing = _narrowing(q, where)
-    would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
-    return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
-
-
-async def _plan_leg(
-    q: SearchQuery,
-    where: Sequence[str],
-    params: Mapping[str, Any],
-    *,
-    key_axis: bool,
-    ch: _CHClient,
-) -> MemoryLegPlan:
+    or off it, ranks the request's scope. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
     if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
@@ -354,7 +336,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
     )
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, keys, full, scope=q.scope)
+    return MemoryLegPlan(leg, scan, keys, full)
 
 
 def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -481,6 +463,4 @@ def record(plan: MemoryLegPlan) -> None:
     replaces an earlier one, and a skip that is no part of how the method works is named
     in `degraded`. The statement of a supplemental leg, or of a pass merged into its
     parent's answer, records nothing (`SearchQuery.reports_vector_leg`)."""
-    vector_index_read.record(
-        vector_index_read.Plan((plan.leg,)), op="memory.search", cls="memory", scope=plan.scope
-    )
+    vector_index_read.record(vector_index_read.Plan((plan.leg,)), op="memory.search")

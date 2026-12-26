@@ -44,7 +44,7 @@ from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Required, TypedDict
 
-from loom.errors import LoomError, NotAppliedError, _set_sdk_class
+from loom.errors import _NEVER_RETRIED, LoomError, NotAppliedError, _set_sdk_class
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -81,6 +81,9 @@ _ONE_ENTRY = frozenset(
 )
 # Entry statuses the commit's counts name; any other refusal counts `failed`.
 _COUNTED = frozenset({"too_large", "over_cap", "over_budget", "access_missing"})
+# Attention statuses of a source whose turns go on: the claim waits for its turn as for
+# one not due. Any other status waits for a person.
+_TURNS_GO_ON = frozenset({"qualification_required"})
 # The wait between claims, replaced in tests.
 _sleep = asyncio.sleep
 
@@ -136,7 +139,9 @@ class PushError(LoomError):
     """A push turn that cannot go on. `code` names why (the server's code, such as
     `CLAIM_LOST` or `PROVIDER_UNAVAILABLE`); `retry_after_s` is the wait before running the
     session again, 0 for none; `documents` counts the documents the server answered before
-    it, which a session run again finds stored."""
+    it, which a session run again finds stored. A failure with a wait is a `dependency`
+    one; one with none has the category of a code the SDK never resends, such as
+    `configuration` for `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code."""
 
     code = "PUSH_FAILED"
 
@@ -155,7 +160,8 @@ class PushError(LoomError):
         self.retry_after_s = retry_after_s
         self.documents = documents
         self.request_id = request_id
-        _set_sdk_class(self, "dependency" if retry_after_s else "internal", retry_after_s > 0)
+        category = "dependency" if retry_after_s else _NEVER_RETRIED.get(self.code, "internal")
+        _set_sdk_class(self, category, retry_after_s > 0)
 
 
 class PushNotDue(PushError):
@@ -252,8 +258,8 @@ class PushSession:
             if claimed:
                 break
             # The claim names the source, so the attention it answers is that source's.
-            if attention := answer.get("attention"):
-                waiting = attention[0]
+            attention = answer.get("attention") or ()
+            if waiting := next((a for a in attention if a.get("status") not in _TURNS_GO_ON), None):
                 raise PushNotDue(
                     f"source {self.source!r} waits for a person: {waiting.get('status')}"
                     + (f" ({waiting['reason']})" if waiting.get("reason") else "")
@@ -288,13 +294,14 @@ class PushSession:
     ) -> None:
         if self._result is not None or not self._claim:
             return
-        if exc is None:
-            await self.finish(complete=False)
+        if exc is not None:
+            await self._end_with_error()
             return
-        self._result = PushResult(status="partial")
-        # The turn ends with the error; one that already ended answers CLAIM_LOST.
-        with contextlib.suppress(LoomError):
-            await self._commit(done=True, error="internal")
+        try:
+            await self.finish(complete=False)
+        except BaseException:
+            await self._end_with_error()
+            raise
 
     def _open(self, answer: dict[str, Any]) -> None:
         self._claim = str(answer["claim"])
@@ -311,13 +318,22 @@ class PushSession:
         await self._commit(done=True, listing=listing)
         self._result = PushResult(status="partial")
 
+    async def _end_with_error(self) -> None:
+        """End the turn failed; one that already ended answers CLAIM_LOST."""
+        self._result = PushResult(status="partial")
+        with contextlib.suppress(LoomError):
+            await self._commit(done=True, error="internal")
+
     # ---- documents --------------------------------------------------------------
 
     async def put(self, doc: PushDocument) -> None:
         """Send `doc` with this session; the session sends documents in batches. Raises
-        ValueError for a document the wire refuses whole. One with a valid id is named
-        first and counted `refused["validation_failed"]`, so a full session keeps its copy,
-        as it keeps that of a document the server refuses."""
+        ValueError for a document without an id, title, text or revision, with an unknown
+        media type or with tags past their bounds. One with a valid id is named first and
+        counted `refused["validation_failed"]`, so a full session keeps its copy, as it
+        keeps that of a document the server refuses. A field the server refuses that put()
+        does not check, such as an author past its length, counts the same once the server
+        answers, and the session goes on."""
         self._require_open()
         document_id = _document_id(doc)
         if document_id in self._stale_kept:
@@ -500,9 +516,12 @@ class PushSession:
                 "knowledge.source.worker.stored", self._turn_body(after=after, **fields)
             )
             items += page.get("items") or []
-            after = str(page.get("next") or "")
-            if not after:
+            following = str(page.get("next") or "")
+            if not following:
                 return items
+            if following == after:  # the same page again would never end
+                raise PushError("the stored answer is unreadable", code="UNREADABLE")
+            after = following
 
     async def _stored_ids(self) -> set[str]:
         return {str(item["document_id"]) for item in await self._stored()}
@@ -553,8 +572,10 @@ class PushSession:
             self._refuse(status)
 
     async def _flush(self) -> None:
-        """Send the buffered entries and commit. Each put_batch call answers at least one
-        entry, halves what it sends again, or raises, so the flush ends."""
+        """Send the buffered entries and commit. A call refused whole, for its size or a
+        field of one entry, goes again in halves until the entry at fault goes alone and
+        is counted. Each put_batch call answers at least one entry, sends smaller parts
+        again, or raises, so the flush ends."""
         entries, self._buffer, self._buffer_chars = self._buffer, [], 0
         if not entries:
             return
@@ -562,18 +583,27 @@ class PushSession:
         while queue:
             chunk = queue.popleft()
             self._batches += 1
-            answer = await self._call(
-                "knowledge.source.worker.put_batch",
-                self._turn_body(entries=chunk),
-                key=f"{self._key_prefix}:{self._batches}",
-            )
+            try:
+                answer = await self._call(
+                    "knowledge.source.worker.put_batch",
+                    self._turn_body(entries=chunk),
+                    key=f"{self._key_prefix}:{self._batches}",
+                )
+            except LoomError as e:
+                if not (why := _batch_refusal(e)):
+                    raise
+                if len(chunk) > 1:
+                    _halve(chunk, queue)
+                else:
+                    self._refuse(why)
+                continue
             results = answer.get("results") or []
             if len(results) != len(chunk):
                 raise PushError("the put_batch answer is unreadable", code="UNREADABLE")
             for i, result in enumerate(results):
                 status = str(result.get("status") or "")
                 if status == "failed":
-                    self._failed(result, chunk[i:], queue)
+                    self._failed(result, chunk, i, queue)
                     break
                 if status == "not_attempted":
                     if i == 0:
@@ -584,15 +614,21 @@ class PushSession:
         await self._commit()
 
     def _failed(
-        self, result: dict[str, Any], left: list[dict[str, Any]], queue: deque[list[dict[str, Any]]]
+        self,
+        result: dict[str, Any],
+        chunk: list[dict[str, Any]],
+        i: int,
+        queue: deque[list[dict[str, Any]]],
     ) -> None:
-        """The entry that stopped a batch, first of `left`: the rest goes back on `queue`."""
+        """Entry `i` of `chunk` stopped the batch: what is left goes back on `queue`."""
         code = str(result.get("error_code") or "")
+        left = chunk[i:]
         if code == "BATCH_SPLIT":
-            if len(left) < 2:  # a one-entry write never answers it
+            if len(chunk) < 2:  # a one-entry write never answers it
                 raise PushError("the put_batch answer is unreadable", code="UNREADABLE")
-            half = len(left) // 2
-            queue.extendleft([left[half:], left[:half]])
+            # The entries before it are answered; it and the rest go again in halves, or
+            # alone when it is the last.
+            _halve(left, queue)
         elif code in _ONE_ENTRY:
             # A validation refusal says which rule in `reason`, such as derivation_required.
             reason = str(result.get("reason") or "") if code == "VALIDATION_FAILED" else ""
@@ -609,6 +645,21 @@ class PushSession:
                 retry_after_s=wait,
                 documents=self._answered(),
             )
+
+
+def _halve(entries: list[dict[str, Any]], queue: deque[list[dict[str, Any]]]) -> None:
+    """Put `entries` first on `queue` in two halves, sent in turn; one entry goes alone."""
+    half = max(len(entries) // 2, 1)
+    queue.extendleft(part for part in (entries[half:], entries[:half]) if part)
+
+
+def _batch_refusal(e: LoomError) -> str:
+    """What the entry at fault counts once it goes alone, when `e` refused a put_batch
+    call whole: the request is over a size cap, or the op's input refuses a field of an
+    entry, such as an author past its length. '' for an error no entry causes."""
+    if e.status == 413:
+        return "too_large"
+    return "validation_failed" if e.code == "VALIDATION_FAILED" else ""
 
 
 def _epoch(text: str) -> float | None:
@@ -633,8 +684,8 @@ def _document_id(doc: PushDocument) -> str:
 
 def _entry(doc: PushDocument) -> dict[str, Any]:
     """The put_batch entry of `doc`, whose id is valid. Raises ValueError for a document
-    the wire refuses whole: one without a title, text or revision, with an unknown media
-    type or more than 32 tags of 64 characters."""
+    without a title, text or revision, with an unknown media type or more than 32 tags of
+    64 characters."""
     missing = [f for f in ("title", "text", "revision") if not isinstance(doc.get(f), str)]
     if missing:
         raise ValueError(f"a push document names title, text and revision as text: {missing}")

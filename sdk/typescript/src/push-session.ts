@@ -34,7 +34,7 @@
 import type { Agent } from "./agent.js";
 import type { OpInput } from "./client.js";
 import { sha256Hex } from "./digest.js";
-import { classed, LoomError, NotAppliedError } from "./errors.js";
+import { classed, LoomError, NEVER_RETRIED, NotAppliedError } from "./errors.js";
 import type { OpName } from "./generated/ops.js";
 
 /** The profile digest a push source is assigned with: SHA-256 of `loom push contract 1`. */
@@ -68,6 +68,10 @@ const TAG_CHARS = 64;
 const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
 // Entry statuses the commit's counts name; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
+// Attention statuses of a source whose turns go on: the claim waits for its turn as for one
+// not due. Any other status waits for a person.
+const TURNS_GO_ON = new Set(["qualification_required"]);
+const NO_WEB_CRYPTO = "a push session needs Web Crypto (globalThis.crypto.subtle)";
 
 /** Who may read a document, as the owner's system lists it when `checked_at` says. */
 export interface AccessList {
@@ -147,7 +151,9 @@ export interface PushErrorOptions {
  * A push turn that cannot go on. `code` names why (the server's code, such as `CLAIM_LOST`
  * or `PROVIDER_UNAVAILABLE`); `retryAfterS` is the wait before running the session again,
  * 0 for none; `documents` counts the documents the server answered before it, which a
- * session run again finds stored.
+ * session run again finds stored. A failure with a wait is a `dependency` one; one with
+ * none has the category of a code the SDK never resends, such as `configuration` for
+ * `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code.
  */
 export class PushError extends LoomError {
   readonly retryAfterS: number;
@@ -157,7 +163,8 @@ export class PushError extends LoomError {
     super(message, { code: opts.code || fallbackCode, requestId: opts.requestId, cause: opts.cause });
     this.retryAfterS = opts.retryAfterS ?? 0;
     this.documents = opts.documents ?? 0;
-    classed(this, this.retryAfterS ? "dependency" : "internal", this.retryAfterS > 0);
+    const category = this.retryAfterS ? "dependency" : (NEVER_RETRIED.get(this.code) ?? "internal");
+    classed(this, category, this.retryAfterS > 0);
   }
 }
 
@@ -254,7 +261,8 @@ export class PushSession {
 
   /**
    * Open a session, run `body` with it and close it: a `body` that throws ends the turn
-   * with an error, and one that returns without `finish()` ends it partial.
+   * with an error, and one that returns without `finish()` ends it partial, or with an
+   * error when sending what is left throws.
    */
   static async run<T>(agent: Agent, opts: PushSessionOptions, body: (push: PushSession) => Promise<T>): Promise<T> {
     const session = await PushSession.open(agent, opts);
@@ -271,23 +279,27 @@ export class PushSession {
 
   /**
    * End the turn when `finish()` did not: with `error`, the turn ends failed (a turn that
-   * already ended is left as it is); without one, as `finish({ complete: false })`.
+   * already ended is left as it is); without one, as `finish({ complete: false })`, and
+   * failed when that throws.
    */
   async close(error?: unknown): Promise<void> {
     if (this.result !== null || !this.claim) return;
-    if (error === undefined) {
-      await this.finish({ complete: false });
+    if (error !== undefined) {
+      await this.endWithError();
       return;
     }
-    this.result = partial();
     try {
-      await this.commit({ done: true, error: "internal" });
+      await this.finish({ complete: false });
     } catch (e) {
-      if (!(e instanceof LoomError)) throw e;
+      await this.endWithError();
+      throw e;
     }
   }
 
   private async start(): Promise<void> {
+    // Checked before the claim: a turn claimed and never committed holds the source until
+    // its lease runs out.
+    if (!globalThis.crypto?.subtle) throw invalid(NO_WEB_CRYPTO);
     await this.call("knowledge.source.sync_now", {
       namespace: this.namespace,
       name: this.source,
@@ -315,7 +327,8 @@ export class PushSession {
       }
       if (claimed) break;
       // The claim names the source, so the attention it answers is that source's.
-      const [waiting] = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
+      const attention = Array.isArray(answer.attention) ? (answer.attention as Json[]) : [];
+      const waiting = attention.find((a) => !TURNS_GO_ON.has(String(a.status)));
       if (waiting !== undefined) {
         const reason = waiting.reason ? ` (${String(waiting.reason)})` : "";
         throw new PushNotDue(
@@ -345,9 +358,7 @@ export class PushSession {
 
   private async openTurn(answer: Json): Promise<void> {
     this.claim = String(answer.claim);
-    const digest = await sha256Hex(new TextEncoder().encode(this.claim));
-    if (digest === undefined) throw new PushError("a push session needs Web Crypto (globalThis.crypto.subtle)");
-    this.keyPrefix = digest.slice(0, 32);
+    this.keyPrefix = (await sha256(new TextEncoder().encode(this.claim))).slice(0, 32);
     this.turnEndsInS = Number(answer.turn_ends_in_s ?? 0);
     this.endsAt = Date.now() + this.turnEndsInS * 1000;
     const turn = (answer.source ?? {}) as Json;
@@ -361,13 +372,26 @@ export class PushSession {
     this.result = partial();
   }
 
+  /** End the turn failed; one that already ended answers CLAIM_LOST. */
+  private async endWithError(): Promise<void> {
+    this.result = partial();
+    try {
+      await this.commit({ done: true, error: "internal" });
+    } catch (e) {
+      if (!(e instanceof LoomError)) throw e;
+    }
+  }
+
   // ---- documents ---------------------------------------------------------------
 
   /**
    * Send `doc` with this session; the session sends documents in batches. Throws for a
-   * document the wire refuses whole. One with a valid id is named first and counted
+   * document without an id, title, text or revision, with an unknown media type or with
+   * tags past their bounds. One with a valid id is named first and counted
    * `refused.validation_failed`, so a full session keeps its copy, as it keeps that of a
-   * document the server refuses.
+   * document the server refuses. A field the server refuses that put() does not check,
+   * such as an author past its length, counts the same once the server answers, and the
+   * session goes on.
    */
   async put(doc: PushDocument): Promise<void> {
     this.requireOpen();
@@ -554,8 +578,11 @@ export class PushSession {
     for (;;) {
       const page = await this.turnCall("knowledge.source.worker.stored", { after, ...fields });
       items.push(...((page.items as Json[] | undefined) ?? []));
-      after = String(page.next ?? "");
-      if (!after) return items;
+      const following = String(page.next ?? "");
+      if (!following) return items;
+      // The same page again would never end.
+      if (following === after) throw new PushError("the stored answer is unreadable", { code: "UNREADABLE" });
+      after = following;
     }
   }
 
@@ -606,8 +633,10 @@ export class PushSession {
     }
   }
 
-  /** Send the buffered entries and commit. Each put_batch call answers at least one entry,
-   *  halves what it sends again, or throws, so the flush ends. */
+  /** Send the buffered entries and commit. A call refused whole, for its size or a field of
+   *  one entry, goes again in halves until the entry at fault goes alone and is counted.
+   *  Each put_batch call answers at least one entry, sends smaller parts again, or throws,
+   *  so the flush ends. */
   private async flush(): Promise<void> {
     const entries = this.buffer;
     this.buffer = [];
@@ -618,17 +647,26 @@ export class PushSession {
     while (queue.length) {
       const chunk = queue.shift() as Entry[];
       this.batches += 1;
-      const answer = await this.turnCall(
-        "knowledge.source.worker.put_batch",
-        { entries: chunk },
-        { key: `${this.keyPrefix}:${this.batches}` },
-      );
+      let answer: Json;
+      try {
+        answer = await this.turnCall(
+          "knowledge.source.worker.put_batch",
+          { entries: chunk },
+          { key: `${this.keyPrefix}:${this.batches}` },
+        );
+      } catch (e) {
+        const why = batchRefusal(e);
+        if (!why) throw e;
+        if (chunk.length > 1) halve(chunk, queue);
+        else this.refuse(why);
+        continue;
+      }
       const results = (answer.results as Json[] | undefined) ?? [];
       if (results.length !== chunk.length) throw unreadable();
       for (const [i, result] of results.entries()) {
         const status = String(result.status ?? "");
         if (status === "failed") {
-          this.failed(result, chunk.slice(i), queue);
+          this.failed(result, chunk, i, queue);
           break;
         }
         if (status === "not_attempted") {
@@ -642,13 +680,15 @@ export class PushSession {
     await this.commit({});
   }
 
-  /** The entry that stopped a batch, first of `left`: the rest goes back on `queue`. */
-  private failed(result: Json, left: Entry[], queue: Entry[][]): void {
+  /** Entry `i` of `chunk` stopped the batch: what is left goes back on `queue`. */
+  private failed(result: Json, chunk: Entry[], i: number, queue: Entry[][]): void {
     const code = String(result.error_code ?? "");
+    const left = chunk.slice(i);
     if (code === "BATCH_SPLIT") {
-      if (left.length < 2) throw unreadable(); // a one-entry write never answers it
-      const half = Math.floor(left.length / 2);
-      queue.unshift(left.slice(0, half), left.slice(half));
+      if (chunk.length < 2) throw unreadable(); // a one-entry write never answers it
+      // The entries before it are answered; it and the rest go again in halves, or alone
+      // when it is the last.
+      halve(left, queue);
     } else if (ONE_ENTRY.has(code)) {
       // A validation refusal says which rule in `reason`, such as derivation_required.
       const reason = code === "VALIDATION_FAILED" ? String(result.reason ?? "") : "";
@@ -670,6 +710,23 @@ function partial(): PushResult {
   return { status: "partial", written: 0, unchanged: 0, retired: 0, absentHeld: 0, refused: {} };
 }
 
+/** Put `entries` first on `queue` in two halves, sent in turn; one entry goes alone. */
+function halve(entries: Entry[], queue: Entry[][]): void {
+  const half = Math.max(Math.floor(entries.length / 2), 1);
+  queue.unshift(...[entries.slice(0, half), entries.slice(half)].filter((part) => part.length));
+}
+
+/**
+ * What the entry at fault counts once it goes alone, when `e` refused a put_batch call
+ * whole: the request is over a size cap, or the op's input refuses a field of an entry,
+ * such as an author past its length. "" for an error no entry causes.
+ */
+function batchRefusal(e: unknown): string {
+  if (!(e instanceof LoomError)) return "";
+  if (e.status === 413) return "too_large";
+  return e.code === "VALIDATION_FAILED" ? "validation_failed" : "";
+}
+
 function unreadable(): PushError {
   return new PushError("the put_batch answer is unreadable", { code: "UNREADABLE" });
 }
@@ -687,8 +744,8 @@ function documentId(doc: PushDocument): string {
 }
 
 /**
- * Throws for a document with a valid id that the wire refuses whole: one without a title,
- * text or revision, with an unknown media type or more than 32 tags of 64 characters.
+ * Throws for a document with a valid id but no title, text or revision, with an unknown
+ * media type or more than 32 tags of 64 characters.
  */
 function checkDocument(doc: PushDocument): void {
   const missing = (["title", "text", "revision"] as const).filter((f) => typeof doc[f] !== "string");
@@ -708,8 +765,7 @@ function checkDocument(doc: PushDocument): void {
 /** The put_batch entry of `doc`, which `checkDocument` passed. */
 async function toEntry(doc: PushDocument): Promise<Entry> {
   const raw = new TextEncoder().encode(doc.text);
-  const digest = await sha256Hex(raw);
-  if (digest === undefined) throw invalid("a push session needs Web Crypto (globalThis.crypto.subtle)");
+  const digest = await sha256(raw);
   let payload = doc.text;
   let encoding = "identity";
   if (raw.length > GZIP_ABOVE_BYTES) {
@@ -740,6 +796,13 @@ async function toEntry(doc: PushDocument): Promise<Entry> {
     if (doc[name] !== undefined) entry[wire] = doc[name];
   }
   return entry;
+}
+
+/** SHA-256 of `bytes` as hex. `start()` checks Web Crypto before the claim. */
+async function sha256(bytes: Uint8Array): Promise<string> {
+  const digest = await sha256Hex(bytes);
+  if (digest === undefined) throw invalid(NO_WEB_CRYPTO);
+  return digest;
 }
 
 /** Base64 of one gzip member of `bytes`. */

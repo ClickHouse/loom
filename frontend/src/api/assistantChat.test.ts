@@ -3,12 +3,12 @@
 // its reads covered, as the server sent it or none.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  answerRunOf,
+  type AnswerScope,
+  type Citation,
+  completionOf,
   coverageOf,
   streamAssistantChat,
   submitAnswerFeedback,
-  type AnswerScope,
-  type Citation,
 } from "./assistantChat";
 import type { ReadCoverage } from "./knowledge";
 
@@ -175,37 +175,48 @@ describe("an answer's coverage", () => {
   });
 });
 
-const RUN = `assistant-${"0".repeat(32)}`;
+describe("an answer's label", () => {
+  // Fails when a server that predates answer feedback reads as one whose answers take no
+  // label, or a label is offered on a run whose record was not kept.
+  it("is offered only as the completion says, absent when the server says nothing", () => {
+    expect(completionOf({ duration_ms: 5 })).not.toHaveProperty("feedbackRecorded");
+    expect(completionOf({ duration_ms: 5, feedback_recorded: "yes" })).not.toHaveProperty("feedbackRecorded");
+    expect(completionOf({ duration_ms: 5, feedback_recorded: false, feedback_note_chars: 0 })).toMatchObject({
+      feedbackRecorded: false,
+      feedbackNoteChars: 0,
+    });
+    expect(completionOf({ duration_ms: 5, feedback_recorded: true, feedback_note_chars: 2000 })).toMatchObject({
+      feedbackRecorded: true,
+      feedbackNoteChars: 2000,
+    });
+  });
 
-describe("submitAnswerFeedback", () => {
-  // Fails when the label goes to another op or path, or when the body loses or renames a
-  // field: the server serves an unknown field and names it in `ignored_args`, so a misspelt
-  // note would read as stored.
-  it("posts the run, the label and the note to the op", async () => {
-    const answer = { run_id: RUN, label: "wrong", labeler_kind: "person", recorded_at: "2026-01-01T00:00:00" };
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(answer));
+  // Fails when the label goes to another op, or its body is not the one asked for: the
+  // server serves a field it does not know.
+  it("posts the run's label, its note and the org", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ label: "wrong" }));
     vi.stubGlobal("fetch", fetchMock);
-    const got = await submitAnswerFeedback({ org: "acme", run_id: RUN, label: "wrong", note: "the cutoff moved" });
-    expect(got).toEqual(answer);
-    const [[url, init]] = fetchMock.mock.calls;
-    expect(url.split("/v1/")[1]).toBe("assistant.feedback.submit");
-    expect(init?.method).toBe("POST");
-    const { consumer: _every, ...body } = JSON.parse(String(init?.body));
-    expect(body).toEqual({ org: "acme", run_id: RUN, label: "wrong", note: "the cutoff moved" });
+    const runId = `assistant-${"a".repeat(32)}`;
+    await submitAnswerFeedback({ org: "acme", run_id: runId, label: "wrong", note: "Off by a week." });
+    await submitAnswerFeedback({ org: "acme", run_id: runId, label: "retracted" });
+    const sent = fetchMock.mock.calls.map(([url, init]) => {
+      const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+      return [url.split("/v1/")[1], body];
+    });
+    expect(sent).toEqual([
+      ["assistant.feedback.submit", { org: "acme", run_id: runId, label: "wrong", note: "Off by a week." }],
+      ["assistant.feedback.submit", { org: "acme", run_id: runId, label: "retracted" }],
+    ]);
   });
 });
 
-describe("answerRunOf", () => {
-  it("reads the run id and whether the run takes a label from the answer's last event", () => {
-    const last = { object: "loom.citations", id: RUN, feedback_recorded: true, feedback_note_chars: 2000 };
-    expect(answerRunOf(last)).toEqual({ run_id: RUN, feedback_recorded: true, feedback_note_chars: 2000 });
-  });
-
-  // A server that predates labels sends neither field: absent, never read as false or 0.
-  it("leaves out a field the event does not carry, or carries in another shape", () => {
-    expect(answerRunOf({ id: RUN })).toEqual({ run_id: RUN });
-    expect(answerRunOf({ id: RUN, feedback_recorded: "yes", feedback_note_chars: -1 })).toEqual({ run_id: RUN });
-    expect(answerRunOf({ id: "" })).toBeNull();
-    expect(answerRunOf({ feedback_recorded: true })).toBeNull();
+describe("completionOf", () => {
+  // Fails when the run a label names is not read from the answer's completion, or a run id
+  // in another shape is kept.
+  it("reads the run a label names from the answer's completion", () => {
+    const run = `assistant-${"0".repeat(32)}`;
+    expect(completionOf({ duration_ms: 5, run_id: run })).toMatchObject({ runId: run });
+    expect(completionOf({ duration_ms: 5, run_id: "" })).not.toHaveProperty("runId");
+    expect(completionOf({ duration_ms: 5, run_id: 7 })).not.toHaveProperty("runId");
   });
 });

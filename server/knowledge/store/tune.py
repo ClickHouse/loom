@@ -2,9 +2,10 @@
 namespace's live documents with what each is cut from, and the agents that wrote them.
 
 Every statement filters on (org, namespace), the prefix of `loom.documents`' sort key,
-which is a ReplacingMergeTree read with FINAL, under the request's label scope. Documents
-are the namespace's under any read scope, as every `knowledge.*` read serves them. A
-sampled text document's text is read to be cut in process and never returned.
+which is a ReplacingMergeTree read with FINAL, under the namespace condition of the
+label scope. Documents are the namespace's under any read scope, as every `knowledge.*`
+read serves them. A sampled text document's text is read to be cut in process and never
+returned.
 """
 
 from __future__ import annotations
@@ -16,12 +17,12 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.store.inspect import FORMAT_SQL
 
 
-async def _live(org: str, namespace: str, params: dict[str, Any]) -> str:
-    """The namespace's live documents the request's label scope admits (after FINAL)."""
+async def _live(params: dict[str, Any], org: str, namespace: str) -> str:
+    """The namespace's live documents the request reads, as a FROM and WHERE."""
     names = await label_scope.where(params, org=org, targets=[namespace])
     return (
-        f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names} "
-        "AND superseded_at IS NULL"
+        f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"
+        " AND superseded_at IS NULL"
     )
 
 
@@ -50,7 +51,7 @@ async def sample_documents(
         "max_chars": int(max_chars),
         "total_chars": int(total_chars),
     }
-    live = await _live(org, namespace, params)
+    live = await _live(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, revision, title, description, metadata, blob_content_type,
@@ -82,7 +83,7 @@ async def document_writers(
     """(agent, rows, total): the agents that wrote the namespace's live documents, most
     documents first; `total` counts every one, past the limit."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    live = await _live(org, namespace, params)
+    live = await _live(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT agent, count() AS rows, count() OVER () AS total {live}

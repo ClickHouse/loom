@@ -9,7 +9,8 @@ rules below hold for every request and no profile key, setting or variable relax
   the reader; a second redirect is refused.
 - The origin's name is resolved once a turn, and every request of the turn goes to
   that one address, which must be public.
-- One request is open at a time, with the profile's delay before the next.
+- One request of a turn is open at a time, with the profile's delay before the next;
+  turns that run at once over one origin each keep that pace.
 - An answer is read in pieces up to its bound and cut there; a compressed answer is
   refused, so the bound counts the bytes that are parsed.
 - A sitemap with a document type declaration or an entity declaration is refused
@@ -49,10 +50,11 @@ from ..upstream_http import (
     PinnedOrigin,
     Resolver,
     SiteTransport,
+    charset,
     is_path,
     media_type,
 )
-from .html_text import to_markdown
+from .html_text import Converted, to_markdown
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -101,15 +103,6 @@ COUNTERS = (
 )
 # A Markdown link's target: `](target)`, `](<target>)` or `](target "title")`.
 _LINK_RE = re.compile(r"\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-# The character sets a page may declare; any other is not decoded.
-_CHARSETS = {
-    "utf-8": "utf-8",
-    "utf8": "utf-8",
-    "us-ascii": "ascii",
-    "iso-8859-1": "iso-8859-1",
-    "latin1": "iso-8859-1",
-    "windows-1252": "cp1252",
-}
 
 
 class _MarkdownAlternate(Strict):
@@ -352,18 +345,6 @@ def _path_tags(path: str, count: int) -> tuple[str, ...]:
     return tuple(dict.fromkeys(tag for tag in tags if len(tag) <= MAX_TAG_CHARS))
 
 
-def _charset(headers: httpx.Headers) -> str:
-    """The codec of a page's declared character set, UTF-8 when it declares none."""
-    for parameter in headers.get("content-type", "").split(";")[1:]:
-        name, _, value = parameter.partition("=")
-        if name.strip().lower() == "charset":
-            codec = _CHARSETS.get(value.strip().strip("\"'").lower())
-            if codec is None:
-                raise ReaderError("protocol")
-            return codec
-    return "utf-8"
-
-
 def _h1(line: str) -> str | None:
     """The text of `line` when it is an ATX level-one heading, without a closing run of
     `#`; else None."""
@@ -444,8 +425,7 @@ class SitemapReader:
     """One turn of one sitemap source. What it listed and read is its evidence."""
 
     budgeted: ClassVar[bool] = True
-    # A complete sitemap that leaves a page out is evidence of its removal.
-    removal_needs_proof = False
+    # A page a whole sitemap no longer names is gone from the site.
     absence_retires = True
 
     def __init__(
@@ -637,8 +617,9 @@ class SitemapReader:
             media_types=_HTML_TYPES,
         )
         # A 500 is the page's own failure: the origin answered, and the pages after
-        # this one may be read. Any other answer that asks for a wait or reports an
-        # outage ends the turn.
+        # this one may be read. An answer that asks for a wait ends the turn, and one
+        # that reports an outage is `upstream_unavailable`, which the turn counts for
+        # the page until such pages in a row read as the origin's outage.
         if answer.status != 500:
             answer.refuse()
         return answer
@@ -659,10 +640,10 @@ class SitemapReader:
         # no document; `removed` is the call that reports the page gone.
         if read.status != 200 or media_type(read.headers) != "text/html":
             raise ReaderError("protocol")
-        title, text = to_markdown(read.body.decode(_charset(read.headers), "replace"))
+        converted = to_markdown(read.body.decode(charset(read.headers), "replace"))
         if self._config.markdown_alternate is not None:
             self._count("markdown_fallback")
-        return self._document(path, title, text)
+        return self._document(path, converted)
 
     async def locate(self, document_id: str, *, deadline: float) -> str | None:
         """The path the page `document_id` moved to, as `fetch` follows its redirect,
@@ -722,22 +703,23 @@ class SitemapReader:
                     text, stripped = _strip_leading_note(text, prefix)
                     if stripped:
                         self._count("leading_notes_stripped")
-                return self._document(path, title, text)
+                return self._document(path, Converted(title, text, ()))
         return await self._page(path, self._config.max_page_bytes, deadline)
 
-    def _document(self, path: str, title: str, text: str) -> SyncDocument:
+    def _document(self, path: str, page: Converted) -> SyncDocument:
         """The document of the page at `path`, linked to the page itself. Its revision
         is the page's own `<lastmod>`, else its text's hash."""
         lastmod = self._listed.get(path, "")
         return SyncDocument(
             id=path,
-            title=title or path,
-            text=text,
+            title=page.title or path,
+            text=page.text,
             link=self._origin.origin + path,
-            revision=lastmod or hashlib.sha256(text.encode()).hexdigest(),
+            revision=lastmod or hashlib.sha256(page.text.encode()).hexdigest(),
             modified_at=_modified(lastmod),
             tags=_path_tags(path, self._config.path_tag_segments),
             mime_type="text/markdown",
+            dropped=page.dropped,
         )
 
     async def _alternate(
@@ -783,7 +765,7 @@ class SitemapReader:
         if answer.status != 200 or answer.cut or media_type(answer.headers) not in MARKDOWN_TYPES:
             return None
         try:
-            text = answer.body.decode(_charset(answer.headers), "replace")
+            text = answer.body.decode(charset(answer.headers), "replace")
         except ReaderError:
             return None
         return _markdown_title(text), text

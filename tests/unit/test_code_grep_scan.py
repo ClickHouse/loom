@@ -304,6 +304,7 @@ def test_the_handler_notes_the_mode_it_served(monkeypatch, mode, shape) -> None:
         with (
             patch.object(grep, "CodeRepo", return_value=CodeRepo(_CH())),
             patch.object(grep, "index_as_of", new=_empty),
+            patch("server.code.app.common.index_as_of", new=_empty),
         ):
             await grep.handle_code_grep(
                 CodeGrepInput(org=ORG, namespace=NS, pattern="parseInput", mode=mode)
@@ -396,6 +397,7 @@ def test_as_of_runs_beside_the_chunk_read(monkeypatch) -> None:
         with (
             patch.object(grep, "CodeRepo", return_value=_Repo(_CH())),
             patch.object(grep, "index_as_of", new=slow_as_of),
+            patch("server.code.app.common.index_as_of", new=slow_as_of),
         ):
             return await grep.handle_code_grep(
                 CodeGrepInput(org=ORG, namespace=NS, pattern="parseInput")

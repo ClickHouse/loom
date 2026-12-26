@@ -21,9 +21,11 @@ from server.core import ch
 from server.core.datetimes import naive_utc_now
 
 TABLE: Final = "loom.answer_feedback"
-# schemas/migrations/408_answer_feedback.sql: nothing writes the table until every live
-# process runs it, since an older process's erasure has no step for it.
-ANSWER_FEEDBACK_MIGRATION: Final = 408
+# The table's migration (`schemas/migrations/*_answer_feedback.sql`, which
+# tests/unit/test_answer_feedback_schema.py ties to this number): nothing writes the
+# table until every live process runs it, since an older process's erasure has no step
+# for it.
+ANSWER_FEEDBACK_MIGRATION: Final = 443
 # What every read keeps: within the live setting and the row's own stamp.
 LIVE_ROWS_SQL: Final = (
     "answered_at >= now64(3) - toIntervalDay({retention:UInt16})"
@@ -49,7 +51,7 @@ REQUIRED: Final = frozenset(
 # The sort key cannot serve a run id without its namespace: `run_id_bloom_idx` reads one
 # granule a part in range.
 _ANSWER_BY_RUN_SQL: Final = f"""
-SELECT answered_at, ts, namespace, run_id, answer_sha256, namespaces_read, citations,
+SELECT answered_at, namespace, run_id, answer_sha256, namespaces_read, citations,
        audience, user_id, actor, retention_days
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND run_id = {{run_id:String}} AND kind = 'answer'

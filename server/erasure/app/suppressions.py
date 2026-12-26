@@ -29,7 +29,7 @@ from server.erasure.api.models_speaker import (
     SuppressionEntryOut,
     SuppressionIdentifierCounts,
 )
-from server.erasure.app.speaker_authz import visible_scopes
+from server.erasure.app.speaker_authz import SagaScope, visible_scopes
 from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
@@ -121,16 +121,25 @@ async def _held_out(
 async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
     """The requester of each erasure the caller may read, by `saga_visible`'s rule as
     `erasure.status` applies it: one ledger read, then the page's scopes decided together
-    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace)."""
+    (`visible_scopes`: one view read, at most one `row_in_scope` per namespace). One whose
+    stored scope the parser refuses names no namespace; an org-wide admin reads it through
+    a view that reaches every namespace it holds, or, when those cannot be read, a view
+    that hides nothing. None while the view cannot be told or a failed read cut it;
+    `visible_scopes` marks a cut."""
     if not erasure_ids:
         return {}
     sagas = await ledger.speaker_requesters(org, sorted(erasure_ids))
     auth = auth_context.current_auth()
     if auth is None:
-        return {e: requester for e, (requester, _) in sagas.items()}
-    scopes = {e: tuple(sorted(namespaces)) for e, (_, namespaces) in sagas.items()}
+        return {e: requester for e, (requester, *_) in sagas.items()}
+    scopes = {
+        e: SagaScope(tuple(sorted(set(namespaces))), reached=tuple(sorted(set(reached))))
+        if namespaces
+        else SagaScope(tuple(sorted(set(held))), refused=True)
+        for e, (_, namespaces, held, reached) in sagas.items()
+    }
     visible = await visible_scopes(auth, org, set(scopes.values()))
-    return {e: requester for e, (requester, _) in sagas.items() if scopes[e] in visible}
+    return {e: requester for e, (requester, *_) in sagas.items() if scopes[e] in visible}
 
 
 def _entry_out(

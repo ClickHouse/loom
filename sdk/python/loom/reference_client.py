@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from loom._address import op_name_shown, op_path
+from loom.capabilities import read_every_op
 from loom.errors import LoomError
 from loom.run import RECALL_READ_PATHS, run_header
 from loom.transport import Transport, consumer_label, first_key
@@ -450,25 +451,30 @@ class ReferenceClient:
     async def _read_catalogue(self) -> tuple[str, str, list[str], dict[str, list[str]]]:
         """(source, build_commit, served op names, request fields by op) from
         `ops.capabilities`; `("none", "", [], {})` when it does not answer."""
+
+        async def read(body: dict[str, Any]) -> dict[str, Any] | None:
+            r = await self.call("ops.capabilities", body, with_identity=False)
+            return r.data if r.ok and isinstance(r.data.get("ops"), list) else None
+
         saved = self.fail_soft
         # a probe miss is expected, not a failure: the counters a bench prints
         # must not count the probe's own misses
         saved_failures = dict(self.failures_by_code)
         self.fail_soft = True
         try:
-            r = await self.call("ops.capabilities", {}, with_identity=False)
+            data = await read_every_op(read)
         finally:
             self.fail_soft = saved
             self.failures_by_code = saved_failures
-        if not (r.ok and isinstance(r.data.get("ops"), list)):
+        if data is None:
             return "none", "", [], {}
-        ops = [str(o.get("name", "")) for o in r.data["ops"] if isinstance(o, dict)]
+        ops = [str(o.get("name", "")) for o in data["ops"] if isinstance(o, dict)]
         fields = {
             str(o["name"]): [str(f) for f in o.get("request_fields", [])]
-            for o in r.data["ops"]
+            for o in data["ops"]
             if isinstance(o, dict) and o.get("name")
         }
-        return "ops.capabilities", str(r.data.get("build_commit", "")), ops, fields
+        return "ops.capabilities", str(data.get("build_commit", "")), ops, fields
 
     # -- namespace registration (the first call) ---------------------------------
 
@@ -488,17 +494,21 @@ class ReferenceClient:
         own token wrote as owner, or nobody for a service account's token;
         this call names the owner and the class explicitly).
 
-        `kind` defaults to `bench` for the bench class and `memory` otherwise.
+        `kind` is sent when given, else `memory` for a class other than
+        `bench`. The bench class sends none: the server registers a new name
+        that holds no rows as `bench`, keeps the kind of a registered
+        namespace, and leaves the kind of a name that holds rows to its name.
         Never sets `retention_days`: a per-namespace retention is a TTL
         clause on eight tables."""
         if traffic_class not in TRAFFIC_CLASSES:
             raise ValueError(
                 f"traffic_class must be one of {TRAFFIC_CLASSES}, got {traffic_class!r}"
             )
+        sent_kind = kind or (None if traffic_class == "bench" else "memory")
         body: dict[str, Any] = {
             "owner_email": owner_email,
             "description": description or f"{self.consumer} ({traffic_class})",
-            "kind": kind or ("bench" if traffic_class == "bench" else "memory"),
+            **({"kind": sent_kind} if sent_kind else {}),
             "tags": list(dict.fromkeys(list(tags) + [f"consumer:{self.consumer}"])),
             "traffic_class": traffic_class,
         }
@@ -580,8 +590,8 @@ class ReferenceClient:
         weight: int = 1,
         source: str | None = None,
     ) -> CallResult:
-        """`memory.outcome` by key: `used` says the agent relied on the row,
-        `positive` / `negative` say how the work it relied on ended.
+        """`memory.outcome` by key: `used` says the agent used the row,
+        `positive` / `negative` say how the work it was used in ended.
         `source` defaults to the consumer tag so the
         feedback joins the consumer's own traffic."""
         return await self.call(

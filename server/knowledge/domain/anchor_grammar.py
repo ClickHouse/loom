@@ -601,13 +601,14 @@ def parse_document(
 ) -> ParsedDocument:
     """The sections (keys carried from `previous_sections`), the repository scope, the
     explicit anchors, the automatic candidates and the text warnings of one revision.
-    `frontmatter` is `read_frontmatter(text)`, read once by the caller; `repo_path` the
-    file's path for a repository's own document ('' otherwise). `hidden`: the ranges of
-    the passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were
-    cut apart at. Headings, markers and names are read with them blanked, so hidden text
-    opens no section and declares or anchors nothing; bodies and their hashes come from
-    `text`. `placed`: a repository's own document written into a collection, whose
-    names are no anchors (`repository_scope`)."""
+    `frontmatter` is `read_frontmatter` of `text` with the passages a default read cuts
+    blanked (`hidden_text.cut_ranges`), read once by the caller; `repo_path` the file's
+    path for a repository's own document ('' otherwise). `hidden`: the ranges of the
+    passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were cut
+    apart at. Headings, markers and names are read with them blanked, so hidden text opens
+    no section and declares or anchors nothing; bodies and their hashes come from `text`.
+    `placed`: a repository's own document written into a collection, whose names are no
+    anchors (`repository_scope`)."""
     seen = blank_ranges(text, hidden)  # `text` itself when nothing is hidden
     sections = keyed(source_uri, text, previous_sections, previous_text=previous_text, shape=seen)
     fm = frontmatter

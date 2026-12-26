@@ -33,14 +33,17 @@ describe("sourceLocate", () => {
     expect(locateReasonWords("not_listed")).toBe("no listing recorded it");
     expect(locateReasonWords("unverified_copy")).toBe("no worker verified its source in time");
     expect(locateReasonWords("stale_copy")).toBe("older than its source allows, due for deletion");
+    expect(locateReasonWords("deletion")).toBe("its source's deletion clock is past its bound");
     expect(locateReasonWords("too_large")).toBe("too large");
     expect(locateReasonWords("")).toBe("");
   });
 
   it("lines a match as its state and reason, and one not admitted as its source alone", () => {
     expect(matchLine(MATCH)).toBe("Indexed");
-    expect(matchLine({ ...MATCH, state: "pending", reason: "pending_notice" })).toBe(
-      "Waiting for confirmation: waiting for confirmation",
+    // The reason's words repeat the state's: they show once.
+    expect(matchLine({ ...MATCH, state: "pending", reason: "pending_notice" })).toBe("Waiting for confirmation");
+    expect(matchLine({ ...MATCH, state: "not_seen", reason: "too_large" })).toBe(
+      "Not seen by the last listing: too large",
     );
     expect(matchLine({ ...MATCH, state: "withheld", reason: "unverified_copy" })).toBe(
       "Withheld: no worker verified its source in time",

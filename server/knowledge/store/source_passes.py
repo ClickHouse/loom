@@ -7,13 +7,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.source_passes import PassRecord
+from server.knowledge.domain.source_passes import Engine, PassRecord
 
 TABLE = "loom.knowledge_source_passes"
-PASSES_MIGRATION = 397  # the migration that creates the table
+PASSES_MIGRATION = 426  # the migration that creates the table
+# The engines a record names: the most rows `last_good` answers of one source in one
+# namespace.
+_ENGINES = len(get_args(Engine))
 # The columns `last_good` answers of each source's newest ok pass per namespace and engine.
 _LAST_GOOD = (
     "pass_id",
@@ -57,6 +60,8 @@ def pass_row(record: PassRecord) -> dict[str, Any]:
         "failed": record.failed,
         "withheld": record.withheld,
         "total_estimate": record.total_estimate,
+        "hint_first": record.hint_first,
+        "poll_first": record.poll_first,
     }
 
 
@@ -81,6 +86,7 @@ async def last_good(
     its own: an alias `ended_at` would replace the column inside every `argMax`."""
     if not namespaces or not source_ids:
         return []
+    nss, ids = sorted(set(namespaces)), sorted(set(source_ids))
     newest = ", ".join(f"argMax({c}, ended_at) AS {c}" for c in _LAST_GOOD)
     return await (ch or _default_client()).query_all(
         f"SELECT source_id, namespace, engine, max(ended_at) AS last_ended_at, {newest}"
@@ -89,12 +95,13 @@ async def last_good(
         " AND source_id IN {ids:Array(String)} AND ended_at >= {since:DateTime64(3, 'UTC')}"
         " AND status = 'ok'"
         " GROUP BY source_id, namespace, engine"
-        " ORDER BY source_id, namespace, engine",
+        " ORDER BY source_id, namespace, engine LIMIT {limit:UInt32}",
         params={
             "org": org,
-            "nss": sorted(set(namespaces)),
-            "ids": sorted(set(source_ids)),
+            "nss": nss,
+            "ids": ids,
             "since": since,
+            "limit": len(ids) * len(nss) * _ENGINES,
         },
     )
 
@@ -111,17 +118,13 @@ async def written_since(
     `namespaces` that ended at `since` or later; a source with no such pass is left out."""
     if not namespaces or not source_ids:
         return {}
+    nss, ids = sorted(set(namespaces)), sorted(set(source_ids))
     rows = await (ch or _default_client()).query_all(
         "SELECT source_id, namespace, sum(written) AS written"
         f" FROM {TABLE}"
         " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND source_id IN {ids:Array(String)} AND ended_at >= {since:DateTime64(3, 'UTC')}"
-        " GROUP BY source_id, namespace",
-        params={
-            "org": org,
-            "nss": sorted(set(namespaces)),
-            "ids": sorted(set(source_ids)),
-            "since": since,
-        },
+        " GROUP BY source_id, namespace LIMIT {limit:UInt32}",
+        params={"org": org, "nss": nss, "ids": ids, "since": since, "limit": len(ids) * len(nss)},
     )
     return {(str(r["source_id"]), str(r["namespace"])): int(r["written"]) for r in rows}

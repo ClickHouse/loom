@@ -269,6 +269,18 @@ async def test_probe_reports_an_op_the_catalogue_lacks_as_missing() -> None:
     assert "missing cost.summary" in p.summary()
 
 
+async def test_probe_follows_a_cut_catalogue_to_its_last_page() -> None:
+    """A catalogue cut to its budget names the cursor that lists the rest: the probe reads
+    every page, and a page whose cursor does not read on ends the walk."""
+    needed = ARCHETYPES["harness"]
+    first = {"build_commit": "abc", "ops": [{"name": needed[0]}], "next_cursor": needed[0]}
+    rest = {"build_commit": "abc", "ops": [{"name": n} for n in needed[1:]], "next_cursor": "!"}
+    c, t = client({"ops.capabilities": [first, rest]})
+    p = await c.probe("harness")
+    assert p.ok and p.served == list(needed) and p.build_commit == "abc"
+    assert [b.get("cursor") for b in t.payloads("ops.capabilities")] == [None, needed[0]]
+
+
 async def test_probe_does_not_flip_fail_soft_off_permanently() -> None:
     c, _t = client({}, fail_soft=False)
     await c.probe("plugin")
@@ -283,13 +295,20 @@ async def test_register_namespace_carries_owner_kind_and_traffic_class() -> None
     r = await c.register_namespace("owner@x", traffic_class="bench", tags=["team:a"])
     assert r.ok
     p = t.payloads("namespace.register")[0]
-    assert p["owner_email"] == "owner@x" and p["kind"] == "bench"
+    # The bench class sends no kind: the server names it for a new name and keeps a
+    # registered namespace's.
+    assert p["owner_email"] == "owner@x" and "kind" not in p
     assert p["traffic_class"] == "bench"
     assert p["tags"] == ["team:a", "consumer:test-consumer"]
     assert "retention_days" not in p
     r2 = await c.register_namespace("owner@x")
     p2 = t.payloads("namespace.register")[1]
     assert p2["kind"] == "memory" and p2["traffic_class"] == "production" and r2.ok
+    # A kind the caller gives is sent, with either class.
+    await c.register_namespace("owner@x", traffic_class="bench", kind="bench")
+    await c.register_namespace("owner@x", traffic_class="bench", kind="memory")
+    await c.register_namespace("owner@x", kind="code")
+    assert [p["kind"] for p in t.payloads("namespace.register")[2:]] == ["bench", "memory", "code"]
     with pytest.raises(ValueError):
         await c.register_namespace("owner@x", traffic_class="batch")
 

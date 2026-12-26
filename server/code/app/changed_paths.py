@@ -33,7 +33,7 @@ OP = "code.changed_paths"
 _KNOWN_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
     600, name="code.commit.changed_paths", maxsize=1024, weigh=len, maxweight=8 << 20
 )
-_KNOWN = CommitCache("changed_paths", version=1, l1=_KNOWN_L1)
+_KNOWN = CommitCache("changed_paths", version=1, l1=_KNOWN_L1, from_index=False)
 # (org, namespace, base, as_of) -> an answer that is not the list. A mirror that lacked a
 # commit may fetch it a moment later, so this answer is kept one minute, in this process.
 _NOT_KNOWN: TtlCache[tuple[str, str, str, str], CodeChangedPathsOutput] = TtlCache(

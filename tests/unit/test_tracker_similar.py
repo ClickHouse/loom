@@ -403,6 +403,8 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(
         self, *, item: dict[str, Any] | None, restricted: bool = False, down: set[str] | None = None
     ):
@@ -413,6 +415,9 @@ class _Src:
     def _maybe_down(self, name: str) -> None:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
+
+    async def reads_loom(self) -> bool:
+        return False
 
     async def similar_item(self, org, ns, number):
         self.calls.append(("item", {"number": number}))
@@ -531,7 +536,7 @@ class _Src:
     edges: list[dict[str, Any]] = []
     fixes: list[int] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def similar_vector_local(
@@ -679,8 +684,11 @@ async def test_similar_legs_can_be_armed_one_at_a_time_and_incidents_need_restri
     class _Emb:
         model_name, dim = "fake-ngram-8", 8
 
+        async def embed_many(self, texts):  # the item's text, as the pass stores it
+            return [[0.5] * 8 for _ in texts]
+
         async def embed(self, text):
-            return [0.5] * 8
+            raise AssertionError("an item is embedded as a document")
 
     class _NoCursor:
         async def get(self, org, ns, kind):
@@ -880,17 +888,23 @@ def test_query_tokens_drop_line_references() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["switched_off", "unread"])
+@pytest.mark.parametrize("held", ["switched_off", "unread", "refused", "deferred"])
 async def test_a_held_vector_leg_answers_the_refusal_not_a_degraded_answer(
     monkeypatch, held
 ) -> None:
+    """A call the switch holds, or one the gateway refused (403) or deferred (503) for its
+    identity, is the request's answer: only a call held for its endpoint leaves the leg out."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused
     from server.llm import customer
 
-    error = (
-        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
-        if held == "switched_off"
-        else customer.SwitchUnread("the model-call switch could not be read")
-    )
+    error = {
+        "switched_off": customer.ModelCallsDisabled(
+            "model calls are switched off for org 'clickhouse'"
+        ),
+        "unread": customer.SwitchUnread("the model-call switch could not be read"),
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+    }[held]
     s = _Src(item=_item())
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
 
@@ -904,7 +918,7 @@ async def test_a_held_vector_leg_answers_the_refusal_not_a_degraded_answer(
     class _Refusing:
         model_name, dim = "fake-ngram-8", 8
 
-        async def embed(self, text):
+        async def embed_many(self, texts):
             raise error
 
     class _NoCursor:
@@ -942,7 +956,7 @@ async def test_a_held_linked_tracker_answers_the_refusal_not_the_primarys_alone(
     async def linked(org, ns):
         return [NS, "tracker-helpdesk"]
 
-    async def one(input):
+    async def one(input, item_vector=None):
         if input.namespace == "tracker-helpdesk":
             raise error
         return TrackerSimilarOutput(items=[{"number": 1, "score": 0.5}])
@@ -951,3 +965,40 @@ async def test_a_held_linked_tracker_answers_the_refusal_not_the_primarys_alone(
     monkeypatch.setattr(tsim, "_similar_one", one)
     with pytest.raises(type(error)):
         await tsim.handle_tracker_similar(TrackerSimilarInput(org=ORG, namespace=NS, text="crash"))
+
+
+@pytest.mark.asyncio
+async def test_an_item_is_embedded_as_a_document_and_free_text_as_a_query(monkeypatch) -> None:
+    """An item with no stored row compares with the stored rows as its own row would, so
+    it is embedded as the pass stores one; free text is a search's query."""
+    from types import SimpleNamespace
+
+    calls: list[tuple[str, str]] = []
+
+    class _Emb:
+        model_name, dim = "fake-ngram-8", 8
+
+        async def embed_many(self, texts):
+            calls.extend(("document", t) for t in texts)
+            return [[0.5] * 8 for _ in texts]
+
+        async def embed(self, text):
+            calls.append(("query", text))
+            return [0.25] * 8
+
+    class _Repo:
+        async def stored_vector(self, org, ns, kind, number):
+            return None
+
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Emb())
+    monkeypatch.setattr(settings, "tracker_embed_body_chars", 100)
+    item = {"kind": "issue", "title": "A title", "body": "the body"}
+    # The caller's text stays out of the item's document.
+    by_item = SimpleNamespace(org=ORG, namespace=NS, text="after an upgrade")
+    vector, dim = await tsim._vector_query(
+        _Repo(), by_item, SimpleNamespace(number=7, title="A title"), item
+    )
+    by_text = SimpleNamespace(org=ORG, namespace=NS, text="crash on attach")
+    query, _ = await tsim._vector_query(_Repo(), by_text, SimpleNamespace(number=0, title=""), None)
+    assert (vector, dim, query) == ([0.5] * 8, 8, [0.25] * 8)
+    assert calls == [("document", "A title\nthe body"), ("query", "\ncrash on attach")]

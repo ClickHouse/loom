@@ -1,6 +1,6 @@
 // The thumbs under an Ask AI answer and the feedback dialog a thumbs-down opens. A label is
-// `POST /v1/assistant.feedback.submit` with the answer's run id (`id` on the stream's last
-// event); the dialog's owner line reads `stewardship.get`. Ask again streams a new answer
+// `POST /v1/assistant.feedback.submit` with the answer's run id (`run_id` in the completion
+// of the stream's `loom.done` event); the dialog's owner line reads `stewardship.get`. Ask again streams a new answer
 // from `/v1/assistant/chat/completions`.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +13,7 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toastErrorLine: vi.fn(),
 }));
 
-import { CHAT_PATH } from "../../api/assistantChat";
+import { CHAT_PATH, type Completion } from "../../api/assistantChat";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
@@ -28,12 +28,23 @@ const alice = { subject: "alice", org: "acme", scope: "-", user: "-" };
 const HELP = "https://loom.clickhouse.com/docs/features/dashboard#answer-feedback";
 const TO_ADMINS = "A note goes to this namespace's admins, with your name.";
 
+/** A completion whose run takes a label, as `loom.done` carries it. */
+const ran = (over: Partial<Completion> = {}): Completion => ({
+  costUsd: null,
+  costStatus: "unknown",
+  durationMs: 0,
+  runId: RUN,
+  feedbackRecorded: true,
+  feedbackNoteChars: 500,
+  ...over,
+});
+
 const done = (over: Partial<Turn> = {}): Turn => ({
   id: "t1",
   question: "When do invoices go out?",
   answer: "On Fridays.",
   state: "done",
-  run: { run_id: RUN, feedback_recorded: true, feedback_note_chars: 500 },
+  completion: ran(),
   at: 1,
   ...over,
 });
@@ -114,9 +125,9 @@ describe("the thumbs", () => {
   it("show on a finished answer whose run the server recorded, and on no other", () => {
     show([
       done({ id: "a" }),
-      done({ id: "b", run: undefined }),
-      done({ id: "c", run: { run_id: RUN, feedback_recorded: false } }),
-      done({ id: "d", run: { run_id: RUN } }),
+      done({ id: "b", completion: undefined }),
+      done({ id: "c", completion: ran({ feedbackRecorded: false, feedbackNoteChars: 0 }) }),
+      done({ id: "d", completion: { costUsd: null, costStatus: "unknown", durationMs: 0, runId: RUN } }),
       done({ id: "e", state: "answering" }),
     ]);
     expect(screen.getByRole("button", { name: "Good answer, answer 1" })).toBeInTheDocument();
@@ -181,19 +192,13 @@ describe("the thumbs", () => {
     const event = (o: object) => stream.enqueue(enc.encode(`data: ${JSON.stringify(o)}\n\n`));
     await act(async () => {
       event({ choices: [{ delta: { content: "On Thursdays." } }] });
-      event({
-        object: "loom.citations",
-        id: RUN2,
-        choices: [],
-        citations: [],
-        support: "none",
-        feedback_recorded: true,
-      });
+      event({ object: "loom.citations", id: RUN2, choices: [], citations: [], support: "none" });
+      event({ object: "loom.done", id: RUN2, completion: { run_id: RUN2, duration_ms: 0, feedback_recorded: true } });
       stream.enqueue(enc.encode("data: [DONE]\n\n"));
       stream.close();
     });
     await waitFor(() => expect(turnOf().state).toBe("done"));
-    expect(turnOf().run?.run_id).toBe(RUN2);
+    expect(turnOf().completion?.runId).toBe(RUN2);
     expect(turnOf()).not.toHaveProperty("feedback");
     expect(up()).toHaveAttribute("aria-pressed", "false");
     expect(down()).toHaveAttribute("aria-pressed", "false");
@@ -419,7 +424,7 @@ describe("the note", () => {
   });
 
   it("has no field where the answer took no note, so Send needs a choice", async () => {
-    show([done({ run: { run_id: RUN, feedback_recorded: true, feedback_note_chars: 0 } })]);
+    show([done({ completion: ran({ feedbackNoteChars: 0 }) })]);
     const user = await thumbsDown();
     expect(screen.queryByLabelText("What should it have said? (optional)")).toBeNull();
     expect(send()).toHaveAccessibleDescription("Choose a label.");
@@ -429,7 +434,7 @@ describe("the note", () => {
   });
 
   it("is counted aloud only near its bound, and a pasted note past it is kept whole", async () => {
-    show([done({ run: { run_id: RUN, feedback_recorded: true, feedback_note_chars: 100 } })]);
+    show([done({ completion: ran({ feedbackNoteChars: 100 }) })]);
     const user = await thumbsDown();
     const live = screen.getByRole("dialog").querySelector('[aria-live="polite"]') as HTMLElement;
     expect(live).toBeEmptyDOMElement();

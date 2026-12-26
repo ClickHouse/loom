@@ -31,10 +31,11 @@ async def test_set_path_audits_hashes_not_values(monkeypatch) -> None:
         MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value=value),
         ch=Client(),
         memory_id="m",
-        content_sha256=sha256_value(value),
+        content_hash={"content_sha256": sha256_value(value)},
         source_class="external",
         verdict="clear",
         actor="process:writer",
+        memory_row={},
     )
     subject = json.loads(rows[0]["subject"])
     assert set(subject) == {

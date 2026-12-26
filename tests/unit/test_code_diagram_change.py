@@ -100,6 +100,9 @@ class _ChangeRepo(_Repo):
         super().__init__()
         self.live: set[str] | None = None  # None: every path is held
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {key: self.state[key]["value"] for key in keys if key in self.state}
+
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return set(paths)
 
@@ -111,7 +114,13 @@ def _overlay(
     head: str = HEAD, base: str = BASE, *, ok: bool = True, reason: str = "", diff: str = OPEN_DIFF
 ) -> Any:
     return SimpleNamespace(
-        ok=ok, reason=reason, head_sha=head, base_sha=base, diff=diff, symbols=[]
+        ok=ok,
+        reason=reason,
+        head_sha=head,
+        base_sha=base,
+        diff=diff,
+        symbols=[],
+        replaced=frozenset(),
     )
 
 
@@ -185,9 +194,9 @@ def env(monkeypatch):
         repo_, org, ns, input, *, direction, seed_ids, via_for, overlay, via_member
     ):
         e["walked"].append((direction, list(seed_ids), input, overlay))
-        return list(e["walks"][direction]), False, 1, {}, []
+        return list(e["walks"][direction]), False, 1, {}, [], ()
 
-    async def declined(repo_, org, ns, seeds):
+    async def declined(repo_, org, ns, seeds, overlay=None):
         return 0, 0
 
     monkeypatch.setattr(settings, "code_intel_enabled", True)
@@ -606,6 +615,20 @@ def test_every_touched_function_is_drawn_first_and_highlighted(env):
     assert out.epistemic == "exact" and out.causes == []
 
 
+@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+def test_a_change_diagram_tracks_repairs_at_a_fixed_commit(env, key):
+    diff, env["rows"] = _many(1, 1)
+    assert _call(diff=diff).epistemic == "exact"
+    assert _call(diff=diff).cached
+    env["repo"].state[key] = {"value": "1"}
+    pending = _call(diff=diff)
+    assert not pending.cached
+    assert (pending.epistemic, pending.causes) == ("lower_bound", ["repair_pending"])
+    env["repo"].state[key] = {"value": "0"}
+    drained = _call(diff=diff)
+    assert not drained.cached and drained.epistemic == "exact"
+
+
 def test_past_forty_touched_symbols_the_rest_are_not_walked_and_the_summary_names_where(env):
     diff, env["rows"] = _many(9, 5)  # 45 functions
     out = _call(diff=diff)
@@ -688,6 +711,14 @@ def test_a_changed_file_the_index_does_not_hold_is_counted(env):
     out = _call(diff=OPEN_DIFF + _file_diff("src/new.py", "@@ -0,0 +1,1 @@", "+x = 1"))
     assert "1 changed file not indexed" in out.summary
     assert "external_calls" in out.causes
+
+
+def test_the_compiler_tier_covers_no_file_read_at_an_open_prs_head(env):
+    for pr, replaced, causes in ((8, set(), []), (9, {"src/a.py"}, ["treesitter_only_files"])):
+        env["tips"][pr] = pr_overlay.PrTips(HEAD, BASE)
+        env["overlays"][pr] = _overlay()
+        env["overlays"][pr].replaced = frozenset(replaced)
+        assert _call(pr_number=pr).causes == causes
 
 
 def test_every_cause_a_change_diagram_names_is_a_reply_cause():

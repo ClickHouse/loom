@@ -3,7 +3,7 @@
 The dashboard hides settings that `namespace.register` would refuse; for a restricted
 row it can only do that if it knows the row is restricted. The word rides the found
 branch only — the transport's restricted gate has already admitted the caller to the
-row — and a miss stays a bare `found=False`.
+row — and a miss answers no classification.
 """
 
 from __future__ import annotations
@@ -115,6 +115,10 @@ async def test_a_missing_namespace_says_nothing_about_classification(
         "own_with_personal_token": False,
         "completes_registration": False,
         "document_rules_note": "",
+        # The model's default: the missing answer reads no fleet state.
+        "memory_protection_ready": False,
+        "writer_proposals_ready": False,
+        "writer_proposals_exempt": False,
     }
 
 

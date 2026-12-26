@@ -40,7 +40,7 @@ _PENDING_SQL = """
     SELECT count() AS pending,
            if(count() = 0, 0, age('day', min(created_at), now())) AS oldest_days
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND /*names*/
+    WHERE org = {org:String} AND /*label*/
       AND tombstoned_at IS NULL AND status = 'proposed'
 """
 
@@ -51,7 +51,7 @@ _PENDING_SQL = """
 _FILED_SQL = """
     SELECT uniqExact(memory_id) AS filed
     FROM loom.memory_versions
-    WHERE org = {org:String} AND /*names*/
+    WHERE org = {org:String} AND /*label*/
       AND status = 'proposed'
       AND created_at >= now() - INTERVAL 7 DAY
 """
@@ -136,7 +136,7 @@ _ROW = "toString(memory_id) AS id, memory_key"
 # the versions passed the whole condition when a read of `_LIVE` listed them.
 _LIVE = (
     "FROM loom.memory FINAL "
-    "WHERE org = {org:String} AND /*names*/ "
+    "WHERE org = {org:String} AND /*label*/ "
     "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}"
 )
 
@@ -713,7 +713,7 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 _OPINION_ROWS = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND /*names*/
+    WHERE org = {org:String} AND /*label*/
       AND tombstoned_at IS NULL AND status = 'proposed'
       AND user_id = '-' AND session_id = '-'
       AND sensitivity != 'high'"""
@@ -757,7 +757,7 @@ _CHOSEN_ROWS_SQL = """
            sensitivity = 'high' AS high,
            (user_id != '-' OR session_id != '-') AS scoped
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND /*names*/
+    WHERE org = {org:String} AND /*label*/
       AND memory_id IN {ids:Array(UUID)}
       AND tombstoned_at IS NULL AND status = 'proposed'
     LIMIT {lim:UInt32}

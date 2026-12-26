@@ -17,23 +17,27 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
+    model_validator,
 )
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
+from server.identity.api.models_vocabulary import VocabularyManifest
+from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
-from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity, ReplyChars, AudienceInput):
+class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
@@ -58,9 +62,12 @@ class ContextPackInput(_Identity, ReplyChars, AudienceInput):
     )
     # Size cap of the rendered pack in tokens (about 4 characters each), not counting
     # the `skills` section, which adds at most 200 tokens, the `other_namespaces`
-    # section, which adds at most 400, plus a 500-token allowance its guides share, and the
-    # `taken_up_memories` section, which adds at most 300; a longer pack is cut and
-    # `truncated` is set. No other section is shorter with those three than without.
+    # section, which adds at most 400, plus a 500-token allowance its guides share, the
+    # `taken_up_memories` section, which adds at most 300, the `private_notes` section,
+    # which adds at most 250 and its head line, and the `vocabulary` section, which adds at
+    # most 250; a longer pack is cut and `truncated` is set. No other section is shorter
+    # with those five than without. What a line says of a replaced decision its memory names
+    # is not counted either, so it pushes no line out.
     token_budget: int = Field(default=2000, ge=200, le=12000)
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
@@ -88,6 +95,14 @@ class ContextPackInput(_Identity, ReplyChars, AudienceInput):
     # recall; with no query it serves pins and recent memories), `task` and `handoff`
     # (balanced), `debug` (quality). The recipe sets the search planes, never LLM steps.
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
+    startup_pins_only: bool = Field(
+        default=False,
+        description=(
+            "In a startup pack without a query, load only pins in memories and "
+            "private notes. Use only_sections to choose which sections to receive."
+        ),
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
     # Add a `conversations` section of past-session turns that match the query's rare words
@@ -114,12 +129,13 @@ class ContextPackInput(_Identity, ReplyChars, AudienceInput):
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
-    # mentor, memory_stack, memories, taken_up_memories, procedures, decisions,
-    # knowledge, conversations, runs. Empty keeps Loom's default ordering. An order that
-    # puts a section ahead of skills or other_namespaces lets the pack's cut fall inside
-    # them; taken_up_memories follows memories by default, and the cut can fall inside it.
+    # mentor, vocabulary, memory_stack, memories, taken_up_memories, private_notes,
+    # procedures, decisions, knowledge, conversations, runs. Empty keeps Loom's default
+    # ordering. An order that puts a section ahead of skills or other_namespaces lets the
+    # pack's cut fall inside them; taken_up_memories and private_notes follow memories by
+    # default, and the cut can fall inside them.
     block_order: list[str] = Field(
-        default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
+        default_factory=list, max_length=17, json_schema_extra=MCP_HIDDEN
     )
     # The caller's own session bookmark (`session:<project>`,
     # the plugin's Stop-hook note). Set, the pack leaves out every OTHER
@@ -129,7 +145,8 @@ class ContextPackInput(_Identity, ReplyChars, AudienceInput):
     # Restrict the pack to these sections. Empty = every section the mode allows.
     # A caller that already holds the session primer asks for memories, decisions, procedures.
     # `skills` lists the published skills of this namespace and of the namespaces the
-    # caller took up, one line a skill.
+    # caller took up, one line a skill. `private_notes` holds the caller's own private notes
+    # about this namespace, which nobody else's pack does; `memories` brings it too.
     only_sections: list[
         Literal[
             "working_memory",
@@ -146,8 +163,10 @@ class ContextPackInput(_Identity, ReplyChars, AudienceInput):
             "mentor",
             "other_namespaces",
             "skills",
+            "vocabulary",
+            "private_notes",
         ]
-    ] = Field(default_factory=list, max_length=14)
+    ] = Field(default_factory=list, max_length=16)
     # Decision-typed hits leave the memories block and render as their own
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
@@ -168,8 +187,34 @@ class ContextPackInput(_Identity, ReplyChars, AudienceInput):
     # Set only by a session-start hook that prints the "Loom: needs attention" section.
     # With mode "startup" and an X-Loom-Repo header, the pack carries `out_of_date` and
     # leaves the memories it lists out of its own sections, because the hook prints them
-    # in slot 1. The MCP transport always sends false.
+    # in slot 1; one that is another claim of a definition a section prints is still
+    # printed after that definition. The MCP transport always sends false.
     attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The "Team vocabulary" section: None serves it in every mode unless only_sections
+    # leaves it out; true adds it even when only_sections leaves it out, and always
+    # answers section_meta.vocabulary (`none` when nothing is delivered here, `dropped`
+    # when it could not be decided); false leaves it out.
+    include_vocabulary: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Vocabulary entries ('<kind>/<name>') the session already holds: not served again,
+    # and still counted as held when a governed definition of the same term is weighed.
+    # At most 200.
+    vocabulary_seen: list[Annotated[str, Field(max_length=420)]] = Field(
+        default_factory=list, max_length=200, json_schema_extra=MCP_HIDDEN
+    )
+    # The text the vocabulary is matched against when it is not `query`: a coding-agent
+    # plugin sends the prompt here when its recall searches other words.
+    vocabulary_query: str | None = Field(
+        default=None, max_length=MATCH_TEXT_CHARS, json_schema_extra=MCP_HIDDEN
+    )
+    # Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to
+    # match prompts and files itself.
+    vocabulary_manifest: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    @model_validator(mode="after")
+    def _pins_need_startup(self) -> ContextPackInput:
+        if self.startup_pins_only and (self.mode != "startup" or self.query):
+            raise ValueError("startup_pins_only requires mode=startup and an empty query")
+        return self
 
 
 class ScopedEnded(BaseModel):
@@ -252,7 +297,7 @@ class ContextDiscussion(BaseModel):
     )
 
 
-class ContextPackOutput(AudienceEcho):
+class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
@@ -263,12 +308,18 @@ class ContextPackOutput(AudienceEcho):
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
-    # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
+    # cut to `token_budget` plus the `skills`, `other_namespaces`, `taken_up_memories`,
+    # `private_notes` and `vocabulary` sections (at most 200, 400 plus 500 its guides share,
+    # 300, 250 plus its head line, and 250 tokens) and what its lines say of a replaced
+    # decision their memory names, with the legend of those words. The body of a section that
+    # holds text copied from outside Loom or read live, or a decision's check line, sits
+    # inside its tag between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the
+    # same bytes for the same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
-    # Each section's body by name, in block order; sections that rendered nothing are absent.
+    # Each section's body by name, in block order, unfenced; sections that rendered
+    # nothing are absent.
     sections: Annotated[dict[str, str], CONTENT]
-    # One entry per non-empty section: label, body, token estimate, citations,
+    # One entry per non-empty section: label, body (unfenced), token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
     use_guidance: list[ContextUseGuidance] = Field(
@@ -290,7 +341,12 @@ class ContextPackOutput(AudienceEcho):
     # `taken_up_memories` entry, the third section served on top of the budget (at most
     # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
     # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
-    # of the first three past `search_scope_ceiling_rows`.
+    # of the first three past `search_scope_ceiling_rows`. The `private_notes` entry, the
+    # fourth, carries its own `added_chars`, `evidence_truncated` (true when a note was left
+    # out) and, for a pack with a `query`, the `abstain` and `retrieval_confidence` of the
+    # search of the caller's notes. An entry carries `copied: true`
+    # when its section holds text copied from outside Loom or read live, or a decision's
+    # check line, which `rendered` fences.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
@@ -300,17 +356,17 @@ class ContextPackOutput(AudienceEcho):
     token_budget: int
     # Echo of the input `mode`.
     mode: str = "task"
-    # Budget pressure. `tokens_estimate` is the rendered
-    # pack's size on the same estimator the blocks use, the `skills`,
-    # `other_namespaces` and `taken_up_memories` sections included; `fill_ratio` is the
-    # size without those three over `token_budget`. A harness that watches the ratio climb across
-    # sessions knows the always-loaded sections are due a rewrite before the
-    # pack starts truncating: a size trigger exposed as a number instead of
-    # acted on server-side.
+    # Budget pressure. `tokens_estimate` is the rendered pack's size on the same estimator
+    # the blocks use, the `skills`, `other_namespaces`, `taken_up_memories`, `private_notes`
+    # and `vocabulary` sections included; `fill_ratio` is the size without those five over
+    # `token_budget`. A harness that watches the ratio climb across sessions knows the
+    # always-loaded sections are due a rewrite before the pack starts truncating: a size
+    # trigger exposed as a number instead of acted on server-side.
     tokens_estimate: int = 0
-    # The pack's tokens without the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (the third at most 300 tokens) over `token_budget`, to three places: the
-    # same figure with and without them.
+    # The pack's tokens without the `skills`, `other_namespaces`, `taken_up_memories`,
+    # `private_notes` and `vocabulary` sections over `token_budget`, to three places: the
+    # same figure with and without them. What the lines say of a replaced decision is not
+    # counted.
     fill_ratio: float = 0.0
     # The leading run of `rendered` that does not depend on `query` or
     # `situation` — the same bytes for every question this identity asks
@@ -344,9 +400,16 @@ class ContextPackOutput(AudienceEcho):
     # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
     # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
     out_of_date: OutOfDateSlot | None = None
-    # What the pack covers, in the summary view: one leg per section the request asked
-    # for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the
-    # error code, or skipped by the request), the sources of the namespaces its knowledge
-    # section read and how current each is, the copies it left out for their state, and
-    # one sentence.
+    # What the pack covers, in the summary view: one leg per section the request asked for,
+    # in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet,
+    # `unavailable` with the error code, or skipped by the request), the sources of the
+    # namespaces its knowledge section read and how current each is, the copies it left out
+    # for their state, and one sentence.
     coverage: Coverage | None = None
+    # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
+    # null when the namespace delivers no entry or delivery is off.
+    vocabulary_manifest: VocabularyManifest | None = None
+    # Request options served differently from how they were asked: the
+    # `include_per_item` entry, with how many mirrored documents the caller may read
+    # that the knowledge section and the memory stack left out.
+    applied: list[Applied] = Field(default_factory=list)

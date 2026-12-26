@@ -1,12 +1,14 @@
 """A long-tail upstream no Loom code knows, enabled end to end against ClickHouse and a
 running server: its spec, drafted for it alone (`source_worker/tests/longtail_fakes.py`
 and the fixtures beside it), passes `spec-check` and qualifies offline on its recorded
-fixtures; the mounted profile's digest, as `--check` prints it, is assigned; the server
-asks the first turn to qualify the spec, which the worker does live and reads the
-upstream with a token it minted from the spec's client credentials; the assignment
-preview then shows what the spec is proven to do; a reader finds a seeded phrase. When
-the upstream moves to another API version the source is held, with the reviewed and the
-reported version shown, until the source is assigned the profile reviewed against it.
+fixtures; the mounted profile's digest, as `--check` prints it, is assigned at rung
+`none`; an administrator asks for its qualification, which the worker's turn runs live,
+reading the upstream with a token it minted from the spec's client credentials, before
+it puts the documents; the assignment preview then shows what the spec is proven to do,
+the rung it reaches is chosen, and a reader finds a seeded phrase. When the upstream
+moves to another API version the source is held, with the reviewed and the reported
+version shown, until the profile reviewed against that version, mounted beside the
+assigned one, qualifies and is approved by assigning its digest.
 
 The tests import the worker package, which is installed beside the server:
 `uv pip install --python .venv/bin/python --no-deps -e ./source_worker`."""
@@ -43,11 +45,15 @@ SERVICE = "sa:ledger-sync"
 DOCS = "team-ledger"
 NAME = "ledger"
 QUERY = "ferrovane ledger third bell"
+ASSIGN = "knowledge.source.worker_assign"
+# The one data set of a spec that declares none.
+DATA_SET = "documents"
 
 
-def _backend(ledger: Any, raw: bytes) -> ServiceBackend:
-    profile = parse_profile(raw, transport=ledger, resolve=ledger.resolve)
-    return ServiceBackend([profile], {"http_mapped": partial(HttpSite, **ledger.options())})
+def _backend(ledger: Any, *raws: bytes) -> ServiceBackend:
+    """A worker that mounts the profiles `raws` and reads the upstream `ledger`."""
+    profiles = [parse_profile(raw, transport=ledger, resolve=ledger.resolve) for raw in raws]
+    return ServiceBackend(profiles, {"http_mapped": partial(HttpSite, **ledger.options())})
 
 
 def _worker(*arguments: str, env: dict[str, str]) -> str:
@@ -96,11 +102,12 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
     tmp_path: Path,
 ) -> None:
     """Fails when the drafted spec does not pass `spec-check` or qualify offline,
-    `--check` does not print the mounted profile's digest, the first turn does not
-    qualify it live or does not put the notes it read with a minted token, the preview
-    does not show the spec's version, words and ceiling, a reader does not find a seeded
-    phrase, an upstream on another API version is read on or not shown held with both
-    versions, or assigning the profile reviewed against that version does not end the
+    `--check` does not print the mounted profile's digest, the turn asked to qualify does
+    not qualify it live or does not put the notes it read with a minted token, the
+    preview does not show the spec's version, words and ceiling, the rung those words
+    prove is refused, a reader does not find a seeded phrase, an upstream on another API
+    version is read on or not shown held with both versions, the profile reviewed against
+    that version is approved before it qualified, or its approval does not end the
     hold."""
     base = control_plane_url
     org = worker_source_org(unique_org("longtail"))
@@ -133,8 +140,13 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
         "selection": "listed",
         "items": [{"id": "notes"}],
     }
-    made = _post(base, administrator, "knowledge.source.worker_assign", assignment)
+    # No rung above `none` until the spec is proven here.
+    unproven = {**assignment, "modes": {DATA_SET: {"name": "none"}}}
+    made = _post(base, administrator, ASSIGN, unproven)
     assert made.status_code == 200 and made.json()["created"], made.text[:300]
+    at = {"org": org, "namespace": DOCS, "name": NAME}
+    asked = _post(base, administrator, "knowledge.source.sync_now", {**at, "qualify": True})
+    assert asked.status_code == 200, asked.text[:300]
     token = tmp_path / "loom-token"
     token.write_text(mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject=SERVICE))
     token.chmod(0o400)
@@ -152,7 +164,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
         sync = shown()
         assert (sync["status"], sync["changed"], sync.get("api_version_held")) == ("ok", 2, None)
         assert ledger.granted == ["ledger-token-1"]
-        # The first turn qualified the spec live: the preview shows what it proved here.
+        # The turn qualified the spec live: the preview shows what it proved here.
         preview = _post(base, administrator, "knowledge.source.worker_assign_preview", assignment)
         assert preview.status_code == 200, preview.text[:300]
         spec = preview.json()["spec"]
@@ -162,10 +174,21 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
             "http",
             "rolling",
         )
-        assert [data_set["declared_words"] for data_set in spec["data_sets"]] == [
-            ["listing", "service_auth"]
-        ]
+        assert [
+            (data_set["name"], data_set["declared_words"]) for data_set in spec["data_sets"]
+        ] == [(DATA_SET, ["listing", "service_auth"])]
         assert spec["qualified_at"]
+        # The proven words admit the rung the spec reaches.
+        widened = _post(
+            base,
+            administrator,
+            "knowledge.source.update",
+            {**at, "modes": {DATA_SET: {"name": "rolling"}}},
+        )
+        assert widened.status_code == 200, widened.text[:300]
+        (data_set,) = widened.json()["contract"]["data_sets"]
+        mode = data_set["mode"]
+        assert (mode["admin_choice"]["name"], mode["computed"]["name"]) == ("rolling", "rolling")
         search = {"org": org, "namespace": DOCS, "query": QUERY, "top_k": 5}
         found = _post(base, reader, "knowledge.search", search)
         assert found.status_code == 200, found.text[:300]
@@ -179,8 +202,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
         # The upstream moves to another version: the next turn holds the source.
         ledger.version = "2026-07"
         writer = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
-        sync_now = {"org": org, "namespace": DOCS, "name": NAME}
-        asked = _post(base, writer, "knowledge.source.sync_now", sync_now)
+        asked = _post(base, writer, "knowledge.source.sync_now", at)
         assert asked.status_code == 200, asked.text[:300]
         await _until_idle(loom, backend)
         sync = shown()
@@ -190,12 +212,26 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
         assert sync["next_due_at"] == ""
         assert "ledger-token" not in json.dumps(sync)
 
-        # A person assigns the profile reviewed against it, which ends the hold.
+        # A person reviews the mapping against that version, records its fixtures again
+        # and mounts it beside the assigned profile: a revision, refused until it
+        # qualifies under its own digest.
         await backend.aclose()
-        backend = _backend(ledger, longtail.longtail_profile(tmp_path, value="2026-07"))
-        (reviewed,) = backend.digests
+        backend = _backend(ledger, raw, longtail.longtail_profile(tmp_path, value="2026-07"))
+        (reviewed,) = set(backend.digests) - {digest}
         again = {**assignment, "profile_digest": reviewed}
-        changed = _post(base, administrator, "knowledge.source.worker_assign", again)
+        early = _post(base, administrator, ASSIGN, again)
+        assert early.status_code == 422, early.text[:300]
+        assert early.json()["detail"]["reason"] == "revision_unqualified", early.text[:300]
+        revision = {**at, "qualify": True, "profile_digest": reviewed}
+        asked = _post(base, administrator, "knowledge.source.sync_now", revision)
+        assert asked.status_code == 200, asked.text[:300]
+        await _until_idle(loom, backend)
+        # The revision qualified, and the source is still held on the assigned profile.
+        sync = shown()
+        assert (sync["status"], sync["reason"]) == ("blocked", "api_version_changed")
+        assert sync["api_version_held"]["reported"] == "2026-07"
+        # Its approval carries its report over and ends the hold.
+        changed = _post(base, administrator, ASSIGN, again)
         assert changed.status_code == 200 and changed.json()["changed"], changed.text[:300]
         await _until_idle(loom, backend)
         sync = shown()

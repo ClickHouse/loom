@@ -19,6 +19,8 @@ from server.assistant.domain.citation_fields import (
     SNIPPET_CHARS,
     display_date,
 )
+from server.insights.app import doc_sets
+from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import hit_documents
 from server.observability import degradations
 from tests.unit._assistant_script import Turn, run_answer
@@ -64,9 +66,19 @@ EVERY_FIELD = {
     "namespace": HOME,
     "source": "team-wiki",
     "source_kind": "wiki",
+    # A discussion's fields, empty on a document that is none.
+    "discussion": "",
+    "topic": "",
     "tags": ["deploys", "policy"],
     "snippet": "Deploys freeze from Friday noon until Monday morning.",
     "sql_digest": "",
+    "doc_sets": [],
+    # A live call's fields, empty on every other kind.
+    "operation": "",
+    "operation_title": "",
+    "parameter_digest": "",
+    "fetched_at": None,
+    "row_count": None,
 }
 # Every field a verified citation may carry beyond the check itself, as an unread one has it.
 EMPTY = {
@@ -240,6 +252,34 @@ def test_a_live_row_with_only_a_created_date_shows_it(reads: Reads) -> None:
     assert (cited.modified_at, cited.date, cited.date_kind) == ("", CREATED, "created")
 
 
+CHAT_HIT = {
+    **HIT,
+    "source_uri": "chat/design/2026-03-03",
+    "section": "",
+    "discussion": {"kind": "chat", "topic": "#design", "time_precision": "turn"},
+}
+
+
+def test_a_search_query_chat_hit_cites_a_discussion_and_its_topic(reads: Reads) -> None:
+    result = {"knowledge": {"results": [CHAT_HIT]}, "memory": {"results": []}}
+    receipt = _receipt("search.query", result, query="design review")
+    (cited,), _ = _checked("[doc:chat/design/2026-03-03]", [receipt])
+    assert cited.verified and (cited.discussion, cited.topic) == ("chat", "#design")
+
+
+def test_a_discussion_kind_the_wire_does_not_know_cites_none(reads: Reads) -> None:
+    odd = {**CHAT_HIT, "discussion": {"kind": "podcast", "topic": "#design"}}
+    (cited,), _ = _checked("[doc:chat/design/2026-03-03]", [_search(odd)])
+    assert (cited.discussion, cited.topic) == ("", "#design")
+
+
+def test_a_live_row_names_its_discussion_from_its_metadata_and_no_topic(reads: Reads) -> None:
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row("chat/ops/2026-03-03", metadata=json.dumps(metadata))]
+    (cited,), _ = _checked("[doc:chat/ops/2026-03-03]", [_grep((HOME, "chat/ops/2026-03-03"))])
+    assert (cited.discussion, cited.topic) == ("chat", "")
+
+
 def test_tags_and_the_snippet_are_cut_to_their_bounds(reads: Reads) -> None:
     hit = {**HIT, "tags": [f"tag-{i}" for i in range(25)], "content": "x" * 5000}
     (cited,), _ = _checked(CITED, [_search(hit)])
@@ -251,7 +291,99 @@ def test_a_statement_citation_carries_its_digest(reads: Reads) -> None:
     sql = "SELECT count() FROM memory"
     receipt = _receipt("insights.query", {"rows": [[3]], "sql_digest": "sha256:aa"}, sql=sql)
     (cited,), _ = _checked(f"```sql\n{sql}\n```", [receipt])
-    assert cited.verified and cited.sql_digest == "sha256:aa"
+    assert cited.verified and cited.sql_digest == "sha256:aa" and cited.doc_sets == []
+
+
+def test_a_statement_citation_carries_every_filter_of_each_document_set_it_read(
+    reads: Reads,
+) -> None:
+    sql = "SELECT (SELECT count() FROM docs_oom), (SELECT count() FROM docs_slow)"
+    sets = {
+        "oom": {
+            "contains": "out of memory",
+            "contains_whole": True,
+            "tags": ["incident"],
+            "uri_prefix": ["runbooks/"],
+            "since": "2026-01-01T09:00:00+09:00",
+            "date": "created",
+        },
+        "slow": {
+            "query": "slow page load",
+            "match": "all",
+            "tags": ["web", "incident"],
+            "tags_every": True,
+            "sources": ["team-wiki"],
+            "kinds": ["wiki"],
+        },
+    }
+    statement = "-- doc_set oom: {...}\n-- doc_set slow: {...}\n" + sql
+    result = {
+        "rows": [[12]],
+        "sql_digest": "sha256:bb",
+        "statement": statement,
+        # In name order, as the op reports them; the transport leaves out default fields.
+        "doc_sets": [
+            {"name": "oom", "documents": 10_000, "truncated": True, "cut": {"reason": "cap"}},
+            {"name": "slow", "documents": 2, "from_mirrors": 1},
+        ],
+    }
+    receipt = _receipt("insights.query", result, sql=sql, doc_sets=sets)
+    (cited,), _ = _checked(f"```sql\n{statement}\n```", [receipt])
+    assert cited.verified and cited.sql_digest == "sha256:bb"
+    assert [s.model_dump() for s in cited.doc_sets] == [
+        {
+            "name": "oom",
+            "predicate": "out of memory",
+            "contains_whole": True,
+            "query": "",
+            "match": "any",
+            "tags": ["incident"],
+            "tags_every": False,
+            "prefix": ["runbooks/"],
+            "sources": [],
+            "kinds": [],
+            "window": {"since": "2026-01-01T00:00:00+00:00", "until": "", "date": "created"},
+            "documents": 10_000,
+            "truncated": True,
+            "cut": "cap",
+        },
+        {
+            "name": "slow",
+            "predicate": "",
+            "contains_whole": False,
+            "query": "slow page load",
+            "match": "all",
+            "tags": ["web", "incident"],
+            "tags_every": True,
+            "prefix": [],
+            "sources": ["team-wiki"],
+            "kinds": ["wiki"],
+            "window": None,
+            "documents": 2,
+            "truncated": False,
+            "cut": "",
+        },
+    ]
+
+
+def test_a_statement_citation_reports_each_set_s_filters_as_the_op_applied_them(
+    reads: Reads,
+) -> None:
+    sql = "SELECT count() FROM docs_a"
+    sent = {"a": {"tags": ["incident", ""], "uri_prefix": [" runbooks/ ", "runbooks/"]}}
+    statement = doc_sets.statement_of(sql, {"a": DocSetSpec.model_validate(sent["a"])})
+    line, _ = statement.split("\n")
+    assert line == '-- doc_set a: {"tags":["incident"],"uri_prefix":["runbooks/"]}'
+    result = {
+        "rows": [[3]],
+        "sql_digest": "sha256:cc",
+        "statement": statement,
+        "doc_sets": [{"name": "a", "documents": 3}],
+    }
+    receipt = _receipt("insights.query", result, sql=sql, doc_sets=sent)
+    (cited,), _ = _checked(f"```sql\n{statement}\n```", [receipt])
+    (doc_set,) = cited.doc_sets
+    assert cited.verified and (doc_set.tags, doc_set.prefix) == (["incident"], ["runbooks/"])
 
 
 def test_a_row_outside_the_answer_namespace_is_never_read(reads: Reads) -> None:

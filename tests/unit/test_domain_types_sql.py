@@ -19,6 +19,7 @@ from server.code.app import domain_types
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import USE_COUNT_IDS_MAX
 from server.code.store.index.symbols import TYPE_ROW_KEYS_MAX
+from server.core.ch import current_query_tag, query_tag
 from tests.unit.ch_fake import RecordingCH
 
 KINDS = dict(
@@ -173,3 +174,33 @@ async def test_no_key_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = RecordingCH().install(monkeypatch)
     assert await domain_types.confirmed("o", "code-ns", []) == {}
     assert ch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_three_statements_carry_the_requests_tag_and_code_domain_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a drafter read goes out under the request's tag alone, which the query
+    # log cannot tell from the rest of namespace.tune, or under its own tag alone, which
+    # no longer names the request.
+    tags: list[str] = []
+
+    def tagged(rows: list[dict[str, Any]]) -> Any:
+        def answer(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+            tags.append(current_query_tag())
+            return rows
+
+        return answer
+
+    ch = RecordingCH().install(monkeypatch)
+    ch.on("FROM loom.code_symbols FINAL", tagged([]))
+    ch.on("FROM loom.code_symbols", tagged(_candidates(2)))
+    ch.on("FROM loom.code_edges", tagged([]))
+    with query_tag("namespace.tune r1"):
+        await domain_types.candidates("o", "code-ns", **KINDS)
+        await domain_types.confirmed("o", "code-ns", [("pkg::T0", "s0")])
+        assert current_query_tag() == "namespace.tune r1"
+    assert tags == ["namespace.tune r1 code.domain_types"] * 3
+    tags.clear()
+    await domain_types.confirmed("o", "code-ns", [("pkg::T0", "s0")])
+    assert tags == ["code.domain_types"]

@@ -21,20 +21,14 @@ from __future__ import annotations
 
 import logging
 from collections import abc
+from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from .._syntax import canonical
 from ..mapping import PLACEHOLDER, Call, Mapping, ToolCall, definition_digest, fill
-from ..mapping_read import size, transport
-from ..sync_types import (
-    ONE_DOCUMENT,
-    ReaderError,
-    ServesVersion,
-    ToolCaller,
-    ToolDefinition,
-    ToolResult,
-)
-from ..upstream_http import PinnedOrigin, Token, is_path
+from ..mapping_read import sized, transport
+from ..sync_types import ONE_DOCUMENT, ReaderError, ServesVersion, ToolCaller, ToolDefinition
+from ..upstream_http import PinnedOrigin, Spacing, Token, is_path
 from ..upstream_mcp import McpSession
 from .mapped import MappedReader, MappedSite, Reply, check_version
 
@@ -52,20 +46,6 @@ async def _advertised(caller: ToolCaller, deadline: float) -> dict[str, ToolDefi
             raise ReaderError("mapping_changed")
         advertised[tool.name] = tool
     return advertised
-
-
-def _sized(result: ToolResult, most: int) -> ToolResult:
-    """`result`, refused `too_large` when its texts and structured content pass `most`
-    bytes."""
-    try:
-        total = sum(map(size, result.texts))
-        if result.structured is not None:
-            total += len(canonical(result.structured))
-    except (TypeError, ValueError):
-        raise ReaderError("protocol") from None
-    if total > most:
-        raise ReaderError("too_large")
-    return result
 
 
 class McpBinder:
@@ -92,8 +72,9 @@ class McpBinder:
         mapping's, and `mapping_changed` unless every tool the mapping names is
         advertised read-only, under the definition each of its calls pins. A session or
         a listing that fails for a code of one document is `upstream_unavailable`: it
-        reads no document, and counted on the document whose call it came first in, it
-        would repeat for every other one while the turn ended without an error."""
+        reads no document, so it is an outage, which ends the turn once it failed that
+        many fetches in a row (`sync.CONSECUTIVE_TRANSIENT_MAX`) rather than costing
+        every document of the turn."""
         version, caller = self._mapping.api_version, self._caller
         try:
             if version is not None and version.server_info and isinstance(caller, ServesVersion):
@@ -120,23 +101,30 @@ class McpBinder:
         deadline: float,
         *,
         marker: str = PLACEHOLDER,
-        at: str = "",
+        link: str = "",
     ) -> Reply:
         # The walk names only the mapping's tools: anything else is a defect, refused.
-        if not isinstance(call, ToolCall) or call.tool not in self._pins or at:
+        if not isinstance(call, ToolCall) or call.tool not in self._pins or link:
             raise ReaderError("tool_not_allowed")
         arguments = fill(call.arguments, values, marker)
         result = await self._caller.call_tool(call.tool, arguments, deadline=deadline)
-        _sized(result, self._mapping.limits.max_result_bytes)
+        sized(result, self._mapping.limits.max_result_bytes)
         refusal = ReaderError("protocol") if result.is_error else None
         return Reply(result.structured, result.texts, result.is_error, refusal)
 
 
 def mcp_reader(
-    mapping: Mapping, caller: ToolCaller, *, items: list[str], scope: str, **options: Any
+    mapping: Mapping,
+    caller: ToolCaller,
+    *,
+    items: list[str],
+    scope: str,
+    now: Callable[[], datetime] | None = None,
+    spacing: Spacing | None = None,
 ) -> MappedReader:
-    """The mapped reader of `mapping` over `caller`."""
-    return MappedReader(mapping, McpBinder(mapping, caller), items=items, scope=scope, **options)
+    """The mapped reader of `mapping` over `caller` (`MappedReader`)."""
+    binder = McpBinder(mapping, caller)
+    return MappedReader(mapping, binder, items=items, scope=scope, now=now, spacing=spacing)
 
 
 class McpSite(MappedSite):
@@ -146,15 +134,17 @@ class McpSite(MappedSite):
 
     kind = "tool"
     own_keys = frozenset({"path"})
+    _path: str
 
-    def __init__(self, profile: Profile, **options: Any) -> None:
-        super().__init__(profile, **options)
+    def _admit(self, profile: Profile) -> Mapping:
+        mapping = super()._admit(profile)
         path = profile.config.get("path")
         if not isinstance(path, str) or not is_path(path) or "?" in path:
             raise ValueError("an mcp_mapped profile names the server's path at its origin")
         self._path = path
+        return mapping
 
-    def binder(self, origin: PinnedOrigin, token: Token | None) -> McpBinder:
+    def binder(self, origin: PinnedOrigin, token: Token | None, spacing: Spacing) -> McpBinder:
         # The session spaces and ends every request by the mapping's pacing, the ones
         # that open it and list its tools inside the turn's first call included.
         session = McpSession(
@@ -162,6 +152,6 @@ class McpSite(MappedSite):
             self._path,
             token=token,
             limit=self.mapping.limits.max_result_bytes,
-            spacing=self.spacing,
+            spacing=spacing,
         )
         return McpBinder(self.mapping, session, spaces_requests=True)

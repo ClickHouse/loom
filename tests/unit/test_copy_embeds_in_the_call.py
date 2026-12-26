@@ -11,8 +11,11 @@ identity, version, hash or texts are not the copy's and the embedder's, when its
 concepts and age are not the copy row's, when a 'high', episodic or profile copy is given
 one, when loom_search's profile leg does not return a profile copy, when a copy is written
 although its embedding failed, when a copy whose publication is pending under the Postgres
-authority answers as written, and when a copy on ClickHouse does not fold its document into
-the BM25 statistics as a late write."""
+authority answers as written, when a copy on ClickHouse does not fold its document into the
+BM25 statistics as a late write, when a copy whose own label names nothing leaves its
+destination unable to be snapshotted or exported, and when the source the copy's label is
+computed from is not the row as its read returns it. Each copy here is unlabelled, as with
+auth off: a copy's label is tested in `test_copy_labels.py`."""
 
 from __future__ import annotations
 
@@ -27,20 +30,22 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import pg_lease
+from server.core import label_scope, pg_lease
 from server.core.hashing import sha256_value_json
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
-from server.memory.app import copy_ops
+from server.memory.app import copy_ops, labels
 from server.memory.app.loom_search.fanout import profile_hit_matches
 from server.memory.app.profile_search import search_profile
 from server.memory.domain.embed_text import embedding_texts
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, reads
+from server.memory.store import rows as memory_rows
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.copy_fakes import unlabelled_copies
 
 _MID = "11111111-1111-1111-1111-111111111111"
 _VALUE = "Deploys freeze on Fridays after 3pm."
@@ -104,9 +109,8 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
     async def _queued(rows: list[dict[str, Any]], **_: Any) -> None:
         seen.queued.extend(rows)
 
-    async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
-        # The source is read by its key; the destination holds no version of it.
-        return seen.source if identity.namespace == seen.source.namespace else None
+    async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow:
+        return seen.source
 
     async def _by_id(memory_id: str, **_: Any) -> MemoryRow:
         return seen.source
@@ -124,6 +128,7 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Writes]:
         seen.indexed.extend(rows)
 
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _plain)
+    unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _documented)
     monkeypatch.setattr("server.memory.app.embed_queue.queue_written", _queued)
     monkeypatch.setattr(memory_repo, "get_by_key", _by_key)
@@ -207,6 +212,52 @@ async def test_a_copy_is_written_with_its_search_document(writes: _Writes, copy:
     assert list(document["memory_key_embedding"]) == (await embedder.embed_many([key_text]))[0]
 
 
+# Every label column a source may carry. A copy whose own label names nothing, as every copy
+# with auth off, resets them all.
+LABELLED = {
+    # Written from a read of r1 and stored in A's derived shadow, as the source read
+    # returns it to a reader of both.
+    "shadow": {"namespace": "A~derived", "label_set_id": 7, "input_namespaces": ["r1#0"]},
+    # Stored in A, carrying the removal of a namespace A's default label holds.
+    "removal": {"reach_removed": ["finance#0:default_label"]},
+    # Carrying a removal of b itself.
+    "removal_of_b": {"reach_removed": ["b#2:everyone"]},
+    # Stored in A with a label set, outside a shadow.
+    "label_set": {"label_set_id": 7, "input_namespaces": ["r1#0"]},
+}
+
+
+@pytest.mark.parametrize("label", [{}, *LABELLED.values()], ids=["plain", *LABELLED.keys()])
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_an_unlabelled_copy_carries_no_label_column_of_its_source(
+    writes: _Writes, copy: Any, label: dict[str, Any]
+) -> None:
+    """Fails when a copy whose own label names nothing is written with a label column of
+    its source's, which would make the destination refuse `namespace.snapshot` during an
+    upgrade (`labels_not_in_release`), for no reader's benefit."""
+    writes.source = _row("A").model_copy(update=label)
+    await copy()
+    ((row, document),) = writes.documented
+    assert row["namespace"] == "b" and not label_scope.is_labelled(row)
+    assert (row["derived_from_run"], row["label_set_id"], list(row["reach_removed"])) == ("", 0, [])
+    assert (document["label_set_id"], list(document["reach_removed"])) == (0, [])
+
+
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_a_source_that_cites_a_run_alone_is_copied_without_it(
+    writes: _Writes, copy: Any
+) -> None:
+    """`derived_from_run` alone is no label, since no read checks it: the copy is written,
+    citing no run, so the destination's snapshot carries it."""
+    writes.source = _row("A", derived_from_run="run-1")
+    await copy()
+    ((row, _),) = writes.documented
+    assert (row["namespace"], row["derived_from_run"]) == ("b", "")
+    assert not label_scope.is_labelled(row)
+
+
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
 @pytest.mark.asyncio
 async def test_a_high_sensitivity_copy_has_no_search_document(writes: _Writes, copy: Any) -> None:
@@ -253,6 +304,42 @@ async def test_the_profile_leg_finds_a_profile_copy(
         "o", ["b"], "freeze", top_k=5, lexical=profile_hit_matches, scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [h["label"] for h in hits] == ["deploy/freeze"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("removed", [[], ["finance#0:default_label"]], ids=["plain", "removal"])
+@pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])
+@pytest.mark.asyncio
+async def test_a_stored_source_is_judged_by_the_removals_its_read_returns(
+    writes: _Writes, copy: Any, removed: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source is stored with its removals and read by the server's own statements:
+    fails when the read does not carry `reach_removed` into the row the copy's label is
+    computed from, so the copy would leave the removal's holder out of its label."""
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.insert(
+        "loom.memory", [memory_rows.build_memory_version_row(_row("A", reach_removed=removed))]
+    )
+
+    async def by_key(identity: Any, key: str, **named: Any) -> MemoryRow | None:
+        return await reads.get_by_key(identity, key, ch=ch, **named)
+
+    async def by_id(memory_id: str, **named: Any) -> MemoryRow | None:
+        return await reads.get_by_id(memory_id, ch=ch, **named)
+
+    judged: list[tuple[str, ...]] = []
+
+    async def shared_label(org: str, src: MemoryRow, namespace: str, op: str) -> Any:
+        judged.append(labels.evidence_of(src))
+        return None, "-"
+
+    monkeypatch.setattr(memory_repo, "get_by_key", by_key)
+    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(copy_ops, "_shared_label", shared_label)
+    await copy()
+    assert judged == [tuple(label_scope.removal_holder(e) for e in removed)]
+    ((row, _),) = writes.documented
+    assert (row["namespace"], row["value"]) == ("b", json.dumps(_VALUE))
 
 
 class _Down:

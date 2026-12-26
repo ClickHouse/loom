@@ -1101,8 +1101,9 @@ async def _stage(conn: Any, ch: Any, block: Block) -> Any:
         block.rows,
         block.audits,
         writer=SUBJECT,
-        # The fixture's namespace is the run's own and holds no review rule, so none is read.
+        # The fixture's namespace is the run's own and holds no rule, so none is read.
         rules={(str(row["org"]), str(row["namespace"])): "" for row in block.rows},
+        protection=frozenset(),
         targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
         # Staged as a writer stages them: the lanes build each document from its vectors.
         documents=block.documents,
@@ -1309,7 +1310,9 @@ async def _verify(
                 "delivery settled without failure",
             )
             head = pg_memory.decode_head({**record, "row": json.loads(record["row"])})
-            revision = pg_memory.decode_row(json.loads(record["revision"]), record["content_key"])
+            revision = pg_memory.decode_stored(
+                json.loads(record["revision"]), record["content_key"]
+            )
             audit = json.loads(record["audit"])
             _compare(head, revision, tuple(head), "authority full row")
             if block:

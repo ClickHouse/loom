@@ -43,7 +43,7 @@ import os
 import random
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -302,14 +302,15 @@ async def judge_lme_probes(
     *,
     concurrency: int = 8,
     api_key: str = "",
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Label every probe with LongMemEval's official judge; returns its token usage."""
     from bench.longmemeval import _llm_judge
 
-    usage = {"tin": 0, "tout": 0, "calls": 0}
+    usage: dict[str, Any] = {"tin": 0, "tout": 0, "calls": 0, "per_call": []}
     sem = asyncio.Semaphore(max(1, concurrency))
 
     async def one(p: dict[str, Any]) -> None:
+        call_usage = {"tin": 0, "tout": 0, "calls": 0}
         async with sem:
             label, raw = await _llm_judge(
                 client,
@@ -320,8 +321,13 @@ async def judge_lme_probes(
                 api_key,
                 p["category"],
                 p["abstention"],
-                usage,
+                call_usage,
             )
+        usage["tin"] += call_usage["tin"]
+        usage["tout"] += call_usage["tout"]
+        usage["calls"] += call_usage["calls"]
+        if call_usage["calls"]:
+            usage["per_call"].append((call_usage["tin"], call_usage["tout"]))
         p["label"] = label or "ERROR"
         if label is None:
             p["error"] = raw[:120]
@@ -427,7 +433,7 @@ async def run(args: argparse.Namespace) -> int:
 def _write(
     args: argparse.Namespace,
     probes: list[dict[str, Any]],
-    usage: dict[str, int],
+    usage: Mapping[str, Any],
     harness: str,
     negative_construction: str,
 ) -> int:

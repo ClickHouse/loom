@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch as core_ch
 from server.core import pg
@@ -156,6 +157,9 @@ class _CH(RecordingCH):
     refusal: Exception = field(
         default_factory=lambda: server_error("Not enough privileges", code=497)
     )
+    # Statements ClickHouse fails with a syntax error that quotes each whole, as one that
+    # fails at its first word does.
+    quoted: tuple[str, ...] = ()
     disconnected: bool = False
 
     async def execute(self, sql: str, params: Any = None, settings: Any = None, **kw: Any) -> None:
@@ -163,6 +167,12 @@ class _CH(RecordingCH):
         await super().execute(sql, params, settings, **kw)
         if sql.startswith(self.denied or ("\0",)):
             raise self.refusal
+        if sql.startswith(self.quoted or ("\0",)):
+            raise server_error(
+                f"Syntax error: failed at position 1 ({sql.split()[0]}): {sql}. Expected one "
+                "of: token. (SYNTAX_ERROR)",
+                code=62,
+            )
 
     async def disconnect(self) -> None:
         self.disconnected = True
@@ -478,7 +488,7 @@ async def test_the_beat_rereads_the_surface_after_the_lease(
     async def refresh(ch: Any) -> None:
         ran.append("surface")
 
-    monkeypatch.setattr(boot, "require_session_protection", protect)
+    monkeypatch.setattr(boot, "reassert_session_protection", protect)
     monkeypatch.setattr(leader, "read_holder", holder)
     monkeypatch.setattr(app, "refresh", refresh)
     await boot.refresh_instance_state(object())
@@ -994,6 +1004,42 @@ async def test_a_read_that_fails_closes_the_views_at_once(
     assert len(made) == len(surface_pg.TABLES) and waits == []
     assert executed[-2:] == surface_pg.closed_sql("loom")
     assert surface_pg.scope_sql("loom") not in executed
+
+
+async def test_a_collection_statement_quoted_in_its_failure_shows_no_password(
+    postgres: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A syntax error quotes the collection's statement as sent, the role's password among
+    its keys: the closed reason and the log keep the other keys and cut the password."""
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    ch = _fresh()
+    ch.quoted = ("CREATE NAMED COLLECTION",)
+    reason = (await app.point(ch, rotate=True)).closed
+    assert reason.startswith("Code: 62. DB::Exception: Syntax error")
+    assert f"user = '{ROLE}', password = '…'" in reason
+    assert "drawn" not in reason and "drawn" not in caplog.text
+    assert "the SQL surface admits no row" in caplog.text
+    assert app.closed() == reason
+    assert ch.executed()[-2:] == surface_pg.closed_sql("loom")
+
+
+async def test_a_close_that_fails_after_a_quoted_failure_chains_no_password(
+    postgres: dict[str, Any],
+) -> None:
+    """The views are closed after the failure is quoted, not while it is handled: a close
+    that fails then raises alone, and its traceback carries no statement of the setup."""
+    import traceback
+
+    ch = _fresh()
+    ch.quoted = ("CREATE NAMED COLLECTION",)
+    ch.denied = (surface_pg.closed_sql("loom")[0],)
+    with pytest.raises(DatabaseError) as raised:
+        await app.point(ch, rotate=True)
+    assert "Not enough privileges" in str(raised.value)
+    assert raised.value.__context__ is None
+    assert "drawn" not in "".join(traceback.format_exception(raised.value))
 
 
 def _analyst_compute(

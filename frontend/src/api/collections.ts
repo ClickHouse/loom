@@ -60,14 +60,14 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
-  /** Its label settings; null while each holds its default. */
-  label_settings?: LabelSettings | null;
   /** "deny" when facet counts and group-by on its person facets are refused; null when it
    *  could not be read, absent from a server a release behind. */
   facet_person_grouping?: PersonGrouping | null;
   /** Whether people's writes into it are labelled from what their runs read; null when it
    *  could not be read, absent from a server a release behind. */
   label_person_writes?: boolean | null;
+  /** Its label settings; null while each holds its default. */
+  label_settings?: LabelSettings | null;
 }
 
 /** `collection.settings_set`'s answer: the archive as stored, the count of the call's
@@ -79,10 +79,10 @@ export interface CollectionSettingsResult {
   preferred_namespaces: string[];
   archived_down_rank_factor: number | null;
   attribution_preview?: AttributionPreview | null;
-  label_preview?: LabelPreview | null;
-  label_settings?: LabelSettings | null;
   /** The labelling of people's writes as the call stored it; null when it sent none. */
   label_person_writes?: boolean | null;
+  label_preview?: LabelPreview | null;
+  label_settings?: LabelSettings | null;
   ignored_args?: string[];
 }
 

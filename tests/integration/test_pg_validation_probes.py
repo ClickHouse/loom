@@ -15,6 +15,7 @@ from server.core import pg
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
 from tests.integration._pg_plans import Statement, plan_nodes, record_statements
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -193,6 +194,7 @@ async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -
         if "session" not in scope:
             await _head(conn, "k", 8, value="elsewhere", **scope)
     await _head(conn, "other", 10, value="not asked")
+    await seal_as_boot(conn)
     ident, missing = ("n", "a", "u", "k"), ("n", "a", "u", "missing")
 
     served = await pg_memory.chunk_heads("o", [ident, missing])
@@ -244,6 +246,7 @@ async def _an_org_of_heads(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[S
             org,
             count,
         )
+    await seal_as_boot(conn)
     await conn.execute("ANALYZE loom.memory_current")
     await conn.execute("ANALYZE loom.memory_journal")
     return record_statements(conn, monkeypatch)

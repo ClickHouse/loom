@@ -359,7 +359,7 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
     stored.append(_edge_row("assumption/pg"))
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
-        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-"), "human:a")}
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a")}
 
     monkeypatch.setattr(upstream, "successor_chains", successor_chains)
     plan = await upstream_settle.plan_link(
@@ -411,7 +411,7 @@ async def test_a_reaffirm_keeps_the_declaration(
     )
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
-        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-"), "human:a")}
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a")}
 
     monkeypatch.setattr(upstream, "successor_chains", successor_chains)
     plan = await _plan(
@@ -472,7 +472,7 @@ async def test_a_repoint_removes_every_authors_row_of_the_old_edge(
     )
 
     async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
-        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-"), "human:a")}
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a")}
 
     monkeypatch.setattr(upstream, "successor_chains", successor_chains)
     stored = [

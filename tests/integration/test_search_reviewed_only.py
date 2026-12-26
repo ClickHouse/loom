@@ -51,9 +51,8 @@ class _Space:
         return dict(answer.json())
 
     async def write(self, key: str, text: str) -> str:
-        row = await self.call(
-            "memory.set", self.writer, namespace=NS, agent="exporter", memory_key=key, value=text
-        )
+        fact = {"namespace": NS, "agent": "exporter", "memory_key": key, "value": text}
+        row = await self.call("memory.set", self.writer, **fact, wait_for_verdict=True)
         return str(row["memory_id"])
 
     async def review(self, memory_id: str, *, revoke: bool = False, by: str = "") -> None:
@@ -170,6 +169,49 @@ async def test_a_review_revoked_while_searches_run_is_never_served_after_it(
     assert late and not any(target in served for served in late)
     # The other rows are still served, on first pages and on later ones.
     assert set().union(*late) == set(keys) - {target}
+
+
+async def test_an_accepted_proposal_is_served_by_the_search_after_the_accept(
+    space: _Space, mint_test_token: Any
+) -> None:
+    """An acceptance by a person other than the proposer attests the row. Fails when the
+    first `reviewed_only` search sent after the accept answered leaves the row out, or
+    serves it with `verified` false: the repair of a search copy reaches a row only
+    minutes after its last version."""
+    key = "accepted"
+    wrote = await space.call(
+        "memory.set",
+        space.writer,
+        namespace=NS,
+        agent="exporter",
+        memory_key=key,
+        value=f"{TOPIC} ({key}).",
+        proposed=True,
+    )
+    assert wrote["status"] == "proposed", wrote
+    # The proposal's search copy is stored: the accept changes that row and writes no other.
+    await space.served({key}, reviewed_only=False, include_proposed=True)
+    administrator = mint_test_token(
+        org=space.org,
+        namespaces=[NS],
+        roles=["admin"],
+        subject="ada@loom.test",
+        is_service_account=False,
+    )
+    decided = await space.call(
+        "memory.proposal_decide",
+        administrator,
+        namespace=NS,
+        memory_keys=[key],
+        decision="accept",
+        approved_sha256={key: wrote["content_sha256"]},
+    )
+    assert decided["decided"] == 1, decided
+    out = await space.search()
+    assert [(h["memory_key"], h["verified"]) for h in out["results"]] == [(key, True)], (
+        out.get("retrieval_work"),
+        out.get("degraded"),
+    )
 
 
 # not settings: the namespace's rows, of which one in a hundred is reviewed; the page

@@ -646,6 +646,31 @@ async def test_a_refresh_with_an_unchanged_digest_writes_nothing(world) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_a_turn_that_reads_every_selected_resource_begins_a_listing(world) -> None:
+    """Fails when a turn that checks access alone, or reads the text of some resources,
+    is taken to list the registration from its start, which would put that turn's count
+    in place of its last complete listing; or when a first turn, or one a refresh request
+    makes read every resource, is not."""
+    first, _ = await world.turn()
+    assert first.walk_began
+    world.stored = {_uri(i) for i in _IDS}
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    checked, _ = await world.turn(_detail(old))
+    assert world.worker.calls[-2:] == [("check", "doc:one"), ("check", "doc:two")]
+    assert not checked.walk_began
+    world.src = _source(mode="selected_refresh", interval_seconds=600)
+    some = _detail(old)
+    some[WORKER_COPIES][resource_digest("doc:two")]["copied_at"] = datetime.now(UTC).isoformat()
+    refreshed, _ = await world.turn(some)
+    assert world.worker.calls[-2:] == [("copy", "doc:one"), ("check", "doc:two")]
+    assert not refreshed.walk_began
+    world.src = _source()
+    asked, _ = await world.turn(_detail(old), requested=_ASKED)
+    assert world.worker.calls[-2:] == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert asked.walk_began
+
+
+@pytest.mark.asyncio
 async def test_a_snapshot_copy_has_its_access_checked_without_its_content(world) -> None:
     world.stored = {_uri(i) for i in _IDS}
     old = datetime.now(UTC) - timedelta(seconds=2000)
@@ -824,7 +849,8 @@ async def test_a_plain_denial_of_an_uncopied_resource_waits_half_the_window(worl
 
 @pytest.fixture
 def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """The registration's end: its lease, queue, push retirement, row and state writes."""
+    """The registration's end: its lease, queue, push retirement, row, extractor audits'
+    retirement and state writes."""
     from contextlib import asynccontextmanager
 
     w = source_sync_worker
@@ -845,7 +871,11 @@ def ending(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def state(org, namespace, name, *, source_id, state_value, detail) -> None:
         events.append(("state", name, detail))
 
+    async def audits(org, namespace, names, **_) -> None:
+        events.append(("audits", namespace, tuple(names)))
+
     monkeypatch.setattr(w.source_ops, "sources_lease", lease)
+    monkeypatch.setattr(w.source_ops.audit_store, "retire_sources", audits)
     monkeypatch.setattr(w.source_ops, "_queue_removal", queue)
     from server.knowledge.app import source_push
 
@@ -873,6 +903,9 @@ async def test_a_gone_approval_or_account_ends_the_registration(world, ending, l
         ("lease", "team"),
         ("queue", str(_SOURCE)),
         ("row", False, True, history),
+        # Its samples and labels go once its row is inactive, so a source added again
+        # under the name starts from none.
+        ("audits", "team", ("handbook",)),
         ("state", "handbook", {"status": "owner_inactive"}),
     ]
     assert not world.worker.calls and not world.retired
@@ -1310,14 +1343,22 @@ async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> Non
 
 
 def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys) -> None:
+    """Fails when the command starts its pass without the source worker directory open, or
+    before it read the revocation list and the signing keyring a crawl turn is judged
+    on."""
     import argparse
     from contextlib import asynccontextmanager
 
+    from server import boot
     from server.cli import knowledge as cli
     from server.knowledge.app import mcp_worker_runtime
 
     seen: list[Any] = []
     result = source_sync.PassResult()
+
+    async def snapshots() -> list[Any]:
+        seen.append("snapshots")
+        return []  # no loop to stop: the reads are stood in
 
     @asynccontextmanager
     async def runtime(path: str):
@@ -1330,13 +1371,14 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys)
         return result
 
     monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/routes.json")
+    monkeypatch.setattr(boot, "start_token_snapshots", snapshots)
     monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
     monkeypatch.setattr(source_sync, "run_sync", run_sync)
     monkeypatch.setattr(cli, "_record", AsyncMock())
     monkeypatch.setattr(cli, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
     args = argparse.Namespace(org="org", namespace="team", source="", full=False)
     assert cli._cmd_sync(args) == 0
-    assert seen == [("open", "/routes.json"), "sync", "closed"]
+    assert seen == ["snapshots", ("open", "/routes.json"), "sync", "closed"]
     assert "stopped at" not in capsys.readouterr().out
     # A pass its bound stopped names the bound: the document limit, else the time limit.
     result.cut_on("documents")
@@ -1344,15 +1386,13 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys)
     assert (
         capsys.readouterr()
         .out.rstrip()
-        .endswith("; stopped at the per-pass document limit, run again to go on")
+        .endswith("; stopped at the document limit, run again to go on")
     )
     result = source_sync.PassResult()
     result.cut_on("time")
     assert cli._cmd_sync(args) == 0
     assert (
-        capsys.readouterr()
-        .out.rstrip()
-        .endswith("; stopped at the per-pass time limit, run again to go on")
+        capsys.readouterr().out.rstrip().endswith("; stopped at the time limit, run again to go on")
     )
 
 
@@ -1363,6 +1403,7 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     import argparse
     from contextlib import asynccontextmanager
 
+    from server import boot
     from server.cli import knowledge as cli
     from server.knowledge.app import mcp_worker_runtime
 
@@ -1375,6 +1416,7 @@ def test_sync_prints_the_held_count(monkeypatch, capsys) -> None:
     async def run_sync(**_kw: Any) -> Any:
         return result
 
+    monkeypatch.setattr(boot, "start_token_snapshots", AsyncMock(return_value=[]))
     monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
     monkeypatch.setattr(source_sync, "run_sync", run_sync)
     monkeypatch.setattr(cli, "_record", AsyncMock())
@@ -1540,7 +1582,9 @@ async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch
     monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
     started = time.monotonic()
     whole = PassBudget(started, started + 60)
-    await source_sync._sync_mirrored([native, copied], {}, whole, source_sync.PassResult())
+    await source_sync._sync_mirrored(
+        [native, copied], {}, source_sync.Pass(budget=whole, left=0), source_sync.PassResult()
+    )
     assert turned == [copied.source_id]
 
 
@@ -2593,8 +2637,9 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
 ) -> None:
     """Fails when a turn with no hinted read drops the stored time from the namespace's
     row, when a turn with one does not replace it there and record it under the mirror,
-    when the namespace's row gains anything else of a turn's bookkeeping, or when a row
-    written without the key (as a build without it writes one) is given a time."""
+    when the namespace's row gains anything else of a turn's bookkeeping beside the time of
+    its last ok turn, or when a row written without the key (as a build without it writes
+    one) is given a time."""
     writes: dict[tuple[str, str], dict[str, Any]] = {}
 
     async def write_state(org, namespace, key, *, source_id, state_value, detail) -> None:
@@ -2607,7 +2652,8 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
     quiet = source_sync.TurnResult(mirror=_MIRROR, kind_state={WORKER_COPIES: {}})
     await source_sync._write_mirrored_state(src, {}, quiet, stored, {})
     row = writes[("team", "handbook")]
-    assert row[HINTED_AT] == first and set(row) == {"last_synced_at", "status", HINTED_AT}
+    assert row[HINTED_AT] == first
+    assert set(row) == {"last_synced_at", "last_ok_at", "status", HINTED_AT}
 
     hinted = source_sync.TurnResult(mirror=_MIRROR, kind_state={HINTED_AT: later})
     await source_sync._write_mirrored_state(src, {}, hinted, stored, {})
@@ -2616,7 +2662,7 @@ async def test_the_namespace_row_keeps_the_hint_time_until_a_turn_records_a_late
 
     without = {"detail": json.dumps({"status": "ok", "last_synced_at": first})}
     await source_sync._write_mirrored_state(src, {}, quiet, without, {})
-    assert set(writes[("team", "handbook")]) == {"last_synced_at", "status"}
+    assert set(writes[("team", "handbook")]) == {"last_synced_at", "last_ok_at", "status"}
 
 
 class _Companion(_PacedWorker):

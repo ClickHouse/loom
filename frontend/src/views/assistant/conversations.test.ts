@@ -167,6 +167,30 @@ describe("stored conversations", () => {
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
   });
 
+  // Fails when a reload loses the run a label names, so the thumbs leave a stored answer,
+  // or keeps a run field in another shape.
+  it("keeps a stored completion's run, and only the run fields that read as one", () => {
+    const run = `assistant-${"0".repeat(32)}`;
+    const labelled = {
+      costUsd: null,
+      costStatus: "unknown" as const,
+      durationMs: 900,
+      runId: run,
+      feedbackRecorded: true,
+      feedbackNoteChars: 500,
+    };
+    const odd = { ...labelled, runId: 7, feedbackRecorded: "yes" };
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), completion: labelled },
+        { ...turn(1), completion: odd as never },
+      ]),
+    );
+    const [kept, dropped] = readConversation("c1", alice)?.turns ?? [];
+    expect(kept.completion).toEqual(labelled);
+    expect(dropped.completion).toEqual({ costUsd: null, costStatus: "unknown", durationMs: 900 });
+  });
+
   it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
     const labelled = {
       op: "knowledge.search",

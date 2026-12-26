@@ -7,7 +7,6 @@ the eleven fields its rows read — never `content_preview`."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from server.knowledge.api import models_knowledge as knowledge
 from server.knowledge.app.document_reads import _LIST_ALWAYS
 from server.memory.api import models_crud as memory_crud
 from server.operations import read_projection
+from tests.unit._page_lists import page_list
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,9 +37,9 @@ def _row(**over):
     return knowledge._KnowledgeListEntry(**base)
 
 
-def test_the_rows_share_one_projected_base() -> None:
-    assert issubclass(knowledge._KnowledgeListEntry, read_projection.ProjectedRow)
-    assert issubclass(memory_crud._MemoryListEntry, read_projection.ProjectedRow)
+def test_a_memory_get_answer_extends_the_projected_base() -> None:
+    # The list rows' base is held by PROJECTED (`test_every_list_is_projectable.py`); this
+    # answer is one row, not a list.
     assert issubclass(memory_crud.MemoryGetOutput, read_projection.ProjectedRow)
 
 
@@ -64,6 +64,30 @@ def test_a_projected_knowledge_row_drops_unrequested_fields() -> None:
         read_projection.resolve(knowledge._KnowledgeListEntry, ["nope"], always=_LIST_ALWAYS)
 
 
+def test_a_projected_memory_entry_keeps_its_code_state() -> None:
+    """A caller names the fields it wants without naming `code_state`, which a replica a
+    build behind would refuse; an entry with no linked code says nothing of it."""
+
+    def entry(**over):
+        row = memory_crud._MemoryListEntry(
+            memory_key="k",
+            memory_type="semantic",
+            confidence=1.0,
+            version=1,
+            created_at="2026-09-19T00:00:00Z",
+            value="v",
+            **over,
+        )
+        row._projection = read_projection.resolve(
+            memory_crud._MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+        )
+        return row.model_dump()
+
+    code = {"code_state": "changed", "changed_since": "c0ffee"}
+    assert entry(**code) == entry() | code
+    assert not code.keys() & entry().keys()
+
+
 def test_knowledge_list_takes_fields() -> None:
     inp = knowledge.KnowledgeListInput(org="o", namespace="n", fields=["title"])
     assert inp.fields == ["title"]
@@ -72,9 +96,7 @@ def test_knowledge_list_takes_fields() -> None:
 
 def test_the_library_page_asks_for_the_fields_its_rows_read() -> None:
     src = (_ROOT / "frontend/src/views/Documents.tsx").read_text()
-    start = src.index("LIBRARY_LIST_FIELDS = [")
-    body = src[start + len("LIBRARY_LIST_FIELDS = [") : src.index("];", start)]
-    fields = set(json.loads("[" + body.strip().rstrip(",") + "]"))
+    fields = set(page_list("frontend/src/views/Documents.tsx", "LIBRARY_LIST_FIELDS"))
     known = set(knowledge._KnowledgeListEntry.model_fields)
     assert fields <= known, sorted(fields - known)
     assert (

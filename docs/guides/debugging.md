@@ -80,8 +80,10 @@ Spans go to `default.otel_traces` (in `LOOM_CLICKSTACK_DATABASE` when it is set)
 [Langfuse](../features/integrations/langfuse.md).
 
 > **Note:** the ledger never stores query text. `loom.agent_events` replaces every
-> free-text argument with a `sha256:<16 hex>/<length>` shape. To see what was asked, use
-> the search trace log below or your own client log.
+> free-text argument with a `sha256:<16 hex>/<length>` shape, and keeps only the length,
+> under `_withheld`, of a document's text, a memory value or a text that reads as high
+> ([security](../architecture/security.md#secrets)). To see what was asked, use the search
+> trace log below or your own client log.
 
 ## 3. Explain a search answer
 
@@ -91,7 +93,8 @@ to each served hit: the ranking signals and, after a reranker, its move (`rerank
 (`rank_score_pre_rerank`). A row moved down because its linked code changed carries the
 places it moved (`code_changed_places`). A key's newest row served in the place of a
 better-ranked row of that key carries `newest_of_key` and, in `newest_of_key_lift`, how
-far the place's score is above its own.
+far the place's score is above its own. A replaced fact served directly behind the fact
+that replaced it carries `replaced_lift`, how far that place's score is above its own.
 
 ```python
 out = await agent.call("memory.search", {"query": "refund window", "explain": True})
@@ -130,7 +133,10 @@ namespace's default for it, outranks the noise floor shown.
 (default off). `memory.search_trace_log(since_hours=, agent=, run_id=)` returns one row
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
-default is `off`, so by default the rows carry keys and scores without the question).
+default is `off`, so by default the rows carry keys and scores without the question). A
+query Loom composed from stored records is logged only when none of them may be a
+rolling source's copy, so the search `memory.ask` runs to follow an entity always logs an
+empty `query` ([rolling sources](../architecture/source-governance.md#rolling-sources)).
 An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
 not record searches, `own_rows_only` when the caller is not an admin of the namespace
 and so sees only its own searches.
@@ -214,8 +220,51 @@ retrieval. Successful delivery does not establish relevance or correct use.
 - **The audit trail.** `audit.list(event_type=, since=)` reads `loom.audit_log`: who
   changed what, with a per-row content hash. Every write that creates or changes memory
   leaves a hash-only row ([audit](../features/observability/audit.md)).
-- **A run's view.** `run.get(run_id)` returns what a run recalled (`recalled_keys`), what
+- **A run's view.** `run.get(run_id)` returns what a run was served (`recalled_keys`), what
   it wrote, its turns and its cost ([trace and resume](trace-and-resume.md)).
+- **Where its time went.** `loom.write_trace` holds a row per write and per step the write
+  ran after its answer ([below](#where-a-writes-time-went)).
+
+### Where a write's time went
+
+A request has a row in `loom.write_trace` once its durable write of a memory or its shared
+copy, a record, a working memory entry or a conversation message returns. Each step it ran
+after its answer has a row of its own, with `step` set, under the request's `request_id`,
+operation, org and namespace.
+
+| Column          | A request's row                                                                                                                 | A step's row                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `latency_ms`    | Its answer's latency.                                                                                                           | The step's run.               |
+| `accepted_ms`   | From its start to the return of its first durable write.                                                                        | 0                             |
+| `lag_ms`        | 0                                                                                                                               | From its queueing to its end. |
+| `span_ms`       | The wall of each traced span it ran and of its fences' admission and release (`fence.admit`, `fence.release`), summed per name. | The step's own spans.         |
+| `ch_statements` | Its own ClickHouse statements; `loom.agent_events` also counts those its steps sent before its row.                             | The step's own.               |
+| `provider_ms`   | Its wait on model providers.                                                                                                    | The step's own.               |
+| `failed`        | It failed after its durable write.                                                                                              | It raised.                    |
+
+- `accepted_ms` ends when its first durable write returns, so a `memory.set` that then
+  supersedes the peers it refines is accepted when its own row landed.
+- Spans nest and run concurrently, so the walls in `span_ms` overlap. The trace waterfall
+  does not show the fence spans.
+- A span a write did not run has no key in `span_ms`, and a missing key reads as 0: filter
+  with `mapContains`, as below, to count only the rows that hold it.
+- A step that catches its own errors, as the graph projection does, logs them and does not
+  set `failed`.
+- The rows hold no content or caller; `request_id` joins `loom.agent_events`.
+- A [marked request](../architecture/live-broker.md#marked-requests) has no row, and neither
+  does a write refused before its durable write, such as one whose fence admission failed:
+  `loom.agent_events` holds the refused ones.
+- `LOOM_WRITE_TRACE_ENABLED=false` writes no rows; it is on by default.
+
+```sql
+SELECT operation, count() AS writes,
+       quantile(0.5)(latency_ms) AS p50_ms, quantile(0.5)(accepted_ms) AS accepted_p50_ms,
+       quantileIf(0.5)(span_ms['memory.write.insert'],
+                       mapContains(span_ms, 'memory.write.insert')) AS insert_p50_ms
+FROM loom.write_trace
+WHERE org = 'acme' AND step = '' AND ts > now() - INTERVAL 1 HOUR
+GROUP BY operation ORDER BY writes DESC
+```
 
 ## Related
 

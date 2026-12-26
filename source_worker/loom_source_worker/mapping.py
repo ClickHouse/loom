@@ -39,7 +39,7 @@ PLACEHOLDER = "$value"
 # A live operation's parameter, `{"$param": name}`.
 PARAM = "$param"
 Placeholder = Literal[
-    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size"
+    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size", "mailbox"
 ]
 DateFormat = Literal["iso8601", "epoch_s", "epoch_ms"]
 MediaType = Literal["text/plain", "text/markdown", "text/html"]
@@ -357,10 +357,63 @@ class Pacing(_Model):
     concurrency: int = Field(1, ge=1, le=8)
 
 
+_ColumnName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+ColumnType = Literal["string", "integer", "number", "boolean", "datetime", "json"]
+CredentialMode = Literal["service", "connected", "obo", "none"]
+
+
+class LiveColumn(_Model):
+    """One column of a live operation's rows: the value at `path` of one result
+    element, kept when its JSON type is the column's."""
+
+    name: _ColumnName
+    path: PathSpec
+    type: ColumnType = "string"
+
+    @model_validator(mode="after")
+    def _one_value(self) -> LiveColumn:
+        if isinstance(self.path, str) and jsonpath.Star in jsonpath.parse(self.path):
+            raise ValueError("a column reads one value")
+        return self
+
+
+class LiveItemRoles(_Model):
+    """The columns that make a row an item: its id and title, and the columns that hold
+    its link, status, update time and placement, each named once in the operation's
+    `columns`."""
+
+    id: _ColumnName
+    title: _ColumnName
+    url: _ColumnName | None = None
+    status: _ColumnName | None = None
+    updated_at: _ColumnName | None = None
+    placement: _ColumnName | None = None
+
+    def named(self) -> set[str]:
+        return {name for name in self.model_dump().values() if name is not None}
+
+
+def _required_string(parameters: dict[str, Any], name: str) -> bool:
+    """Whether the parameter schema requires `name` as a string."""
+    prop, required = parameters["properties"].get(name), parameters.get("required")
+    return (
+        isinstance(prop, dict)
+        and prop.get("type") == "string"
+        and isinstance(required, list)
+        and name in required
+    )
+
+
 class LiveOp(_Model):
     """A named read a live query runs against the upstream. Its call names its
     parameters as `{"$param": name}` alone; `parameters` is their schema (the budget's
-    subset), and `golden` the parameters of a run that must answer."""
+    subset), and `golden` the parameters of a run that must answer.
+
+    `kind` says what the call answers: rows (`query`), the one row of an exact `id`
+    (`get`), the state of a system (`status`) or items that match a `query` (`search`).
+    `credential_mode` is whose credential the call is sent with, and `columns` how
+    each result element becomes a row: none is one `value` column holding the
+    element's JSON. `max_rows` and `max_result_bytes` bound what one call answers."""
 
     name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
     description: Annotated[str, StringConstraints(min_length=1, max_length=300)]
@@ -372,17 +425,42 @@ class LiveOp(_Model):
     golden: dict[str, Any]
     cache_ttl_s: int = Field(0, ge=0, le=3600)
     deadline_s: int = Field(10, ge=1, le=30)
+    kind: Literal["query", "get", "status", "search"] = "query"
+    credential_mode: CredentialMode = "service"
+    columns: tuple[LiveColumn, ...] = Field((), max_length=64)
+    item: LiveItemRoles | None = None
+    max_rows: int = Field(100, ge=1, le=1000)
+    max_result_bytes: int = Field(1_048_576, ge=1024, le=4_000_000)
 
     @model_validator(mode="after")
     def _coherent(self) -> LiveOp:
         properties = self.parameters.get("properties")
         if named(self.call) or not isinstance(properties, dict):
             raise ValueError("a live operation names the parameters its schema declares")
-        params = {str(marked[PARAM]) for marked in _marked(self.call.model_dump(), PARAM)}
+        # The JSON form, whose lists hold an HTTP call's path parts.
+        dumped = self.call.model_dump(mode="json")
+        params = {str(marked[PARAM]) for marked in _marked(dumped, PARAM)}
         if not params <= properties.keys():
             raise ValueError("a live operation names the parameters its schema declares")
+        if (
+            isinstance(self.call, HttpCall)
+            and self.call.method == "POST"
+            and not self.call.read_post
+        ):
+            raise ValueError("a live operation's POST is marked a read")
         if self.result == "text" and self.result_path is not None:
             raise ValueError("a text result has no paths")
+        columns = {column.name for column in self.columns}
+        if len(columns) != len(self.columns):
+            raise ValueError("a column is named once")
+        if self.item is not None and not self.item.named() <= columns:
+            raise ValueError("an item's roles name the operation's columns")
+        if self.kind == "get" and not _required_string(self.parameters, "id"):
+            raise ValueError("a get operation takes a required string id")
+        if self.kind == "search" and (
+            not _required_string(self.parameters, "query") or self.item is None
+        ):
+            raise ValueError("a search operation takes a required string query and maps items")
         try:
             Draft202012Validator.check_schema(self.parameters)
             valid = Draft202012Validator(self.parameters).is_valid(self.golden)
@@ -514,8 +592,8 @@ class Listing(_Bound):
     @model_validator(mode="after")
     def _coherent(self) -> Listing:
         named = self._call_placeholders()
-        if named & {"document_id", "parent"}:
-            raise ValueError("a listing names no document")
+        if named & {"document_id", "parent", "mailbox"}:
+            raise ValueError("a listing names no document and no mailbox")
         _paged(
             named,
             self.items_path,
@@ -544,6 +622,51 @@ class Removed(_Model):
         return self
 
 
+MailboxType = Literal["shared", "group", "list", "resource", "user"]
+CredentialScope = Literal["mailboxes", "wider", "unscoped"]
+_Address = Annotated[
+    str, StringConstraints(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+]
+
+
+class Mailboxes(_Model):
+    """A mail source's mailboxes and how the worker reads each one's evidence: one call a
+    mailbox, its `mailbox` placeholder the address, its result read as `result` says. The
+    type, whether it was converted from a user mailbox and what the credential reaches are
+    read through their paths and named through their tables. A type or scope no table
+    names, or whose path the mapping leaves out, reads as unreported: the server then reads
+    the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
+    Without `converted_path`, or at a value `converted_from_user` does not name, the
+    mailbox reads as not converted."""
+
+    addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
+    call: ToolCall
+    result: Literal["structured", "json_text"] = "structured"
+    type_path: PathSpec | None = None
+    types: dict[_Word, MailboxType] = Field(default_factory=dict, max_length=64)
+    converted_path: PathSpec | None = None
+    # The values at `converted_path` that say the mailbox was a user mailbox.
+    converted_from_user: tuple[_Word, ...] = Field((), max_length=16)
+    scope_path: PathSpec | None = None
+    scopes: dict[_Word, CredentialScope] = Field(default_factory=dict, max_length=16)
+
+    @model_validator(mode="after")
+    def _coherent(self) -> Mailboxes:
+        if any(a != a.lower() for a in self.addresses) or len(set(self.addresses)) != len(
+            self.addresses
+        ):
+            raise ValueError("mailboxes: each address is written lower-cased, once")
+        names = named(self.call)
+        if "mailbox" not in names or not names <= {"mailbox", "scope"}:
+            raise ValueError("mailboxes: the call names the mailbox placeholder, and scope at most")
+        for path, table in (("type_path", self.types), ("scope_path", self.scopes)):
+            if (getattr(self, path) is None) != (not table):
+                raise ValueError(f"mailboxes: {path} goes with its table of values")
+        if (self.converted_path is None) != (not self.converted_from_user):
+            raise ValueError("mailboxes: converted_path goes with converted_from_user")
+        return self
+
+
 class Mapping(_Model):
     version: Literal[1, 2]
     link_origins: Annotated[tuple[str, ...], Field(max_length=32)]
@@ -563,6 +686,8 @@ class Mapping(_Model):
     # read through before any path of the fetch is.
     fields: FieldsSpec | None = None
     api_version: ApiVersion | None = None
+    # A mail source's mailboxes, whose evidence each turn reads and reports.
+    mailboxes: Mailboxes | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mapping:
@@ -624,13 +749,15 @@ class Mapping(_Model):
 
     def calls(self) -> Iterator[Call]:
         """Every call the mapping makes: the fetch and its follow-ups, the listing and
-        its levels, and the live operations."""
+        its levels, the live operations, and the mailboxes' evidence call."""
         yield self.fetch.call()
         yield from (follow_up.call for follow_up in self.fetch.follow_ups)
         if self.listing is not None:
             yield self.listing.call()
             yield from (level.call for level in self.listing.levels)
         yield from (op.call for op in self.live_ops)
+        if self.mailboxes is not None:
+            yield self.mailboxes.call
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:
@@ -703,10 +830,17 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "error_states": [],
         "link_pattern": None,
         "live_ops": [],
+        "live_ops[].kind": "query",
+        "live_ops[].credential_mode": "service",
+        "live_ops[].columns": [],
+        "live_ops[].item": None,
+        "live_ops[].max_rows": 100,
+        "live_ops[].max_result_bytes": 1_048_576,
         "pacing": None,
         "conformance": None,
         "fields": None,
         "api_version": None,
+        "mailboxes": None,
     }
 )
 # The version 1 fetch keys a mapping is hashed without when it does not name them, so a
@@ -774,19 +908,38 @@ def definition_digest(tool: ToolDefinition) -> str:
 _NO_VALUE = object()
 
 
-def fill(template: Any, values: abc.Mapping[str, Any], marker: str = PLACEHOLDER) -> Any:
+def fill(
+    template: Any,
+    values: abc.Mapping[str, Any],
+    marker: str = PLACEHOLDER,
+    *,
+    keep_empty: bool = False,
+) -> Any:
     """The template with each placeholder, `{marker: name}`, replaced by its value. A
-    placeholder whose value is absent or empty drops its key, or its place in a list."""
+    placeholder whose value is absent or None drops its key, or its place in a list, and
+    so does one whose value is "" unless `keep_empty`."""
     if isinstance(template, dict):
         if marker in template:
             value = values.get(template[marker])
-            return _NO_VALUE if value is None or value == "" else value
-        filled = {key: fill(value, values, marker) for key, value in template.items()}
+            dropped = value is None or (value == "" and not keep_empty)
+            return _NO_VALUE if dropped else value
+        filled = {
+            key: fill(value, values, marker, keep_empty=keep_empty)
+            for key, value in template.items()
+        }
         return {key: value for key, value in filled.items() if value is not _NO_VALUE}
     if isinstance(template, list):
         return [
             value
-            for value in (fill(item, values, marker) for item in template)
+            for value in (fill(item, values, marker, keep_empty=keep_empty) for item in template)
             if value is not _NO_VALUE
         ]
     return template
+
+
+def fill_typed(template: Any, values: abc.Mapping[str, Any]) -> Any:
+    """A live operation's template with each `{"$param": name}` replaced by its typed
+    value. A parameter that is absent or None drops its key, or its place in a list;
+    any other value, 0, false and "" included, goes in as it is, so the upstream never
+    applies its own default in place of one the caller sent."""
+    return fill(template, values, PARAM, keep_empty=True)

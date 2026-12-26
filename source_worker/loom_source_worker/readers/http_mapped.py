@@ -4,10 +4,13 @@ the profile's credential reaches alone.
 
 A request is the one the mapping pins: its method, its path parts and query keys, its
 fixed headers and its body, with only the mapping's placeholders filled in. A POST goes
-only where the mapping marks it a read. An answer keeps its class: a rate limit and an
-outage end the turn, and a denial or a missing document costs that document
-(`upstream_http.classify`). The error states of the mapping are matched first, against
-the answer's status of 400 or more as its error flag and its body as its one text.
+only where the mapping marks it a read. An answer keeps its class: a rate limit ends the
+turn, an outage at a fetch costs that document until such fetches in a row end it, and
+a denial or a missing document costs that document (`upstream_http.classify`). The
+error states of the mapping are matched first, against the answer's status of 400 or
+more as its error flag and its body as its one text: a success read as text decoded in
+the character set it declares, a character set the reader does not decode being
+`protocol`, and every other answer as UTF-8. Bytes that do not decode are replaced.
 
 A mapping's `api_version` is read from the answer header it names on every answer that
 carries it, or from its JSON path in the first success of its binding in a turn whose
@@ -21,48 +24,18 @@ import json
 import re
 from collections import abc
 from typing import Any, Final
-from urllib.parse import quote, urlencode, urljoin
 
 import httpx
 
 from ..mapping import PLACEHOLDER, Call, HttpCall, Mapping, fill
-from ..mapping_read import found, transport
+from ..mapping_read import found, request_headers, request_target, transport
 from ..sync_types import ReaderError
-from ..upstream_http import Answer, PinnedOrigin, Token, classify
+from ..upstream_http import Answer, PinnedOrigin, Spacing, Token, charset, classify
 from .mapped import MappedSite, Reply, check_version
 
-_ACCEPT: Final = {"json": "application/json", "text": "text/*"}
 # One `<target>; parameters` entry of a `Link` header, and its relation types.
 _LINK: Final = re.compile(r"<([^>]*)>([^<]*)")
 _REL: Final = re.compile(r";\s*rel\s*=\s*(?:\"([^\"]*)\"|([^\s;,]+))", re.IGNORECASE)
-
-
-def _text(value: Any) -> str:
-    """A placeholder's value as a request writes it: a string as it is, a number or a
-    boolean as JSON writes it."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, bool | int | float):
-        return json.dumps(value)
-    raise ReaderError("protocol")
-
-
-def _target(call: HttpCall, values: abc.Mapping[str, Any], marker: str) -> str:
-    """The path and query of `call` with its placeholders filled. A path part with no
-    value refuses; a query key with none is left out."""
-    parts: list[str] = []
-    for part in call.path:
-        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
-        if value is None or value == "":
-            raise ReaderError("protocol")
-        parts.append(quote(_text(value), safe=""))
-    query = []
-    for key, part in call.query.items():
-        value = part if isinstance(part, str) else values.get(part.get(marker, ""))
-        if value is not None and value != "":
-            query.append((key, _text(value)))
-    path = "/" + "/".join(parts)
-    return f"{path}?{urlencode(query, quote_via=quote)}" if query else path
 
 
 def _next_link(headers: httpx.Headers) -> str:
@@ -134,21 +107,21 @@ class HttpBinder:
         deadline: float,
         *,
         marker: str = PLACEHOLDER,
-        at: str = "",
+        link: str = "",
     ) -> Reply:
-        # The walk names only the mapping's requests, and the budget admits a POST only
-        # where the mapping marks it a read: anything else is a defect, refused.
+        # The walk names only the mapping's requests, which is what holds a GET or a HEAD
+        # to them. The budget admits a POST only where the mapping marks it a read, and
+        # a tool call is no request: either is a defect, refused.
         if not isinstance(call, HttpCall) or (call.method == "POST" and not call.read_post):
             raise ReaderError("tool_not_allowed")
-        target = _target(call, values, marker)
-        if at:
-            # A next page the upstream named: a page of the origin, never another.
-            target = self._origin.path_of(urljoin(self._origin.origin + target, at)) or ""
+        target = request_target(call, values, marker)
+        if link:
+            # A next page the upstream named, which the walk resolved against the page
+            # that named it: a page of the origin, never another.
+            target = self._origin.path_of(link) or ""
             if not target:
                 raise ReaderError("protocol")
-        # The mapping's own headers replace the default `accept` in any spelling.
-        headers = httpx.Headers({"accept": _ACCEPT[call.result]})
-        headers.update(call.headers)
+        headers = request_headers(call)
         headers.update(self._asked)
         answer = await self._origin.request(
             call.method,
@@ -160,19 +133,28 @@ class HttpBinder:
             token=self._token,
             every_status=True,
         )
+        refusal = classify(answer)
         structured = None
-        if call.result == "json" and 200 <= answer.status < 300 and not answer.cut:
+        text = answer.body.decode("utf-8", "replace")
+        if refusal is None and call.result == "json":
             try:
                 structured = json.loads(answer.body)
             except (ValueError, RecursionError):
                 structured = None
+        elif refusal is None:
+            # A text result is read in the character set its answer declares.
+            try:
+                text = answer.body.decode(charset(answer.headers), "replace")
+            except ReaderError as e:
+                refusal = e
         self._check_version(call, answer, structured)
         return Reply(
             structured,
-            [answer.body.decode("utf-8", "replace")],
+            [text],
             answer.status >= 400,
-            classify(answer),
+            refusal,
             _next_link(answer.headers),
+            self._origin.origin + target,
         )
 
 
@@ -183,5 +165,6 @@ class HttpSite(MappedSite):
 
     kind = "http"
 
-    def binder(self, origin: PinnedOrigin, token: Token | None) -> HttpBinder:
+    def binder(self, origin: PinnedOrigin, token: Token | None, spacing: Spacing) -> HttpBinder:
+        # Each call is one request, which the reader spaces itself.
         return HttpBinder(self.mapping, origin, token=token)

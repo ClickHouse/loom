@@ -18,7 +18,7 @@ async def test_private_costs_are_confined_to_the_mirror() -> None:
     from server.observability import cost_accumulator, events
 
     client = get_client()
-    org, mirror = unique_org("private-costs"), new_mirror_name()
+    org, mirror, source_id = unique_org("private-costs"), new_mirror_name(), "src-private"
     set_query_tag("test.private_source_accounting")
     before = events.get_emitter().stats()
     try:
@@ -27,7 +27,9 @@ async def test_private_costs_are_confined_to_the_mirror() -> None:
             cost_accumulator.report_embed("fake-ngram-1024", 2)
             bag = request_work.begin()
             with private_sync.scope():
-                async with private_sync.mirror_costs(org, mirror, "knowledge_source_sync"):
+                async with private_sync.mirror_costs(
+                    org, mirror, "knowledge_source_sync", source_id=source_id
+                ):
                     cost_accumulator.report_embed("fake-ngram-1024", 17)
                     cost_accumulator.report_charge("fake-echo-1", 0.25)
                     request_work.note_ch_summary({"read_rows": 10000, "read_bytes": 90000})
@@ -50,6 +52,8 @@ async def test_private_costs_are_confined_to_the_mirror() -> None:
         assert int(row["llm_calls"]) == 1
         assert float(row["upstream_cost_usd"]) == 0.25
         assert row["operation"] == "worker.knowledge_source_sync"
+        # Booked to the source, which a platform admin's catalogue spend sums.
+        assert row["args"] == {"source_id": source_id}
         assert (
             await client.query_all(
                 "SELECT * FROM loom.agent_events WHERE org = {org:String}", {"org": org}

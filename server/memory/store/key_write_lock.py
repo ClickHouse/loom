@@ -34,6 +34,13 @@ def lock_name(
     return "memory_key/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
 
 
+def record_lock_name(org: str, namespace: str, schema_name: str, memory_key: str) -> str:
+    """The lock of a record key, one for its target and the target's derived shadow, as
+    `lock_name` is for a memory key."""
+    ident = "\x1f".join((org, naming.target_of(namespace), schema_name, memory_key))
+    return "memory_record/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
+
+
 class KeyBusy(PreconditionFailedError):
     """409 — another conditional write held the key's lock past the wait. Nothing was
     read of the row, so the same write may be made again."""
@@ -83,6 +90,12 @@ class KeyWriteLocks:
         wait by default). KeyBusy when another holder keeps it past the wait. Under the
         Postgres authority it takes no lease: the commit holds the write to its head."""
         name = lock_name(org, namespace, agent, user_id, session_id, memory_key)
+        async with self.hold_name(name, wait_s=wait_s):
+            yield
+
+    @asynccontextmanager
+    async def hold_name(self, name: str, *, wait_s: float | None = None) -> AsyncIterator[None]:
+        """`hold` for a lock named `name` (`lock_name`, `record_lock_name`)."""
         until = time.monotonic() + (self._wait_s if wait_s is None else wait_s)
         async with self._process_lock(name, until):
             if pg.enabled():
@@ -210,4 +223,5 @@ __all__ = [
     "key_lock_for",
     "key_write_locks",
     "lock_name",
+    "record_lock_name",
 ]

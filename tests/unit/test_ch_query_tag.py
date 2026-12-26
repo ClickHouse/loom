@@ -163,3 +163,15 @@ def test_query_tag_tags_the_block_only() -> None:
     with ch_mod.query_tag("instances.heartbeat"):
         assert ch_mod.current_query_tag() == "instances.heartbeat"
     assert ch_mod.current_query_tag() == "lifespan"
+
+
+def test_query_step_tag_adds_the_step_after_the_tag_for_the_block_only() -> None:
+    # Fails when a step's tag replaces the request's, whose operation and id
+    # `usage_measures` reads as the first two words, or outlives its block.
+    ch_mod.set_query_tag("namespace.tune r1")
+    with ch_mod.query_step_tag("code.domain_types"):
+        assert ch_mod.current_query_tag() == "namespace.tune r1 code.domain_types"
+    assert ch_mod.current_query_tag() == "namespace.tune r1"
+    ch_mod.set_query_tag("")
+    with ch_mod.query_step_tag("code.domain_types"):
+        assert ch_mod.current_query_tag() == "code.domain_types"

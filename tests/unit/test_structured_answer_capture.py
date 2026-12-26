@@ -138,7 +138,7 @@ async def test_structured_answer_yields_one_verbatim_ordered_fact(
     assert len(answer_facts) == 1
     f = answer_facts[0]
     assert f.question_topic == _TOPIC
-    assert ("assistant", "list", "synth parameters") in f.relations
+    assert ("assistant", "listed", "synth parameters") in f.relations
     assert "1. Synth control parameter number 01" in f.value
     assert "27. Synth control parameter number 27" in f.value
     assert "59. Synth control parameter number 59" in f.value

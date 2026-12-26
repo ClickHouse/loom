@@ -9,7 +9,7 @@ import sys
 from typing import Any
 
 from server.cli._ch import connect_code_plane
-from server.cli.code_run import _note, _repo_cfg
+from server.cli.code_run import _note, _repo_cfg, _require_token
 from server.core.datetimes import naive_utc_now
 
 
@@ -27,8 +27,6 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
     from server.settings import settings
 
     cfg = _repo_cfg(args)
-    if cfg.pr_source == "forgejo":
-        return await _backfill_prs_forgejo(args, cfg)
     if cfg.pr_source == "git":
         return await _backfill_prs_git(args, cfg)
     if not cfg.pr_source:
@@ -36,6 +34,9 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
 
         print(f"backfill-prs: {no_source_note(cfg)}", file=sys.stderr)
         return 2
+    _require_token(cfg, "read")
+    if cfg.pr_source == "forgejo":
+        return await _backfill_prs_forgejo(args, cfg)
     if not cfg.github_token:
         # Same policy as the code_pr_history worker: public repos read fine
         # anonymously, but at 60 req/h a day of ClickHouse merges (~100 PRs,
@@ -47,8 +48,6 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     await connect_code_plane(get_client(), args)
-    # The entry's own namespace, as the Forgejo walk and the other backfills write: with
-    # no --namespace, _repo_cfg may answer the first configured entry.
     step = await walk_window(
         cfg,
         CodeRepo(),
@@ -103,6 +102,7 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
 
     from server.clients import forgejo
     from server.clients.github import GitHubError, RateLimited
+    from server.code.app import closing
     from server.code.domain.index.remote import forgejo_api_repo
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import pr_rows
@@ -138,8 +138,9 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
             print(f"forgejo error at page {page}: {e}", file=sys.stderr)
             return 1
         if prs:
-            rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+            rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
             await repo.insert_rows("code_pr_history", rows)
+            await closing.record(cfg, rows, bodies)
             total += len(prs)
         print(f"  from page {page}: {len(prs)} merged PRs (total {total})")
         closed = before.isoformat() if nxt and before else ""
@@ -164,6 +165,7 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
     if cfg.pr_source != "github":
         print("backfill-reviews: GitHub repositories only", file=sys.stderr)
         return 2
+    _require_token(cfg, "read")
     if not cfg.github_token:
         print(
             "backfill-reviews: LOOM_CODE_GITHUB_TOKEN required (one request per PR)",
@@ -230,6 +232,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     if cfg.pr_source != "github":
         print("backfill-items: GitHub repositories only", file=sys.stderr)
         return 2
+    _require_token(cfg, "read")
     if not cfg.github_token:
         print("backfill-items: LOOM_CODE_GITHUB_TOKEN required", file=sys.stderr)
         return 2
@@ -299,6 +302,7 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     if cfg.pr_source != "github":
         print("backfill-assignees: GitHub repositories only", file=sys.stderr)
         return 2
+    _require_token(cfg, "read")
     if not cfg.github_token:
         print("backfill-assignees: LOOM_CODE_GITHUB_TOKEN required", file=sys.stderr)
         return 2

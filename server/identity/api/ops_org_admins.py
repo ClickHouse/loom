@@ -23,6 +23,7 @@ def _op(name: str, handler: Any) -> Operation:
         maturity="experimental",
         idempotent=True,
         audit=True,
+        audit_subject=h.audit_subject,
     )
 
 

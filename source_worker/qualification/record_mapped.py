@@ -12,12 +12,15 @@ never run in CI:
 `factory()` returns the `ToolCaller`. The recorder lists the scope, which must fill
 exactly two pages, lists what changed since, which must fit one page, lists the empty
 scope and fetches the documents. It writes one file a call, each
-`{name, arguments, result}`, beside `tools.json` (the mapped tools as advertised,
-without their descriptions) and `expected.json` (what the reader makes of the
-recording). With `--epoch e0` (or `e1`, ...) it writes into `<out>/<epoch>/`, the layout
-of a spec's conformance fixtures. With `--epoch e0 --epoch e1` it records the epochs in
-turn, the upstream before and after the changes the fixtures' manifest names: after
-each one it waits for Enter while the person makes the next epoch's changes.
+`{name, arguments, result}`, beside `tools.json` (every tool the mapping names, as
+advertised without its description) and `expected.json` (what the reader makes of the
+recording). It records tool calls, so a mapping with an HTTP request is refused before
+any call, and so is one with listing levels or follow-ups: a recording holds no file
+for the calls they add, so it would not read back. With `--epoch e0` (or `e1`, ...) it
+writes into `<out>/<epoch>/`, the layout of a spec's conformance fixtures. With
+`--epoch e0 --epoch e1` it records the epochs in turn, the upstream before and after
+the changes the fixtures' manifest names: after each one it waits for Enter while the
+person makes the next epoch's changes.
 
 Every upstream id, every cursor and every given name is replaced by a neutral value,
 the same wherever it recurs, in every epoch of one run, so the second page is still
@@ -40,7 +43,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
+from loom_source_worker.mapping import PLACEHOLDER, Mapping, ToolCall, load
+from loom_source_worker.mapping_read import transport
 from loom_source_worker.readers.mapped import spacing_of
 from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
@@ -251,12 +255,18 @@ async def record(
     """Record into `out`, replacing values through `neutral`: pass an earlier epoch's,
     so that one upstream value keeps one neutral value in both."""
     listing = mapping.listing
+    if transport(mapping) != "tool":
+        raise SystemExit("the recorder records tool calls, and this mapping makes HTTP requests")
     if listing is None:
         raise SystemExit("the recorder needs a mapping with a listing")
+    if listing.levels or mapping.fetch.follow_ups:
+        raise SystemExit("the recorder records no listing level or follow-up")
     tape, neutral = _Tape(caller), neutral or Neutral()
     files: dict[str, dict[str, Any]] = {}
     deadline = asyncio.get_running_loop().time() + _SECONDS
-    mapped = (mapping.fetch.tool, listing.tool)
+    # Every tool the mapping names, as the reader pins them all: one left out would
+    # read the recording as `mapping_changed`.
+    mapped = {call.tool for call in mapping.calls() if isinstance(call, ToolCall)}
     tools = [tool for tool in await tape.list_tools(deadline=deadline) if tool.name in mapped]
 
     # One pace for both readers: they call one upstream.

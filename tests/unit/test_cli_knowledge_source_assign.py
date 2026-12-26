@@ -143,6 +143,29 @@ def test_a_dry_run_prints_the_switch_and_its_hash(
     assert "access" not in server.requests[-1][1]
 
 
+def test_the_identity_options_are_sent_only_when_given(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--identity-stream` or `--identity-kind` is not sent to the assignment
+    and its preview, when an assign without them sends either (an assigned source keeps
+    its own), or when a confirming command drops them."""
+    assert _run([*ASSIGN, "--identity-stream", "--identity-kind", "staff"]) == 0
+    assert server.requests[-1][1]["identity_stream"] is True
+    assert server.requests[-1][1]["identity_kind"] == "staff"
+    assert _run([*ASSIGN, "--no-identity-stream", "--dry-run"]) == 0
+    assert server.requests[-1][0] == "knowledge.source.worker_assign_preview"
+    assert server.requests[-1][1]["identity_stream"] is False
+    assert "identity_kind" not in server.requests[-1][1]
+    assert _run(ASSIGN) == 0
+    assert {"identity_stream", "identity_kind"}.isdisjoint(server.requests[-1][1])
+    capsys.readouterr()
+    assert _run([*ASSIGN, "--access", "namespace", "--identity-stream", "--dry-run"]) == 0
+    (confirm,) = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("To confirm: ")
+    ]
+    assert "--identity-stream" in shlex.split(confirm.removeprefix("To confirm: "))
+
+
 def test_the_owner_fields_are_sent_only_when_given(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

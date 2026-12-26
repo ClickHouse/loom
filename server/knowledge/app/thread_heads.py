@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import to_naive_utc
 from server.knowledge.store import conversations as conversation_repo
 from server.knowledge.store import pg_threads, session_lexical
@@ -27,6 +27,8 @@ def _row(head: pg_threads.Head) -> dict[str, Any]:
         "created_at": to_naive_utc(head.created_at),
         "updated_at": to_naive_utc(head.updated_at),
         "agent": head.agent,
+        "label_set_id": head.label_set_id,
+        "reach_removed": list(head.reach_removed),
     }
 
 
@@ -34,11 +36,20 @@ async def fetch_thread(
     org: str, namespace: str, agent: str | None, thread_id: str
 ) -> Mapping[str, Any] | None:
     """The thread's metadata, or with `agent` only when that agent owns it; None when it
-    has none."""
+    has none. A title the request's label scope does not admit reads as none: it carries
+    the removals of the turns it was written from, and the thread's other fields are its
+    writer's."""
     if pg.enabled():
         head = await pg_threads.fetch_head(org, namespace, thread_id, agent=agent)
-        return None if head is None else _row(head)
-    return await conversation_repo.fetch_thread(org, namespace, agent, thread_id)
+        row: Mapping[str, Any] | None = None if head is None else _row(head)
+    else:
+        row = await conversation_repo.fetch_thread(org, namespace, agent, thread_id)
+    if row is None or not row.get("reach_removed"):
+        return row
+    scope = await label_scope.scope(org, [namespace])
+    return (
+        row if label_scope.admits({**row, "namespace": namespace}, scope) else {**row, "title": ""}
+    )
 
 
 async def namespace_titles(org: str, namespace: str, thread_ids: list[str]) -> dict[str, str]:
@@ -60,6 +71,11 @@ async def session_titles(
 
 
 async def head_title(org: str, namespace: str, thread_id: str) -> str:
-    """Under the Postgres authority, the thread's title, '' when it has no head."""
+    """Under the Postgres authority, the thread's title, '' when it has no head or the
+    request's label scope does not admit its title."""
     head = await pg_threads.fetch_head(org, namespace, thread_id)
-    return "" if head is None else head.title
+    if head is None:
+        return ""
+    if not head.reach_removed:
+        return head.title  # a head of a target with no removals is admitted by any scope
+    return head.title if label_scope.admits(head, await label_scope.scope(org, [namespace])) else ""

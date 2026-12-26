@@ -6,13 +6,12 @@ alone, so no summary shows what another namespace's sources proved.
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from typing import Final
+from collections.abc import Collection, Mapping
+from typing import Any, Final
 
 from server.core.ch import query_tag
 from server.knowledge.api.models_worker_setup import WorkerSpecDataSet, WorkerSpecSummary
-from server.knowledge.app import conformance
-from server.knowledge.app.catalog import ceiling_basis
+from server.knowledge.app import conformance, contract_view
 from server.knowledge.domain import modes
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
@@ -54,7 +53,9 @@ async def spec_summaries(
         states = await store.read_states(
             org, namespace, {name: src.source_id for name, (src, _) in assigned.items()}
         )
-    newest: dict[str, tuple[QualificationReport, KnowledgeSource, AssignedSourceConfig]] = {}
+    newest: dict[
+        str, tuple[QualificationReport, KnowledgeSource, Mapping[str, Any], AssignedSourceConfig]
+    ] = {}
     for name, (src, config) in assigned.items():
         detail = json_object(states.get(name, {}).get("detail", ""))
         report = parse_report(detail.get(conformance.REPORT_KEY))
@@ -62,10 +63,10 @@ async def spec_summaries(
             continue
         held = newest.get(report.spec_digest)
         if held is None or report.ran_at > held[0].ran_at:
-            newest[report.spec_digest] = (report, src, config)
+            newest[report.spec_digest] = (report, src, detail, config)
     return {
-        digest: _summary(report, judged_on or src, config)
-        for digest, (report, src, config) in newest.items()
+        digest: _summary(report, src, detail, config, judged_on or src)
+        for digest, (report, src, detail, config) in newest.items()
     }
 
 
@@ -79,25 +80,30 @@ def _config(src: KnowledgeSource) -> AssignedSourceConfig | None:
 
 
 def _summary(
-    report: QualificationReport, src: KnowledgeSource, config: AssignedSourceConfig
+    report: QualificationReport,
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    config: AssignedSourceConfig,
+    judged_on: KnowledgeSource,
 ) -> WorkerSpecSummary:
-    """The summary of `report`, its ceiling judged for the source `src` on the basis the
-    source's card is judged on (`catalog.ceiling_basis`)."""
-    caps = conformance.report_capabilities(report, config.profile_digest)
-    basis = ceiling_basis(src, caps)
-    ceiling = modes.capability_ceiling(
-        caps,
-        basis.data_set,
-        team_namespace=basis.team_namespace,
-        permissioned=basis.permissioned,
-    ).name
-    data_set = WorkerSpecDataSet(
-        name=basis.data_set.name, declared_words=sorted(basis.data_set.declared), ceiling=ceiling
-    )
+    """The summary of `report`, which the source `src` stored in its sync state `detail`,
+    its ceilings judged for the source `judged_on` as a source's card judges its mode
+    (`contract_view`): each data set of the spec's contract `detail` holds, by the words
+    the report proves, whether the namespace is a team's and whether the copies are read
+    by their lists."""
+    contract = contract_view.contract_of(src, detail, digest=config.profile_digest)
+    flags = contract_view.mode_flags(judged_on)
+    ceilings = [
+        (ds, modes.capability_ceiling(contract.capabilities, ds, **flags))
+        for ds in contract.data_sets
+    ]
     return WorkerSpecSummary(
         api_version=report.api_version,
         transport="mcp" if config.reader in _TOOL_READERS else "http",
-        ceiling=ceiling,
-        data_sets=[data_set],
+        ceiling=max((rung for _, rung in ceilings), key=modes.rung_key).name,
+        data_sets=[
+            WorkerSpecDataSet(name=ds.name, declared_words=sorted(ds.declared), ceiling=rung.name)
+            for ds, rung in ceilings
+        ],
         qualified_at=report.ran_at,
     )

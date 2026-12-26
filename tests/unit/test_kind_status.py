@@ -2,12 +2,13 @@
 heads and runs `skip` and `update` on them: a row already holding its status is not
 written; a pass that read older evidence never overwrites a newer status; a pass that wrote
 is checked by the next, and one whose rows are gone by its write ends the call; the answer
-names each status the call wrote; a status that keeps moving answers 503; an experiment a
-reader of the hypothesis cannot read assesses nothing; the reads take the whole namespace,
-the calling writer's row first; and the records read hold the newest of every hypothesis
-row's writer, however many write a key. A planned experiment assesses nothing, and
-`after_experiments` recomputes what the live evidence edges out of its experiments reach,
-a slice of keys at a time, only while the kinds gate is open."""
+names each status the call wrote, but for a row the caller's label scope leaves out; a
+status that keeps moving answers 503; an experiment a reader of the hypothesis cannot read,
+by its user and session or by its removal entries, assesses nothing, whoever asks; the
+reads take the calling writer's row first; and the records read hold the newest of every
+hypothesis row's writer, however many write a key. A planned experiment assesses nothing,
+and `after_experiments` recomputes what the live evidence edges out of its experiments
+reach, a slice of keys at a time, only while the kinds gate is open."""
 
 from __future__ import annotations
 
@@ -22,11 +23,13 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import kind_status
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
-from server.memory.store import KindRecord, operator_edges, pg_memory
+from server.memory.store import KindRecord, operator_edges, pg_memory, reads
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.records import active_kind_records
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -54,7 +57,6 @@ class _World:
         # The writers each pass read the records of.
         self.writers: list[list[tuple[str, str, str, str]]] = []
         self.passes = 0
-        self.scopes: list[Any] = []
         self.firsts: list[Any] = []  # the identity each heads read keeps first at its key
         self.writes: list[dict[str, tuple[str, ...]]] = []
         # Run at each pass's read (with its number) and before each write: another writer.
@@ -80,10 +82,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.at_read(w.passes)
         return [e for e in w.edges if e.to_key in keys]
 
-    async def kind_heads(
-        org: str, ns: str, keys: list[str], *, scope: Any, first: Any
+    async def kind_heads_for_write(
+        org: str, ns: str, keys: list[str], *, first: Any
     ) -> list[KindHead]:
-        w.scopes.append(scope)
         w.firsts.append(first)
         return [h for h in w.heads.values() if h.memory_key in keys]
 
@@ -118,7 +119,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return len(rows)
 
     monkeypatch.setattr(operator_edges, "evidence_into", evidence_into)
-    monkeypatch.setattr(kind_status, "kind_heads", kind_heads)
+    monkeypatch.setattr(kind_status, "kind_heads_for_write", kind_heads_for_write)
     monkeypatch.setattr(kind_status, "active_kind_records", active_kind_records)
     monkeypatch.setattr(kind_status, "write_versions_by_ids", write_versions_by_ids)
     return w
@@ -344,9 +345,50 @@ def test_tests_assesses_nothing_and_a_missing_experiment_row_counts_for_nothing(
     assert _recompute() == [] and world.writes == []
 
 
-def test_recompute_reads_the_whole_namespace(world: _World) -> None:
-    _recompute()
-    assert world.scopes == [WHOLE_NAMESPACE]
+@pytest.mark.parametrize("hides", [True, False])
+def test_an_experiment_counts_for_the_rows_whose_readers_read_it_whoever_asks(
+    world: _World, monkeypatch: pytest.MonkeyPatch, hides: bool
+) -> None:
+    """Fails when the recompute reads its rows through the caller's label scope, when an
+    experiment counts for a row that carries fewer removal entries than it does, or when
+    the answer names a row the caller's scope leaves out: each row takes the same status
+    whoever asks, and its tags name no experiment one of its readers cannot read."""
+    entry = "finance#0:default_label"
+    # A later refutation that carries the entry, and an earlier support that does not;
+    # one hypothesis row carries the entry too, and one does not.
+    world.heads = {
+        "h1": dataclasses.replace(world.hypothesis(), reach_removed=(entry,)),
+        "h2": head("hypothesis", ("perf",), memory_id="h2", agent="b"),
+        "exp:a": dataclasses.replace(_exp("exp:a"), reach_removed=(entry,)),
+        "exp:b": _exp("exp:b"),
+    }
+    world.edges = [_edge("exp:a", "refutes", T0 + timedelta(days=1)), _edge("exp:b", "supports")]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": (entry,)} if hides else {})
+
+    async def live_key_heads(
+        org: str, ns: str, keys: list[str], *, scope: Any, status: str = ""
+    ) -> list[dict[str, Any]]:
+        return [
+            dataclasses.asdict(h)
+            | {"value": h.text, "status": "active", "expires_at": None, "valid_to": None}
+            for h in world.heads.values()
+            if h.memory_key in keys
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(kind_status, "kind_heads_for_write", reads.kind_heads_for_write)
+    keys = [HYP, "exp:a", "exp:b"]
+    served = asyncio.run(reads.kind_heads("o", "n", keys, scope=WHOLE_NAMESPACE))
+    assert len(served) == (2 if hides else 4)
+    out = _recompute()
+    (written,) = world.writes
+    assert "kind-status-by:exp:a" in written["h1"] and "kind-status-by:exp:b" in written["h2"]
+    answered = sorted((s.memory_id, s.status, s.status_by) for s in out)
+    assert answered == [("h1", "refuted", "exp:a")] * (not hides) + [("h2", "supported", "exp:b")]
 
 
 def test_recompute_reads_the_writers_row_first(world: _World) -> None:

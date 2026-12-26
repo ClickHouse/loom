@@ -11,7 +11,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -21,11 +21,19 @@ import pytest
 import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
-from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
+from loom_source_worker.loom_client import (
+    DOCUMENT_TURNS,
+    ClaimLost,
+    HttpLoom,
+    LoomError,
+    LoomOps,
+    OpsUnavailable,
+)
 from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
+from loom_source_worker.sync_types import SyncDocument
 from mapped_fakes import HTTP_MAPPING, ORIGIN, Clock, Origin, PagesApi, profile, tool_call
 from turn_fakes import Loom, Pages, over_http, refusal
 
@@ -72,11 +80,12 @@ def test_an_unknown_settings_key_stops_the_process(
 ) -> None:
     """Fails when settings with an unknown or repeated key, a Loom origin that is not
     https, a poll interval outside 15 to 3600, a turn's uploads outside 1 to 10,000, a
-    batch's outside 1 to 500, a call's timeout outside 1 to 120 or a relative path start
-    the process, or the refusal repeats a value."""
+    batch's outside 1 to 500, turns at once outside 1 to 16 or a relative path start the
+    process, or the refusal repeats a value."""
     good = _settings(tmp_path)
     parsed = parse_settings(json.dumps(good).encode())
     assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.batch_entries) == (60, 500, 500)
+    assert parsed.turn_concurrency == 1
     assert parsed.loom_ca_file is None
     assert parsed.call_timeout_seconds == 30
     for changed in (
@@ -90,6 +99,8 @@ def test_an_unknown_settings_key_stops_the_process(
         {"documents_per_turn": 10_001},
         {"batch_entries": 0},
         {"batch_entries": 501},
+        {"turn_concurrency": 0},
+        {"turn_concurrency": 17},
         {"call_timeout_seconds": 0},
         {"call_timeout_seconds": 121},
         {"profiles_dir": "profiles"},
@@ -303,7 +314,12 @@ class _Waits:
             stop.set()
 
 
-async def _serve(loom: LoomOps, backend: ServiceBackend, waits: _Waits, **options: Any) -> None:
+async def _serve(
+    loom: LoomOps,
+    backend: ServiceBackend,
+    waits: Callable[[asyncio.Event, float], Awaitable[None]],
+    **options: Any,
+) -> None:
     await serve(
         loom,
         backend,
@@ -405,14 +421,16 @@ class _ByProfile(Loom):
         self.turns = turns
         self.retry_after_s = 3600
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
         self.due = 0
         for digest, (reader, left) in self.turns.items():
             if digest in digests and left > 0:
                 self.turns[digest] = (reader, left - 1)
                 self.reader, self.digest, self.due = reader, digest, 1
                 break
-        return await super().claim(readers, digests)
+        return await super().claim(readers, digests, kinds)
 
 
 async def test_a_profile_the_reader_pace_ended_is_left_out_of_the_claims_for_that_pace() -> None:
@@ -462,8 +480,9 @@ async def test_a_profile_the_reader_pace_ended_is_left_out_of_the_claims_for_tha
     finally:
         await backend.aclose()
 
-    # Each paced turn lists a page and cannot fetch. The claims during its pace name the
-    # other profile alone, and the one that finds nothing due waits for the pace.
+    # Each paced turn lists a page and cannot fetch, as no turn can at that pace: it
+    # ends `timeout`. The claims during its pace name the other profile alone, and the
+    # one that finds nothing due waits for the pace.
     both, alone = sorted([paced.digest, other.digest]), [other.digest]
     assert [claim["profile_digests"] for claim in loom.sent("claim")] == [
         both,
@@ -472,11 +491,9 @@ async def test_a_profile_the_reader_pace_ended_is_left_out_of_the_claims_for_tha
         both,
         alone,
     ]
-    assert [commit["listing"] for commit in loom.sent("commit") if commit["done"]] == [
-        "partial",
-        "complete",
-        "partial",
-    ]
+    assert [
+        (commit["listing"], commit["error"]) for commit in loom.sent("commit") if commit["done"]
+    ] == [("partial", "timeout"), ("complete", ""), ("partial", "timeout")]
     assert waits == [pytest.approx(200.0), pytest.approx(200.0)]
     assert site.targets() == ["/v1/pages", "/v1/pages"]
 
@@ -583,14 +600,13 @@ async def test_the_settings_bound_a_turns_batches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when the process does not run its turns with the settings' uploads a turn
-    and a batch."""
-    settings = parse_settings(
-        json.dumps({**_settings(tmp_path), "documents_per_turn": 900, "batch_entries": 25}).encode()
-    )
-    ran: list[SyncLimits] = []
+    and a batch, or as many at once as the settings say."""
+    changed = {"documents_per_turn": 900, "batch_entries": 25, "turn_concurrency": 4}
+    settings = parse_settings(json.dumps({**_settings(tmp_path), **changed}).encode())
+    ran: list[tuple[SyncLimits, int]] = []
 
-    async def serve(*_: Any, limits: SyncLimits, **__: Any) -> None:
-        ran.append(limits)
+    async def serve(*_: Any, limits: SyncLimits, turn_concurrency: int, **__: Any) -> None:
+        ran.append((limits, turn_concurrency))
 
     monkeypatch.setattr(sync_main, "serve", serve)
     monkeypatch.setattr(sync_main, "stop_on_signals", lambda loop, stop: None)
@@ -599,7 +615,151 @@ async def test_the_settings_bound_a_turns_batches(
 
     await sync_main._run(settings, loom, backend, asyncio.Event())
 
-    assert ran == [SyncLimits(documents_per_turn=900, batch_entries=25)]
+    assert ran == [(SyncLimits(documents_per_turn=900, batch_entries=25), 4)]
+
+
+class _Sources(Loom):
+    """`Loom` whose claims each answer a source of its own: `wiki-1`, `wiki-2` and on."""
+
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
+        if answer["status"] == "claimed":
+            number = len([1 for name, _ in self.ops if name == "claim"])
+            answer["claim"] = f"w1.{number}.claim"
+            answer["source"].update(name=f"wiki-{number}", source_id=f"source-{number}")
+        return answer
+
+
+class _Lanes(_Sources):
+    """`Loom` that answers three claims, each for a source of its own, and holds every
+    put until three are in flight."""
+
+    def __init__(self, digest: str) -> None:
+        super().__init__(digest=digest, due=3)
+        self.in_flight = 0
+        self.overlapped = asyncio.Event()
+
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        self.in_flight += 1
+        if self.in_flight == 3:
+            self.overlapped.set()
+        await self.overlapped.wait()
+        return await super().put(arguments, timeout_s=timeout_s)
+
+
+async def test_turn_concurrency_runs_lanes() -> None:
+    """Fails when a worker with three turns at once runs them one after another, when
+    two lanes claim the same source, or when a stop leaves a lane running."""
+    backend = _backend()
+    loom = _Lanes(backend.digests[0])
+    waits: list[float] = []
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        # Nothing is due once the three turns ended: the stop follows their last commit.
+        waits.append(seconds)
+        if len({commit["name"] for commit in loom.sent("commit") if commit["done"]}) == 3:
+            stop.set()
+        await asyncio.sleep(0)
+
+    await asyncio.wait_for(_serve(loom, backend, wait, turn_concurrency=3), 5)
+
+    assert loom.overlapped.is_set() and waits
+    ended = {commit["name"]: commit["claim"] for commit in loom.sent("commit") if commit["done"]}
+    assert ended == {f"wiki-{n}": f"w1.{n}.claim" for n in (1, 2, 3)}
+    assert len(loom.sent("put")) == 6
+
+
+class _Slow(Origin):
+    """`Origin` that holds each answer `answer_s` after the request arrives, and counts
+    the most requests it held in flight at once."""
+
+    def __init__(self, answer: Callable[[httpx.Request], httpx.Response], answer_s: float) -> None:
+        super().__init__(answer)
+        self.answer_s = answer_s
+        self.in_flight = self.most = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        try:
+            answered = await super().handle_async_request(request)
+            await asyncio.sleep(self.answer_s)
+            return answered
+        finally:
+            self.in_flight -= 1
+
+
+@pytest.mark.parametrize(("concurrency", "answer_s"), [(2, 0.0), (1, 0.1)])
+async def test_turns_at_once_of_one_paced_profile_keep_its_pace(
+    concurrency: int, answer_s: float
+) -> None:
+    """Fails when two turns of one paced profile that run at once send requests closer
+    together than its pacing allows, as when each reads the profile's next start before
+    either takes it and both send at that instant, or hold more of them in flight at
+    once than its concurrency, on an upstream that answers slower than its pace."""
+    site = _Slow(PagesApi(["a", "b", "c"]), answer_s)
+    raw = copy.deepcopy(HTTP_MAPPING)
+    raw["pacing"] = {"requests_per_second": 20, "concurrency": concurrency}
+    raw["list"]["changed_since"] = False
+    raw["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    paced = profile("http_mapped", raw)
+    sites = {"http_mapped": partial(HttpSite, **site.options(sleep=asyncio.sleep))}
+    backend = ServiceBackend([paced], sites)
+    loom = _Sources(reader="http_mapped", digest=paced.digest, due=2)
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        if len([commit for commit in loom.sent("commit") if commit["done"]]) == 2:
+            stop.set()
+        await asyncio.sleep(0)
+
+    try:
+        await asyncio.wait_for(_serve(loom, backend, wait, turn_concurrency=2), 10)
+    finally:
+        await backend.aclose()
+
+    # Each turn lists two pages and fetches three documents.
+    ended = [(c["name"], c["error"]) for c in loom.sent("commit") if c["done"]]
+    assert sorted(ended) == [("wiki-1", ""), ("wiki-2", "")]
+    assert len(site.times) == 10
+    gaps = [later - earlier for earlier, later in zip(site.times, site.times[1:], strict=False)]
+    assert min(gaps) >= 0.05 - 1e-3
+    assert site.most <= concurrency
+
+
+async def test_an_error_that_escapes_a_lane_stops_every_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an exception that escapes one lane's turn leaves another lane's turn
+    running, or when `serve` ends without raising it, which `main` reports as a stop on
+    an error."""
+    error = RuntimeError("a defect")
+    turns: list[str] = []
+
+    async def run_turn(*_: Any, **__: Any) -> sync.TurnReport:
+        # The first lane's turn waits on its upstream; the second lane's turn fails.
+        turns.append("started")
+        if len(turns) > 1:
+            raise error
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            turns.append("cancelled")
+            raise
+        return sync.TurnReport("none")
+
+    monkeypatch.setattr(sync_main, "run_turn", run_turn)
+    backend = _backend()
+    loom = Loom(digest=backend.digests[0])
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await asyncio.wait_for(_serve(loom, backend, _Waits(stop_after=1), turn_concurrency=2), 5)
+
+    assert raised.value.exceptions == (error,)
+    assert turns == ["started", "started", "cancelled"]
 
 
 def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
@@ -609,6 +769,26 @@ def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
     token.write_text("token")
     token.chmod(0o400)
     return settings
+
+
+def test_an_error_that_escapes_the_lanes_stops_the_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an exception that escapes the lanes, which reaches `main` in an
+    ExceptionGroup, does not stop the process with its fixed line, or the line names
+    the exception's text."""
+
+    async def run_turn(*_: Any, **__: Any) -> sync.TurnReport:
+        raise RuntimeError("a defect at /run/secret")
+
+    monkeypatch.setitem(service_backend.READERS, "pages", Pages)
+    monkeypatch.setattr(sync_main, "run_turn", run_turn)
+    _settings_with_token(tmp_path)
+    (tmp_path / "profiles" / "pages.json").write_text(json.dumps(_PAGES))
+
+    with pytest.raises(SystemExit) as stopped:
+        _run_main(monkeypatch, tmp_path, _settings(tmp_path, turn_concurrency=2))
+    assert stopped.value.code == "loom-source-sync: the worker stopped on an error"
 
 
 async def test_sigterm_ends_the_wait_a_rate_limit_asked(tmp_path: Path) -> None:
@@ -655,17 +835,133 @@ async def test_sigterm_ends_the_wait_a_rate_limit_asked(tmp_path: Path) -> None:
     assert len(puts) == 1 and [name for name, _ in served.ops] == ["claim", "stored"]
 
 
+async def test_sigterm_ends_a_mapped_readers_wait_for_its_pace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when SIGTERM leaves the worker waiting until its mapping's pacing lets the
+    next request start, a wait as long as most of a turn, or when a request or an op is
+    sent after it: the process would outlive its grace period and keep its claim."""
+    site = Origin(PagesApi(["a", "b"]))
+    # One request every 100 s, inside the turn: the fetch waits for the listing's pace.
+    raw = copy.deepcopy(HTTP_MAPPING)
+    raw["pacing"] = {"requests_per_second": 0.01}
+    raw["list"]["changed_since"] = False
+    raw["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    settings = _settings_with_token(tmp_path)
+    document = {"reader": "http_mapped", "origin": ORIGIN, "mapping": raw}
+    (tmp_path / "profiles" / "pages.json").write_text(json.dumps(document))
+    # The classes as the process builds them, sending to the fake origin.
+    monkeypatch.setitem(
+        service_backend.MAPPED_READERS,
+        "http_mapped",
+        partial(HttpSite, transport=site, resolve=site.resolve),
+    )
+    paced = asyncio.Event()
+    sit_out = sync_main._sit_out
+
+    async def watched(stop: asyncio.Event, seconds: float) -> None:
+        if seconds > 0:
+            paced.set()
+        await sit_out(stop, seconds)
+
+    monkeypatch.setattr(sync_main, "_sit_out", watched)
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    stop_on_signals(loop, stop)
+    _, backend = sync_main._backend(settings, stop)
+    loom = Loom(reader="http_mapped", digest=backend.digests[0], due=5)
+    try:
+        serving = asyncio.create_task(
+            serve(
+                loom,
+                backend,
+                readers=backend.readers,
+                digests=backend.digests,
+                limits=SyncLimits(),
+                poll_seconds=60,
+                stop=stop,
+            )
+        )
+        await asyncio.wait_for(paced.wait(), 5)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(serving, 2)
+    finally:
+        for number in (signal.SIGTERM, signal.SIGINT):
+            loop.remove_signal_handler(number)
+        await backend.aclose()
+
+    # The fetch the pace held was never sent, and no op followed the stop.
+    assert site.targets() == ["/v1/pages"]
+    assert [name for name, _ in loom.ops] == ["claim", "stored"]
+
+
+class _Fetched(Pages):
+    """Pages whose every fetch first GETs the document at the profile's origin, which
+    sends the profile's credential."""
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        assert self.profile.upstream is not None
+        await self.profile.upstream.get("/" + document_id, deadline=deadline)
+        return await super().fetch(document_id, deadline=deadline)
+
+
+async def test_a_swapped_credential_file_is_used_by_the_next_turn(tmp_path: Path) -> None:
+    """Fails when a turn after an operator replaced the profile's credential file or the
+    Loom token file sends the value the file held before: each is read before each
+    request, so a rotation needs no restart."""
+    credential = table_fakes.secret(tmp_path / "upstream-credential", "upstream-a")
+    sent_upstream: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        sent_upstream.append(request.headers["authorization"])
+        return httpx.Response(200, text="text")
+
+    document = {
+        "reader": "pages",
+        "origin": "https://docs.example.com",
+        "credential_file": str(credential),
+        "documents": {"a": "text a"},
+    }
+    profile = parse_profile(json.dumps(document).encode(), transport=httpx.MockTransport(upstream))
+    backend = ServiceBackend([profile], {"pages": _Fetched})
+    served = Loom(digest=backend.digests[0], due=2)
+    settings = _settings_with_token(tmp_path)
+    claims: list[str] = []
+
+    def swap_after_the_first_turn(op: str, request: httpx.Request) -> httpx.Response | None:
+        if op == "claim":
+            claims.append(request.headers["authorization"])
+        if op == "commit" and claims == ["Bearer token"]:
+            # Mounted secrets are replaced whole, as a secret store's volume does.
+            table_fakes.secret(credential, "upstream-b")
+            table_fakes.secret(Path(settings.loom_token_file), "token-b")
+        return None
+
+    loom = sync_main._loom(
+        settings, asyncio.Event(), transport=over_http(served, swap_after_the_first_turn)
+    )
+    try:
+        await _serve(loom, backend, _Waits(stop_after=1))
+    finally:
+        await loom.aclose()
+        await backend.aclose()
+
+    assert sent_upstream == ["Bearer upstream-a", "Bearer upstream-b"]
+    assert claims[:2] == ["Bearer token", "Bearer token-b"]
+
+
 async def test_a_turn_logs_one_line_with_its_source_and_no_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Fails when a turn logs no line, more than one, or a line without its source,
-    counts and outcome, or with a claim, a title or a document's text."""
+    reader, counts and outcome, or with a claim, a title or a document's text. A reader
+    that counts no calls is logged with none."""
     caplog.set_level("DEBUG")
     backend = _backend()
     await _serve(Loom(digest=backend.digests[0]), backend, _Waits(stop_after=1))
 
     (line,) = [record.getMessage() for record in caplog.records if record.name.startswith("loom_")]
-    assert "source='team/wiki' outcome=done listing=complete error= " in line
+    assert "source='team/wiki' reader=pages outcome=done listing=complete error= calls=- " in line
     assert "'listed': 2, 'uploaded': 2" in line
     for secret in ("w1.1.claim", "Title of", "text a"):
         assert secret not in line

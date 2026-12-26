@@ -41,16 +41,27 @@ import re
 NATIVE = "native"
 SCRIPT = "script"
 
+# The name a scope gives the repository's top level. A directory's scope is its path with
+# `/` read as `.`, so no directory's scope holds it: HCL's top-level module is `/`
+# (`lang_hcl.hcl_scope`), a top-level file of a lane that scopes by file is `/.<stem>`
+# (`lane_units.dotted_scope`: `/.app` for `app.rb`), never the `root.app` of `root/app.rb`,
+# and a top-level Go package is `/.<clause>` (`lang_go.go_dir_scope`: `/.main`), never the
+# `root.main` of a `root/` directory's.
+TOP_LEVEL_SCOPE = "/"
+
 # Characters a script module scope never contains, and native scopes do whenever their
 # qualified name carries a `.` (paths, template arguments). Brackets, parens, `$`, `@`
 # and `+` are NOT native marks — a framework route segment carries them inside a dotted
 # module scope (`src.pages.posts.[...slug].index`, `docs.src.routes.(app).docs`, Remix's
 # `$id`, Next.js's `@modal`, SvelteKit's `+page`), and the C++ shapes that carry them
-# (`foo(int)::Local`, a lambda's `$`) have no `.` in the scope.
+# (`foo(int)::Local`, a lambda's `$`) have no `.` in the scope. A scope's leading
+# `TOP_LEVEL_SCOPE` before a `.` names the top level and is no mark.
 _NATIVE_MARKS: frozenset[str] = frozenset("/<>{}*&~ ,")
 # The same marks as one search: `qualified_name_class` runs once per candidate per call
 # site, too often for a character-by-character generator over the scope.
 _NATIVE_MARKS_RE = re.compile("[" + re.escape("".join(sorted(_NATIVE_MARKS))) + "]")
+# How the scope of a file or Go package at the top level starts (`/.app`, `/.main`)
+_TOP_LEVEL_FILE = f"{TOP_LEVEL_SCOPE}."
 
 _CLASS_BY_LANG: dict[str, str] = {
     "cpp": NATIVE,
@@ -310,6 +321,8 @@ def qualified_name_class(qualified_name: str) -> str:
     # module scope (`lang_python.module_scope`) is letters, digits, `_`, `-`
     # and `.` only — never a path separator, a `$`, a bracket or a space —
     # so any of those marks says native before the `.` is even consulted.
+    if scope.startswith(_TOP_LEVEL_FILE):
+        scope = scope[len(TOP_LEVEL_SCOPE) :]
     if _NATIVE_MARKS_RE.search(scope):
         return NATIVE
     return SCRIPT if "." in scope else NATIVE
@@ -412,6 +425,7 @@ __all__ = [
     "SCRIPT",
     "SHELL_COMMANDS",
     "SQL_OBJECT_KINDS",
+    "TOP_LEVEL_SCOPE",
     "defined_in_language",
     "drop_test_local_shell_defs",
     "go_package_dirs",
@@ -492,13 +506,16 @@ def defined_in_language(
     is never gated (True). For Python and the TypeScript family the scope's stems must
     exist under one of the language's extensions; for shell also as an extensionless
     script; for Go the scope minus its package clause (or the whole scope) must be a
-    directory that holds a `.go` file."""
+    directory that holds a `.go` file, the top level's name standing for the top level
+    (`/.main` is a package of a `.go` file at the top)."""
     exts = LANGUAGE_EXTENSIONS.get(lang)
     if exts is None or qualified_name_class(qualified_name) != SCRIPT:
         return True
     scope = qualified_name.split("::", 1)[0]
     if lang == "go":
         dirs = go_dirs if go_dirs is not None else go_package_dirs(present)
+        if scope.startswith(_TOP_LEVEL_FILE):
+            return "" in dirs
         parts = scope.split(".")
         for stem in scope_stems(scope):
             if stem in dirs:

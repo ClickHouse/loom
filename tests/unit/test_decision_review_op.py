@@ -134,7 +134,8 @@ class _Op:
         async def fallback_origins(org: str, cites: Any) -> dict[str, str]:
             return dict.fromkeys(cites, "document")
 
-        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
+        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+            assert via == ""  # no sign-in in a unit test: every mark is a person's
             op.writes.append({"actor": actor, "verified_at": verified_at, "sha": sha})
             if op.fail_writes:
                 raise op.fail_writes.pop(0)
@@ -459,7 +460,7 @@ async def test_a_withdraw_after_a_newer_confirm_brings_back_an_out_of_date_mark(
 
     def attested() -> bool:
         head = op.head.model_dump()
-        return event_refs._attested_since({**head, "content_sha256": SHA}, closed)
+        return event_refs._confirmed_since({**head, "content_sha256": SHA}, closed)
 
     assert attested()
     await _review(BEN, "withdraw")
@@ -566,8 +567,44 @@ def test_the_audit_row_names_the_review_and_never_the_note() -> None:
         "action": "confirm",
         "via": "decision.review",
         "participant": True,
-        "sha256_before": SHA,
-        "sha256_after": SHA,
         "review_id": "r1",
         "changed": True,
     }
+
+
+async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store's read by id notes the reviewed head: the review's audit row, which names
+    the decision by id, carries its label when it carries a removal, and none when it is
+    plain."""
+    import json
+
+    from server.memory.store import reads
+    from server.observability.audit import audit_row
+
+    removal = "finance#0:default_label"
+    removed = [True]
+
+    async def namespace_for_id(org: str, mid: str, role: Any, **kw: Any) -> str | None:
+        return "ns"
+
+    async def row_by_id(memory_id: str, **kw: Any) -> MemoryRow | None:
+        reach = (removal,) if removed[0] else ()
+        return _decision().model_copy(update={"reach_removed": reach})
+
+    monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+    label = {
+        "namespace": "ns",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    for labels in ([label], None):
+        removed[0] = labels is not None
+        with request_work.bind(request_work.RequestWork()):
+            row = await dr._reviewed_row("o", MID)
+            subject = {"memory_id": str(row.memory_id), "action": "confirm"}
+            stored = json.loads(audit_row("decision.review", "o", "ns", "x", subject)["subject"])
+        assert stored.get("row_labels") == labels, stored

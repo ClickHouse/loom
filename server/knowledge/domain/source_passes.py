@@ -8,8 +8,11 @@ copies (`copy_records`). A source's sync state keeps its current listing's progr
 beside the full-listing time (`ListingProgress`, under `LISTING`): in its namespace row,
 or in its mirror row for a mirrored native source and a worker source whose owner's copy
 the sync keeps (`listing_in_mirror`). Each turn that ends adds what it did (`advance`),
-so the figures only rise across the turns of one listing, and the first turn after a
-listing ended starts the next. `progress_view` decides what a reader is shown of it: a
+so its documents and pages only rise across the turns of one listing. Only a turn that
+lists the source from its start begins a listing, where none runs: a turn that lists
+only what changed since adds to the pass records and the write rate, never to the
+listing, so a listing that ended stays as it is, and a source no listing was kept for
+shows none until such a turn. `progress_view` decides what a reader is shown of it: a
 source whose counts not every reader of its namespace may see (`counts_shown`) shows
 them only the documents they may read."""
 
@@ -20,13 +23,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
-from server.knowledge.domain import slack
+from server.knowledge.domain import recording_scope, slack
 from server.knowledge.domain.assigned_source import (
     PUSH_READER,
     TABLE_READER,
     AssignedSourceRefused,
     decode_assigned_source,
 )
+from server.knowledge.domain.kinds import linear, notion
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -36,6 +40,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     item_key,
     mirror_synced,
+    reads_issues,
     served,
 )
 
@@ -46,9 +51,13 @@ Scope = Literal["all", "admitted"]
 
 # The worker readers that read an upstream through an approved mapping.
 MAPPED_READERS = frozenset({"mcp_mapped", "http_mapped"})
-# The sync state's keys: the current listing's progress, and of the worker turn its
-# commits name, when it was claimed and the estimate its listing sent.
+# The sync state's keys: the current listing's progress, and of the worker turn whose
+# commits wrote the state's `counts`, that turn (none once a claim folded in the counts
+# of one that lapsed), when it was claimed and the estimate its listing sent. A turn bound
+# to a revision of the spec names itself in `turn` and writes none of them, so they
+# still name the turn before it.
 LISTING = "listing"
+COUNTS_TURN = "counts_turn"
 TURN_STARTED = "turn_started_at"
 TURN_ESTIMATE = "turn_estimate"
 # The item keys a native kind's turn listed whole, which its progress counts done.
@@ -90,7 +99,9 @@ def engine_of(src: KnowledgeSource) -> Engine:
 @dataclass(frozen=True, slots=True)
 class PassRecord:
     """One pass of one source in one copy namespace (`namespace`, its home or its mirror).
-    `actor` is the sync actor that ran it; the counts are documents."""
+    `actor` is the sync actor that ran it; the counts are documents. `hint_first` and
+    `poll_first` are the documents it wrote when a change notification or the schedule
+    started it."""
 
     org: str
     namespace: str
@@ -113,6 +124,8 @@ class PassRecord:
     failed: int = 0
     withheld: int = 0
     total_estimate: int | None = None
+    hint_first: int = 0
+    poll_first: int = 0
 
 
 def status_of_native(turn_status: str, complete: bool) -> Status:
@@ -163,16 +176,15 @@ class ListingProgress:
     """A source's current listing, as the sync state keeps it: when its first turn started
     and when it ended ('' while it runs), ISO UTC; the pages and documents of the turns
     that ended, its pages None once one of them counted none (a native turn, or one of a
-    worker that counts none); the listing's estimate of its documents; the worker turn
-    whose counts the base holds ('' for a native source); and the most documents one
-    native turn listed of those each turn lists again, which the base holds once."""
+    worker that counts none); the listing's estimate of its documents; and the most
+    documents one native turn listed of those each turn lists again, which the base holds
+    once."""
 
     started_at: str
     ended_at: str = ""
     base_pages: int | None = 0
     base_done: int = 0
     total_estimate: int | None = None
-    turn: str = ""
     relisted: int = 0
 
     @classmethod
@@ -188,7 +200,6 @@ class ListingProgress:
             base_pages=_known(raw.get("base_pages")),
             base_done=_number(raw.get("base_done")),
             total_estimate=_known(raw.get("total_estimate")),
-            turn=_text(raw.get("turn")),
             relisted=_number(raw.get("relisted")),
         )
 
@@ -199,43 +210,34 @@ class ListingProgress:
             "base_pages": self.base_pages,
             "base_done": self.base_done,
             "total_estimate": self.total_estimate,
-            "turn": self.turn,
             "relisted": self.relisted,
         }
-
-
-def _going_on(prev: ListingProgress | None, started: str) -> ListingProgress:
-    """The listing a turn that started at `started` adds to: `prev` while it runs, else a
-    new one."""
-    return prev if prev is not None and not prev.ended_at else ListingProgress(started)
 
 
 def advance(
     prev: ListingProgress | None,
     *,
-    started: str,
     now: str,
     pages: int | None,
     done: int,
     complete: bool,
     total_estimate: int | None,
-    turn: str = "",
-) -> ListingProgress:
-    """The listing once a turn that started at `started` ended at `now`: `prev` going on,
-    or a new listing when there is none or `prev` ended. The turn's `pages` and `done`
-    documents join the base, and pages it did not count (None) leave the listing's
-    unknown; the listing ends at `now` when the turn reached its end (`complete`); an
-    estimate the turn sent replaces the listing's, which it keeps otherwise. `turn` names
-    a worker turn, so its counts are not added twice."""
-    base = _going_on(prev, started)
+) -> ListingProgress | None:
+    """The listing once a worker turn ended at `now`: `prev` with the turn's `pages` and
+    `done` documents added, its pages unknown once a turn counted none (None); ended at
+    `now` when the turn reached its end (`complete`); with the estimate the turn sent, or
+    the one it kept. A turn that lists from the source's start begins its listing at its
+    first commit, so one that finds `prev` ended, or no listing, listed only what changed
+    since: `prev` stays as it is."""
+    if prev is None or prev.ended_at:
+        return prev
     return ListingProgress(
-        started_at=base.started_at,
+        started_at=prev.started_at,
         ended_at=now if complete else "",
-        base_pages=None if base.base_pages is None or pages is None else base.base_pages + pages,
-        base_done=base.base_done + done,
-        total_estimate=base.total_estimate if total_estimate is None else total_estimate,
-        turn=turn,
-        relisted=base.relisted,
+        base_pages=None if prev.base_pages is None or pages is None else prev.base_pages + pages,
+        base_done=prev.base_done + done,
+        total_estimate=prev.total_estimate if total_estimate is None else total_estimate,
+        relisted=prev.relisted,
     )
 
 
@@ -247,22 +249,32 @@ def advance_native(
     seen: int,
     carried: int,
     complete: bool,
+    begins: bool,
+    reopens: bool = False,
     walked: int | None = None,
-) -> ListingProgress:
-    """`advance` for a native turn that saw `seen` documents, `carried` of them read where
-    the last turn stopped (`documents_carried`), which the listing adds. The rest each
-    turn lists again from the same start, so the listing holds the most of them one of
-    its turns saw. A chat source's listing holds, in place of what its turns carried, the
-    documents its channels' walks counted (`walked`, `walked_documents`), never fewer than
-    it held: a walk that starts again inside the listing counts its channel's history
-    once. No native kind counts its listing's pages or estimates its documents."""
-    base = _going_on(prev, started)
+) -> ListingProgress | None:
+    """`advance` for a native turn that started at `started` and saw `seen` documents,
+    `carried` of them read where the last turn stopped (`documents_carried`), which the
+    listing adds. The rest each turn lists again from the same start, so the listing holds
+    the most of them one of its turns saw. A chat source's listing holds, in place of what
+    its turns carried, the documents its channels' walks counted (`walked`,
+    `walked_documents`), never fewer than it held: a walk that starts again inside the
+    listing counts its channel's history once. Where no listing runs, a turn that `begins`
+    one, listing the source from its start (`begins_listing`), starts it; one that
+    `reopens` the listing that ended, by reading from its start an item the source gained
+    (`TurnResult.item_began`), goes on with it; any other leaves `prev` as it is, None
+    included. No native kind counts its listing's pages or estimates its documents."""
+    if prev is None or prev.ended_at:
+        if begins:
+            prev = ListingProgress(started)
+        elif prev is None or not reopens:
+            return prev
     # What the listing holds past the documents its turns list again.
-    held = max(0, base.base_done - base.relisted)
+    held = max(0, prev.base_done - prev.relisted)
     held = held + carried if walked is None else max(held, walked)
-    relisted = max(base.relisted, seen - carried)
+    relisted = max(prev.relisted, seen - carried)
     return ListingProgress(
-        started_at=base.started_at,
+        started_at=prev.started_at,
         ended_at=now if complete else "",
         base_pages=None,
         base_done=held + relisted,
@@ -284,11 +296,11 @@ class TurnCounts:
 
 
 def turn_counts(detail: Mapping[str, Any]) -> TurnCounts | None:
-    """The worker turn whose commits a sync state `detail` holds, unless its listing holds
-    its counts already; None without one."""
+    """The worker turn whose commits a sync state `detail` holds; None without one, and
+    while the turn it names wrote no counts (`COUNTS_TURN`), as one bound to a revision,
+    whose state keeps the last turn's, or one whose lapse a claim folded in."""
     turn = _text(detail.get("turn"))
-    listing = ListingProgress.of(detail)
-    if not turn or (listing is not None and listing.turn == turn):
+    if not turn or detail.get(COUNTS_TURN) != turn:
         return None
     counts = detail.get("counts")
     counts = counts if isinstance(counts, Mapping) else {}
@@ -304,33 +316,32 @@ def turn_counts(detail: Mapping[str, Any]) -> TurnCounts | None:
 def running_turn(detail: Mapping[str, Any]) -> TurnCounts | None:
     """`turn_counts` of a turn that has not sent its last commit: one that runs, or one
     that ran past its bound and was not folded in yet (`lapsed`). A turn that ended is
-    folded in by its last commit, so a state that names one whose counts its listing does
-    not hold was written by a build that keeps no listing."""
+    folded in by its last commit."""
     return None if detail.get("turn_done") is True else turn_counts(detail)
 
 
 def fold(
     prev: ListingProgress | None, turn: TurnCounts, *, now: str, complete: bool
-) -> ListingProgress:
+) -> ListingProgress | None:
     """The listing once the worker `turn` ended at `now`, `complete` when its listing
-    reached its end."""
+    reached its end (`advance`)."""
     return advance(
         prev,
-        started=turn.started_at or now,
         now=now,
         pages=turn.pages,
         done=turn.done,
         complete=complete,
         total_estimate=turn.total_estimate,
-        turn=turn.turn,
     )
 
 
-def lapsed(detail: Mapping[str, Any], *, now: str) -> tuple[TurnCounts, ListingProgress] | None:
+def lapsed(
+    detail: Mapping[str, Any], *, now: str
+) -> tuple[TurnCounts, ListingProgress | None] | None:
     """The worker turn a sync state `detail` names that never sent its last commit, with
-    the listing once its counts are folded in as of `now`; None when the last turn ended,
-    or its counts are already in the listing. Asked only once a new turn holds the lease,
-    so the turn it names commits nothing more."""
+    the listing once its counts are folded in as of `now` (`fold`); None when the last
+    turn ended, or a claim folded it in already. Asked only once a new turn holds the
+    lease, so the turn it names commits nothing more."""
     turn = running_turn(detail)
     if turn is None:
         return None
@@ -388,11 +399,43 @@ def _listed_roots(*types: str) -> Callable[[Mapping[str, Any], KnowledgeSource],
     return signal
 
 
+_projects = _listed_roots("project")
+_pages = _listed_roots("page", "database")
+
+
+def _wiki(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
+    """A page store source's items: of a workspace source, its workspace, done while no
+    generation of its traversal runs (`kinds.notion.Traversal`); of any other, its pages
+    and databases, each done once a turn listed it."""
+    if not notion.reads_workspace(src.items):
+        return _pages(detail, src)
+    return KindProgress(int(notion.Traversal.of(detail.get(notion.TRAVERSAL)).phase == "done"), 1)
+
+
+def _tracker(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
+    """A tracker source's items: of one of team or workspace items (`reads_issues`), the
+    teams whose issues its turns read, each done once its own issue stream ended and it
+    joined the source's shared stream (`linear.TEAM_SETTLED`); of one of project items, its
+    projects, each done once a turn listed it."""
+    if not reads_issues(src):
+        return _projects(detail, src)
+    teams = detail.get(linear.TEAMS_STATE)
+    named = linear.issue_teams(src)
+    read = [
+        bool(entry.get(linear.TEAM_SETTLED))
+        for team_id, entry in (teams.items() if isinstance(teams, Mapping) else ())
+        if isinstance(entry, Mapping)
+        and entry.get("status") in linear.TEAM_READ
+        and (named is None or team_id in named)
+    ]
+    return KindProgress(sum(read), len(read)) if read else KindProgress()
+
+
 # Each native kind's own progress signal; a kind without one shows its documents alone.
 PROGRESS_SIGNALS: Mapping[str, Callable[[Mapping[str, Any], KnowledgeSource], KindProgress]] = {
     "slack": _chat,
-    "notion": _listed_roots("page", "database"),
-    "linear": _listed_roots("project"),
+    "notion": _wiki,
+    "linear": _tracker,
 }
 
 
@@ -401,15 +444,40 @@ def kind_progress(src: KnowledgeSource, detail: Mapping[str, Any]) -> KindProgre
     return signal(detail, src) if signal is not None else KindProgress()
 
 
+def _reads_on(src: KnowledgeSource) -> bool:
+    """Whether each turn of `src` goes on from where the last one stopped, so none reads
+    what an earlier turn of its listing read: a worker source whose owner's copy the sync
+    keeps, whose next turn reads the resources the last one left; a tracker source of team
+    or workspace items (`reads_issues`), whose streams go on from the page each was
+    reading; a code host's issues, each repository's listing from its own stamp; and a
+    recording source read by scope, whose walk goes on from the last user it wrote."""
+    if src.kind == "recording":
+        scope = recording_scope.stored_or_none(src.config)
+        return scope is not None and scope.scope != "ids"
+    return src.kind == "github" or worker_copied(src) or reads_issues(src)
+
+
 def documents_carried(src: KnowledgeSource, *, seen: int, walked: int) -> int:
     """Of a native turn's `seen` documents, those it read where the last turn stopped, so
-    no earlier turn of its walk or listing read them: every one of a worker source whose
-    owner's copy the sync keeps, whose next turn reads the resources the last one left; of
-    any other, those its walks read (`walked`), as a chat channel's history below where the
-    last turn's walk stopped, which its channels' walk counts hold in the listing
-    (`walked_documents`). A chat turn lists its channels' recent days again each time, and
+    no earlier turn of its walk or listing read them: every one of a source whose turns
+    go on from there (`_reads_on`); of any other, those its walks read (`walked`, as
+    `TurnResult.documents_walked` counts them), as a chat channel's history below where
+    the last turn's walk stopped, which its channels' walk counts hold in the listing
+    (`walked_documents`), or a page store workspace's pages its traversal handled first
+    in its generation. A chat turn lists its channels' recent days again each time, and
     any other kind lists from the source's own stamp."""
-    return seen if worker_copied(src) else min(walked, seen)
+    return seen if _reads_on(src) else min(walked, seen)
+
+
+def begins_listing(src: KnowledgeSource, *, full: bool, walk_began: bool) -> bool:
+    """Whether a native turn lists `src` from its start, and so begins a listing where
+    none runs (`advance_native`): one that began a listing that takes many turns
+    (`TurnResult.walk_began`), or a full one. A full turn of a worker source whose
+    owner's copy the sync keeps reads only the resources that are due, and one of a
+    tracker source of team or workspace items lists ids alone, so neither begins one:
+    their listing begins with the turn that reads every selected resource, or opens the
+    source's issue streams (`walk_began`)."""
+    return walk_began or (full and not (worker_copied(src) or reads_issues(src)))
 
 
 def listing_ended(complete: bool, kind: KindProgress) -> bool:
@@ -519,5 +587,7 @@ def copy_records(record: PassRecord, *, mirrored: bool, mirror: str) -> list[Pas
         failed=0,
         withheld=0,
         total_estimate=None,
+        hint_first=0,
+        poll_first=0,
     )
     return [home, replace(record, namespace=mirror)] if mirror else [home]

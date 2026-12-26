@@ -1,0 +1,1 @@
+{"detail": {"category": "configuration", "code": "AUTH_INSUFFICIENT", "message": "the caller cannot read 'acme-handbook' in 'acme'", "next_step": "The assistant is misconfigured; the team has been told.", "outcome": "misconfigured", "reason": "no_read", "retryable": false}, "headers": {"X-Request-Id": "<request_id>"}, "status": 403}

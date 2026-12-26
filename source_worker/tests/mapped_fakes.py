@@ -236,22 +236,22 @@ class _Pieces(httpx.AsyncByteStream):
 
 
 class ToolServer(Origin):
-    """A protocol server at `PATH`: it opens a session, lists `tools` and answers each
-    call with `call(name, arguments)`, a tool result. With `stream` every answer is an
-    event stream, after a notice that answers no request; with `piece` every body
-    arrives that many bytes at a time. `methods` are the methods it was sent, notices
-    included."""
+    """A protocol server at `PATH`: it opens a session in protocol `version`, lists
+    `tools` and answers each call with `call(name, arguments)`, a tool result. With
+    `stream` every answer is an event stream, after a notice that answers no request and
+    a request of the server's own under the id of the request it answers; with `piece`
+    every body arrives that many bytes at a time. `methods` are the methods it was
+    sent, notices included."""
 
     def __init__(
         self, tools: list[ToolDefinition], call: Callable[[str, dict[str, Any]], dict[str, Any]]
     ) -> None:
         super().__init__(self._answer)
         self.tools, self.call = tools, call
+        self.version = "2025-06-18"
         self.stream = False
         self.piece = 0
         self.methods: list[str] = []
-        # The protocol revision the server answers `initialize` with.
-        self.protocol_version = "2025-06-18"
 
     def entries(self) -> list[dict[str, Any]]:
         return [
@@ -275,7 +275,7 @@ class ToolServer(Origin):
         headers: dict[str, str] = {}
         if method == "initialize":
             result: dict[str, Any] = {
-                "protocolVersion": self.protocol_version,
+                "protocolVersion": self.version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "pages", "version": "1"},
             }
@@ -288,8 +288,9 @@ class ToolServer(Origin):
         body = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         if self.stream:
             notice = {"jsonrpc": "2.0", "method": "notifications/progress"}
+            ping = {"jsonrpc": "2.0", "id": message["id"], "method": "ping"}
             events = (
-                f"event: message\r\ndata: {json.dumps(one)}\r\n\r\n" for one in (notice, body)
+                f"event: message\r\ndata: {json.dumps(one)}\r\n\r\n" for one in (notice, ping, body)
             )
             content, headers["content-type"] = "".join(events).encode(), "text/event-stream"
         else:

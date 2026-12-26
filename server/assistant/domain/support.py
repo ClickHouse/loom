@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Final
 
 # Native receipt checks record whether this answer read the cited source.
 VERIFIED = "verified"
@@ -17,17 +18,30 @@ UNSUPPORTED = "unsupported"
 UNCHECKED = "unchecked"
 NONE = "none"
 
-# The sentence the agent ends an abstention with (server/assistant/domain/instructions.py).
+# The sentences the agent ends an abstention with (server/assistant/domain/instructions.py):
+# any answer's, and a corpus answer's, which follows the sources it searched.
 ABSTENTION = "nothing stored in loom answers this"
+CORPUS_ABSTENTION = "the indexed sources do not answer this"
+_ABSTENTIONS: Final = (ABSTENTION, CORPUS_ABSTENTION)
 _EMPHASIS = re.compile(r"[*_`~]+")
 _SPACE = re.compile(r"\s+")
 
 
+def _plain(text: str) -> str:
+    """`text` without Markdown emphasis, each run of whitespace one space, case-folded."""
+    return _SPACE.sub(" ", _EMPHASIS.sub("", text)).casefold()
+
+
+def holds_sentence(text: str, *sentences: str) -> bool:
+    """Whether `text` holds one of `sentences`, abstention sentences, in any case, with
+    or without a period or Markdown emphasis."""
+    plain = _plain(text)
+    return any(sentence in plain for sentence in sentences)
+
+
 def is_abstention(text: str) -> bool:
-    """Whether `text` holds the abstention sentence, in any case, with or without its
-    period or Markdown emphasis."""
-    plain = _SPACE.sub(" ", _EMPHASIS.sub("", text)).casefold()
-    return ABSTENTION in plain
+    """Whether `text` holds either abstention sentence."""
+    return holds_sentence(text, *_ABSTENTIONS)
 
 
 @dataclass(frozen=True)

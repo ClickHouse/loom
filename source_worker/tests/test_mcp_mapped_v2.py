@@ -1,20 +1,25 @@
 """The mapped reader over a protocol server's tools: the session the service opens at an
 origin, the pinned tools, the walk of a version 2 listing (levels, pages, an expired
-cursor, tombstones), follow-ups, and the share every call of a step waits for, in a turn
-and in its live checks."""
+cursor, tombstones), follow-ups, the share every call of a step waits for, in a turn
+and in its live checks, and a service's qualification of a profile on its recording."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import logging
 import random
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom_source_worker import sync
+from conformance_fakes import outcome, qualified
+from loom_source_worker import budget, sync
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.host import load_mappings
@@ -22,6 +27,7 @@ from loom_source_worker.loom_client import ToolCallerLoom
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mapped import spacing_of
 from loom_source_worker.readers.mcp_mapped import McpSite, mcp_reader
+from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import (
     CallsPerStep,
@@ -37,6 +43,7 @@ from mapped_fakes import (
     TOKEN,
     Caller,
     Clock,
+    Origin,
     PageTools,
     ToolServer,
     bound_to,
@@ -50,8 +57,10 @@ from mapped_fakes import (
     tool_mapping,
     tool_reader,
 )
+from test_host_backend import _EXAMPLE, _PAGE_COUNT, _recording
+from test_http_mapped import _ClaimWith
 from test_sync_budget import _Shares
-from test_sync_engine import _Backend, _Clock, _Server, _turn
+from test_sync_engine import _Backend, _Clock, _ok, _Server, _turn
 
 
 def _soon() -> float:
@@ -99,11 +108,47 @@ async def test_a_session_opens_lists_the_tools_once_and_calls_them(
         assert request.headers["mcp-protocol-version"] == "2025-06-18"
 
 
+@pytest.mark.parametrize("version", ["2025-11-25", "2025-06-18", "2025-03-26"])
+async def test_a_session_speaks_each_version_a_server_answers(version: str) -> None:
+    """Fails when the session refuses a protocol version it speaks, the newest among
+    them, so a server that serves only that one ends every turn `upstream_unavailable`;
+    or when a later request names another version than the one the server answered."""
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
+    server.version = version
+    raw = tool_mapping()
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
+        bound_to("mcp_mapped", raw)
+    )
+
+    document = await reader.fetch("one", deadline=_soon())
+
+    assert document.title == "Page one"
+    assert json.loads(server.requests[0].content)["params"]["protocolVersion"] == "2025-11-25"
+    assert {request.headers["mcp-protocol-version"] for request in server.requests[1:]} == {version}
+
+
+async def test_a_server_that_answers_a_version_the_session_does_not_speak_ends_the_turn() -> None:
+    """Fails when a server that answers a protocol version the session does not speak is
+    read on, rather than ending the turn `upstream_unavailable` after `initialize`
+    alone: the session would read its tool listing and calls in a form it does not
+    know."""
+    server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
+    server.version = "2024-11-05"
+    raw = tool_mapping()
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
+        bound_to("mcp_mapped", raw)
+    )
+    with pytest.raises(ReaderError, match="^upstream_unavailable$"):
+        await reader.fetch("one", deadline=_soon())
+    assert server.methods == ["initialize"]
+
+
 @pytest.mark.parametrize("stream", [False, True])
 async def test_an_answer_that_arrives_a_byte_at_a_time_is_read_whole(stream: bool) -> None:
     """Fails when an answer whose pieces split a line end, or the blank line that ends an
     event, is not read as the one answer it is, or when an event that answers no request
-    is taken for the answer."""
+    is taken for the answer: a notice, or a request of the server's own whose id it
+    numbers itself and that happens to be the id of the request."""
     server = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
     server.stream, server.piece = stream, 1
     raw = tool_mapping()
@@ -193,6 +238,71 @@ async def test_a_replay_of_a_paced_profile_waits_for_no_pace() -> None:
     assert server.methods.count("tools/call") == 5 and not any(server.waits)
 
 
+async def test_a_service_qualifies_a_tool_profile_on_its_recording(tmp_path: Path) -> None:
+    """Fails when a service replays an `mcp_mapped` profile's recording, which holds tool
+    calls and no HTTP exchange, through a protocol session: its first request would miss
+    the recording, so every claimed word, its live operations' included, would fail
+    `fixture_miss`. The replay calls the recorded tools at no pace and sends no request
+    to the profile's origin."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    fixtures = _recording(tmp_path, {"ids": ids, "live_ops": ["page_count"]})
+    raw = {
+        **json.loads((_EXAMPLE / "mapping.json").read_text()),
+        "version": 2,
+        "pacing": {"requests_per_second": 0.001},
+        "live_ops": [_PAGE_COUNT],
+    }
+    block = {
+        "words": ["listing", "live_ops"],
+        "fixtures": str(fixtures),
+        "fixtures_sha256": fixtures_digest(fixtures),
+    }
+    held = profile("mcp_mapped", raw, path=PATH, conformance=block)
+    origin = Origin(lambda request: httpx.Response(500))
+    backend = ServiceBackend([held], {"mcp_mapped": partial(McpSite, **origin.options())})
+    binding = dataclasses.replace(bound_to("mcp_mapped", raw), profile_digest=held.digest)
+    plan = backend.qualification_plan(binding)
+    assert plan is not None and [op.name for op in plan.live_ops] == ["page_count"]
+    try:
+        async with asyncio.timeout(5):
+            result = await qualified(plan)
+    finally:
+        await plan.aclose()
+        await backend.aclose()
+
+    assert outcome(result, "listing") == ("proven", "")
+    assert outcome(result, "live_ops") == ("proven", "")
+    assert origin.requests == []
+
+
+async def test_a_service_reads_a_tool_recording_at_its_clock() -> None:
+    """Fails when a service replays an `mcp_mapped` profile's recording on the wall
+    clock rather than the recording's: the recording lists an item modified a day past
+    its clock, which would move the changed-since listing's time past it, so
+    `list_changes` would fail as it does not beside a host."""
+    pair = Path(__file__).parent / "fixtures" / "conformance" / "list_changes-future" / "meets"
+    fixtures = pair / "fixtures"
+    raw = json.loads((pair / "spec.json").read_text())["mapping"]
+    block = {
+        "words": ["list_changes"],
+        "fixtures": str(fixtures),
+        "fixtures_sha256": fixtures_digest(fixtures),
+    }
+    held = profile("mcp_mapped", raw, path=PATH, conformance=block)
+    origin = Origin(lambda request: httpx.Response(500))
+    backend = ServiceBackend([held], {"mcp_mapped": partial(McpSite, **origin.options())})
+    binding = dataclasses.replace(bound_to("mcp_mapped", raw), profile_digest=held.digest)
+    plan = backend.qualification_plan(binding)
+    assert plan is not None
+    try:
+        result = await qualified(plan)
+    finally:
+        await plan.aclose()
+        await backend.aclose()
+    assert outcome(result, "list_changes") == ("proven", "")
+    assert origin.requests == []
+
+
 async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_once() -> None:
     """Fails when a request of the session that may start only past the turn's deadline
     ends the turn with `timeout` as its error instead of as its time spent, or holds the
@@ -224,9 +334,10 @@ async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_once() -> 
 
 async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_once() -> None:
     """Fails when a request that opens the session or lists its tools is spaced against
-    no deadline: it would be sent past the step's deadline, or wait for it and end the
-    turn with `timeout` as its error and a back-off, instead of ending it `partial` at
-    once and reporting its profile with the wait until that request may start."""
+    no deadline: it would be sent past the step's deadline, or wait for it and hold the
+    worker idle, instead of ending the turn at once. A turn whose session opened at once
+    and that its pace ended before the listing shows that no turn lists at that pace: it
+    ends `timeout`, and reports its profile with the time the tool listing may start."""
     clock = _Clock()
     started = clock.t = asyncio.get_running_loop().time()
 
@@ -234,21 +345,20 @@ async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_o
         clock.t += seconds
 
     tools = ToolServer(list(PAGE_TOOLS), PageTools(["one"]))
-    # One request every 1.25 s: the session opens at 0 and 1.25, and may list its tools
-    # only at 2.5, past the deadline at 2.
+    # One request every 1.25 s, each ended 0.5 s after it starts: the session opens at 0
+    # and 1.25, and may list its tools only at 2.5, past the deadline at 2.
     raw = tool_mapping(pacing={"requests_per_second": 0.8})
-    site = McpSite(profile("mcp_mapped", raw, path=PATH), **tools.options(clock=clock, sleep=sleep))
+    options = tools.options(clock=clock, sleep=sleep, call_timeout_s=0.5)
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), **options)
     server = _Server()
     server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 2
 
     report = await _turn(server, _Backend(site.reader(bound_to("mcp_mapped", raw))), clock=clock)
 
-    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "timeout")
     assert tools.methods == ["initialize", "notifications/initialized"]
     assert clock.t == pytest.approx(started + 1.25)
-    # The listing may start 1.25 s later: a claim of the profile before then would end
-    # at the same request, with nothing sent.
-    assert report.pace_wait == ("d" * 64, pytest.approx(1.25))
+    assert report.paced_until == ("d" * 64, pytest.approx(started + 2.5))
 
 
 def _followed() -> dict[str, Any]:
@@ -304,6 +414,51 @@ async def test_each_call_of_a_step_after_its_first_waits_for_the_share() -> None
     assert waited == [["get"], ["get", "comments"]]
     assert dict(caller.calls)["labels"] == {"id": "Page one"}
     assert document.tags == ("labels of Page one",)
+
+
+async def test_the_turn_line_names_the_reader_and_the_calls_it_sent(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the turn's log line leaves out the reader, or counts a mapped reader's
+    steps rather than the calls it sent: a fetch with follow-ups is one step of three
+    calls."""
+    caplog.set_level(logging.INFO, logger=sync.__name__)
+    caller = Caller(PageTools(["one", "two"]))
+
+    report = await _turn(_Server(), _Backend(tool_reader(caller, _followed())))
+
+    assert report.counts["uploaded"] == 2 and len(caller.calls) == 7
+    (line,) = [one.getMessage() for one in caplog.records if "source turn:" in one.getMessage()]
+    assert " reader=mcp_mapped " in line and " calls=7 " in line
+
+
+async def test_the_turn_line_counts_no_call_the_sessions_pace_kept_from_the_upstream(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the turn's log line counts a tool call the service's session did not
+    send because its pace would start it only past the step's deadline."""
+    caplog.set_level(logging.INFO, logger=sync.__name__)
+    clock = _Clock()
+    clock.t = asyncio.get_running_loop().time()
+
+    async def sleep(seconds: float) -> None:
+        clock.t += seconds
+
+    tools = ToolServer(list(PAGE_TOOLS), PageTools(["one", "two"]))
+    # One request every 2 s: the session opens and lists its tools at 0, 2 and 4, and
+    # lists the first page at 6. The first fetch may start at 8, past the deadline at 7,
+    # so no turn reads a document at that pace.
+    raw = tool_mapping(pacing={"requests_per_second": 0.5})
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), **tools.options(clock=clock, sleep=sleep))
+    server = _Server()
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 7
+
+    report = await _turn(server, _Backend(site.reader(bound_to("mcp_mapped", raw))), clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "timeout")
+    assert tools.methods.count("tools/call") == 1
+    (line,) = [one.getMessage() for one in caplog.records if "source turn:" in one.getMessage()]
+    assert " calls=1 " in line
 
 
 def _levels(max_pages: int = 8) -> dict[str, Any]:
@@ -451,6 +606,61 @@ async def test_a_live_check_waits_for_its_share_before_every_upstream_call() -> 
     live = await sync._Live(step).subject(subject).make_reader(None, Faults())
     await live.fetch("one", deadline=_soon())
     assert events == ["step", "get", "step", "comments", "step", "labels"]
+
+
+@pytest.mark.parametrize("held_by", ["paused share", "slow answer"])
+async def test_a_turn_held_after_its_listings_first_call_is_not_stalled(
+    held_by: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that its pace cut before it moved on ends `timeout` although a
+    pause of its share, or a slow answer, held back its listing's second call: at its
+    pace alone a turn fetches `a`, so the source would back off when a turn that is not
+    held reads on."""
+    clock = Clock()
+    started = clock.t
+    tools = _spaces({"s1": ["a", "b"]})
+    sent: list[tuple[str, float]] = []
+
+    def answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        sent.append((name, clock.t - started))
+        if held_by == "slow answer" and name == "spaces":
+            clock.t += 1.75
+        return tools(name, arguments)
+
+    # One call every 1.25 s in a turn that reads for 3 s: unheld, the turn lists the
+    # spaces at 0 and the pages of s1 at 1.25, and fetches `a` at 2.5. Held, it lists
+    # the pages at 1.75, and the fetch may start only at 3.
+    raw = {**_levels(), "pacing": {"requests_per_second": 0.8}}
+    mapping = load(json.dumps(raw).encode())
+    spacing = spacing_of(mapping, timeout_s=0.5, clock=clock, sleep=clock.sleep)
+    reader = mcp_reader(mapping, Caller(answer), items=[], scope="space", spacing=spacing)
+    if held_by == "paused share":
+        # The claim's share allows the first call and runs out at 0.25 s; its renewal
+        # answers a pause of 1.5 s.
+        server = _ClaimWith(budget={"rps": 0.5, "ends_in_s": 0.25})
+        server.features = [budget.FEATURE]
+        monkeypatch.setattr(budget, "RENEW_LOW", 1.0)
+        monkeypatch.setattr(budget, "RENEW_HIGH", 1.0)
+        renewed = {"rps": 1000.0, "ends_in_s": 60.0, "paused_for_s": 1.5}
+        server.scripted["renew"] = [_ok({"source_id": "source-1", "budget": renewed})]
+    else:
+        server = _ClaimWith()
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 3
+
+    report = await run_turn(
+        ToolCallerLoom(server.call_tool, org="acme", sleep=server.sleep),
+        _Backend(reader),
+        readers=["mcp_mapped"],
+        digests=["d" * 64],
+        limits=SyncLimits(),
+        now=clock,
+        sleep=clock.sleep,
+    )
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.paced_until == ("d" * 64, pytest.approx(started + 3))
+    assert [name for name, _ in sent] == ["spaces", "list"]
+    assert sent[1][1] == pytest.approx(1.75)
 
 
 def _two_levels(max_pages: int) -> dict[str, Any]:
@@ -650,7 +860,8 @@ async def test_an_expired_cursor_starts_the_listing_over_once() -> None:
 async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None:
     """Fails when an item the listing marks removed is fetched or put, or when a version
     2 mapping's complete listing retires a copy it does not name: such a mapping proves
-    no removal."""
+    no removal until the claim names `removal_evidence` or `complete_enumeration`
+    proven, and this server's claim names neither."""
     raw = tool_mapping()
     raw["list"]["tombstone"] = {"path": "$.state", "equals": ["deleted"]}
     pages = PageTools([])
@@ -670,27 +881,33 @@ async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None
     assert server.observed() == [] and {"d1", "d2", "old"} <= set(server.copies)
 
 
-async def test_a_held_document_whose_fetch_fails_asks_no_removal_check(
+async def test_a_held_document_whose_fetch_fails_spends_nothing_to_check_its_removal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the turn spends a step of its share on a removal check after a fetch
-    of a version 2 mapping fails `protocol`: that reader answers no `gone`, so the step
-    would buy no call."""
+    """Fails when the removal check after a fetch of a version 2 mapping fails
+    `protocol` calls the upstream, or spends a step of the turn's share: that reader
+    answers no `gone`, so it asks nothing, and under an active share each such
+    document would cost two steps for one call."""
     pages = PageTools(["one"])
     pages.answers["get"] = lambda arguments: errored("no such page")
-    reader = tool_reader(Caller(pages), tool_mapping())
-    asked: list[str] = []
-
-    async def removed(document_id: str, *, deadline: float) -> str:
-        asked.append(document_id)
-        return "unknown"
-
-    monkeypatch.setattr(reader, "removed", removed)
+    caller = Caller(pages)
+    reader = tool_reader(caller, tool_mapping())
     server = _Server()
     server.hold("one", "r0", "Text one.")
+    steps: list[str] = []
+    step = sync._Turn._step
+
+    async def counted(turn: sync._Turn) -> None:
+        steps.append("step")
+        await step(turn)
+
+    monkeypatch.setattr(sync._Turn, "_step", counted)
     report = await _turn(server, _Backend(reader))
 
-    assert report.counts["failed"] == 1 and asked == []
+    assert report.counts["failed"] == 1 and server.observed() == []
+    assert [name for name, _ in caller.calls] == ["list", "get"]
+    # The listing's page and the fetch.
+    assert len(steps) == 2
 
 
 async def test_a_version_1_listing_still_retires_what_it_no_longer_names() -> None:
@@ -701,7 +918,7 @@ async def test_a_version_1_listing_still_retires_what_it_no_longer_names() -> No
     pages = PageTools(["one"])
     pages.answers["get"] = lambda arguments: {"content": [{"type": "text", "text": "Text one."}]}
     reader = tool_reader(Caller(pages), raw)
-    assert not reader.removal_needs_proof
+    assert reader.absence_retires and not reader.removal_needs_proof
     server = _Server()
     server.hold("old", "r1", "Text old.")
     await _turn(server, _Backend(reader))

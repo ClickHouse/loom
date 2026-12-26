@@ -62,11 +62,11 @@ def test_rotated_secret_requires_reentry(
     monkeypatch: pytest.MonkeyPatch, setup: ProviderSetupInput
 ) -> None:
     monkeypatch.setattr(
-        secrets_at_rest.settings, "jwt_secret", "first-signing-secret-at-least-32-chars"
+        secrets_at_rest.settings, "sealing_secret", "first-sealing-root-at-least-32-chars"
     )
     envelope = seal_configuration(setup, {})
     monkeypatch.setattr(
-        secrets_at_rest.settings, "jwt_secret", "second-signing-secret-at-least-32-chars"
+        secrets_at_rest.settings, "sealing_secret", "second-sealing-root-at-least-32-chars"
     )
     with pytest.raises(ValueError, match="provider_configuration_unreadable"):
         open_configuration(envelope)
@@ -84,12 +84,16 @@ def test_invalid_payload_never_echoes_secrets(monkeypatch: pytest.MonkeyPatch) -
     assert "secret-value" not in str(exc.value)
 
 
-def test_keys_cannot_be_saved_under_a_weak_secret(
+def test_keys_cannot_be_saved_without_a_sealing_root(
     monkeypatch: pytest.MonkeyPatch, setup: ProviderSetupInput
 ) -> None:
-    monkeypatch.setattr(secrets_at_rest.settings, "jwt_secret", "short")
-    with pytest.raises(ValueError, match="unique LOOM_JWT_SECRET"):
+    monkeypatch.setattr(secrets_at_rest.settings, "sealing_secret", "")
+    with pytest.raises(secrets_at_rest.NoSealingRoot):
         seal_configuration(setup, {})
+    # The signing root plays no part: the checked-in one seals nothing.
+    monkeypatch.setattr(secrets_at_rest.settings, "sealing_secret", "s" * 40)
+    monkeypatch.setattr(secrets_at_rest.settings, "jwt_secret", "short")
+    assert seal_configuration(setup, {})
 
 
 @pytest.mark.asyncio

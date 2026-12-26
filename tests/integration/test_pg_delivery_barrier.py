@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -15,9 +14,10 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, unconfirmed
+from server.core import content_keys, pg, unconfirmed
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -234,6 +234,7 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
             ORG,
             owing,
         )
+        await seal_as_boot(conn)
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing], refused=[])
     finally:
         await transaction.rollback()
@@ -266,6 +267,7 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
             "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
             "WHERE NOT settled AND lease_until <> 'infinity'"
         )
+        await seal_as_boot(conn)
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), refused=[])
     finally:
         await transaction.rollback()
@@ -650,7 +652,8 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # marker other than through memory_unconfirmed_documents.
     import asyncpg
 
-    from server.memory.domain.content_keys import seal_row
+    from server.core import hourly_partitions
+    from server.memory.domain.sealed_memory import seal_row
     from server.memory.store import pg_journal
     from server.memory.store.rows import MemoryRow, build_memory_version_row
 
@@ -673,7 +676,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 OTHER,
             )
 
-            def version_row(
+            async def version_row(
                 org: str, namespace: str, key: str, version: int, memory_id: str
             ) -> dict[str, Any]:
                 head = MemoryRow(
@@ -692,25 +695,14 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                     created_at=datetime(2026, 1, 1),
                     expires_at=None,
                 )
-                return pg_memory.encode_row(build_memory_version_row(head))
+                row = pg_memory.encode_row(build_memory_version_row(head))
+                # Sealed under its memory's own content key, as a commit stores it.
+                ref = (org, namespace, uuid.UUID(memory_id))
+                return seal_row(row, (await content_keys.keys_for(conn, [ref]))[ref])
 
-            async def current(
-                namespace: str, key: str, seq: int, memory_id: str, *, sealed: bool = False
-            ) -> None:
-                # The key's head at `seq`: version `seq`, as `owe` numbers them; `sealed`
-                # under its memory's own content key.
-                row = version_row(ORG, namespace, key, seq, memory_id)
-                if sealed:
-                    content_key = os.urandom(32)
-                    await conn.execute(
-                        "INSERT INTO loom.content_keys (org, namespace, key_id, key) "
-                        "VALUES ($1, $2, $3::uuid, $4)",
-                        ORG,
-                        namespace,
-                        memory_id,
-                        content_key,
-                    )
-                    row = seal_row(row, content_key)
+            async def current(namespace: str, key: str, seq: int, memory_id: str) -> None:
+                # The key's head at `seq`: version `seq`, as `owe` numbers them.
+                row = await version_row(ORG, namespace, key, seq, memory_id)
                 await conn.execute(
                     "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
                     "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
@@ -727,7 +719,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
 
             async def owe(org: str, namespace: str, seq: int, targets: int, lease: str) -> None:
                 ids[seq] = str(uuid.uuid4())
-                row = version_row(org, namespace, f"k{seq}", seq, ids[seq])
+                row = await version_row(org, namespace, f"k{seq}", seq, ids[seq])
                 # One transaction, as a commit writes them: the delivery's commit time is
                 # its journal row's.
                 async with conn.transaction():
@@ -779,7 +771,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             # (erased).
             await current("n1", "k21", 21, ids[21])
             await current("n1", "k22", 22, ids[22])
-            await current("n1", "k25", 30, str(uuid.uuid4()), sealed=True)
+            await current("n1", "k25", 30, str(uuid.uuid4()))
             await current("n1", "k26", 26, ids[26])
             await current("n1", "k26-restored", 31, ids[26])
             # Generation 39 for every namespace of both orgs, n6's included, whose revisions
@@ -808,7 +800,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             (deliveries, _, _), (journal, args, _) = sent
             assert "memory_journal" not in deliveries and "memory_journal" in journal
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *args)
-            committed = {pg_journal.partition_name(t) for t in args[3]}
+            committed = {hourly_partitions.partition_name(pg_journal.TABLE, t) for t in args[3]}
             assert _journal_partitions(plan[0]["Plan"]) == committed
             assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27]
             assert [

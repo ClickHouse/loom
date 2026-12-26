@@ -16,10 +16,11 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 
-class PolicySetInput(AudienceInput):
+class PolicySetInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The rule's id in the namespace (letters, digits, `_.:-`); an existing id is
@@ -85,7 +86,7 @@ class PolicySetOutput(AudienceEcho):
     change: list[str] = []
 
 
-class PolicyListInput(ReplyChars, AudienceInput):
+class PolicyListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # False leaves out rules with `enabled` false; deleted rules never appear.
@@ -117,7 +118,7 @@ class PolicyDeleteOutput(BaseModel):
     widening: bool = False
 
 
-class PolicyCheckInput(ReplyChars):
+class PolicyCheckInput(ReplyResume):
     """A hypothetical call: what would the rules decide right now?"""
 
     org: str
@@ -164,7 +165,7 @@ class PolicyCheckOutput(BaseModel):
     latency_ms: int
 
 
-class PolicyDecisionsInput(ReplyChars):
+class PolicyDecisionsInput(ReplyResume):
     org: str
     namespace: str
     # Only decisions with this verdict; None returns both.

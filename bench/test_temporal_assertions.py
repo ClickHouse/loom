@@ -165,7 +165,11 @@ def test_step_field_state_mismatch_and_cleared() -> None:
 
 
 def test_corpus_cases_sit_inside_and_after_their_interval() -> None:
-    from server.memory.domain.graph_quality import canonical_entity_text, is_single_valued_relation
+    from server.memory.domain.graph_quality import (
+        canonical_entity_text,
+        is_single_valued_relation,
+        lemma_relation,
+    )
 
     cases = corpus_cases(100)
     assert len({c.case_id for c in cases}) == 100
@@ -181,8 +185,9 @@ def test_corpus_cases_sit_inside_and_after_their_interval() -> None:
         # facts.list is asked for the names as the triple stores them.
         for name in (c.subject, c.old_object, c.new_object):
             assert canonical_entity_text(name) == name
-    # A relation that is not single-valued never closes the old interval.
-    assert is_single_valued_relation(CORPUS_RELATION)
+    # A relation that is not single-valued never closes the old interval; the check reads
+    # the relation as triples store it.
+    assert is_single_valued_relation(lemma_relation(CORPUS_RELATION))
 
 
 def test_one_instant_in_two_offsets_reads_the_same_version() -> None:

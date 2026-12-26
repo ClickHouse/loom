@@ -15,8 +15,9 @@ in the reason (fails under `CI`, where the migrate step precedes it).
 
 `test_shapes_file_matches_builders` needs no ClickHouse: it renders every
 case and compares the shape set with `shapes.txt`. When a builder changes
-shape on purpose, regenerate the file (`python -m tests.analyzer.corpus
---write`) and review the diff — a new line is a new statement shape.
+shape on purpose, regenerate the file
+(`LOOM_ENV_FILE= python -m tests.analyzer.corpus --write`) and review the
+diff — a new line is a new statement shape.
 """
 
 from __future__ import annotations
@@ -77,13 +78,29 @@ async def test_shapes_file_matches_builders() -> None:
     if new or gone:
         lines = [
             f"statement shapes changed: {len(new)} new, {len(gone)} gone.",
-            "If the change is intended: python -m tests.analyzer.corpus --write, then review the diff.",
+            "If the change is intended: LOOM_ENV_FILE= python -m tests.analyzer.corpus --write, "
+            "then review the diff.",
         ]
         for s in new[:20]:
             lines.append(f"  + {s}  {sorted(shapes[s].cases)}  {rendered[s][:120]}")
         for s in gone[:20]:
             lines.append(f"  - {s}  {committed[s][:120]}")
         pytest.fail("\n".join(lines))
+
+
+async def test_every_head_set_reads_the_parts_its_read_reads() -> None:
+    """A statement with the fact leg's head test (`fact_sql.head_test_sql`) reads the set
+    and the rows from one snapshot of the parts: without it, a revision between the two
+    drops the row or serves its replaced version. It turns the query condition cache off,
+    which keeps granules by part name while the set's rows change."""
+    _, shapes = await _render()
+    settings = ("enable_shared_storage_snapshot_in_query = 1", "use_query_condition_cache = 0")
+    unpinned = [
+        s
+        for s, shape in shapes.items()
+        if "AS identity_hash" in shape.sql and not all(x in shape.sql for x in settings)
+    ]
+    assert not unpinned, unpinned
 
 
 async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and_each_grouping(
@@ -146,7 +163,7 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
             try:
                 return await reader(*args, **kwargs)
             finally:
-                rendered = [corpus.shape_of(sql) for _, sql, _ in calls[first:]]
+                rendered = [corpus.shape_of(sql) for _, sql, _, _ in calls[first:]]
                 org_reads[reader_name] = (org_list(given["orgs"]), rendered)
 
         return called
@@ -235,6 +252,35 @@ async def test_every_shape_passes_the_analyzer(migrated_ch) -> None:
         pytest.fail("\n".join(lines))
 
 
+@pytest.mark.parametrize("operation", ["query_all", "execute"])
+async def test_each_statement_keeps_its_external_table_for_explain(migrated_ch, operation) -> None:
+    from clickhouse_connect.driver.external import ExternalData
+
+    async def drive(ch, combo):
+        # Only the first statement has an attachment. A table shared across calls
+        # would make the second read pass as well.
+        external = ExternalData(
+            file_name="addresses",
+            data=b'{"source_uri":"one"}\n',
+            fmt="JSONEachRow",
+            structure=["source_uri String"],
+        )
+        sql = "SELECT source_uri FROM addresses"
+        if operation == "execute":
+            await ch.execute(
+                "INSERT INTO copies SELECT source_uri FROM addresses", external_data=external
+            )
+        else:
+            await ch.query_all(sql, external_data=external)
+        await ch.query_all("SELECT DISTINCT source_uri FROM addresses")
+
+    run = await corpus.run_case(corpus.Case("copies", "documents", drive))
+    assert not run.errors
+    first, second = run.rendered
+    ok = {v.shape: v.ok for v in corpus.check(corpus.collect([run]), migrated_ch)}
+    assert ok == {corpus.shape_of(first.sql): True, corpus.shape_of(second.sql): False}
+
+
 def test_the_analyzer_check_accepts_and_rejects(migrated_ch) -> None:
     """Positive and negative controls for `check`: a sound read passes, and
     the fail-open defects the corpus exists for (a CTE read without its
@@ -312,11 +358,54 @@ def test_shape_masks_literals() -> None:
 def test_drive_defects_are_moved_symbols_not_stub_rows() -> None:
     assert corpus.is_drive_defect(AttributeError("module 'server.x' has no attribute 'f'"))
     assert corpus.is_drive_defect(TypeError("f() got an unexpected keyword argument 'y'"))
+    assert corpus.is_drive_defect(TypeError("f() got multiple values for argument 'x'"))
     assert corpus.is_drive_defect(TypeError("f() missing 1 required keyword-only argument: 'ch'"))
+    assert corpus.is_drive_defect(TypeError("f() takes 2 positional arguments but 3 were given"))
+    assert corpus.is_drive_defect(
+        TypeError("f() takes from 1 to 2 positional arguments but 3 were given")
+    )
+    # the form Python gives when the call also passes a keyword-only argument (`ch=`)
+    assert corpus.is_drive_defect(
+        TypeError(
+            "f() takes 2 positional arguments but 3 positional arguments "
+            "(and 1 keyword-only argument) were given"
+        )
+    )
     assert corpus.is_drive_defect(ImportError("cannot import name 'g'"))
     # a stub row answers 0 for a column it was not scripted with
     assert not corpus.is_drive_defect(TypeError("'int' object is not iterable"))
     assert not corpus.is_drive_defect(AttributeError("'int' object has no attribute 'isoformat'"))
+
+
+async def test_an_erasure_step_called_with_a_moved_signature_fails_its_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step that no longer takes the arguments `_run_steps` passes raises a drive defect
+    once the module's other steps have rendered, so the moved-symbol test sees it."""
+    from server.erasure.store import steps_labels
+    from tests.analyzer.cases import erasure
+
+    async def delete_moved_by_namespace(org: str, *, ch: Any = None) -> int:
+        return 0
+
+    monkeypatch.setattr(
+        erasure,
+        "_steps",
+        lambda module, suffix: [
+            delete_moved_by_namespace,
+            steps_labels.delete_label_state_by_namespace,
+        ],
+    )
+    ch = corpus.RecordingCH(erasure._ROWS)
+    with pytest.raises(TypeError) as raised:
+        await erasure._run_steps(
+            ch, {"saga": False}, "server.erasure.store.steps_labels", "_by_namespace", "n"
+        )
+    assert corpus.is_drive_defect(raised.value), str(raised.value)
+    assert "delete_moved_by_namespace()" in str(raised.value)
+    deletes = [sql for _, sql, _, _ in ch.calls if "DELETE" in sql]
+    assert any("loom.label_removals" in sql for sql in deletes)
+    assert any("loom.label_sets" in sql for sql in deletes)
 
 
 def test_shapes_file_is_in_written_form() -> None:
@@ -327,7 +416,7 @@ def test_shapes_file_is_in_written_form() -> None:
     assert all(len(s) == 12 and int(s, 16) >= 0 for s in heads), "a shape key is not 12 hex digits"
     assert all(len(h) <= corpus.HEAD_CHARS for h in heads.values())
     assert text == corpus.shapes_text(heads), (
-        "shapes.txt is not in the form `python -m tests.analyzer.corpus --write` writes"
+        "shapes.txt is not in the form `LOOM_ENV_FILE= python -m tests.analyzer.corpus --write` writes"
     )
 
 

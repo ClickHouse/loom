@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
@@ -110,6 +110,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { holdReceiptNavigation } from "../flows/confirmMemoryWrite";
 import { ProposeToNamespaceDialog } from "../flows/ProposeToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
@@ -498,7 +499,12 @@ export function MemoryInspector({
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
   // A proposal of the memory to another namespace, made in a dialog over the drawer. It holds
   // the row and the key it was opened on, as the stewardship dialog holds its row.
-  const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
+  const [proposing, setProposing] = useState<{
+    source: Identity;
+    key: string;
+    row: MemoryDetail;
+    destination?: string;
+  } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -1012,6 +1018,9 @@ export function MemoryInspector({
   // A read_only lock that lands while an edit or a rename is open closes it, and says so:
   // both would answer 423.
   const formOpen = editing || renaming;
+  // Switching the inspected row would also switch the source under an open copy form.
+  const holdsSelection = formOpen || dialogOver;
+  useLayoutEffect(() => (holdsSelection ? holdReceiptNavigation() : undefined), [holdsSelection]);
   useEffect(() => {
     if (!valueLocked || !formOpen) return;
     toast(`Locked read only: the open ${editing ? "edit" : "rename"} was closed`, "info");
@@ -3032,6 +3041,10 @@ export function MemoryInspector({
           <CopyToNamespaceDialog
             open={copyOpen}
             onOpenChange={setCopyOpen}
+            onPropose={(destination) => {
+              if (detail?.found && !detail.private)
+                setProposing({ source: identity, key: memoryKey, row: detail, destination });
+            }}
             source={identity}
             memoryKey={memoryKey}
             // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
@@ -3043,6 +3056,7 @@ export function MemoryInspector({
               source={proposing.source}
               memoryKey={proposing.key}
               row={proposing.row}
+              destination={proposing.destination}
             />
           )}
           {stewardOf && (
@@ -3575,10 +3589,13 @@ function HiddenForCode({
 
 /** The code the memory is linked to, each with whether that code still matches it. */
 function CodeLinks({ links }: { links: CodeLink[] }) {
+  const titleId = useId();
   if (links.length === 0) return null;
   return (
-    <section className="rounded-xl border border-border bg-surface px-4 py-3">
-      <div className="text-xs font-medium text-text-muted mb-2">Linked code</div>
+    <section aria-labelledby={titleId} className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div id={titleId} className="text-xs font-medium text-text-muted mb-2">
+        Linked code
+      </div>
       <ul className="space-y-1.5">
         {links.map((l) => {
           const state = CODE_STATE[l.state] ?? CODE_STATE.fresh;

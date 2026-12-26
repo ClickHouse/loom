@@ -227,6 +227,8 @@ export interface WhoAmI {
   /** The token carries a `creator` and acts within that account's live grants; absent from
    *  an older replica. */
   delegated?: boolean;
+  /** Whether a bot is acting for the caller on this request. */
+  acting_for_mode?: "own" | "delegated" | "strict" | "attribution";
   /** A token scoped per namespace: its role on each, as minted (the gate caps each at a grant
    *  the subject holds there); absent for a flat token and from an older replica. */
   ns_roles?: Record<string, string>;
@@ -1176,6 +1178,10 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string;
   granted_by: string;
+  /** When the grant ends; none for one that lasts until it is revoked. */
+  expires_at?: string | null;
+  /** Why the grant was given, as its granter wrote it. */
+  reason?: string;
   /** The person's other spellings whose rows folded onto this one. */
   also?: string[];
   /** The field classes the person's grants let them read unmasked; an admin reads every
@@ -1268,6 +1274,7 @@ export interface ConflictRow {
   memory_type: string;
   value: unknown;
   version: number;
+  version_text?: string;
   pinned: boolean;
   created_at: string;
   conflict_with: string[];

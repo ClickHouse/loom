@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from server.code.app.search.state import _SearchState
@@ -15,10 +16,10 @@ from server.code.app.search_legs import MODEL_LEG_MIN_MS
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
 from server.core.errors import ModelCallRefused
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call, reads_llm_free
 from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
-from server.memory.domain.rerank_names import BUILTIN_PICK, scored_top
+from server.memory.domain.rerank_names import BUILTIN_OPENAI, BUILTIN_PICK
 from server.observability import degradations
 from server.settings import settings
 
@@ -31,6 +32,8 @@ async def _rerank_stage(
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
+    *,
+    org: str,
 ) -> tuple[list[CodeUnit], frozenset[str]]:
     """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
     ranking, or its listwise pick (`_pick_units`). Fail-open; the fused order is kept on
@@ -41,33 +44,57 @@ async def _rerank_stage(
     if not rerank_endpoint:
         return ranked, frozenset()
     # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
-    # builtin:local search waiting for its inference slot is cut here too, as the request's
-    # deadline (`partial_reason`), not as a busy reranker.
+    # builtin:local search still waiting for its slot is cut here too, as the request's
+    # deadline (`partial_reason`), not as busy, when this cut comes before the rerank
+    # timeout: its slot deadline is the sooner of the two (`_rerank_units`).
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
+    left_s = None if left_ms is None else left_ms / 1000.0
     floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS
     if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
+    loop = asyncio.get_running_loop()
+    named = False  # whether builtin:local named what it scored as this budget's cut
+
+    def cut_head(scored: str) -> None:  # passed only under a budget
+        nonlocal named
+        named = True
+        budget.drop(f"rerank {scored}")
+
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
-            async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
+            async with asyncio.timeout(left_s) as cut:
                 if picker is not None:
                     ranked, ordered, said = await _pick_units(picker, query, ranked)
                 else:
-                    ranked, reranked = await _rerank_units(
+                    ranked, ordered = await _rerank_units(
                         rerank_endpoint,
                         query,
                         ranked,
+                        org=org,
                         top=top,
                         excerpt_chars=chars,
+                        left_s=left_s,
+                        # a builtin:local head this budget's deadline shortened, the end
+                        # it set before the rerank timeout and any fixed cut, is the
+                        # budget's cut (`partial_reason`: `rerank first 12 of 30 scored`);
+                        # a head another end shortened is `partly_reranked` in `degraded`
+                        budget_cut=None if budget is None else cut_head,
                     )
-                    ordered, said = (min(len(ranked), top) if reranked else 0), ""
+                    said = ""
         except TimeoutError:
             if budget is not None:
                 budget.drop("rerank cut at the deadline")
             return ranked, frozenset()
     if not ordered and not said:
+        # A kept order returned at or past the cut is the deadline's, whichever reranker
+        # kept it: a stalled loop can resume a wait past the cut before the cut's timer
+        # runs, which then never fires (builtin:local's slot wait then answers busy). One
+        # builtin:local already named as the cut (`cut_head`) is not named twice.
+        when = cut.when()
+        if budget is not None and not named and when is not None and loop.time() >= when:
+            budget.drop("rerank cut at the deadline")
         if picker is not None:
             work["pick_failed"] = 1  # the call or its reply: the answer is not replayed
         return ranked, frozenset()
@@ -93,20 +120,20 @@ def _rerank_plan(
     """(endpoint, top, excerpt_chars, pick client) of the reranker `_rerank_stage` calls
     for this search, or ("", 0, 0, None) when it has none to call: the request's endpoint
     over the top 50, or the deployment's kind-gated default over its own top and excerpt
-    size when the request names none and the question is prose, either cut to the
-    candidates the reranker orders (`scored_top`: builtin:local's 30), so the units the
-    stage names as ordered are the ones it scored; "none" turns both off. A
-    request's `builtin:pick` is the listwise pick (`_pick_units`) over its own pool, for
-    an issue-shaped query (`issue`) on a deployment that names a pick model; anywhere
-    else it has none to call. Resolved once, before the kind stage, which reads whether
-    there is one."""
+    size when the request names none and the question is prose; "none" turns both off.
+    builtin:local scores at most the first 30 of them, and `_rerank_units` counts the
+    units through the last one the reply scored, all of them for an unscored order
+    (`RerankOutcome.ordered_count`). A request's `builtin:pick` is the listwise pick (`_pick_units`)
+    over its own pool, for an issue-shaped query (`issue`) on a deployment that names a
+    pick model; anywhere else it has none to call. Resolved once, before the kind stage,
+    which reads whether there is one."""
     if rerank_endpoint == "none" or not ranked:
         return "", 0, 0, None
     if rerank_endpoint == BUILTIN_PICK:
         picker = _pick_client(issue=issue)
         return ("", 0, 0, None) if picker is None else (rerank_endpoint, _PICK_POOL, 0, picker)
     if rerank_endpoint:
-        return rerank_endpoint, scored_top(rerank_endpoint, 50), 300, None
+        return rerank_endpoint, 50, 300, None
     return (*_default_rerank(work), None) if prose else ("", 0, 0, None)
 
 
@@ -124,7 +151,8 @@ _RERANK_MIN_MS = 500
 def _default_rerank(work: dict[str, Any]) -> tuple[str, int, int]:
     """(endpoint, top, excerpt_chars) of the deployment's default rerank for this
     question's kind, or ("", 0, 0) when none applies or reads are LLM-free (a reranker
-    is a model call, and such a read runs only the one its request names)."""
+    is a model call, and such a read runs only the one its request names). Under
+    LOOM_LLM_PROVIDER=none an LLM default (`builtin:openai`) does not apply either."""
     from server.code.domain.index.question_kind import kind_allowed
 
     endpoint = str(settings.code_search_rerank_default).strip()
@@ -132,6 +160,7 @@ def _default_rerank(work: dict[str, Any]) -> tuple[str, int, int]:
         not endpoint
         or endpoint == BUILTIN_PICK  # only a request names the pick
         or reads_llm_free()
+        or (endpoint.startswith(BUILTIN_OPENAI) and no_llm_call())
         or not kind_allowed(
             str(work.get("question_kind") or "other"),
             settings.code_search_rerank_kinds,
@@ -141,7 +170,7 @@ def _default_rerank(work: dict[str, Any]) -> tuple[str, int, int]:
     work["rerank_default"] = 1
     return (
         endpoint,
-        scored_top(endpoint, max(1, int(settings.code_search_rerank_top))),
+        max(1, int(settings.code_search_rerank_top)),
         max(60, int(settings.code_search_rerank_excerpt_chars)),
     )
 
@@ -151,13 +180,21 @@ async def _rerank_units(
     query: str,
     units: list[CodeUnit],
     *,
+    org: str,
     top: int = 50,
     excerpt_chars: int = 300,
-) -> tuple[list[CodeUnit], bool]:
+    left_s: float | None = None,
+    budget_cut: Callable[[str], None] | None = None,
+) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
-    Returns (units, reranked): False when the call failed and the fused
-    order was kept, so the caller can count only real rerank assists."""
-    from server.memory.app.rerank import RerankCandidate, rerank
+    Returns the units and how many of the first ones the reranker ordered
+    (`RerankOutcome.ordered_count`): 0 when the rerank was skipped and the fused order was
+    kept, so the caller counts only real rerank assists, and fewer than `top` when the
+    reranker scored fewer, as builtin:local does past its first 30 or the head its time
+    fits. `left_s` is what the request's budget leaves the stage, which cuts the call
+    there, and `budget_cut` hears a head that budget's deadline shortened, or none it fit
+    (`rerank_outcome`)."""
+    from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank_outcome
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -177,28 +214,37 @@ async def _rerank_units(
     try:
         # A search over several namespaces judges the call by each unit's (`u.namespace`).
         with endpoint_posture.carrying(u.namespace for u in head):
-            ordered = await rerank(
+            outcome = await rerank_outcome(
                 endpoint=endpoint,
                 prompt_template="",
                 query=query,
                 candidates=candidates,
+                org=org,
                 excerpt_chars=excerpt_chars,
+                timeout_s=endpoint_timeout_s(endpoint, None),
+                # builtin:local fits its head to its deadline and its slot judges its turn
+                # by it (`_Turns.admit`), this stage's cut when that is sooner: by a later
+                # time, it would fit a head the stage then cuts, and a search the stage
+                # then cuts could take the wait from another
+                left_s=left_s,
+                budget_cut=budget_cut,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
         degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
-        return units, False
-    # The service fails open by handing back the SAME candidate list (a provider error, or a reply
-    # it could not parse — ~1.7% of calls). That is not a rerank: report it as none, so
+        return units, 0
+    # The service fails open by skipping the rerank (a provider error, or a reply it could not
+    # parse — ~1.7% of calls). That is not a rerank: report it as none, so
     # `inline_rerank_used` counts only orders the model actually produced.
-    if ordered is candidates:
-        return units, False
-    reordered = [by_id[c.memory_key] for c in ordered if c.memory_key in by_id]
+    ordered = outcome.ordered_count
+    if not ordered:
+        return units, 0
+    reordered = [by_id[c.memory_key] for c in outcome.ordered if c.memory_key in by_id]
     seen = {u.unit_id for u in reordered}
     reordered += [u for u in head if u.unit_id not in seen]
-    return reordered + tail, True
+    return reordered + tail, ordered
 
 
 # ---- the listwise pick -------------------------------------------------------------
@@ -245,14 +291,14 @@ _PICK_FORMAT: dict[str, Any] = {
 
 def _pick_client(*, issue: bool) -> Any:
     """The client of the deployment's pick model, or None where the pick is off: a query
-    that does not read as a bug report, an LLM-free read, no model named
-    (`code_search_pick_model`), or a model whose provider has no key. Never the fallback
-    model: the confidence word is the named model's."""
+    that does not read as a bug report, an LLM-free read, LOOM_LLM_PROVIDER=none, no
+    model named (`code_search_pick_model`), or a model whose provider has no key. Never
+    the fallback model: the confidence word is the named model's."""
     from server.llm.client import get_llm_client_without_fallback
     from server.llm.fake import FakeLLMClient
 
     model = str(settings.code_search_pick_model).strip()
-    if not issue or not model or reads_llm_free():
+    if not issue or not model or no_llm_call():
         return None
     try:
         client = get_llm_client_without_fallback(model)

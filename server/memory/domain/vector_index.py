@@ -30,14 +30,14 @@ MEMORY_INDEX: Final = IndexSpec(
     migration=174,  # tests/unit/test_memory_vector_writes.py ties it to the file
     worker="memory_vector_index",
     staging_table="loom.memory_vectors_staging",
-    staging_migration=382,  # tests/unit/test_vector_staging_structure.py ties it to the file
+    staging_migration=441,  # tests/unit/test_vector_staging_structure.py ties it to the file
 )
 
 # The migration that adds `leg` to the index table and its staging table: no key row is
 # written, by a write or by a build's fill, until every live process runs it, since a
 # build of the release before counts a key row as a second row of its key.
 # tests/unit/test_memory_vector_legs.py ties it to the file.
-KEY_LEG_MIGRATION: Final = 396
+KEY_LEG_MIGRATION: Final = 442
 
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so
 # the memory budget counts the graphs of all of them, for a build and for

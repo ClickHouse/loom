@@ -10,8 +10,9 @@ and dropped; the sync state the turn wrote stands without it.
 
 A source whose counts not every reader of its namespace may see (any but a shared
 namespace source and one assigned to a worker subject with namespace access:
-`source_passes.counts_shown`) shows a platform admin everything: its listing, the
-passes recorded in its mirror and their rate. Anyone else is shown of its progress only
+`source_passes.counts_shown`) shows a platform admin whose request is not narrowed to
+an audience everything: its listing, the passes recorded in its mirror and their rate.
+Anyone else, a platform admin's narrowed request included, is shown of its progress only
 the documents they may read, which `knowledge.catalog` counts and `knowledge.source.list`
 and `knowledge.source.inspect` leave null. A source's last good passes go only to a
 caller shown its sync block, which says when it synced and why, and of them only their
@@ -33,6 +34,7 @@ from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_source_progress import (
+    GOOD_WINDOW_DAYS,
     KnowledgeSourcePass,
     KnowledgeSourceProgress,
 )
@@ -48,7 +50,7 @@ log = logging.getLogger(__name__)
 RATE_WINDOW = timedelta(hours=1)
 # The window a last good pass is read from: of a source that syncs many times a day, the
 # whole kept history is thousands of passes.
-GOOD_WINDOW = timedelta(days=7)
+GOOD_WINDOW = timedelta(days=GOOD_WINDOW_DAYS)
 
 
 async def record(records: Sequence[passes.PassRecord]) -> None:
@@ -105,14 +107,15 @@ class MirrorSide:
 
 
 async def mirror_side(
-    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, platform_admin: bool
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, mirror_figures_shown: bool
 ) -> MirrorSide:
-    """The mirror side of `srcs`, the namespace's sources: read for a platform admin alone,
-    and only when one of them keeps its copies there (`copies_in_mirror`); empty with no
-    mirror and for an unbound direct call. A failed read is noted as `mirror_unread`."""
+    """The mirror side of `srcs`, the namespace's sources: read only for a caller shown a
+    mirror's figures (`coverage`), and only when one of them keeps its copies there
+    (`copies_in_mirror`); empty with no mirror and for an unbound direct call. A failed
+    read is noted as `mirror_unread`."""
     from server.knowledge.app import mirrors  # it reaches the sync modules
 
-    if not platform_admin or not any(passes.copies_in_mirror(s) for s in srcs):
+    if not mirror_figures_shown or not any(passes.copies_in_mirror(s) for s in srcs):
         return MirrorSide()
     try:
         mirror = await mirrors.live_mirror(org, namespace)
@@ -129,8 +132,8 @@ async def mirror_side(
                 if listed
                 else {}
             )
-    except Exception:  # noqa: BLE001 — a failed mirror read leaves the mirror's figures out
-        degradations.partial("knowledge", "mirror_unread")
+    except Exception as e:  # noqa: BLE001 — a failed mirror read leaves the mirror's figures out
+        degradations.partial("knowledge", "mirror_unread", e)
         return MirrorSide(failed=True)
     return MirrorSide(
         mirror, {sid: json_object(row.get("detail", "")) for sid, row in states.items()}
@@ -143,32 +146,34 @@ async def coverage(
     srcs: Sequence[KnowledgeSource],
     details: Mapping[str, Mapping[str, Any]],
     *,
-    platform_admin: bool,
+    mirror_figures_shown: bool,
     op: str,
     sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
     side: MirrorSide | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
-    name), for a caller who is a platform admin or not. Only the sources `sync_block_shown`
+    name), for a caller shown the figures of copies only some readers of the namespace
+    may read (`mirror_figures_shown`: a platform admin whose request is not narrowed to an
+    audience, which reads as that audience) or not. Only the sources `sync_block_shown`
     names, whose sync block the caller is shown, answer their last good passes (of the
     last `GOOD_WINDOW`). `admitted` gives the documents the caller may read of each source
     whose counts it is not shown, by name: the catalogue's cards count them; a source it
-    does not name shows none. A platform admin is shown the mirror's figures, from `side`
-    when the request read it (`mirror_side`), else read here. The records are read only
+    does not name shows none. A caller shown a mirror's figures reads them from `side`
+    when the request read it (`mirror_side`), else here. The records are read only
     once every live replica writes them (`record`); records that cannot be read leave the
     rate and the last good passes out, which is noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
-    shown = {s.name: platform_admin or passes.counts_shown(s) for s in srcs}
+    shown = {s.name: mirror_figures_shown or passes.counts_shown(s) for s in srcs}
     mirrored_ids = {s.source_id for s in srcs if passes.copies_in_mirror(s)}
-    # Below platform admin no mirror is read, and none the caller passed is shown.
-    if side is None or not platform_admin:
-        side = await mirror_side(org, namespace, srcs, platform_admin=platform_admin)
+    # A caller not shown a mirror's figures reads no mirror, and none it passed is shown.
+    if side is None or not mirror_figures_shown:
+        side = await mirror_side(org, namespace, srcs, mirror_figures_shown=mirror_figures_shown)
     mirror, mirrored_states = side.mirror, side.states
     admitted = admitted or {}
-    # Where the records a caller is shown live: a platform admin reads a mirror's.
+    # Where the records a caller is shown live: one shown a mirror's figures reads its.
     read_from = {
         s.source_id: mirror if mirror and s.source_id in mirrored_ids else namespace for s in srcs
     }

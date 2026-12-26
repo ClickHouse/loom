@@ -1,14 +1,13 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import { type AnswerLabel, type Completion, submitAnswerFeedback } from "../../api/assistantChat";
 import { CopyButton } from "../../components/CopyButton";
-import { type AnswerLabel, type AnswerRun, submitAnswerFeedback } from "../../api/assistantChat";
 import { IconButton } from "../../components/IconButton";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { fieldError } from "../../components/ui/fieldError";
-import type { Completion } from "../../api/assistantChat";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
@@ -130,13 +129,22 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
   );
 }
 
+/** The run of an answer that takes a label: the run id a label names and the characters a
+ *  note may hold. */
+interface LabelledRun {
+  runId: string;
+  noteChars: number;
+}
+
 /** The run of an answer that takes a label: one that ended, whose run the server says it
  *  recorded. A turn from a server that predates labels, or whose record was not kept, has
  *  none, so no thumb is offered that can only fail. With the chat off a conversation is
  *  read-only and keeps no label, so none is offered there either. */
-function labelledRun(turn: Turn): AnswerRun | null {
-  const run = turn.run;
-  return !chatOff() && turn.state === "done" && run?.run_id && run.feedback_recorded === true ? run : null;
+function labelledRun(turn: Turn): LabelledRun | null {
+  const c = turn.completion;
+  return !chatOff() && turn.state === "done" && c?.runId && c.feedbackRecorded === true
+    ? { runId: c.runId, noteChars: c.feedbackNoteChars ?? 0 }
+    : null;
 }
 
 const CANT_TAKE = "This answer can't take feedback.";
@@ -176,7 +184,7 @@ function AnswerThumbs({
   answer,
 }: {
   turn: Turn;
-  run: AnswerRun;
+  run: LabelledRun;
   org: string;
   namespace: string;
   answer: number;
@@ -188,8 +196,8 @@ function AnswerThumbs({
   const send = async (label: AnswerLabel | "retracted", note = ""): Promise<Sent> => {
     setBusy(true);
     try {
-      const out = await submitAnswerFeedback({ org, run_id: run.run_id, label, ...(note ? { note } : {}) });
-      setFeedback(run.run_id, label === "retracted" ? null : label);
+      const out = await submitAnswerFeedback({ org, run_id: run.runId, label, ...(note ? { note } : {}) });
+      setFeedback(run.runId, label === "retracted" ? null : label);
       // A thumb pressed with no note says it was stored by staying pressed.
       if (note || (label !== "correct" && label !== "unsure")) toast(sentWords(label, out.drafts_opened ?? 0));
       return { ok: true };
@@ -230,7 +238,7 @@ function AnswerThumbs({
             turn={turn}
             org={org}
             namespace={namespace}
-            noteChars={run.feedback_note_chars ?? 0}
+            noteChars={run.noteChars}
             reopened={dialog.reopened}
             onSend={async (label, note) => {
               const sent = await send(label, note);

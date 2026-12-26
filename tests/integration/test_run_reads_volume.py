@@ -26,5 +26,5 @@ def test_a_row_takes_at_most_200_compressed_bytes(raw: Any) -> None:
     written = scale_run_reads.write_days(raw, org, 1, scale=0.01)
     assert written >= 5_000
     raw.command("OPTIMIZE TABLE loom.run_reads FINAL")
-    total = int(raw.query("SELECT count() FROM loom.run_reads").result_rows[0][0])
-    assert scale_run_reads.table_bytes(raw) / total <= 200
+    size, rows = scale_run_reads.table_size(raw)
+    assert size / rows <= 200

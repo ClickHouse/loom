@@ -34,7 +34,7 @@ def test_an_approval_is_refused_on_every_connection(toolset: str | None) -> None
     assert resp is not None
     body = resp["result"]["structuredContent"]
     assert resp["result"]["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
-    assert "Library → Sources → Worker profiles" in body["instead"]
+    assert "Worker profiles in the Sources section" in body["instead"]
     assert "`loom knowledge source worker-approve`" in body["instead"]
     assert "by its digest" in body["instead"] and "Add a source" not in body["instead"]
     assert not any(op in body["instead"] for op in _MCP_HIDDEN_OPS)

@@ -41,6 +41,7 @@ ADMITTED: Final[dict[str, str]] = {
     "facts.expire_by_adapter": _REMOVES,
     "grants.cancel_invite": _REMOVES,
     "grants.list_invites": _READS,
+    "grants.resolve": _READS,
     "grants.revoke": _REMOVES,
     "grants.unshare_agent": _REMOVES,
     "inbox.principals": _READS,

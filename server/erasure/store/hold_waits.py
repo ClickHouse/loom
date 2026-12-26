@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core import ch_params, governance_journal
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.steps_held import held_params_of
@@ -25,6 +25,16 @@ COLS: Final = (
 )
 INSERT_BATCH: Final = 1_000  # not a setting: rows a write sends at once
 WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discovery read answers
+
+
+# The scope types of a person erasure's derived documents a hold kept: one it erases
+# whole at the release, and one it keeps whose quoting revisions the release deletes.
+# Their rows wait apart from the person's own documents: no hold field of an erasure's
+# receipt names or counts them, and they keep no erasure or removal request waiting. A
+# hold's own view lists them among the erasures waiting on it, since its release runs
+# them.
+DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
+_NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
 
 def _ch(ch: _CHClient | None) -> _CHClient:
@@ -61,6 +71,46 @@ async def stored_rows(
     return {str(r["source_uri"]): r for r in _texts(rows)}
 
 
+async def done_addresses(
+    org: str, erasure_id: str, scope_types: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """namespace -> the addresses, in order, of the erasure's rows of `scope_types` whose
+    release ran (`done`)."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND scope_type IN {types:Array(String)} "
+            "AND state = 'done' ORDER BY namespace, source_uri",
+            {"org": org, "eid": erasure_id, "types": list(scope_types)},
+        )
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["namespace"]), []).append(str(r["source_uri"]))
+    return out
+
+
+async def waiting_addresses(
+    org: str,
+    erasure_id: str,
+    addresses: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """Of `addresses` (namespace, source_uri), in any namespace, those the erasure waits
+    on: the ones whose row of it reads `waiting`. A decision read: its answer says
+    which heads a replay of the erasure keeps."""
+    with sequential_reads(), decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND state = 'waiting' "
+            "AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}",
+            {"org": org, "eid": erasure_id, "pairs": list(addresses)},
+            "pairs",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
+
+
 async def write(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Whole version rows, a batch at a time."""
     for i in range(0, len(rows), INSERT_BATCH):
@@ -77,7 +127,7 @@ async def free_waiting_rows(
     org: str, namespace: str, limit: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The namespace's waiting rows no active hold covers, in key order: what a release
-    leg may finish. Read past every cache, as the holds are."""
+    leg may finish. Read at sequential consistency, as the holds are."""
     with sequential_reads():
         rows = await _ch(ch).query_all(
             f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
@@ -180,7 +230,8 @@ async def hold_counts(
 ) -> list[dict[str, Any]]:
     """The rows of the erasures, any state, and their turns, per (erasure, namespace,
     state, recorded source, recorded holds): what `erasure.status` and `erasure.list`
-    count their hold fields from, one row per group, never one per document."""
+    count their hold fields from, one row per group, never one per document. A person
+    erasure's derived documents (`DERIVED_SCOPES`) are left out: they wait apart."""
     if not erasure_ids:
         return []
     rows = await query_all_sliced(
@@ -188,11 +239,32 @@ async def hold_counts(
         "SELECT erasure_id, namespace, state, source_name, hold_ids, "
         f"count() AS documents, sum(turns) AS turns FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND erasure_id IN {ids:Array(UUID)} "
+        f"AND {_NOT_DERIVED} "
         "GROUP BY erasure_id, namespace, state, source_name, hold_ids",
-        {"org": org, "ids": list(erasure_ids)},
+        {"org": org, "ids": list(erasure_ids), "derived": list(DERIVED_SCOPES)},
         "ids",
     )
     return _texts(rows)
+
+
+async def derived_waits(
+    org: str, erasure_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The rows of these person erasures' derived documents a hold kept, any state: their
+    erasure, namespace, address, scope type, state and decision keys."""
+    if not erasure_ids:
+        return []
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT erasure_id, namespace, source_uri, scope_type, state, decision_keys "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id IN {ids:Array(UUID)} AND scope_type IN {derived:Array(String)} "
+            "ORDER BY erasure_id, namespace, source_uri",
+            {"org": org, "ids": sorted(set(erasure_ids)), "derived": list(DERIVED_SCOPES)},
+            "ids",
+        )
+    return _texts([dict(r) for r in rows])
 
 
 async def waiting_rows_held_otherwise(
@@ -214,6 +286,7 @@ async def waiting_rows_held_otherwise(
         "SELECT erasure_id, namespace, source_uri, source_name, hold_ids, turns "
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND erasure_id IN {{ids:Array(UUID)}} "
         "AND namespace IN {held_ns:Array(String)} AND state = 'waiting' "
+        f"AND {_NOT_DERIVED} "
         "AND ((namespace, source_uri) IN (SELECT namespace, value FROM "
         f"({HELD_TARGETS_SQL}) WHERE kind = 'document') "
         "OR ((namespace, source_name) NOT IN (SELECT namespace, value FROM "
@@ -222,6 +295,7 @@ async def waiting_rows_held_otherwise(
         {
             **await held_params_of(org, sorted(set(namespaces)), ch=ch),
             "ids": list(erasure_ids),
+            "derived": list(DERIVED_SCOPES),
         },
         "ids",
     )

@@ -73,7 +73,9 @@ class FinishedAnswer:
 
 @dataclass(frozen=True, slots=True)
 class AnswerRecord:
-    """An answer row as stored: what a label is checked against and copies."""
+    """An answer row as stored: what a label is checked against and copies, and the items
+    its reads verified, which a person's `wrong` files review drafts for. A label keeps
+    no citation."""
 
     org: str
     home: str

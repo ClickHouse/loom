@@ -26,10 +26,12 @@ included:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import ipaddress
 import json
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 from urllib.parse import unquote, urlencode
@@ -47,8 +49,17 @@ AGENT: Final = "loom-source-worker"
 # by default; and the default of a mapped reader's call deadline.
 REQUEST_TIMEOUT_S: Final = 30.0
 Method = Literal["GET", "HEAD", "POST"]
-_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
-Resolver = Callable[[str], Awaitable[_Address | None]]
+Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+Resolver = Callable[[str], Awaitable[Address | None]]
+# The character sets an answer may declare, by name; any other is not decoded.
+_CHARSETS: Final = {
+    "utf-8": "utf-8",
+    "utf8": "utf-8",
+    "us-ascii": "ascii",
+    "iso-8859-1": "iso-8859-1",
+    "latin1": "iso-8859-1",
+    "windows-1252": "cp1252",
+}
 
 
 class Token(Protocol):
@@ -74,39 +85,114 @@ def loop_time() -> float:
     return asyncio.get_running_loop().time()
 
 
+@contextlib.contextmanager
+def reader_errors() -> Iterator[None]:
+    """Raise the failure of a call to an upstream as the `ReaderError` the turn reads:
+    `timeout` for a deadline or a wait that passed, or a name that did not resolve in
+    time, and `upstream_unavailable` for any other failure of the name or the
+    connection."""
+    try:
+        yield
+    except (TimeoutError, httpx.TimeoutException):
+        raise ReaderError("timeout") from None
+    except AddressResolutionError as error:
+        code: Literal["timeout", "upstream_unavailable"] = (
+            "timeout" if error.code == "timeout" else "upstream_unavailable"
+        )
+        raise ReaderError(code) from None
+    except (httpx.HTTPError, OSError):
+        raise ReaderError("upstream_unavailable") from None
+
+
+@dataclass(slots=True)
+class _Schedule:
+    """The starts of the requests to one upstream, which every spacing shared from one
+    keeps: the interval between two starts, the requests that may be in flight at once
+    (None for no bound), when the next may start, and how many starts were reserved."""
+
+    interval_s: float
+    flights: asyncio.Semaphore | None
+    next: float = -math.inf
+    reserved: int = 0
+
+
 class Spacing:
-    """When each request to one upstream may start and by when it ends, one request at a
-    time: `interval_s` after the one before it started at the soonest, and `timeout_s`
-    after it starts at the latest. A start is read on `clock` once its wait is over, so
-    the next one is counted from the start the request had, never further ahead of
-    `clock` than `interval_s`. A replay of a recording, which answers each request at
-    once, is spaced with no interval."""
+    """When each request to one upstream may start and by when it ends: `interval_s`
+    after the one before it started at the soonest, at most `concurrency` of them in
+    flight at once (None for no bound), and `timeout_s` after it starts at the latest.
+    A request reserves its start before it waits, so the turns a service runs at once
+    keep the one pace. The start of the request reserved last is read on `clock` once
+    its wait is over, so the next one is counted from the start it had, never further
+    ahead of `clock` than `interval_s`. `share` answers a spacing on the same schedule
+    that counts its own starts alone (`paced_s`). A replay of a recording, which answers
+    each request at once, is spaced with no interval and no bound."""
 
     def __init__(
         self,
         interval_s: float = 0.0,
         *,
+        concurrency: int | None = None,
         timeout_s: float = REQUEST_TIMEOUT_S,
         clock: Callable[[], float] = loop_time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        self._interval_s, self._timeout_s = interval_s, timeout_s
-        self._clock, self._sleep = clock, sleep
-        # When the next request may start, on `clock`.
-        self._next = -math.inf
+        flights = None if concurrency is None else asyncio.Semaphore(concurrency)
+        self._schedule = _Schedule(interval_s, flights)
+        self.timeout_s = timeout_s
+        # The clock its deadlines are read on and the wait it waits with, which a reader
+        # pausing on the same deadlines uses too.
+        self.clock, self.sleep = clock, sleep
+        # The requests this spacing let start.
+        self._started = 0
 
-    async def slot(self, deadline: float) -> float:
-        """Wait until the next request may start, and answer when it ends: `timeout_s`
-        after it starts, never past `deadline`. A request whose wait would reach
-        `deadline` raises `StepSpent` with that wait at once, and does not wait."""
-        now = self._clock()
-        if self._next > now:
-            if self._next >= deadline:
-                raise StepSpent(self._next - now)
-            await self._sleep(self._next - now)
-            now = self._clock()
-        self._next = now + self._interval_s
-        return min(deadline, now + self._timeout_s)
+    def share(self) -> Spacing:
+        """A spacing on this one's schedule that counts the starts it lets alone: one
+        turn's, beside the other turns of one reader class."""
+        shared = copy.copy(self)
+        shared._started = 0
+        return shared
+
+    def paced_s(self) -> float:
+        """`interval_s` for each request it let start: over a run of requests, how long
+        after the first of them the pace alone lets the next start at the soonest."""
+        return self._started * self._schedule.interval_s
+
+    @contextlib.asynccontextmanager
+    async def slot(self, deadline: float) -> AsyncIterator[float]:
+        """Hold one request in flight from its start, and answer when it ends:
+        `timeout_s` after it starts, never past `deadline`. A wait for another request
+        in flight to end raises TimeoutError at `deadline`. A request whose start would
+        come at or past `deadline` raises `StepSpent` with its wait and `timeout_s` at
+        once, and does not wait."""
+        flights = self._schedule.flights
+        if flights is None:
+            yield await self._start(deadline)
+            return
+        async with asyncio.timeout_at(deadline):
+            await flights.acquire()
+        try:
+            yield await self._start(deadline)
+        finally:
+            flights.release()
+
+    async def _start(self, deadline: float) -> float:
+        """Reserve the next start, wait for it, and answer when the request ends."""
+        schedule = self._schedule
+        now = self.clock()
+        start = max(now, schedule.next)
+        if start > now and start >= deadline:
+            raise StepSpent(start - now, self.timeout_s)
+        schedule.next = start + schedule.interval_s
+        schedule.reserved += 1
+        reserved = schedule.reserved
+        if start > now:
+            await self.sleep(start - now)
+            now = self.clock()
+            if schedule.reserved == reserved:
+                # No request reserved a later start meanwhile.
+                schedule.next = now + schedule.interval_s
+        self._started += 1
+        return min(deadline, now + self.timeout_s)
 
 
 class SiteTransport:
@@ -146,6 +232,19 @@ def media_type(headers: httpx.Headers) -> str:
     return declared.split(";", 1)[0].strip().lower()
 
 
+def charset(headers: httpx.Headers) -> str:
+    """The codec of the character set an answer declares, UTF-8 when it declares none.
+    A character set outside `_CHARSETS` is not decoded: `protocol`."""
+    for parameter in headers.get("content-type", "").split(";")[1:]:
+        name, _, value = parameter.partition("=")
+        if name.strip().lower() == "charset":
+            codec = _CHARSETS.get(value.strip().strip("\"'").lower())
+            if codec is None:
+                raise ReaderError("protocol")
+            return codec
+    return "utf-8"
+
+
 @dataclass(frozen=True, repr=False)
 class Answer:
     """One answer: its status and headers, and the bytes read of its body. `cut` says
@@ -164,7 +263,8 @@ class Answer:
             )
 
     def refuse(self) -> None:
-        """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
+        """Raise `rate_limited` for an answer that asks for a wait (`pace`), and
+        `upstream_unavailable` for a 5xx."""
         self.pace()
         if self.status >= 500:
             raise ReaderError("upstream_unavailable")
@@ -277,7 +377,7 @@ class PinnedOrigin:
         elif form is not None:
             body = urlencode(form).encode()
             sent["content-type"] = "application/x-www-form-urlencoded"
-        try:
+        with reader_errors():
             async with asyncio.timeout_at(deadline), self._one:
                 if self._asked:
                     await self._sleep(self._delay_s)
@@ -299,15 +399,6 @@ class PinnedOrigin:
                 return await self._send(
                     method, path, sent, body, limit, deadline, media_types, every_status, feed
                 )
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
 
     async def _pin(self) -> httpx.URL:
         """The origin at the one address this turn asks."""

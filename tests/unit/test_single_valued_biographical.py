@@ -79,7 +79,8 @@ def test_relations_with_real_multiplicity_stay_open(surface: str) -> None:
 
 
 def test_a_namespace_declaration_still_wins() -> None:
-    from server.memory.domain.graph_quality import declared_cardinality
+    from server.identity.domain import relation_map
+    from server.identity.domain.relations import RelationDef
 
-    declared = declared_cardinality([("born_in", "many")])
+    declared = relation_map.build([RelationDef("born_in", cardinality="many")]).cardinality()
     assert not is_single_valued_relation(lemma_relation("born_in"), declared)

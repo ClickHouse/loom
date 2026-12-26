@@ -19,13 +19,17 @@ from server.code.domain.symbol_prints import Prints, clean, clean_lines, direct_
 
 # The constant print of a file ref: a file ref follows its file's place, never its text.
 FILE_REF_PRINT: Final = "file"
-# The index's kinds of a data definition: a SQL table or view, a Prisma or dbt model, a
-# type alias. A proto message, a Thrift struct and a GraphQL type are indexed as
-# `struct`, a container (declaration.CONTAINER_KINDS).
-DATA_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type"})
+# The index's kinds of a leaf whose text is what a term says of it: a data definition (a
+# SQL table or view, a Prisma or dbt model, a type alias) and a Markdown section, which
+# spans its subsections. A proto message, a Thrift struct and a GraphQL type are indexed
+# as `struct`, a container (declaration.CONTAINER_KINDS).
+TEXT_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type", "section"})
 # The display states that flag an entry as possibly stale, worst first.
 STALE_SHOWN: Final = ("missing", "changed", "renamed")
-# not settings: what a reviewer reads of a container's members or a table's columns
+# not a setting: what a reviewer reads of a container's members, a table's columns or a
+# section's lines. A ref row keeps the list it was written with, so a list read under
+# another bound, or a line under another cut (`MEMBER_CHARS`), would differ from it where
+# the code does not
 MEMBERS_MAX: Final = 30
 MEMBER_CHARS: Final = 120
 
@@ -40,24 +44,29 @@ _SHOWN: Final = {
 
 def material_change(symbol_kind: str, def_kind: str, base: Prints, now: Prints) -> bool:
     """Whether a definition the follow found changed changed in a way that can make the
-    entry's text wrong. A change of docstrings or comments alone is never material. A
+    entry's text wrong. A change of comments, where the language has a comment syntax,
+    or of docstrings (a class's or function's first statement, any string statement of a
+    Python class, such as an attribute docstring) alone is never material, but a
+    directive comment (Go's `//go:` and `//export`, Python's `# type:`) is code. A
     container changed when its head, its own statements or its direct members' names and
-    heads did, not when only a member's body did; a data leaf (a table's columns, a
-    model's fields) changed with its text; any other leaf only with its head. A file ref
-    never changes: its print is constant."""
+    heads did, not when only comments, its docstrings or a member's body did, alone or
+    together; a parsed container that declares no member has no own print, so an edit of
+    its own statements alone is the exception and reads quiet. A data leaf (a table's
+    columns, a model's fields) and a Markdown section changed with their text; any other
+    leaf only with its head. A file ref never changes: its print is constant."""
     if def_kind == "file" or base.doc_blind == now.doc_blind:
         return False
     if def_kind == "container":
         return base.sig != now.sig or base.own != now.own or base.members_sig != now.members_sig
-    if symbol_kind in DATA_LEAF_KINDS:
+    if symbol_kind in TEXT_LEAF_KINDS:
         return True
     return base.sig != now.sig
 
 
 def change_kind(symbol_kind: str, base: Prints, now: Prints) -> str:
     """The kind of a material change: its head, else a table's or view's columns, else a
-    container's members or a data leaf's fields. A method body edit is never material,
-    so no "body" is answered."""
+    container's members, a data leaf's fields or a section's lines. A method body edit is
+    never material, so no "body" is answered."""
     if base.sig != now.sig:
         return "signature"
     return "columns" if symbol_kind in ("table", "view") else "members"
@@ -135,6 +144,33 @@ def direct_members(
         found = clean_lines("\n".join(lines[d.start_line - 1 : d.end_line]), language)[1:]
     shown = [line.strip()[:MEMBER_CHARS] for line in found]
     return [line for line in shown if any(ch.isalnum() for ch in line)][:MEMBERS_MAX]
+
+
+def section_lines(d: Definition, lines: Sequence[str], language: str) -> list[str]:
+    """A Markdown section's lines after its heading, its subsections' included, as a
+    reviewer compares them: whitespace folded, blank lines left out, and a line longer
+    than MEMBER_CHARS in pieces of that length, so an edit past the cut is in a piece."""
+    out: list[str] = []
+    for line in clean_lines("\n".join(lines[d.start_line : d.end_line]), language):
+        out += [line[i : i + MEMBER_CHARS] for i in range(0, len(line), MEMBER_CHARS)]
+    return out
+
+
+def around_change(before: Sequence[str], now: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`before` and `now` from the line before their first difference through the line
+    after their last, at most MEMBERS_MAX each: a section's lines can run far past
+    MEMBERS_MAX, and what a reviewer reads of them must hold what changed."""
+    first, shortest = 0, min(len(before), len(now))
+    while first < shortest and before[first] == now[first]:
+        first += 1
+    last = 0  # the lines equal at the end, after the first difference
+    while last < shortest - first and before[-1 - last] == now[-1 - last]:
+        last += 1
+    start = max(first - 1, 0)
+    return (
+        list(before[start : len(before) - last + 1][:MEMBERS_MAX]),
+        list(now[start : len(now) - last + 1][:MEMBERS_MAX]),
+    )
 
 
 def stale_phrase(shown: str, change_kind: str, name: str, *, confirmed: bool) -> str:

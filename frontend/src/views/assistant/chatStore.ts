@@ -4,7 +4,13 @@
 // page hides (./conversations.ts).
 import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
-import { type AnswerLabel, type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
+import {
+  type AnswerLabel,
+  type ChatMessage,
+  type Step,
+  type Support,
+  streamAssistantChat,
+} from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
@@ -586,7 +592,6 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onRun: (run) => update(() => ({ run })),
         onCitations: (citations, landed, unknownNames, read, scope, coverage) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
@@ -904,10 +909,10 @@ export function saveOnHide(): void {
  *  answer's. An answer no longer shown changes nothing. */
 export function setFeedback(runId: string, label: AnswerLabel | null): void {
   const { turns } = useChat.getState();
-  if (!turns.some((t) => t.run?.run_id === runId)) return;
+  if (!turns.some((t) => t.completion?.runId === runId)) return;
   useChat.setState({
     turns: turns.map((t) => {
-      if (t.run?.run_id !== runId) return t;
+      if (t.completion?.runId !== runId) return t;
       const { feedback: _before, ...rest } = t;
       return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
     }),

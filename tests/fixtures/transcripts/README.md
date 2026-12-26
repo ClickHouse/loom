@@ -1,0 +1,76 @@
+# Speech-to-text output
+
+Transcripts as speech-to-text services and meeting products write them, which
+`tests/unit/test_transcript_recipes.py` reads and
+`tests/integration/test_transcript_uploads.py` uploads. A JSON file is converted first by
+its recipe in the
+[transcript upload guide](../../../docs/guides/transcript-uploads.md#convert-a-services-output),
+run as the guide prints it (`../transcript_files.py`).
+
+- `ami-es2002b-whisper.json`, `ami-es2002b-whisper.vtt`: real output of a local Whisper
+  model on four minutes of a recorded meeting, as written ([below](#the-real-output)).
+- `deepgram.json`: a pre-recorded result with `utterances=true` and diarization, after the
+  response example of Deepgram's utterances documentation
+  (https://developers.deepgram.com/docs/utterances): its field names, types and units,
+  and its first word's times and score. The words are the opening of the Gettysburg
+  Address (public domain), the text of that example.
+- `assemblyai.json`: a transcript with speaker labels, after the response example and
+  field tables of AssemblyAI's speaker diarization documentation
+  (https://www.assemblyai.com/docs/speech-to-text/pre-recorded-audio/speaker-diarization):
+  a letter for each speaker, times in milliseconds. The words are written for the file.
+- `assemblyai-identified.json`: the same with speaker identification on, which that page
+  also documents: each `speaker` is the name it found.
+- `whisperx.json`: WhisperX's JSON after alignment and diarization, in the shape its
+  aligner and diarizer write (`whisperx/alignment.py`, `whisperx/diarize.py`; it publishes
+  no response example): `speaker` on each segment it labelled, a `score` on each aligned
+  word, a number with no `score` and the times of the nearest aligned word, and a segment
+  whose one word has no time. The words are written for the file.
+- `whisperx.vtt`: the `.vtt` file WhisperX's subtitle writer (`whisperx/utils.py`) writes
+  for the result in `whisperx.json`: `[SPEAKER_00]: ` before the text of each labelled
+  cue, times without hours, and the segment whose word has no time at the segment's
+  times.
+- `zoom.vtt`: a Zoom meeting's transcript: numbered cues, times with hours, the speaker's
+  name before the text, a cue with no name and two cues that overlap. Zoom's
+  documentation calls the file a time-coded VTT and shows none, so this is the shape of
+  the files the Zoom recording source reads (`../recording_store.py`).
+- `teams.vtt`: a Teams transcript as the Microsoft Graph `callTranscript` content
+  documentation returns it in `text/vtt`
+  (https://learn.microsoft.com/en-us/graph/api/calltranscript-get): a voice span per cue,
+  a space after each timing line as one of its examples has, and a cue with no voice span,
+  as its example without speaker attribution prints one. Two cues overlap.
+- `teams-beta.vtt`: a Teams transcript in the form of the `text/vtt` example on the beta
+  version of that page
+  (https://learn.microsoft.com/en-us/graph/api/calltranscript-get?view=graph-rest-beta),
+  which writes each field of a time without leading zeros (`0:0:0.0 --> 0:0:5.320`), with
+  a voice span per cue. The example has one cue; the others, past ten seconds and past a
+  minute, are written in its form.
+- `webvtt.vtt`: the parts of the WebVTT format (https://www.w3.org/TR/webvtt1/) that none
+  of those examples shows: text after the header, a `STYLE` and a `NOTE` block, a cue
+  identifier, cue settings, a voice span with a class, one without its end tag, inline
+  tags, an entity, a timestamp tag, a cue of two lines and two cues that overlap.
+
+Google documents no `.vtt` file for Meet: a Meet transcript is a Google Docs file, which
+the Drive source reads, or the entries of the Meet REST API. No file here stands for one.
+
+## The real output
+
+- **Audio.** The AMI Meeting Corpus (https://groups.inf.ed.ac.uk/ami/corpus/), meeting
+  ES2002b, its headset mix `ES2002b.Mix-Headset.wav` (16 kHz, mono), seconds 1,200 to
+  1,440. Four people speak in it, with 55 changes of speaker in the corpus's manual
+  segments. The corpus is released under the Creative Commons Attribution 4.0
+  International licence (https://creativecommons.org/licenses/by/4.0/,
+  https://groups.inf.ed.ac.uk/ami/corpus/license.shtml).
+- **Change from the source.** The files are a speech recognition model's transcript of
+  that excerpt, with the model's errors, not the recording. Neither the audio nor the
+  model is in the repository.
+- **Cut.** The excerpt's 3,840,000 samples, from sample 19,200,000, copied as they are (no
+  resampling, still 16-bit PCM) by Python's `wave` module:
+  `python3 -c 'import wave; r = wave.open("ES2002b.Mix-Headset.wav"); r.setpos(1200 * 16000); w = wave.open("ES2002b-1200-1440.wav", "wb"); w.setparams(r.getparams()); w.writeframes(r.readframes(240 * 16000)); w.close()'`.
+- **Model.** Whisper small, as the CTranslate2 conversion `Systran/faster-whisper-small`
+  at revision `536b0662742c02347bc0e980a01041f333bce120` (MIT), run in 8-bit integers on
+  CPU.
+- **Command.** whisper-ctranslate2 0.5.9, on faster-whisper 1.2.1 and CTranslate2 4.9.4:
+  `whisper-ctranslate2 ES2002b-1200-1440.wav --model_directory <model> --language en --word_timestamps True --output_format all --device cpu --compute_type int8 --threads 4`.
+  The `.json` and `.vtt` files it wrote are kept byte for byte, renamed.
+- **No speakers.** Its speaker diarization runs `pyannote/speaker-diarization-3.1`, a gated
+  model that needs an access token and accepted terms, so the output names no speakers.

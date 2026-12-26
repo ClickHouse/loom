@@ -15,7 +15,7 @@ from loom_source_worker.mapping import load
 from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.readers.mcp_mapped import McpSite
 from loom_source_worker.service_backend import parse_profile
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync import CONSECUTIVE_TRANSIENT_MAX, SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import ReaderError, SourceReader
 from mapped_fakes import (
     DIGEST,
@@ -27,6 +27,7 @@ from mapped_fakes import (
     PagesApi,
     PageTools,
     ToolServer,
+    binding,
     bound_to,
     json_answer,
     profile,
@@ -174,19 +175,20 @@ async def test_a_protocol_server_reports_its_version_when_its_session_opens(
 
 async def test_a_session_that_does_not_open_ends_the_turn() -> None:
     """Fails when a session opened for the server's version and refused for a code of
-    one document is counted on each selected document, opened again for the next, while
-    the turn ends without an error."""
-    server = ToolServer(list(PAGE_TOOLS), PageTools(["one", "two"]))
-    server.protocol_version = "2099-01-01"
+    one document ends the turn other than as an outage does: it costs each document it
+    is opened again for, and CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn."""
+    server_ids = ["one", "two", "three", "four"]
+    server = ToolServer(list(PAGE_TOOLS), PageTools(server_ids))
+    server.version = "2099-01-01"
     raw = tool_mapping(api_version={"value": "1", "server_info": True}, removed={"mode": "none"})
     del raw["list"]
-    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
-        bound_to("mcp_mapped", raw)
-    )
+    selected = binding("mcp_mapped", selection="selected", items=tuple(server_ids))
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(selected)
     _, report = await _turn(reader, ["api_version_hold"])
     assert report.error == "upstream_unavailable"
-    assert report.counts["failed"] == report.counts["uploaded"] == 0
-    assert server.methods == ["initialize"]
+    assert report.counts["failed"] == CONSECUTIVE_TRANSIENT_MAX
+    assert report.counts["uploaded"] == 0
+    assert server.methods == ["initialize"] * CONSECUTIVE_TRANSIENT_MAX
 
 
 def test_the_approved_version_is_in_the_profile_digest() -> None:

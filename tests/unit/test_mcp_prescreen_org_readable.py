@@ -46,8 +46,8 @@ class _Directory:
     async def trunk_of(self, org: str, namespace: str) -> str:
         return ""  # no branch takes a trunk's readers
 
-    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
-        return ()
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,7 @@ class _Repo:
     repo: str
     git_branch: str = "master"
     classification: str = "standard"
+    trunk: bool = False
 
 
 @pytest.fixture

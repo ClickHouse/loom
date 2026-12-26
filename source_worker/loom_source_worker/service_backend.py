@@ -8,7 +8,9 @@ profile alone: the claim names no address, root or credential. A credential is s
 to the profile's `origin`, as a bearer token: one a file the profile names holds, read
 before each request (`credential_file`), or one the worker mints with the client
 credentials the profile's `credential` block names (`client_credentials`). The profile
-names files only, so its digest covers no secret.
+names files only, so its digest covers no secret. A profile may declare a `link_pattern`
+(`link_pattern.check`), which its digest covers: the harness checks it on the recorded
+fixtures, and the server resolves links through it once that check passed.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import hashlib
 import ipaddress
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -28,22 +30,23 @@ from typing import Any, Protocol
 import httpx
 from pydantic import ValidationError
 
+from . import link_pattern
 from ._mcp_transport import resolve_public_address
 from ._startup import read_file, read_token
-from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, loopback_http_origin
 from .client_credentials import ClientCredentials, TokenSource
 from .conformance.fake_upstream import NO_FAULTS, Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
+from .page_step import NO_STEP
 from .readers.http_mapped import HttpSite
-from .readers.mapped import Binder, MappedOperation, MappedSite
-from .readers.mcp_mapped import McpSite
+from .readers.mapped import Binder, MappedOperation, MappedSite, bound_reader
+from .readers.mcp_mapped import McpBinder, McpSite
 from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
-from .readers.table_contract import ContractRefused
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
-from .upstream_http import Resolver
+from .upstream_http import Resolver, SiteTransport, Spacing
 
 # The profiles one claim names at most, and the reader names.
 MAX_PROFILES = 64
@@ -53,7 +56,9 @@ PROFILE_BYTES = 1024 * 1024
 # A reader's name, as an assignment may spell it.
 _READER = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The profile's own keys: every other key is its reader's configuration.
-PROFILE_OWN_KEYS = frozenset({"reader", "origin", "credential_file", "credential", "conformance"})
+PROFILE_OWN_KEYS = frozenset(
+    {"reader", "origin", "credential_file", "credential", "conformance", "link_pattern"}
+)
 # The address a recorded origin's name resolves to. A reader asks only a public address,
 # and no request reaches this one: the recorded epoch's transport answers each itself.
 _RECORDED_ADDRESS = ipaddress.IPv6Address("2600::10")
@@ -86,7 +91,7 @@ class Upstream:
         # parses builds no client and leaves nothing to close.
         self._client: httpx.AsyncClient | None = None
         self._tokens: TokenSource | None = None
-        self._mint_transport: httpx.AsyncBaseTransport | None = None
+        self._mint_transport = SiteTransport(transport)
 
     @property
     def sends_credential(self) -> bool:
@@ -103,8 +108,7 @@ class Upstream:
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()
-        if self._mint_transport is not None:
-            await self._mint_transport.aclose()
+        await self._mint_transport.aclose()
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -124,13 +128,8 @@ class Upstream:
         if self._credential is not None:
             if self._tokens is None:
                 # The process's one token source of the client credentials.
-                transport = self._transport
-                if transport is None:
-                    transport = self._mint_transport = httpx.AsyncHTTPTransport(
-                        retries=0, trust_env=False
-                    )
                 self._tokens = TokenSource(
-                    self._credential, transport=transport, resolve=self._resolve
+                    self._credential, transport=self._mint_transport.get(), resolve=self._resolve
                 )
             return await self._tokens(deadline, refused)
         if self._credential_file is None:
@@ -182,15 +181,17 @@ class Upstream:
 @dataclass(frozen=True, repr=False)
 class Profile:
     """One approved profile. `config` holds the reader's own keys: the file without
-    `reader`, `origin`, `credential_file`, `credential` and `conformance`. `upstream` is
-    None for a profile that names no origin, `conformance` for one that claims no word.
-    `name` is the file it was read from, '' for one read from no directory."""
+    `reader`, `origin`, `credential_file`, `credential`, `conformance` and
+    `link_pattern`. `upstream` is None for a profile that names no origin, `conformance`
+    for one that claims no word; `link_pattern` is '' for one that declares none. `name`
+    is the file it was read from, '' for one read from no directory."""
 
     reader: str
     digest: str
     config: Mapping[str, Any]
     upstream: Upstream | None
     conformance: Conformance | None = None
+    link_pattern: str = ""
     name: str = ""
 
 
@@ -229,23 +230,16 @@ MAPPED_READERS: dict[str, type[MappedSite]] = {"mcp_mapped": McpSite, "http_mapp
 READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource, **MAPPED_READERS}
 
 
-def reader_classes(*, call_timeout_s: float) -> dict[str, ReaderClass]:
+def reader_classes(
+    *, call_timeout_s: float, sleep: Callable[[float], Awaitable[None]]
+) -> dict[str, ReaderClass]:
     """`READERS`, with each upstream call of a mapped reader ended `call_timeout_s`
-    after it starts."""
+    after it starts, and each wait of its pace waited with `sleep`."""
     timed = {
-        name: functools.partial(mapped, call_timeout_s=call_timeout_s)
+        name: functools.partial(mapped, call_timeout_s=call_timeout_s, sleep=sleep)
         for name, mapped in MAPPED_READERS.items()
     }
     return {**READERS, **timed}
-
-
-class ProfileRefused(ValueError):
-    """A profile `parse_profile` refuses: `where` is the JSON path of the key at fault,
-    `$` for the whole file. The message names no value."""
-
-    def __init__(self, message: str, where: str) -> None:
-        super().__init__(message)
-        self.where = where
 
 
 def _credential(block: Any) -> ClientCredentials:
@@ -309,6 +303,11 @@ def parse_profile(
             raise ProfileRefused(
                 "a profile's conformance block is malformed", "$.conformance"
             ) from None
+    pattern = document.get("link_pattern", "")
+    if not isinstance(pattern, str):
+        raise ProfileRefused("a profile's link_pattern is a link with one {id}", "$.link_pattern")
+    if pattern and (rule := link_pattern.check(pattern)) is not None:
+        raise ProfileRefused(f"a profile's link_pattern breaks the {rule} rule", "$.link_pattern")
     upstream = None
     if origin is not None:
         upstream = Upstream(
@@ -320,7 +319,7 @@ def parse_profile(
         )
     config = {key: value for key, value in document.items() if key not in PROFILE_OWN_KEYS}
     digest = hashlib.sha256(canonical(document)).hexdigest()
-    return Profile(reader, digest, config, upstream, conformance)
+    return Profile(reader, digest, config, upstream, conformance, pattern)
 
 
 async def _recorded_address(host: str) -> ipaddress.IPv6Address:
@@ -348,21 +347,21 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
 
 
 def _reader_of(reader: ReaderClass, profile: Profile) -> ProfileReader:
-    """`reader` of `profile`. A contract refusal names the profile's file."""
+    """`reader` of `profile`. A refusal names the profile's file."""
     try:
         return reader(profile)
-    except ContractRefused as refused:
+    except ProfileRefused as refused:
         if not profile.name:
             raise
-        text = f"{profile.name}: {refused.text}"
-        raise ContractRefused(refused.code, text, where=refused.where) from None
+        named = f"{profile.name}: {refused}"
+        raise ProfileRefused(named, refused.where, code=refused.code) from None
 
 
 class ServiceBackend:
     """`SyncBackend` over the profiles a service holds. Each profile whose reader has a
     class in `readers` is built here, so a profile its reader does not admit raises
     `ValueError` before the first claim, and one that breaks its table contract
-    `ContractRefused`, whose text names the profile's file."""
+    `ProfileRefused` with the rule's code, whose message names the profile's file."""
 
     def __init__(
         self, profiles: Iterable[Profile], readers: Mapping[str, ReaderClass] = READERS
@@ -407,22 +406,40 @@ class ServiceBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return binding.profile_digest in self._profiles
 
+    def link_pattern(self, binding: SyncBinding) -> str:
+        """The link pattern the bound profile declares; '' for none."""
+        profile = self._profiles.get(binding.profile_digest)
+        return profile.link_pattern if profile is not None else ""
+
+    def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
+        """The contract the bound profile's `conformance` block declares; None for none."""
+        profile = self._profiles.get(binding.profile_digest)
+        conformance = profile.conformance if profile is not None else None
+        if conformance is None or conformance.contract is None:
+            return None
+        return conformance.contract.wire()
+
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
         epoch, a new reader of the profile whose requests the epoch answers with no
-        delay or pace between them, bound to the container item the recording lists;
-        live, the reader `bind` answers. A mapped profile's live operations call the
-        recorded epoch through such a reader class, and the upstream itself through the
-        profile's own, at the pace of its readers. A replayed reader's profile has an
-        `upstream` that sends to the recording too, so a reader that sends its
-        credential through it reaches no origin, and mints no token. The report names
-        the API version a mapped profile's mapping was reviewed against. None for a
-        profile with no `conformance` block, or whose reader this service does not run."""
+        delay or pace between them, bound to the container item the recording lists,
+        asking no failing listing page again and, for a mapped profile, reading its clock
+        at the recording's time; live, the reader `bind` answers. A mapped profile's live
+        operations call the recorded epoch through such a reader class, and the upstream
+        itself through the profile's own, at the pace of its readers. A replayed reader's
+        profile has an `upstream` that sends to the recording too, so a reader that sends
+        its credential through it reaches no origin, and mints no token. A tool recording
+        holds the tool calls, not the HTTP exchanges of a session, so an `mcp_mapped`
+        profile's reader and live operations call the recorded tools instead, as a host's
+        qualification does. The report names the API version a mapped profile's mapping
+        was reviewed against. None for a profile with no `conformance` block, or whose
+        reader this service does not run."""
         profile = self._profiles.get(binding.profile_digest)
         site = self._built.get(binding.profile_digest)
         if profile is None or profile.conformance is None or site is None:
             return None
         reader_class = self._readers[profile.reader]
+        tools = site if isinstance(site, McpSite) else None
         # What the replayed readers hold, closed once the harness is done with them.
         held: list[Upstream | ProfileReader] = []
 
@@ -443,9 +460,23 @@ class ServiceBackend:
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             if upstream is None:
                 return await self.bind(binding)
-            # The recording lists its own container item.
+            # The recording lists its own container item. A replayed listing asks no
+            # failing page again: the smaller page is not in the recording, and the
+            # harness fails a word on any request the recording does not hold.
             scope = (upstream.scope,) if upstream.scope else binding.items
-            return replay(upstream, faults).reader(dataclasses.replace(binding, items=scope))
+            scoped = dataclasses.replace(binding, items=scope, page_step=NO_STEP)
+            # A mapped reader reads its clock at the recording's time, as beside a host:
+            # a changed-since listing then names the time the recording asked.
+            if tools is not None:
+                binder = McpBinder(tools.mapping, upstream.caller(faults))
+                unpaced = Spacing(timeout_s=tools.call_timeout_s)
+                return bound_reader(
+                    tools.mapping, binder, scoped, now=upstream.now, spacing=unpaced
+                )
+            replayed = replay(upstream, faults)
+            if isinstance(replayed, MappedSite):
+                return replayed.reader(scoped, now=upstream.now)
+            return replayed.reader(scoped)
 
         async def aclose() -> None:
             # A reader class closes before the upstream it was built on.
@@ -461,6 +492,8 @@ class ServiceBackend:
             def binder_of(upstream: Recorded | None) -> Binder:
                 if upstream is None:
                     return mapped.turn_binder()
+                if tools is not None:
+                    return McpBinder(tools.mapping, upstream.caller())
                 recorded = replay(upstream, NO_FAULTS)
                 assert isinstance(recorded, MappedSite)  # the class that built `mapped`
                 return recorded.turn_binder()
@@ -479,4 +512,5 @@ class ServiceBackend:
             # A mapped reader names the API version its mapping was reviewed against.
             api_version=site.api_version if isinstance(site, MappedSite) else "",
             aclose=aclose,
+            link_pattern=profile.link_pattern,
         )

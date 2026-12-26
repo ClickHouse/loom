@@ -131,11 +131,38 @@ async def test_codes_first_on_a_table_without_a_codec_reads_exactly(
     assert (plain.configured, plain.serving, plain.reason) == ("exact", "exact", None)
 
 
-async def test_ivf_is_configured_but_served_as_the_scan(rows: dict[tuple[str, str], str]) -> None:
+async def test_ivf_serves_documents_at_its_generation(rows: dict[tuple[str, str], str]) -> None:
+    """`ivf` always serves documents: as one cluster with no generation, through its
+    clusters once a generation row names one. Its phase is its build row's."""
     rows[(NS, "method")] = "ivf"
     found = await _method("documents")
-    assert (found.configured, found.serving, found.phase) == ("ivf", "codes_first", "ready")
-    assert (found.source, found.reason, found.table) == ("override", "method_not_served", None)
+    assert (found.configured, found.serving, found.phase, found.generation) == (
+        "ivf",
+        "ivf",
+        "queued",
+        0,
+    )
+    assert (found.source, found.reason, found.table) == ("override", None, None)
+    rows[(NS, "build")] = "clustering"
+    rows[(NS, "generation")] = "4"
+    found = await _method("documents")
+    assert (found.serving, found.phase, found.generation) == ("ivf", "clustering", 4)
+    rows[(NS, "build")] = "ready"
+    rows[(NS, "generation")] = "not-a-number"
+    found = await _method("documents")
+    assert (found.phase, found.generation) == ("ready", 0)
+
+
+async def test_a_method_another_class_does_not_serve_reads_as_the_scan(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    rows[(NS, "method/code/")] = "ivf"
+    code = await _method("code")
+    assert (code.configured, code.serving, code.reason) == (
+        "ivf",
+        "codes_first",
+        "method_not_served",
+    )
     rows[(NS, "method/code/")] = "hnsw"
     code = await _method("code")
     assert (code.configured, code.serving, code.reason) == (

@@ -5,8 +5,7 @@
 # cannot hold the document graphs loads them again on reads. The budget levels and the
 # waiting builds are reported by the process that ran the build's last pass, for 15
 # minutes after it; the document reads are read on the lease holder, one series per
-# ClickHouse replica. The vector method threshold watch's lease holder reports each
-# class's shares of its methods' thresholds and its graphs not helping their searches.
+# ClickHouse replica.
 groups:
   - name: loom-vector-index
     rules:
@@ -39,6 +38,23 @@ groups:
           summary: "{{ $labels.index }} has had builds queued for a build slot for 6 hours"
           description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued, and their namespaces' searches scan until they are built."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildsqueued
+      # A build wrote `failed` in the last hour, for its recall check or, an `ivf` build,
+      # for the deletes of its rewrite left unapplied, counted under the table it writes:
+      # the graph's for `hnsw`, the coded copy (chunk_ivf) for `ivf`. Until it is built
+      # again, an `hnsw` namespace's searches scan its chunks, and an `ivf` namespace's
+      # read the clusters of the generation it served, or its whole coded copy as one
+      # cluster when it served none. Each process exports its own count from 0, so a
+      # restart reads as no failure.
+      - alert: LoomVectorBuildFailed
+        expr: |
+          max by (index, reason) (increase(loom_vector_index_failed_builds_total{job="__JOB__"}[1h])) > 0
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A {{ $labels.index }} build failed: {{ $labels.reason }}"
+          description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). An hnsw namespace's searches scan its chunks instead; an ivf namespace's read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
+          runbook_url: __RUNBOOK_URL__#loomvectorbuildfailed
       # Once a replica holds a namespace's graphs, a read misses only on a part a merge or
       # an insert made since; a replica that cannot hold them misses on every part a read
       # touches. The floor keeps a quiet replica's first reads after a restart out.
@@ -56,32 +72,3 @@ groups:
           summary: 'Document searches on ClickHouse replica {{ $labels.replica }} average {{ printf "%.2f" $value }} vector index cache misses each'
           description: "A search misses once for each part whose graph the replica does not hold, and these miss more often than the threshold allows: the graphs do not stay in vector_similarity_index_cache_size, so searches load them again."
           runbook_url: __RUNBOOK_URL__#loomdocumentindexcachemisses
-      # The threshold watch's lease holder reports each class and serving method's largest
-      # share of its method's threshold. 0.8 is vector_method_report_share's default: a
-      # deployment that changes the setting reads the scopes it lists with
-      # `loom knowledge vector-search report`.
-      - alert: LoomVectorMethodThreshold
-        expr: |
-          max by (class, method) (loom_vector_threshold_share_ratio{job="__JOB__"}) >= 0.8
-        for: 15m
-        labels:
-          severity: warning
-          job: __JOB__
-        annotations:
-          summary: "A {{ $labels.class }} scope on {{ $labels.method }} is at {{ $value | humanizePercentage }} of its method threshold"
-          description: "A vector scope's serving method is near or past the size its searches keep their latency target at. The method stays as it is: an admin changes it, from the report's recommended methods."
-          runbook_url: __RUNBOOK_URL__#loomvectormethodthreshold
-      # A built graph whose reads are mostly filtered, key-range or version-resolved, or
-      # whose rows fell below half the graph minimum, costs memory and builds for reads a
-      # scan serves.
-      - alert: LoomVectorMethodNotHelping
-        expr: |
-          max by (class) (loom_vector_not_helping_scopes{job="__JOB__"}) > 0
-        for: 1h
-        labels:
-          severity: warning
-          job: __JOB__
-        annotations:
-          summary: "A {{ $labels.class }} graph scope is not helping its searches"
-          description: "A scope's graph serves few of its reads, or holds fewer rows than half the graph minimum. Its reads scan either way; codes_first serves them without the graph's memory and builds."
-          runbook_url: __RUNBOOK_URL__#loomvectormethodnothelping

@@ -22,6 +22,7 @@ from server.identity.api.models_org_scim import (
     OrgScimRevokeOutput,
 )
 from server.identity.app.org_admin import one_org, own_authority
+from server.observability import audit
 
 
 def _require_postgres() -> None:
@@ -59,7 +60,8 @@ async def handle_revoke(input: OrgScimRevokeInput) -> OrgScimRevokeOutput:
     one_org(org)
     own_authority(org)
     _require_postgres()
-    return OrgScimRevokeOutput(revoked=await org_scim_tokens.revoke(org, input.token_id))
+    revoked, input._held = await org_scim_tokens.revoke(org, input.token_id)
+    return OrgScimRevokeOutput(revoked=revoked)
 
 
 def issue_audit_subject(input: OrgScimIssueInput, output: Any) -> dict[str, Any]:
@@ -69,6 +71,15 @@ def issue_audit_subject(input: OrgScimIssueInput, output: Any) -> dict[str, Any]
 
 
 def revoke_audit_subject(input: OrgScimRevokeInput, output: Any) -> dict[str, Any]:
-    """What org.scim.revoke's audit row records: the org and the id it named, in clear as
-    the issue's row records it, '' for every token of the org."""
-    return {"org": input.org, "token_id": input.token_id}
+    """What org.scim.revoke's audit row records: the org, how many live tokens the call
+    revoked, 0 when none was live, and the id it named: in clear, as the issue's row
+    records it, when the org holds a token under it, live or revoked, so a revoke sent
+    again names the token the first send revoked; '' for every token of the org; else
+    null (`audit.named_if`). A token's secret body reads as an id, so an id the org
+    holds no token under can be one pasted there. The revoke's own statement says whether
+    the org holds one, which the handler keeps on the input."""
+    return {
+        "org": input.org,
+        "token_id": audit.named_if(input.token_id, not input.token_id or input._held),
+        "revoked": output.get("revoked"),
+    }

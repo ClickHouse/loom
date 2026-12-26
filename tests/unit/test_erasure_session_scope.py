@@ -92,7 +92,7 @@ async def test_a_request_for_a_session_spelling_a_lone_surrogate_is_refused(
     bind it, so the saga could not finish. The refusal names the field, never the value."""
     begun: list[Any] = []
 
-    async def _begin(input: Any) -> None:
+    async def _begin(input: Any, **_: Any) -> None:
         begun.append(input)
 
     monkeypatch.setattr(handlers, "begin_erasure", _begin)
@@ -403,10 +403,16 @@ async def test_the_session_census_counts_the_session_s_rows_only(
         *[ddl(t.removeprefix("loom.")) for t in tables],
     )
     # An embedding row needs a vector of the codec's width; a job row needs an enqueue
-    # time, as an insert drops a row already past its TTL.
+    # time and a run's read an expiry, as an insert or a TTL merge drops a row already past
+    # its TTL. A run's read names the session's namespace in `session_namespace`, beside
+    # the namespace it read.
     extra = {
         "loom.conversation_embeddings": (", embedding", ", arrayWithConstant(3072, 0.)"),
         "loom.memory_suggestion_jobs": (", enqueued_at", ", now64(3)"),
+        "loom.run_reads": (
+            ", session_namespace, expires_at",
+            ", {ns:String}, now() + INTERVAL 1 DAY",
+        ),
     }
     for table, column in SESSION_TABLES.items():
         named, value = extra.get(table, ("", ""))
@@ -416,6 +422,12 @@ async def test_the_session_census_counts_the_session_s_rows_only(
                 " SELECT 'o', {ns:String}, {sid:String}" + value,
                 {"ns": namespace, "sid": session_id},
             )
+    # A read of the namespace by a session of another namespace is that session's.
+    await ch.execute(
+        "INSERT INTO loom.run_reads (org, namespace, session_namespace, session_id, expires_at)"
+        " VALUES ('o', {ns:String}, 'other', 's1', now() + INTERVAL 1 DAY)",
+        {"ns": NS},
+    )
     counts = await erasure_census.table_residue(ORG, "session", _scope(), ch=ch)  # type: ignore[arg-type]
     assert {t: counts[t] for t in counted} == dict.fromkeys(counted, 1)
     assert postgres or "loom.conversation_states" not in counts
@@ -499,6 +511,7 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ran == [
         "raw_evidence.delete",
         "link_suggestions.delete",
+        "change_requests.delete",
         "run_ledger.delete",
         "run_reads.delete",
         "instance_transfers.drop",

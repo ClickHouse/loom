@@ -7,6 +7,7 @@ up to the call's bound; every outcome keeps its entry's place and carries its la
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,8 +16,14 @@ from loom._not_applied import check_applied
 from pydantic import ValidationError as InvalidBody
 from pydantic import field_validator
 
-from server.core.errors import BackendUnavailableError, LabelTooWideError
+from server.core.errors import (
+    BackendUnavailableError,
+    ChecksRequiredError,
+    DerivationRequiredError,
+    LabelTooWideError,
+)
 from server.knowledge.api.models_knowledge import (
+    DocumentChecksHeld,
     KnowledgeBulkAddInput,
     KnowledgeBulkAddOutput,
     KnowledgeUpsertInput,
@@ -25,8 +32,9 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeBulkEntryResult,
 )
 from server.knowledge.app import writes
+from server.knowledge.domain.document_gate import HeldDocument
 from server.memory.app import labels as write_labels
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Pair
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
@@ -47,6 +55,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     async def label_for_write(ctx: Any, declared: Any, *, replaced: Any = None) -> LabelSet:
         if declared.labels == ("wide",):
             raise LabelTooWideError("too wide", namespaces=("a", "b"), limit=1, cause="width")
+        if declared.labels == ("refused",):
+            raise DerivationRequiredError("no derivation", mcp_message="send labels")
         return R1 if declared.labels else PLAIN
 
     async def batch(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:
@@ -87,6 +97,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     async def served(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
+    async def no_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(), live=())
+
     async def emit(**row: Any) -> None:
         c.audited.append(row)
 
@@ -94,12 +107,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(writes.write_labels, "record_write", nothing)
     monkeypatch.setattr(writes.write_labels, "person_user", nothing)
     monkeypatch.setattr(
-        writes.write_labels.WriteContext, "current", classmethod(lambda cls, *a: None)
+        writes.write_labels.WriteContext,
+        "current",
+        classmethod(lambda cls, *a: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))),
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
+    monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
+    monkeypatch.setattr(writes.label_scope, "scope", nothing)
     monkeypatch.setattr(writes, "handle_knowledge_bulk_add", batch)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     monkeypatch.setattr(writes.audit, "emit", emit)
+    monkeypatch.setattr(writes.audit, "emit_unawaited", emit)
     return c
 
 
@@ -136,12 +154,26 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
     assert [w.source_uri for w in out.written] == ["plain.md", "labelled.md"]
     assert calls.batched == [["plain.md"]]
     assert calls.alone == [("c~derived", "labelled.md")]
-    ((row),) = calls.audited
-    assert (row["event_type"], row["namespace"], row["subject"]["source_uri"]) == (
+    # The batch's one row, then the row of the entry written alone: each names the writer
+    # rule `loom doctor --rollback-to` reads.
+    batch, alone = calls.audited
+    assert (batch["event_type"], batch["namespace"], batch["subject"]) == (
+        "knowledge.bulk_add",
+        "c",
+        {
+            "count": 1,
+            "source_uris": ["plain.md"],
+            "revisions": [1],
+            "writer_rule": "bot",
+            "writer_kind": "service_account",
+        },
+    )
+    assert (alone["event_type"], alone["namespace"], alone["subject"]["source_uri"]) == (
         "knowledge.bulk_add",
         "c",
         "labelled.md",
     )
+    assert alone["subject"]["writer_rule"] == "bot"
 
 
 def _entries(*uris: str, **fields: Any) -> list[dict[str, Any]]:
@@ -189,31 +221,36 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
         KnowledgeUpsertOutput.model_validate({})
     calls.raises = {
         "locked.md": HTTPException(status_code=423, detail={"code": "LOCKED", "message": "no"}),
+        "claimed.md": HTTPException(status_code=409, detail="the address is being written"),
         "down.md": BackendUnavailableError("down"),
         "bug.md": unbuilt.value,
     }
     monkeypatch.setattr(writes, "KnowledgeUpsertInput", _RefusesInvalid)
+    alone = _entries("locked.md", "claimed.md", "invalid.md", labels=["r1"])
     out = await writes.handle_knowledge_bulk_add_op(
-        KnowledgeBulkAddInput(
-            org="acme",
-            namespace="c",
-            entries=_entries("plain.md") + _entries("locked.md", "invalid.md", labels=["r1"]),
-        )
+        KnowledgeBulkAddInput(org="acme", namespace="c", entries=_entries("plain.md") + alone)
     )
     assert out.outcomes is not None
-    _, locked, invalid = out.outcomes
-    assert locked.refused is not None and invalid.refused is not None
+    _, locked, claimed, invalid = out.outcomes
+    assert locked.refused is not None and claimed.refused is not None
+    assert invalid.refused is not None
     assert (locked.outcome, locked.refused.code, locked.refused.message) == (
         "refused",
         "LOCKED",
         "no",
+    )
+    # A refusal whose detail is text keeps it as its message, coded by its status.
+    assert (claimed.refused.code, claimed.refused.message) == (
+        "409",
+        "the address is being written",
     )
     assert (invalid.outcome, invalid.refused.code, invalid.refused.message) == (
         "refused",
         "VALIDATION_FAILED",
         "source_uri: Value error, not taken by a single write",
     )
-    assert invalid.input_namespaces == ["r1"]
+    # A refused entry stored no document, so it names no namespace of its label.
+    assert invalid.input_namespaces == []
     for uri, raised in (("down.md", BackendUnavailableError), ("bug.md", InvalidBody)):
         with pytest.raises(raised):
             await writes.handle_knowledge_bulk_add_op(
@@ -221,6 +258,53 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
                     org="acme", namespace="c", entries=_entries(uri, labels=["r1"])
                 )
             )
+
+
+@pytest.mark.parametrize(("transport", "said"), [("mcp", "send labels"), ("http", "no derivation")])
+async def test_a_refused_entry_names_only_mcp_fields_over_mcp(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, transport: str, said: str
+) -> None:
+    """Fails when an entry refused for its label, or for its write alone, tells an MCP
+    client to send a field MCP does not list, as the refusal's HTTP text does."""
+    monkeypatch.setattr(write_labels, "call_transport", lambda: transport)
+    calls.raises = {"alone.md": DerivationRequiredError("no derivation", mcp_message="send labels")}
+    entries = _entries("label.md", labels=["refused"]) + _entries("alone.md", labels=["r1"])
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(org="acme", namespace="c", entries=entries)
+    )
+    assert out.outcomes is not None
+    assert [(o.refused.reason, o.refused.message) for o in out.outcomes if o.refused] == [
+        ("derivation_required", said),
+        ("derivation_required", said),
+    ]
+
+
+async def test_the_holds_of_the_batch_and_of_the_entries_written_alone_keep_request_order(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a required suite's hold of an entry written alone fails the call, or is
+    listed after the batch's holds rather than at its entry's place in the request."""
+    batch = writes.handle_knowledge_bulk_add
+
+    async def holding(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:
+        out = await batch(input)
+        out.skipped_checks_required = [
+            DocumentChecksHeld(source_uri=e.source_uri, suite="s", revision=1)
+            for e in input.entries
+        ]
+        return out
+
+    held = HeldDocument("c.md", "s", 1, "unchecked", 0, 0, 0, "sha-c")
+    monkeypatch.setattr(writes, "handle_knowledge_bulk_add", holding)
+    calls.raises = {"c.md": ChecksRequiredError([held])}
+    entries = _entries("b.md") + _entries("c.md", labels=["r1"]) + _entries("d.md")
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(org="acme", namespace="c", entries=entries)
+    )
+    got = [(h.source_uri, h.content_sha256) for h in out.skipped_checks_required]
+    assert got == [("b.md", ""), ("c.md", "sha-c"), ("d.md", "")]
+    assert out.outcomes is not None and out.outcomes[1].refused is not None
+    assert out.outcomes[1].refused.code == "CHECKS_REQUIRED"
 
 
 async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(

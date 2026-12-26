@@ -18,7 +18,9 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyResume
 
 # Matches the SDK constant.
 DEFAULT_CHAR_LIMIT = 8192
@@ -31,8 +33,9 @@ DEFAULT_CHAR_LIMIT = 8192
 class ProfileSetInput(_Identity):
     # The section's name (its memory key), e.g. `persona`; setting it again replaces its text.
     label: str
-    # The section's whole new text.
-    value: str
+    # The section's whole new text. Written as a `memory.set` value is, so the ledger row
+    # keeps only its length.
+    value: Annotated[str, LEDGER_WITHHELD]
     # The section's size cap, measured on the JSON-encoded value; a longer value is a 422.
     char_limit: int = DEFAULT_CHAR_LIMIT
     # Where the section came from; the prefixes memory.set refuses, which only the server
@@ -41,7 +44,8 @@ class ProfileSetInput(_Identity):
     # client writing a persona leaves it empty (`asserted`).
     source_trace: str = ""
     # Require this content hash, or 'absent' for no unexpired section under the exact
-    # identity (concrete agent required); mismatch is 409, empty skips checking.
+    # identity (concrete agent required); mismatch, or a live section the caller may not
+    # read, is 409, empty skips checking.
     if_match_sha256: str = ""
 
     @field_validator("source_trace")
@@ -53,22 +57,24 @@ class ProfileSetInput(_Identity):
 class ProfileAppendInput(_Identity):
     # The section to append to; a missing section is created with the default size cap.
     label: str
-    # Text added at the end of the section.
-    addition: str
-    # Put between the existing text and `addition`; unused when the section is new.
-    separator: str = "\n"
+    # Text added at the end of the section. The ledger row keeps only its length.
+    addition: Annotated[str, LEDGER_WITHHELD]
+    # Put between the existing text and `addition`; unused when the section is new. It is
+    # written into the section too, so the ledger row keeps only its length.
+    separator: Annotated[str, LEDGER_WITHHELD] = "\n"
 
 
 class ProfileReplaceInput(_Identity):
     # The section to edit; a missing section is a 404.
     label: str
-    # Text to find; every occurrence is replaced, and absent text is a 422.
-    old: str
+    # Text to find; every occurrence is replaced, and absent text is a 422. The ledger row
+    # keeps only its length, and the length of `new`.
+    old: Annotated[str, LEDGER_WITHHELD]
     # Replacement text; empty deletes the occurrences of `old`.
-    new: str
+    new: Annotated[str, LEDGER_WITHHELD]
 
 
-class ProfileRenderInput(_Identity, ReplyChars, AudienceInput):
+class ProfileRenderInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Render every section in (org, namespace) into one prompt fragment.
 
     Default scope reads sections from EVERY agent in the namespace (so a
@@ -118,7 +124,7 @@ class ProfileMutationOutput(BaseModel):
     value_length: int = 0
 
 
-class ProfileActivityInput(_Identity, ReplyChars):
+class ProfileActivityInput(_Identity, ReplyResume):
     """Recent profile reads per agent — "which AI client read my profile, when?"."""
 
     lookback_days: int = 7  # capped at 30 server-side to bound the partition scan
@@ -157,7 +163,7 @@ class _ProfileSchemaScope(BaseModel):
     namespace: str
 
 
-class ProfileSchemaGetInput(_ProfileSchemaScope, ReplyChars):
+class ProfileSchemaGetInput(_ProfileSchemaScope, ReplyResume):
     pass
 
 
@@ -179,7 +185,7 @@ class ProfileSchemaOutput(BaseModel):
     updated_at: datetime | None = None
 
 
-class ProfileStructuredInput(_Identity, ReplyChars, AudienceInput):
+class ProfileStructuredInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The token's read_scope is the ceiling; the op always reads the one user_id named
     # (or pinned), and own_session is refused.
     read_scope: Literal["namespace", "own_user"] = "namespace"

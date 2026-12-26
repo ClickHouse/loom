@@ -34,7 +34,9 @@ time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier. The search documents' window reaches their vector copies
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
 warm tier either. It reaches the index build's staging table the same way: the parts a
-build moves into `loom.memory_vectors` keep the TTL they were written under.
+build moves into `loom.memory_vectors` keep the TTL they were written under. The
+chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
+way, with no warm tier.
 """
 
 from __future__ import annotations
@@ -150,6 +152,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_chunks_days,
         lambda s: s.tiering_chunks_warm_days,
     ),
+    # The coded copy of each chunk's vector carries its chunk's `created_at` and
+    # stamps, so it leaves with it: the same window, the same namespace overrides. No
+    # warm tier: a vector scan reads it from the hot volume.
+    RetentionTarget(
+        "loom.chunk_ivf",
+        "created_at",
+        lambda s: s.retention_chunks_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.documents",
         "ingested_at",
@@ -186,9 +197,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
 _GLOBAL_ONLY = frozenset(t.table for t in TARGETS if not t.per_namespace)
 
 
-# Tables a namespace's warm_days never moves: no history and no index graph (their
-# `warm_days` setting is 0). The ALTER would fail where the warm volume is absent.
-_NO_WARM_TIER = ("loom.memory_versions", "loom.memory_vectors", "loom.memory_vectors_staging")
+# Tables a namespace's warm_days never moves: no history, no index graph and no coded
+# copy (their `warm_days` setting is 0). The ALTER would fail where the warm volume is
+# absent.
+_NO_WARM_TIER = (
+    "loom.memory_versions",
+    "loom.memory_vectors",
+    "loom.memory_vectors_staging",
+    "loom.chunk_ivf",
+)
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
 # ClickHouse's copy of rows Postgres still serves, or the vectors of live memories.
@@ -200,6 +217,9 @@ _PG_HELD = (
     "loom.memory_vectors_staging",
     "loom.documents",
 )
+# The tables of document chunks: a namespace's retention reaches them only under the
+# ClickHouse authority, as the chunks' copy of their vectors leaves with them.
+_CHUNK_TABLES = ("loom.chunks", "loom.chunk_ivf")
 
 
 def _warm_volume_name(settings_obj: Any) -> str:
@@ -491,7 +511,7 @@ def compute_alters(
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
         if not target.per_namespace:
             overrides = []
-        if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
+        if target.table in (*_PG_HELD, *_CHUNK_TABLES) and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
             # ClickHouse's copy (or only its vectors, leaving live memories search no
             # longer finds), and the text would stay in Postgres. A namespace's
@@ -539,13 +559,14 @@ def compute_alters(
 
 
 # Where a namespace's retention applies only under the ClickHouse authority.
-_CH_ONLY_RETENTION = (*_PG_HELD, "loom.chunks")
+_CH_ONLY_RETENTION = (*_PG_HELD, *_CHUNK_TABLES)
 
 
 def namespace_retention_applies(table: str) -> bool:
     """Whether a namespace's `retention_days` reaches `table`'s TTL. Mirrors
     `compute_alters`: never on audit_log or a table with one global window, and not on
-    memory, its history, its vectors, documents or chunks under the Postgres authority."""
+    memory, its history, its vectors, documents, chunks or the chunks' vector copy under
+    the Postgres authority."""
     from server.core import pg
 
     if table == "loom.audit_log" or table in _GLOBAL_ONLY:

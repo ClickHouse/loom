@@ -877,8 +877,7 @@ describe("WorkersPanel state, mode and details", () => {
 describe("Health tabs", () => {
   // Two tabs, one per question a reader brings: "Is it working" holds the workers, the
   // projection failures and the repairs; "Is it good" the extraction quality, the operation
-  // mix, the namespace's memory and the consolidations. An org admin has a third, the
-  // threshold report of the vector index methods. A section for the org or the platform
+  // mix, the namespace's memory and the consolidations. A section for the org or the platform
   // follows its endpoint's gate (workers.status: PLATFORM_ADMIN; ops.health and the
   // projection failures: ORG_ADMIN) and is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
@@ -914,12 +913,7 @@ describe("Health tabs", () => {
   it("has a tab per question, and Sources for whoever administers a source", () => {
     as(["PLATFORM_ADMIN"]);
     render(<Health />);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
-      "Is it working",
-      "Is it good",
-      "Sources",
-      "Index methods",
-    ]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good", "Sources"]);
   });
 
   // Fails when the Sources tab shows to a role that reads no source's health, or hides from

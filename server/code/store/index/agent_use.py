@@ -38,6 +38,7 @@ from server.code.domain.session_timeline import (
     SessionQuery,
 )
 from server.code.store.index.base import CodeRepoBase
+from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import as_aware_utc
 
@@ -497,6 +498,33 @@ _SCOPE_SESSION_NS_SQL = _session_ns_sql(" AND namespace IN {readable:Array(Strin
 # maintainer of its namespace.
 _SEES = "(actor IN {own:Array(String)} OR namespace IN {admin_ns:Array(String)})"
 
+# Which of `{sids}` have a row of the kind `_SESSIONS_LIST_SQL` reads, whatever its client.
+# Both read the same window: a session known only by a later row would be in neither list.
+_WITH_CODE_SQL = f"""
+SELECT DISTINCT sid
+FROM
+(
+    SELECT DISTINCT session_id AS sid
+    FROM loom.code_hook_events
+    WHERE org = {{org:String}}
+      AND namespace IN {{ns:Array(String)}}
+      AND session_id IN {{sids:Array(String)}}
+      AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
+      AND {_SEES}
+    UNION ALL
+    SELECT DISTINCT session_id AS sid
+    FROM loom.code_search_trace
+    WHERE org = {{org:String}}
+      AND namespace IN {{ns:Array(String)}}
+      AND session_id IN {{sids:Array(String)}}
+      AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
+      AND {_DIRECT}
+      AND {_AGENT_TRACE}
+      AND {_SEES}
+)
+LIMIT 1000
+"""
+
 _SESSION_EVENTS_SQL = f"""
 SELECT ts, namespace, client, actor, toString(event_id) AS event_key, tool, path,
        start_line, end_line, toString(decision) AS decision_name, reason,
@@ -801,6 +829,27 @@ class AgentUseMixin(CodeRepoBase):
             )
             for r in rows
         ]
+
+    async def sessions_with_code(
+        self,
+        org: str,
+        window: Window,
+        sids: list[str],
+        *,
+        namespaces: list[str],
+        admin_ns: list[str],
+        own: list[str],
+    ) -> set[str]:
+        """Those of `sids`, at most 1,000, with a row in the window of the kind
+        `session_list` reads for the same caller, in `namespaces`, however many."""
+        params = {**_bounds(org, window), "sids": sids, "own": own}
+        admin = set(admin_ns)
+        found: set[str] = set()
+        for part in chunks(namespaces):
+            bound = {**params, "ns": part, "admin_ns": [ns for ns in part if ns in admin]}
+            rows = await self._ch.query_all(_WITH_CODE_SQL, bound, settings=_REPORT)
+            found.update(str(r["sid"]) for r in rows)
+        return found
 
     async def session_namespaces(
         self, org: str, sid: str, window: Window, *, readable: list[str] | None

@@ -83,6 +83,24 @@ async def test_get_one_includes_superseded_when_requested() -> None:
     assert "superseded_at IS NULL" not in sql
 
 
+def _delivered(row: dict[str, Any]) -> Any:
+    """`document_text.text_at` answering `row`'s text for each head read as owed, as its
+    commit's delivery holds it."""
+
+    async def text_at(
+        org: str,
+        namespace: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        owed = [u for u, (_, o) in at.items() if o]
+        return {u: {c: row.get(c, "") for c in columns} for u in owed}
+
+    return text_at
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("head_version", "ch_version", "served"),
@@ -105,7 +123,7 @@ async def test_under_postgres_the_newer_of_the_head_and_clickhouse_answers(
     """The head serves a commit ClickHouse does not have yet; ClickHouse a row a build
     that commits no heads wrote after the head."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     async def _heads(
         org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
@@ -118,6 +136,7 @@ async def test_under_postgres_the_newer_of_the_head_and_clickhouse_answers(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
+    monkeypatch.setattr(document_text, "text_at", _delivered(_doc_row()))
     ch = StubCH()
     if ch_version is not None:
         ch.query_all_returns.append([{**_doc_row(), "version": ch_version, "title": "clickhouse"}])
@@ -322,6 +341,7 @@ async def test_ordinary_sources_read_only_metadata_and_respect_the_current_revis
             {
                 "source_uri": "changed",
                 "row": {"source_uri": "changed", "version": 2, "access_json": "{}"},
+                "content_key": None,
                 "owed": True,
             }
         ]
@@ -360,37 +380,43 @@ async def test_insert_many_returns_count_and_skips_on_empty() -> None:
     assert len(ch.insert_calls) == 1
 
 
+def _no_postgres_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Postgres transaction or statement of a document read fails the test."""
+    from server.core import pg
+
+    def _sent(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a document read sends no Postgres write")
+
+    monkeypatch.setattr(pg, "transaction", _sent)
+    monkeypatch.setattr(pg, "execute", _sent)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("owed", [True, False])
 async def test_under_postgres_a_head_clickhouse_lost_serves_only_while_owed(
     monkeypatch: pytest.MonkeyPatch, owed: bool
 ) -> None:
     """ClickHouse holds no row of the source: a head still owed to it is a commit not yet
-    published and serves; one owing nothing was erased by a build that keeps no heads,
-    and is dropped."""
+    published and serves; one owing nothing is not served, and the read sends no
+    Postgres write, so the head stays."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
-
-    dropped: list[tuple[str, int]] = []
+    from server.knowledge.store import document_text, pg_documents
 
     async def _heads(
         org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
     ) -> dict[str, Any]:
         return {"kb://policy.md": pg_documents.Head({**_doc_row(), "version": 3}, owed=owed)}
 
-    async def _drop(org: str, namespace: str, uri: str, version: int) -> None:
-        dropped.append((uri, version))
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", _drop)
+    _no_postgres_write(monkeypatch)
+    monkeypatch.setattr(document_text, "text_at", _delivered(_doc_row()))
     out = await get_one("clickhouse", "ns", "kb://policy.md", ch=StubCH())
     assert (out is not None) is owed
-    assert dropped == ([] if owed else [("kb://policy.md", 3)])
 
 
 @pytest.mark.asyncio
-async def test_under_postgres_a_replica_behind_the_head_never_drops_it(
+async def test_under_postgres_a_replica_behind_the_head_serves_it_after_the_sequential_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The replica read misses a row just published: the sequentially consistent read
@@ -399,16 +425,12 @@ async def test_under_postgres_a_replica_behind_the_head_never_drops_it(
     from server.core import pg
     from server.knowledge.store import pg_documents
 
-    dropped: list[str] = []
     sequential: list[bool] = []
 
     async def _heads(
         org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
     ) -> dict[str, Any]:
         return {"kb://policy.md": pg_documents.Head({**_doc_row(), "version": 3}, owed=False)}
-
-    async def _drop(org: str, namespace: str, uri: str, version: int) -> None:
-        dropped.append(uri)
 
     class _LaggingCH(StubCH):
         async def query_all(self, sql, params=None):
@@ -417,10 +439,10 @@ async def test_under_postgres_a_replica_behind_the_head_never_drops_it(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", _drop)
+    _no_postgres_write(monkeypatch)
     out = await get_one("clickhouse", "ns", "kb://policy.md", ch=_LaggingCH())
     assert out is not None and out.version == 3
-    assert sequential == [False, True] and dropped == []
+    assert sequential == [False, True]
 
 
 @pytest.mark.asyncio
@@ -445,16 +467,15 @@ async def test_under_postgres_a_jobs_commit_not_yet_published_counts_as_publishe
 
 
 @pytest.mark.asyncio
-async def test_under_postgres_a_published_head_an_older_build_purged_is_dropped(
+async def test_under_postgres_a_published_head_over_an_older_row_is_not_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An older build's user purge deleted the head's version and left another writer's
-    older row, stamped deleted: confirmed where every write is, the head is dropped and
-    the document reads as deleted."""
+    """ClickHouse holds no row at the head's version and another writer's older row,
+    stamped deleted: confirmed where every write is, the head is not served, the document
+    reads as deleted, and the read sends no Postgres write, so the head stays."""
     from server.core import pg
     from server.knowledge.store import pg_documents
 
-    dropped: list[int] = []
     older = {**_doc_row(), "version": 1, "superseded_at": datetime(2026, 5, 2, tzinfo=UTC)}
 
     async def _heads(
@@ -462,16 +483,12 @@ async def test_under_postgres_a_published_head_an_older_build_purged_is_dropped(
     ) -> dict[str, Any]:
         return {"kb://policy.md": pg_documents.Head({**_doc_row(), "version": 3}, owed=False)}
 
-    async def _drop(org: str, namespace: str, uri: str, version: int) -> None:
-        dropped.append(version)
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", _drop)
+    _no_postgres_write(monkeypatch)
     ch = StubCH()
     ch.query_all_returns += [[older], [older]]
     assert await get_one("clickhouse", "ns", "kb://policy.md", ch=ch) is None
-    assert dropped == [3]
     ch.query_all_returns += [[older], [older]]
     out = await get_one("clickhouse", "ns", "kb://policy.md", include_superseded=True, ch=ch)
     assert out is not None and out.version == 1
@@ -534,14 +551,10 @@ async def test_under_postgres_an_own_write_read_rereads_the_sources_with_no_head
                 if uri in params["uris"]
             ]
 
-    async def _drop(org: str, namespace: str, uri: str, version: int) -> None:
-        pass
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", _heads)
     monkeypatch.setattr(pg_documents, "head_revisions", _head_revisions)
     monkeypatch.setattr(pg_documents, "head_hashes", _head_hashes)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", _drop)
     reader = getattr(documents, read)
     uris = ["a", "b", "c", "d"]
     expected = [
@@ -767,7 +780,15 @@ def _address_check(monkeypatch: pytest.MonkeyPatch, ch: StubCH, *, owed: bool = 
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         statements.append(sql)
-        return [{"source_uri": "kb://head", "version": 3, "row": head, "owed": owed}]
+        return [
+            {
+                "source_uri": "kb://head",
+                "version": 3,
+                "row": head,
+                "content_key": None,
+                "owed": owed,
+            }
+        ]
 
     async def execute(sql: str, *args: Any) -> None:
         raise AssertionError("an address check writes nothing")
@@ -809,8 +830,8 @@ async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     monkeypatch: pytest.MonkeyPatch, owed: bool
 ) -> None:
     """A head owed to ClickHouse is a commit not yet published, so its address is known.
-    One owing nothing that ClickHouse no longer holds was erased, as `knowledge.get` finds
-    it, and the check leaves dropping it to a text read."""
+    One owing nothing that ClickHouse holds no row of is not known, as `knowledge.get`
+    finds it, and the check writes nothing, so the head stays."""
     from server.core import pg
     from server.knowledge.app.document_reads import known_documents
 

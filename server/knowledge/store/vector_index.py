@@ -219,6 +219,12 @@ PARTS = (
 # The namespace's live visible chunk rows of the serving model: what an index of it
 # would hold.
 LIVE_CHUNKS = f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} AND {_LIVE} AND hidden = 0"
+# Its chunk rows of the model written in the last 7 days, live or not: each counted as
+# superseding an older version, the write rate a dry run weighs a graph's dead rows by.
+WRITTEN_7D = (
+    f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} "
+    "AND created_at >= now() - INTERVAL 7 DAY"
+)
 
 
 def _sample(table: str) -> str:
@@ -544,15 +550,15 @@ async def parts(
     org: str, namespace: str, *, model: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The index's active parts on the replica that answers: how many (`parts`), their
-    rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`)
-    and each part's rows (`part_rows`). The partition ids are read under the
-    namespace's own predicate and checked to be hexadecimal before they name a
-    partition."""
+    rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`),
+    each part's rows (`part_rows`) and the namespace's partitions (`partitions`). The
+    partition ids are read under the namespace's own predicate and checked to be
+    hexadecimal before they name a partition."""
     ch = ch or _default_client()
     ids = await partition_ids(org, namespace, model=model, ch=ch)
     names = ("parts", "n", "estimate", "disk_bytes")
     if not ids:
-        return {**dict.fromkeys(names, 0), "part_rows": []}
+        return {**dict.fromkeys(names, 0), "part_rows": [], "partitions": 0}
     row = await ch.query_one(
         PARTS,
         {"table": DOCUMENT_INDEX.index_name, "ids": ids, "graph_rows": RESCORED_ROWS_PER_GRAPH},
@@ -562,6 +568,7 @@ async def parts(
     return {
         **{name: int(row[name] or 0) for name in names},
         "part_rows": [int(n) for n in row["part_rows"] or ()],
+        "partitions": len(ids),
     }
 
 
@@ -569,6 +576,14 @@ async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | N
     """The namespace's live chunk rows of `model`."""
     row = await (ch or _default_client()).query_one(
         LIVE_CHUNKS, {"org": org, "ns": namespace, "model": model}
+    )
+    return int((row or {}).get("n") or 0)
+
+
+async def written_7d(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
+    """The namespace's chunk rows of `model` written in the last 7 days."""
+    row = await (ch or _default_client()).query_one(
+        WRITTEN_7D, {"org": org, "ns": namespace, "model": model}
     )
     return int((row or {}).get("n") or 0)
 
@@ -687,12 +702,14 @@ async def filter_matches(
     ch: _SearchReader | None = None,
 ) -> int:
     """How many chunk rows of the namespace the request's `filters` keep, with their
-    `params`, as far as the count got in `FILTER_COUNT_SECONDS`."""
+    `params`, as far as the count got in `FILTER_COUNT_SECONDS`. The statement binds the
+    names its rows are read in as `nss` too, which a facet term reads
+    (`docset.facet_sql`)."""
     stop = {"max_execution_time": FILTER_COUNT_SECONDS, "timeout_overflow_mode": "break"}
     with statement_timeout(1):
         rows = await (ch or _default_client()).query_all(
             FILTER_MATCHES + " AND ".join(filters),
-            params={**params, "org": org, "ns": namespace, "model": model},
+            params={**params, "org": org, "ns": namespace, "nss": [namespace], "model": model},
             settings=stop | text_index_settings(list(filters)).get("settings", {}),
         )
     return int(rows[0]["n"]) if rows else 0

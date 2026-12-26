@@ -48,6 +48,7 @@ import fnmatch
 import logging
 import posixpath
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -315,6 +316,17 @@ async def load_denylist(cfg: Any, sha: str, show_file: Any) -> Denylist:
     ignore_text = await _show_text(cfg, sha, show_file, name) if name else ""
     attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES)
     return denylist_for(cfg, ignore_text, attributes_text)
+
+
+async def scope_at(cfg: Any, sha: str) -> Callable[[str], bool]:
+    """The entry's scope at `sha` as a path predicate, as the ingest pass reads it: under
+    a configured prefix and not refused by the path layers of its denylist (content rules
+    need the bytes). A path refused only as generated is in scope, as ingest keeps its
+    declarations."""
+    from server.code.app.index import gitrepo
+
+    denylist = await load_denylist(cfg, sha, gitrepo.show_file)
+    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 GITATTRIBUTES = ".gitattributes"

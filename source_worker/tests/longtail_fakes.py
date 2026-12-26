@@ -2,9 +2,9 @@
 (`fixtures/longtail/profile.json`): an HTTP API at `ledger.example.com` that takes OAuth
 client credentials from its token endpoint at `login.example.com`, reports its API version
 in a header and lists its notes one a page. The spec claims `listing` and `service_auth`
-on the recording under `fixtures/longtail/fixtures`. The worker's tests and the
-integration test load this one module, so both read the same upstream; it imports
-nothing from the worker's tests."""
+on the recording under `fixtures/longtail/fixtures`, made at API version `2026-01`. The
+worker's tests and the integration test load this one module, so both read the same
+upstream; it imports nothing from the worker's tests."""
 
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from loom_source_worker.conformance.fixtures import fixtures_digest
 
 LONGTAIL = Path(__file__).parent / "fixtures" / "longtail"
 PROFILE = LONGTAIL / "profile.json"
 FIXTURES = LONGTAIL / "fixtures"
+RECORDED_VERSION = "2026-01"
 SECRET = "ledger-client-secret-value"
 NOTES = {
     "n-1": "The ferrovane ledger closes at the third bell.",
@@ -73,14 +75,36 @@ class Ledger(httpx.AsyncBaseTransport):
 
 
 def longtail_profile(directory: Path, **version: Any) -> bytes:
-    """The drafted profile as a worker mounts it: its secret file in `directory`, its
-    recorded fixtures where they are, and its API version's keys set to `version`."""
+    """The drafted profile as a worker mounts it: its secret file in `directory`, and its
+    API version's keys set to `version`. A `value` other than the recorded version is
+    the spec reviewed against that version, whose fixtures are recorded again at it in
+    `directory` and pinned (`recorded_at`); otherwise its fixtures are where they are."""
     secret = directory / "ledger-client-secret"
     if not secret.exists():
         secret.write_text(SECRET + "\n")
         os.chmod(secret, 0o400)
     document = json.loads(PROFILE.read_text())
     document["credential"]["secret_file"] = str(secret)
-    document["conformance"]["fixtures"] = str(FIXTURES.resolve())
     document["mapping"]["api_version"].update(version)
+    conformance = document["conformance"]
+    conformance["fixtures"] = str(FIXTURES.resolve())
+    value = document["mapping"]["api_version"]["value"]
+    if value != RECORDED_VERSION:
+        fixtures = recorded_at(directory, value)
+        conformance.update(fixtures=str(fixtures), fixtures_sha256=fixtures_digest(fixtures))
     return json.dumps(document).encode()
+
+
+def recorded_at(directory: Path, value: str) -> Path:
+    """The recording under FIXTURES made again in `directory` while the upstream reports
+    API version `value`: each answer that reports a version reports `value`."""
+    recorded = directory / f"fixtures-{value}"
+    for path in FIXTURES.rglob("*.json"):
+        exchange = json.loads(path.read_text())
+        headers = exchange.get("response", {}).get("headers", {})
+        if "x-ledger-version" in headers:
+            headers["x-ledger-version"] = value
+        copy = recorded / path.relative_to(FIXTURES)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(json.dumps(exchange))
+    return recorded

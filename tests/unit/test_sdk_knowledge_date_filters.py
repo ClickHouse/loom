@@ -1,5 +1,6 @@
 """The Python SDK's `knowledge.search` and `knowledge.list` send `since`, `until` and
-`tags_every`, `knowledge.search` its `order`, `cursor`, `match`, `contains` and `coverage`, and
+`tags_every`, `knowledge.search` its `order`, `cursor`, `match`, `contains`, `coverage` and
+`recheck_permissions`, and
 `knowledge.search` and `knowledge.synthesize` `include_turns`, when they are given and no
 key for one that is not, so a server that predates a field is not sent it by a call that
 does not use it. `search_page` returns a page with the cursor of the next."""
@@ -188,6 +189,25 @@ def test_search_sends_the_coverage_view_only_when_it_is_given() -> None:
     assert _sent("search", "deploy", coverage="full")["coverage"] == "full"
     assert _answered({"results": []}, "deploy", coverage="full")[1]["coverage"] == "full"
     assert "coverage" not in _sent("search", "deploy")
+
+
+def test_recheck_permissions_is_sent_only_above_zero() -> None:
+    """Fails when `search_page` drops `recheck_permissions`, `search` does not pass it on,
+    or a call that rechecks nothing sends the key to a server that predates it, which
+    would name it as ignored."""
+    page, body = _answered(
+        {"results": [], "coverage": {"rechecked": 3, "recheck_unavailable": ["doc:1"]}},
+        "deploy",
+        recheck_permissions=3,
+    )
+    assert body["recheck_permissions"] == 3
+    assert page.coverage["recheck_unavailable"] == ["doc:1"]
+    assert "recheck_permissions" not in _answered({"results": []}, "deploy")[1]
+    assert (
+        "recheck_permissions" not in _answered({"results": []}, "deploy", recheck_permissions=0)[1]
+    )
+    assert _sent("search", "deploy", recheck_permissions=2)["recheck_permissions"] == 2
+    assert "recheck_permissions" not in _sent("search", "deploy")
 
 
 @pytest.mark.parametrize(("method", "args"), [("search", ("deploy",)), ("synthesize", (None, "t"))])

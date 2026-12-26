@@ -520,7 +520,7 @@ def test_a_draining_or_drifted_process_takes_no_rate_limit_share(
     if why == "draining":
         monkeypatch.setattr("server.core.readiness.draining", lambda: True)
     else:
-        monkeypatch.setattr(dc, "drift", lambda: ["LOOM_EMBEDDING_MODEL differs"])
+        monkeypatch.setattr(dc, "drifted", lambda: True)
     assert instances.row(stopped=False)["serving"] == 0
 
 
@@ -530,6 +530,33 @@ def test_a_stopped_process_stops_counting() -> None:
     assert asyncio.run(instances.read_live(ch))
     asyncio.run(instances.stop(ch))
     assert asyncio.run(instances.read_live(ch)) == []
+
+
+def test_a_fleet_that_cannot_be_read_is_read_again_after_one_heartbeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate asked on every request adds no failing read a request while the heartbeats
+    cannot be read, or name no live replica."""
+    reads: list[str] = []
+    answers: list[Any] = [RuntimeError("store down"), [], [{"schema_version": 5}]]
+
+    async def read_live(ch: Any) -> list[dict[str, Any]]:
+        reads.append("read")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    now = [100.0]
+    monkeypatch.setattr(instances, "read_live", read_live)
+    monkeypatch.setattr(instances.time, "monotonic", lambda: now[0])
+    beat = float(settings.instance_heartbeat_seconds)
+    for _ in range(2):  # a failed read, then one that names no live replica
+        assert [asyncio.run(instances.live_replicas_at(None, 5)) for _ in range(3)] == [None] * 3
+        assert len(reads) == 1
+        reads.clear()
+        now[0] += beat
+    assert asyncio.run(instances.live_replicas_at(None, 5)) is True
 
 
 def test_the_replica_count_is_the_live_hosts() -> None:

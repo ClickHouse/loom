@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from server.core.keyed_hash import CONTACT_RE
 from server.core.listed_names import quoted_names
@@ -25,7 +26,7 @@ from server.erasure.domain.person_hash import (
     title_token_hash,
     title_token_sequences,
 )
-from server.erasure.domain.speaker_match import SuppressionEntry
+from server.erasure.domain.speaker_match import CODE_HOST_KIND, SuppressionEntry
 
 # The migration whose build first reads an entry's upstream ids, added addresses, forms
 # and unit addresses, and a namespace's keep-out bound from `erasure_keep_out_max_entries`.
@@ -34,6 +35,9 @@ from server.erasure.domain.speaker_match import SuppressionEntry
 KEEP_OUT_UIDS_MIGRATION = 296  # not a setting: the number of the migration
 # The most active entries a build before KEEP_OUT_UIDS_MIGRATION reads in one namespace.
 KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous release
+# How a text writes one of the person's forms: an identifier (an email, a login, `@` and a
+# login or chat member id, a raw mention), a mention of a display name, or a name's words.
+FormKind = Literal["identifier", "display_name", "name"]
 
 # The refusals of a one-document Remove (`erasure.suppressions_remove` with `address`),
 # the same words on every surface; each removes nothing.
@@ -73,8 +77,9 @@ class Identifiers:
     """A person's identifiers as stored texts write them."""
 
     emails: Sequence[str] = ()
-    # Upstream ids, each `<kind>:<id>`: a login, or a numeric id that a text writes only
-    # as an account mention.
+    # Upstream ids, each `<kind>:<id>`. Only a code-host login is a form, one of digits
+    # written only as an account mention; a user id (GitHub's `id:<n>`, a tracker or wiki
+    # id) names no one in a text.
     upstream_ids: Sequence[str] = ()
     # A chat member id -> the display names its mentions render as.
     member_ids: Mapping[str, Sequence[str]] = field(default_factory=dict)
@@ -95,7 +100,10 @@ def _split(identifiers: Identifiers, names: Sequence[str]) -> tuple[list[str], l
     """(identifier forms, names), each in the order given, a repeat or a blank dropped."""
     forms = [e.strip() for e in identifiers.emails]
     for uid in identifiers.upstream_ids:
-        ident = uid.partition(":")[2].strip()
+        kind, _, ident = uid.partition(":")
+        ident = ident.strip()
+        if kind != CODE_HOST_KIND or ":" in ident:
+            continue  # a user id, which no text names an account by; no login holds a `:`
         forms += [f"<@{ident}>"] if ident.isdigit() else [ident, f"@{ident}"]
     for member, display in identifiers.member_ids.items():
         forms += [f"@{d}" for d in display] + [f"@{member}", f"<@{member}>"]
@@ -112,21 +120,39 @@ def _distinct(values: Iterable[str]) -> list[str]:
 
 def forms_of(identifiers: Identifiers, names: Sequence[str]) -> tuple[str, ...]:
     """Every form a search for the person reads, each once, emails then ids then names: an
-    email or login as written; a chat member id as `@` and each display name, `@` and the
-    id, and its raw mention; a numeric upstream id only as its raw mention, since the bare
-    number names no account in a text; each name given."""
+    email or code-host login as written; a chat member id as `@` and each display name,
+    `@` and the id, and its raw mention; a login of digits only as its raw mention, since
+    the bare number names no account in a text, and a user id not at all; each name
+    given."""
     forms, given = _split(identifiers, names)
     return (*forms, *given)
+
+
+def form_kinds(org: str, identifiers: Identifiers, names: Sequence[str]) -> dict[str, FormKind]:
+    """`form_sha256` with how each form writes the person: a name's run hash as `name`, `@`
+    and a display name as `display_name`, every other form as `identifier`. A display
+    name that hashes as an identifier form does (`@octo-ana`, the login `octo-ana`'s
+    mention) is that identifier."""
+
+    def hashed(written: Iterable[str], kind: FormKind) -> dict[str, FormKind]:
+        return {person_hash(org, "form", f): kind for f in written if normalize_form(f)}
+
+    bare = Identifiers(
+        identifiers.emails, identifiers.upstream_ids, dict.fromkeys(identifiers.member_ids, ())
+    )
+    forms, given = _split(bare, names)
+    shown = _distinct(f"@{d}" for display in identifiers.member_ids.values() for d in display)
+    runs: dict[str, FormKind] = {
+        title_token_hash(org, t): "name" for t in title_token_sequences(given, ())
+    }
+    return runs | hashed(shown, "display_name") | hashed(forms, "identifier")
 
 
 def form_sha256(org: str, identifiers: Identifiers, names: Sequence[str]) -> frozenset[str]:
     """What an entry stores of the person's forms: `person_hash(org, "form", f)` of each
     identifier form and the run hash of each name's words (a name too short to search
     for, as `title_token_sequences` judges it, adds none)."""
-    forms, given = _split(identifiers, names)
-    hashes = {person_hash(org, "form", f) for f in forms if normalize_form(f)}
-    hashes |= {title_token_hash(org, t) for t in title_token_sequences(given, ())}
-    return frozenset(hashes)
+    return frozenset(form_kinds(org, identifiers, names))
 
 
 def _mention_runs(text: str, at: int) -> Iterable[str]:
@@ -209,12 +235,14 @@ __all__ = [
     "CONFIRM_IS_ENTRY_ID",
     "KEEP_OUT_BEFORE_GATE",
     "KEEP_OUT_UIDS_MIGRATION",
+    "FormKind",
     "LIMITED_LINE",
     "LINK_AMBIGUOUS",
     "LINK_AMBIGUOUS_COUNTED",
     "NOT_KEPT_OUT",
     "Identifiers",
     "form_hashes",
+    "form_kinds",
     "form_sha256",
     "forms_of",
     "holders",

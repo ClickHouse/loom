@@ -21,6 +21,7 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _drop_empty_presence_keys,
     _drop_unfired_symbol_blocks,
+    _FocusPaths,
     _lead_first,
     _lead_namespaces,
     _LessonsOut,
@@ -30,8 +31,9 @@ from server.code.api.models_common import (
 )
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.grep (exact literal / regex over the indexed corpus)
@@ -42,7 +44,9 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyChars, AudienceInput):
+class CodeGrepInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.
@@ -392,7 +396,7 @@ class CodeGrepOutput(_LessonsOut, AudienceEcho):
 # ============================================================
 
 
-class CodeFilesInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeFilesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which indexed files have this NAME — an rg-style glob
     (`tests/queries/0_stateless/05138_*`, `**/*Parquet*.cpp`), a basename stem
     (`05138_with_fill` matches the stem exactly or as its leading prefix:

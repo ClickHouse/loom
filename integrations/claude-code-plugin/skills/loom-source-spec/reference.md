@@ -69,8 +69,7 @@ result names no path and may carry `text_frame` and `title_regex`.
 - A cursor: `{"$value": "cursor"}` in the call and `next_cursor_path`.
 - `pagination`: `{"style": "cursor" | "offset" | "page_number" | "link_header" | "next_url", "page_size": 100}`;
   `offset` and `page_number` name their placeholder, `next_url` adds
-  `next_url_path`. `link_header` and `next_url` page an HTTP listing or level
-  only.
+  `next_url_path`.
 - `"changed_since": true` needs `{"$value": "since"}` and `modified_path`.
 - `levels`: up to two, each listing the items of the `parent` the level above
   listed.

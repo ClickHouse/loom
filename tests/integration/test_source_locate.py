@@ -5,7 +5,8 @@ the entry), a link no form or document names (`unrecognised`), and a link two so
 documents store (a match for each, with its source). HTTP, MCP `loom_op` and
 `loom knowledge source locate --json` give the same answer. A viewer of the namespace is
 refused at the role gate, and a token without the namespace is refused as for a namespace
-nobody has.
+nobody has. A source assigned to a worker subject answers links by its spec's link pattern
+only once a namespace admin approved a revision that declares one and qualified.
 
 The sources, documents, exclusion list and keep-out entry are written in this process, as
 a sync and a person erasure leave them. Skips without LOOM_BASE_URL; the refusals need a
@@ -51,19 +52,47 @@ class Seeded:
         return [self.runbook_link, self.excluded, self.kept, self.nothing_link, self.shared_link]
 
 
+async def _keep_out(org: str, namespace: str, address: str) -> str:
+    """A person erasure's active entry in `namespace` that keeps `address` out whole, as the
+    erasure writes it; the entry's id."""
+    from server.erasure.app import speaker_entries
+    from server.erasure.store import speaker_suppressions
+    from server.knowledge.app.removal_audit import address_sha256
+
+    erasure_id = str(uuid.uuid4())
+    entry_id = speaker_entries.entry_id_of(erasure_id, namespace)
+    await speaker_suppressions.insert_entry(
+        org,
+        namespace,
+        entry_id=entry_id,
+        erasure_id=erasure_id,
+        reference="R-1",
+        emails=[],
+        slack_ids=[],
+        names=[],
+        title_tokens=[],
+        retitled=[],
+        kept_titles=[],
+        selected={},
+        decision_reach=[namespace],
+        include_naming_decisions=False,
+        retitle_later=False,
+        counts={"emails": 0, "slack_user_ids": 0, "speaker_names": 0},
+        added=[address_sha256(address)],
+    )
+    return entry_id
+
+
 async def _seed(base: str) -> Seeded:
     """Two sources every reader of the namespace reads, `wiki` and `pages`: wiki's runbook
     stores its link, a page each stores one shared link, wiki's list excludes one address,
     and a person erasure's entry keeps another out whole."""
-    from server.erasure.app import speaker_entries
-    from server.erasure.store import speaker_suppressions
-    from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.domain.source_exclusions import Exclusion, encode
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import source_exclusions, sources
     from tests.integration._mirrored_copy import document
 
-    tag, erasure_id = uuid.uuid4().hex[:8], str(uuid.uuid4())
+    tag = uuid.uuid4().hex[:8]
     org, ns = unique_org("locate"), f"locate-{tag}"
     seeded = Seeded(
         org=org,
@@ -72,7 +101,7 @@ async def _seed(base: str) -> Seeded:
         runbook=f"gdrive:runbook-{tag}",
         excluded=f"gdrive:excluded-{tag}",
         kept=f"gdrive:kept-{tag}",
-        entry_id=speaker_entries.entry_id_of(erasure_id, ns),
+        entry_id="",
         nothing_link=f"https://nothing-{tag}.example.com/page",
         shared_link=f"https://pages-{tag}.example.com/shared",
         shared=(f"gdrive:shared-a-{tag}", f"gdrive:shared-b-{tag}"),
@@ -115,26 +144,8 @@ async def _seed(base: str) -> Seeded:
             source_id=ids["wiki"],
             detail=encode([Exclusion(seeded.excluded, "excluded", "Excluded page")]),
         )
-        await speaker_suppressions.insert_entry(
-            org,
-            ns,
-            entry_id=seeded.entry_id,
-            erasure_id=erasure_id,
-            reference="R-1",
-            emails=[],
-            slack_ids=[],
-            names=[],
-            title_tokens=[],
-            retitled=[],
-            kept_titles=[],
-            selected={},
-            decision_reach=[ns],
-            include_naming_decisions=False,
-            retitle_later=False,
-            counts={"emails": 0, "slack_user_ids": 0, "speaker_names": 0},
-            added=[address_sha256(seeded.kept)],
-        )
-    return seeded
+        entry_id = await _keep_out(org, ns, seeded.kept)
+    return replace(seeded, entry_id=entry_id)
 
 
 def _admin(mint: Any, seeded: Seeded, roles: tuple[str, ...] = ("admin",)) -> str:
@@ -218,13 +229,8 @@ async def test_one_call_answers_every_entry_alike_over_http_mcp_and_the_cli(
         ]
 
     assert lines(runbook) == [("indexed", "wiki", seeded.runbook, "", "")]
-    [(state, _, address, reason, rule)] = lines(excluded)
-    assert (state, address, reason, rule) == (
-        "excluded",
-        seeded.excluded,
-        "excluded",
-        "exclude_list",
-    )
+    # Nothing but wiki's exclusion list places the address: that list names its source.
+    assert lines(excluded) == [("excluded", "wiki", seeded.excluded, "excluded", "exclude_list")]
     [(state, _, address, reason, _)] = lines(kept)
     assert (state, address, reason) == ("excluded", seeded.kept, "person")
     assert [(h["entry_id"], h["whole"]) for h in kept["matches"][0]["holders"]] == [
@@ -267,3 +273,101 @@ async def test_only_an_admin_of_the_namespace_may_ask(
         "detail"
     ]["message"].replace(f"{seeded.namespace}-x", "<ns>")
     assert seeded.runbook not in held.text
+
+
+async def test_a_link_pattern_answers_once_a_namespace_admin_approved_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A source assigned to a worker subject whose spec declares no link pattern stores one
+    page with its link; a person erasure keeps out a page it never stored. Fails when,
+    before a pattern is approved, the stored link does not answer its copy `indexed`, or a
+    link to a page no copy stores, held or not, answers anything but `unrecognised` naming
+    the source; when a revision that declares a pattern and qualified changes any answer
+    before its approval; or when, once approved, the stored link does not still answer its
+    one copy, the unheld page `not_seen` at its copy address, and the kept-out page
+    `excluded` with `person`, its entry and its copy address."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from tests.integration.test_source_qualification import _ended, _report
+    from tests.integration.test_source_revision import (
+        _ASSIGN,
+        PASSED,
+        PATTERN,
+        REVISION,
+        _assignment,
+    )
+    from tests.integration.test_source_worker_turn_ch import (
+        DIGEST,
+        HOME,
+        HOST,
+        _assigned,
+        _claimed,
+        _post,
+        _upload,
+        qualify_revision,
+    )
+
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "locate-pattern")
+    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    stored_link, unheld_link, kept_link = (
+        PATTERN.format(id=i) for i in ("page-1", "page-9", "page-8")
+    )
+    # The assigned spec's first turn stores page 1 with its link and proves its words.
+    turn = _claimed(base, worker, org)
+    source_id = turn["source"]["source_id"]
+    mine = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+    put = _post(
+        base,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-1", "The first page.", source_link=stored_link)},
+    )
+    assert put.status_code == 200, put.text[:300]
+    stored = put.json()["source_uri"]
+    assert _ended(base, worker, org, turn["claim"], qualification=_report())["qualification"] == (
+        "stored"
+    )
+    kept = assigned_uri(source_id, "page-8")
+    async with process_stores(base):
+        entry_id = await _keep_out(org, HOME, kept)
+
+    entries = [stored_link, unheld_link, kept_link]
+
+    def answered() -> list[dict[str, Any]]:
+        r = _post(base, admin, OP, {"org": org, "namespace": HOME, "entries": entries})
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["entries"])
+
+    def lines(entry: dict[str, Any]) -> list[tuple[str, str, str, str]]:
+        return [(m["state"], m["source"], m["address"], m["reason"]) for m in entry["matches"]]
+
+    before = answered()
+    assert lines(before[0]) == [("indexed", "notes", stored, "")]
+    for entry in before[1:]:
+        assert entry["matches"] == [], entry
+        assert entry["unrecognised"]["message"].startswith("link not recognised"), entry
+        assert entry["unrecognised"]["sources_without_pattern"] == ["notes"], entry
+
+    qualify_revision(
+        base,
+        admin,
+        worker,
+        org,
+        held=DIGEST,
+        digest=REVISION,
+        link_pattern=PATTERN,
+        link_pattern_check=PASSED,
+    )
+    assert answered() == before
+
+    approved = _post(base, admin, _ASSIGN, _assignment(org, REVISION))
+    assert approved.status_code == 200 and approved.json()["changed"], approved.text[:300]
+    found, unheld, held = answered()
+    assert [lines(e) for e in (found, unheld, held)] == [
+        [("indexed", "notes", stored, "")],
+        [("not_seen", "notes", assigned_uri(source_id, "page-9"), "not_listed")],
+        [("excluded", "notes", kept, "person")],
+    ]
+    assert [(h["entry_id"], h["whole"]) for h in held["matches"][0]["holders"]] == [
+        (entry_id, True)
+    ]

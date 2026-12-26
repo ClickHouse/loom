@@ -261,7 +261,7 @@ async def finish_post(task: TaskRow) -> bool:
     if pg.enabled():
         return False
     org, task_id = str(task["org"]), str(task["task_id"])
-    events = await repo.task_history(org, task_id, consistent=True)
+    events = await repo.task_history(org, task_id, inbox=str(task["inbox"]), consistent=True)
     if any(e["event"] == "created" for e in events):
         return False
     async with AsyncExitStack() as stack:

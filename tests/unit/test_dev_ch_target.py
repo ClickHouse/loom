@@ -1,6 +1,6 @@
 """The dev/ ClickHouse tools act only on a target someone named.
 
-backup_loom, restore_loom and verify_audit_chain resolve host, port, user,
+backup_loom and restore_loom resolve host, port, user,
 database and TLS from their flags over the server's LOOM_CH_* settings, refuse
 to run when no host is named anywhere, and never take or print the password
 on the command line.
@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from dev import _ch_target, backup_loom, restore_loom, verify_audit_chain  # noqa: E402
+from dev import _ch_target, backup_loom, restore_loom  # noqa: E402
 from server.settings import Settings  # noqa: E402
 
 
@@ -77,7 +77,7 @@ def test_flag_host_alone_is_enough(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     assert _ch_target.resolve_target(_args("--host", "localhost"), s).host == "localhost"
 
 
-@pytest.mark.parametrize("module", [backup_loom, restore_loom, verify_audit_chain])
+@pytest.mark.parametrize("module", [backup_loom, restore_loom])
 def test_no_tool_takes_a_password_flag(module, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as ei:
         module.main(["--help"])
@@ -91,7 +91,6 @@ def test_no_tool_takes_a_password_flag(module, capsys: pytest.CaptureFixture[str
     [
         (backup_loom, ["--out-dir", "x"]),
         (restore_loom, ["--in-dir", "x"]),
-        (verify_audit_chain, []),
     ],
 )
 def test_every_tool_exits_2_without_a_target(

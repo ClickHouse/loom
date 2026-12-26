@@ -1,11 +1,12 @@
 """`code.repos` rows carry a repository's PR decision switches (`pr_decisions`) only for
 a caller who maintains its trunk (the gate `code.repo.set_pr_decisions` takes), with the
 switches as the trunk's state holds them, why read-back cannot take effect, one cost cap
-read per trunk, and one grouped count of the undecided decisions read back from merged
-PRs."""
+read per trunk, and one grouped count per org of the undecided decisions read back from
+merged PRs."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -106,11 +107,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _directory)
 
-    async def _count(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
-        w.counted.append(list(pairs))
+    async def _count(org: str, trunks: list[str]) -> dict[str, int]:
+        w.counted.append([(org, ns) for ns in trunks])
         if w.counts is None:
             raise RuntimeError("timeout")
-        return w.counts
+        return {ns: n for (o, ns), n in w.counts.items() if o == org}
 
     monkeypatch.setattr(code_plane_reads, "undecided_pr_decisions", _count)
 
@@ -192,6 +193,35 @@ async def test_count_failure_leaves_undecided_null(world: World) -> None:
         assert row.pr_decisions is not None and row.pr_decisions.undecided is None
     assert world.counted == [[(ORG, "code-shop"), (ORG, "code-site")]]
     assert any("pr_decisions_undecided_unread" in n for n in notes), notes
+
+
+async def test_each_org_counts_its_own_trunks_a_few_orgs_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org's count reads another org's trunks, an org is read more than once,
+    or a listing over many orgs sends more than `_READS_AT_ONCE` statements at once."""
+    counted: list[tuple[str, list[str]]] = []
+    running = [0, 0]  # in flight now, the most at once
+
+    async def _count(org: str, trunks: list[str]) -> dict[str, int]:
+        counted.append((org, trunks))
+        running[0] += 1
+        running[1] = max(running)
+        await asyncio.sleep(0)
+        running[0] -= 1
+        return {ns: int(org.removeprefix("org")) for ns in trunks}
+
+    monkeypatch.setattr(code_plane_reads, "undecided_pr_decisions", _count)
+    orgs = [f"org{i}" for i in range(repos_mod._READS_AT_ONCE + 3)]
+    rows: Any = [
+        SimpleNamespace(org=org, pr_decisions=SimpleNamespace(namespace=ns, undecided=None))
+        for org in orgs
+        for ns in ("code-shop", "code-site")
+    ]
+    await repos_mod._count_undecided(rows)
+    assert sorted(counted) == [(org, ["code-shop", "code-site"]) for org in sorted(orgs)]
+    assert running[1] == repos_mod._READS_AT_ONCE
+    assert all(r.pr_decisions.undecided == int(r.org.removeprefix("org")) for r in rows)
 
 
 async def test_a_published_status_keeps_the_switch(

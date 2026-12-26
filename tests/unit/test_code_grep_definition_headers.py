@@ -333,6 +333,7 @@ async def test_a_later_grep_page_shows_its_own_headers(monkeypatch: pytest.Monke
     monkeypatch.setattr(grep, "_read_pool_settling", pool)
     monkeypatch.setattr(grep, "definitions_for", empty)
     monkeypatch.setattr(grep, "index_as_of", empty)
+    monkeypatch.setattr("server.code.app.common.index_as_of", empty)
     monkeypatch.setattr(grep, "schedule_code_trace", lambda **_: None)
     scope = SearchScope()
     cursor = grep._issue_grep_cursor(

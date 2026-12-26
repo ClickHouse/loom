@@ -740,7 +740,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     detail = json_object((await sync.mirror_state(src, mirror)).get("detail", ""))
     # The refresh request the turn started with, which its end clears by this stamp.
     requested = str(json_object(state.get("detail", "")).get("requested_at") or "")
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER):
+    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
         await _sync_copies(src, detail, run, result, requested=requested)
     return result
@@ -767,13 +767,13 @@ async def _sync_copies(
         # An id outside the selection names no copy and is ignored.
         copy.hinted = copy.item.id in noticed
     now = datetime.now(UTC)
+    read = [c.copy_due(config.interval_seconds, now) or c.refresh_due(requested) for c in copies]
     due = [
-        c
-        for c in copies
-        if c.copy_due(config.interval_seconds, now)
-        or c.refresh_due(requested)
-        or (c.stored and c.check_due(now))
+        c for c, text in zip(copies, read, strict=True) if text or (c.stored and c.check_due(now))
     ]
+    # A turn that reads every selected resource's text lists the registration from its
+    # start; one that reads some, or checks access alone, lists what changed since.
+    result.walk_began = bool(copies) and all(read)
     oldest = _oldest_confirmation(copies)
     if not due and oldest is not None and oldest.isoformat() == listed:
         return  # every copy was confirmed lately, and the listing says so

@@ -93,8 +93,8 @@ async def test_a_declared_downgrade_reaches_every_extracted_fact(
     async def no_evidence(*a: Any, **k: Any) -> list[str]:
         return []
 
-    async def cold(org: str, ns: str) -> dict[str, Any]:
-        return {}
+    async def cold(org: str, ns: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     async def no_conflict_policy(state: Any) -> bool:
         return False
@@ -113,7 +113,7 @@ async def test_a_declared_downgrade_reaches_every_extracted_fact(
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", nothing)
     monkeypatch.setattr(mx, "write_memory_chunks", nothing)
     monkeypatch.setattr(mx, "_write_session_summary", nothing)
-    monkeypatch.setattr(ont, "load_namespace_ontology", cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", cold)
     settings_override(
         memory_extract_declared_source_class=True,
         memory_extract_coverage_sweep_auto_min_statements=0,
@@ -148,7 +148,7 @@ async def test_a_declared_downgrade_waits_for_the_setting(monkeypatch: pytest.Mo
 
     ran: list[str | None] = []
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         ran.append(input.source_class)
         return handler.MemorySetFromMessagesOutput()
 
@@ -188,7 +188,7 @@ async def test_a_declared_request_extracts_no_turn_removed_from_its_thread(
         asked.append((org, ns, agent, thread, *ids))
         return {"m1", "c1", "m3"}
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         ran.append(([m.msg_id for m in input.messages], [m.msg_id for m in input.last_messages]))
         return handler.MemorySetFromMessagesOutput(deferred=True, queue_id="q")
 
@@ -243,7 +243,7 @@ async def test_an_imported_request_is_refused_while_its_namespace_does_not_recor
 
     ran: list[str | None] = []
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         ran.append(input.source_class)
         return handler.MemorySetFromMessagesOutput(deferred=True, queue_id="q")
 
@@ -307,3 +307,31 @@ async def test_the_removed_turn_read_answers_for_the_callers_own_turns_alone(
     writers = ()
     assert await conversations.removed_turns("o", "n", "a", "s", ["m1", "m2"]) == set()
     assert len(reads) == 1  # no writer: nothing is read
+
+
+@pytest.mark.asyncio
+async def test_a_request_s_turns_are_kept_under_the_class_its_facts_take(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the evidence row of a turn from an imported transcript keeps no class
+    (memory.recall serves the turn by it), or when a turn of a request that declares
+    none is kept as anything but `extracted`."""
+    from server.memory.app import evidence
+    from server.memory.app.extract import evidence as ev
+    from server.memory.store import refusals
+
+    inserted: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def insert(ch: Any, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        inserted.append((table, rows))
+
+    monkeypatch.setattr(refusals, "insert_content_rows", insert)
+    monkeypatch.setattr(evidence, "get_client", object)
+    said = [{"role": "user", "content": "The cache key hashes org and namespace."}]
+    for declared, kept in (("imported", "imported"), ("external", "external"), (None, "extracted")):
+        inserted.clear()
+        inp = _set_from_messages_input(messages=said, session_id="s", source_class=declared)
+        await ev._write_source_evidence(inp, said)
+        [(table, [row])] = inserted
+        assert table == "loom.memory_evidence"
+        assert (row["content"], row["source_class"]) == (said[0]["content"], kept)

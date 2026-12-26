@@ -52,7 +52,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 from urllib.parse import quote
 
-from server.code.app.index.repo_modes import prepare_lock_file
+from server.code.app.index.repo_modes import open_lock_file, prepare_lock_file
 from server.code.store.index.base import write_fence
 from server.core import leases
 from server.core.file_lock import lock_exclusive
@@ -135,7 +135,7 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
     """Open and lock `path`; the fd, or None when non-blocking and held. A wait
     polls, so a cancelled one holds nothing."""
     mode = await asyncio.to_thread(prepare_lock_file, str(path))
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, mode)
+    fd = open_lock_file(path, mode)
     try:
         while True:
             try:

@@ -1,6 +1,9 @@
 """The documents a read returned, as the provider search results a route with citations
 sends in place of the read's text: each with its text split into blocks and the citation
-marker Loom writes where a provider span cites it, and the rest of the read as details."""
+marker Loom writes where a provider span cites it, and the rest of the read as details.
+The read arrives fenced (`prompt_fence.fence_untrusted`): an item copied from outside Loom
+or read live keeps its fence in the blocks, its title and the details, and its marker names
+its section, which no fence wraps."""
 
 from __future__ import annotations
 
@@ -10,7 +13,9 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from server.assistant.domain.citations import parse, section_path
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.llm.agent import SearchResult
+from server.memory.domain.prompt_fence import fence_parts
 
 # A block is a citable unit: a span cites whole blocks.
 BLOCK_MIN_CHARS: Final = 300
@@ -23,19 +28,26 @@ _BLANK_RUN = re.compile(r"\n[^\S\n]*\n\s*")
 _LAST_SPACE = re.compile(r"\s(?=\S*\Z)")
 
 
-def documents(op: str, result: Mapping[str, Any]) -> tuple[list[SearchResult], str]:
-    """The documents a `knowledge.search` or `knowledge.get` result read, as search
-    results, and the result as JSON with each sent document's `content` replaced by
-    `"search_result": <its index among them>`; ([], "") when it sends none.
+def documents(op: str, fenced: Mapping[str, Any]) -> tuple[list[SearchResult], str]:
+    """The documents a `knowledge.search`, `search.query` or `knowledge.get` result read,
+    as search results, and the result as JSON with each sent document's `content` replaced
+    by `"search_result": <its index among them>`; ([], "") when it sends none. `fenced`:
+    the result as `prompt_fence.fence_untrusted` fenced it, so the text of an item copied
+    from outside Loom or read live is a fence block.
 
-    A search sends each hit with text, at most MAX_RESULTS; a read sends its document when
-    it was found with text. A document whose marker would not parse back to its address
-    and section is not sent, and keeps its text in the details, as every later hit does."""
-    if op == "knowledge.search":
-        hits = result.get("results")
+    A search sends each document hit with text, at most MAX_RESULTS: a `search.query`'s
+    are its `knowledge` section's; a read sends its document when it was found with text.
+    A document whose marker would not parse back to its address and section is not sent,
+    and keeps its text in the details, as every later hit does."""
+    section: Mapping[str, Any] = fenced
+    if op == "search.query":
+        found = fenced.get("knowledge")
+        section = found if isinstance(found, Mapping) else {}
+    if op in ("knowledge.search", "search.query"):
+        hits = section.get("results")
         nodes = hits if isinstance(hits, list) else []
-    elif op == "knowledge.get" and result.get("found") is True:
-        nodes = [result]
+    elif op == "knowledge.get" and fenced.get("found") is True:
+        nodes = [fenced]
     else:
         return [], ""
     sent: list[SearchResult] = []
@@ -50,9 +62,10 @@ def documents(op: str, result: Mapping[str, Any]) -> tuple[list[SearchResult], s
     if not sent:
         return [], ""
     if op == "knowledge.get":
-        details = _detail(result, 0)
+        details = _detail(fenced, 0)
     else:
-        details = {**result, "results": [_detail(n, shown.get(p)) for p, n in enumerate(nodes)]}
+        listed = {**section, "results": [_detail(n, shown.get(p)) for p, n in enumerate(nodes)]}
+        details = {**fenced, "knowledge": listed} if op == "search.query" else listed
     return sent, json.dumps(details, ensure_ascii=False)
 
 
@@ -68,6 +81,11 @@ def _document(node: Any) -> SearchResult | None:
     if cite is None:
         return None
     title = title if isinstance(title, str) and title.strip() else source
+    if node.get("source_class") in UNTRUSTED_CLASSES:
+        # Its fence's marker lines are blocks of their own, so a span that cites the text
+        # quotes no marker.
+        head, text, tail = fence_parts(content)
+        return SearchResult(source, title, (head, *blocks(text), tail), cite)
     return SearchResult(source, title, blocks(content), cite)
 
 

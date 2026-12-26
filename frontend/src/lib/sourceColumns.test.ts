@@ -3,7 +3,7 @@ import type { ContractView, RungView } from "../api/catalog";
 import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { contractColumns, progressWords, sourceColumns } from "./sourceColumns";
+import { contractColumns, progressText, progressWords, sourceColumns } from "./sourceColumns";
 import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
@@ -74,7 +74,7 @@ describe("a source's list columns", () => {
       who_reads: "—",
       last_success: "—",
     });
-    expect(progressWords(null)).toBe("—");
+    expect(progressText({ progress: null })).toBe("—");
   });
 
   it("read the server's mode, progress and rule", () => {
@@ -93,36 +93,6 @@ describe("a source's list columns", () => {
     expect(columns.mode).toBe("index");
     expect(columns.progress).toBe("1,200 of ~3,000 documents so far");
     expect(columns.who_reads).toBe("Per provider permissions");
-  });
-
-  // Fails when a source's progress words count what the caller may not see, say a
-  // listing runs once it ended, or leave out the rate the server sends.
-  it("word a source's progress as the server shows it", () => {
-    expect(progressWords({ engine: "native", items_done: 3, items_total: 12, documents_done: 40 })).toBe(
-      "3 of 12 items, 40 documents so far",
-    );
-    expect(
-      progressWords({ engine: "table", documents_done: 5000, listing_ended_at: "2026-03-01T12:30:00+00:00" }),
-    ).toBe("5,000 documents");
-    // The documents its passes wrote in the last hour follow, once the server sends them.
-    expect(
-      progressWords({ engine: "table", documents_done: 1200, documents_total_estimate: 3000, rate_per_hour: 1210 }),
-    ).toBe("1,200 of ~3,000 documents so far · 1,210/h");
-    // A worker's listing counts the pages it committed, in the words the CLI prints.
-    expect(progressWords({ engine: "table", documents_done: 40, pages_listed: 2, rate_per_hour: 1210 })).toBe(
-      "40 documents, 2 pages so far · 1,210/h",
-    );
-    expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
-      "1,200 documents so far",
-    );
-    // A mirrored source shown to a reader: only the documents they may read, and no rate.
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7 })).toBe("7 documents you can read");
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe(
-      "7 documents you can read",
-    );
-    expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
-    // Nothing listed yet.
-    expect(progressWords({ engine: "worker" })).toBe("—");
   });
 
   // Fails when a source with one data set does not show the rung it is read at, or one
@@ -209,6 +179,56 @@ describe("a source's list columns", () => {
       "who_reads",
       "last_success",
     ]);
+  });
+
+  // Fails when a source's progress words count what the caller may not see, say a
+  // listing runs once it ended, or leave out the rate the server sends.
+  it("word a source's progress as the server shows it", () => {
+    expect(progressWords({ engine: "native", items_done: 3, items_total: 12, documents_done: 40 })).toBe(
+      "3 of 12 items, 40 documents so far",
+    );
+    expect(
+      progressWords({ engine: "table", documents_done: 5000, listing_ended_at: "2026-03-01T12:30:00+00:00" }),
+    ).toBe("5,000 documents");
+    // The documents its passes wrote in the last hour follow, once the server sends them.
+    expect(
+      progressWords({ engine: "table", documents_done: 1200, documents_total_estimate: 3000, rate_per_hour: 1210 }),
+    ).toBe("1,200 of ~3,000 documents so far · 1,210/h");
+    // A worker's listing counts the pages it committed, in the words the CLI prints.
+    expect(progressWords({ engine: "table", documents_done: 40, pages_listed: 2, rate_per_hour: 1210 })).toBe(
+      "40 documents, 2 pages so far · 1,210/h",
+    );
+    expect(progressWords({ engine: "table", documents_done: 1200, rate_per_hour: null })).toBe(
+      "1,200 documents so far",
+    );
+    // A mirrored source shown to a reader: only the documents they may read, and no rate.
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7 })).toBe("7 documents you can read");
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 7, rate_per_hour: 12 })).toBe(
+      "7 documents you can read",
+    );
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: null })).toBe("—");
+    // Nothing listed yet.
+    expect(progressWords({ engine: "worker" })).toBe("—");
+  });
+
+  // Fails when the passes after a finished listing, which list only what changed, read as
+  // the source's documents, or their writes leave the words.
+  it("word a finished listing by its own documents while later passes write", () => {
+    const finished = { engine: "table", documents_done: 5000, documents_total_estimate: 5000 };
+    expect(progressWords({ ...finished, listing_ended_at: "2026-03-01T12:30:00+00:00", rate_per_hour: 12 })).toBe(
+      "5,000 of ~5,000 documents · 12/h",
+    );
+  });
+
+  // Fails when a count of one reads as plural, which the CLI's words do not.
+  it("word a count of one in the singular", () => {
+    expect(progressWords({ engine: "table", items_done: 1, items_total: 1, documents_done: 1, pages_listed: 1 })).toBe(
+      "1 of 1 item, 1 document, 1 page so far",
+    );
+    expect(progressWords({ engine: "table", documents_done: 0, documents_total_estimate: 1 })).toBe(
+      "0 of ~1 document so far",
+    );
+    expect(progressWords({ engine: "native", scope: "admitted", documents_done: 1 })).toBe("1 document you can read");
   });
 
   // Fails when a source worker's registration, whose row has no other place for it, does

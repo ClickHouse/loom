@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
+from server.core.hashing import valid_unicode
 from server.knowledge.domain.source_locate import (
     ENTRY_MAX_CHARS,
     LOCATE_MAX_ENTRIES,
@@ -15,8 +16,21 @@ from server.knowledge.domain.source_locate import (
     LocateState,
 )
 
-_Entry = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=ENTRY_MAX_CHARS)
+
+def _encodable(entry: str) -> str:
+    # No stored address or link holds a lone surrogate, and no statement can bind one.
+    if not valid_unicode(entry):
+        raise ValueError(
+            "an entry holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+        )
+    return entry
+
+
+# A link or stored address as the op takes it; `resolve_entry` takes one by the same rules.
+LocateEntry = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=ENTRY_MAX_CHARS),
+    AfterValidator(_encodable),
 ]
 
 
@@ -27,7 +41,7 @@ class KnowledgeSourceLocateInput(BaseModel):
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace whose sources to look in.")
-    entries: list[_Entry] = Field(
+    entries: list[LocateEntry] = Field(
         ...,
         min_length=1,
         max_length=LOCATE_MAX_ENTRIES,
@@ -67,7 +81,8 @@ class KnowledgeSourceLocateMatch(BaseModel):
         default="",
         description="Why the state holds: `person` (kept out by a person erasure), an unread "
         "reason, `acl_stale`, `unverified_copy` or `stale_copy` (a copy no worker verified in "
-        "time), a removal's cause or `not_listed`; '' when indexed.",
+        "time), `deletion` (its source's deletion clock is past its bound), a removal's cause "
+        "or `not_listed`; '' when indexed.",
     )
     rule_id: str = Field(default="", description="The rule that keeps it out, when one does.")
     holders: list[KnowledgeSourceLocateHolder] = Field(
@@ -85,7 +100,7 @@ class KnowledgeSourceLocateMatch(BaseModel):
 
 
 class KnowledgeSourceLocateUnrecognised(BaseModel):
-    """An entry no link form, stored link or address names."""
+    """An entry no link form, link pattern, stored link or address names."""
 
     state: Literal["unrecognised"] = "unrecognised"
     message: str = Field(..., description="What to give instead.")
@@ -93,6 +108,12 @@ class KnowledgeSourceLocateUnrecognised(BaseModel):
         default_factory=list,
         description="The source kinds whose host the link is on and whose link forms do "
         "not read it.",
+    )
+    sources_without_pattern: list[str] = Field(
+        default_factory=list,
+        description="Of the sources looked in, those that run a spec and read no link "
+        "pattern from it, sorted: a spec that declares none, or one whose fixture check of it "
+        "has not passed.",
     )
 
 

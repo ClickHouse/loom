@@ -176,22 +176,24 @@ async def test_no_key_row_while_a_process_below_the_key_leg_is_live(install: Any
 async def test_the_key_leg_waits_for_the_fleet_and_an_unread_one_writes_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The gate is the fleet gate of the key leg's migration: a heartbeat read that
-    fails answers no key row and is not kept, so the next write asks again."""
-    instances._fleet.clear()
-    calls: list[int] = []
+    """The gate reads every deployment's live processes: a heartbeat read that fails
+    answers no key row and is not kept, so the next write asks again."""
+    repo._key_leg.clear()
+    calls: list[bool] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        calls.append(migration)
-        return None if len(calls) == 1 else True
+    async def read_live(_ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        calls.append(all_deployments)
+        if len(calls) == 1:
+            raise RuntimeError("heartbeats unread")
+        return [{"schema_version": repo.KEY_LEG_MIGRATION}]
 
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    monkeypatch.setattr(instances, "get_client", lambda: object())
+    monkeypatch.setattr(instances, "read_live", read_live)
+    monkeypatch.setattr(repo, "_default_client", lambda: object())
     assert await repo.key_leg() is False
     assert await repo.key_leg() is True
     assert await repo.key_leg() is True
-    assert calls == [repo.KEY_LEG_MIGRATION] * 2
-    instances._fleet.clear()
+    assert calls == [True, True]
+    repo._key_leg.clear()
 
 
 @pytest.mark.parametrize(

@@ -321,7 +321,7 @@ async def test_local_stop_waits_until_the_guarded_head_commit_has_finished(world
             world.events.append("stop-acquired")
             # The registry deletion is external; this stop has no source left to retire.
             world.source = None
-            await accounts._stop_locked(world.rows[world.key])
+            await accounts._stop_locked(world.rows[world.key], revoked=True)
             world.events.append("stop-finished")
 
     try:

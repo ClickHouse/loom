@@ -29,7 +29,7 @@ from server.auth import machines
 from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.errors import BadConfigError, ValidationError
-from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
+from server.knowledge.api.models_sources import WorkerAssignFields
 from server.knowledge.domain.assigned_source import (
     OWNER_READERS,
     OWNER_WEBHOOK_MIGRATION,
@@ -48,7 +48,7 @@ PUSH_ITEMS: Final = ("*",)
 OWNER_FIELDS: Final = ("owner_webhook", "derived")
 
 
-def validate_push_registration(input: KnowledgeSourceWorkerAssignInput) -> None:
+def validate_push_registration(input: WorkerAssignFields) -> None:
     """A `push` assignment holds `PUSH_PROFILE_DIGEST`, selection `listed` and the one
     item `*`; BAD_CONFIG names each field that does not, never its value."""
     bad = [
@@ -80,7 +80,7 @@ async def require_owner_webhook(org: str, namespace: str, webhook_id: str) -> No
         )
 
 
-async def card_fields(input: KnowledgeSourceWorkerAssignInput) -> dict[str, Any]:
+async def card_fields(input: WorkerAssignFields) -> dict[str, Any]:
     """The card columns the assignment sets, by name: each owner field a table or push
     source's assignment sends; {} for any other reader's. A value other than '' or false
     is taken only by a table or push source (BAD_CONFIG naming the field), only once every

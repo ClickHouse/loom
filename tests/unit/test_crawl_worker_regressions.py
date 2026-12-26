@@ -6,7 +6,7 @@ import dataclasses
 import json
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs
@@ -21,6 +21,7 @@ from server.knowledge.app import (
     document_removals,
     private_sync,
     source_sync_crawl,
+    writes,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
@@ -868,3 +869,173 @@ async def test_stale_groups_left_record_no_listing(
     assert not world.listings
     # The turn bounds its group write by the configured group bound.
     assert bounds == [settings.knowledge_crawl_max_groups]
+
+
+async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a crawl source's copy is not derived again within its window, or when
+    the turn's unchanged-file shortcut fetches a copy that is not due: a copy derived at
+    the clock's start is skipped 25 days on and derived again 26 days on (a 28-day window,
+    a 48-hour margin), and the versions below the new head are purged with their vectors."""
+    from server.knowledge.app.document_state import HeadFacts
+
+    start = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    now = {"at": start}
+    purges: list[tuple[list[str], dict[str, int], str]] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
+
+    async def stored(org: str, mirror: str, tag: str) -> list[dict[str, str]]:
+        """The copies written so far, the latest of each, as the store reads them back."""
+        latest = {row["source_uri"]: row for row in world.document_writes if tag in row["tags"]}
+        return [
+            {
+                "source_uri": uri,
+                "file_id": json.loads(row["metadata"])["ingested_from"],
+                "source_revision": json.loads(row["metadata"])["source_revision"],
+                "derived_at": json.loads(row["metadata"]).get("derived_at", ""),
+                "text_sha256": "",
+                "searchable": "1",
+                "access_json": row["access_json"],
+                "inline_pictures": "",
+                "stored_content_sha256": "",
+            }
+            for uri, row in latest.items()
+        ]
+
+    async def heads(org: str, ns: str, keys: Any) -> dict[str, HeadFacts]:
+        written = [row["source_uri"] for row in world.document_writes]
+        return {u: HeadFacts(1, False, None, "-", "d", written.count(u), {}, ()) for u in keys}
+
+    async def nobody_else(*_a: Any, **_k: Any) -> set[str]:
+        return set()  # every version below the head is this source's
+
+    async def purge(org: str, ns: str, uris: Any, **kw: Any) -> Any:
+        purges.append((list(uris), kw["below_revision"], kw["vectors"]))
+        return sync.document_purge.PurgeResult(done=list(uris), left=[], statements=1)
+
+    async def prior(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        """The head the turns wrote at `uri`, as the store reads it."""
+        rows = [row for row in world.document_writes if row["source_uri"] == uri]
+        fields = documents.DocumentRow.model_fields
+        return (
+            documents.DocumentRow.model_validate({k: v for k, v in rows[-1].items() if k in fields})
+            if rows
+            else None
+        )
+
+    insert = world.insert_document
+
+    async def insert_again(row: dict[str, Any], **kw: Any) -> None:
+        # The world checks a first write's room and parent; a later one replaces a head.
+        await insert(row, **{**kw, "over": 0, "built_from": ""})
+
+    upsert = writes.handle_knowledge_upsert
+    reuse: list[bool] = []
+
+    async def recorded(inp: Any, *a: Any, **kw: Any) -> Any:
+        reuse.append(kw["reuse_vectors"])
+        return await upsert(inp, *a, **kw)
+
+    monkeypatch.setattr(sync.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", recorded)
+    monkeypatch.setattr(documents, "get_one", prior)
+    monkeypatch.setattr(documents, "insert_one", insert_again)
+    monkeypatch.setattr(sync, "utc_now", lambda: now["at"])
+    monkeypatch.setattr(sync.store, "every_copy", stored)
+    monkeypatch.setattr(sync.document_state, "head_facts", heads)
+    monkeypatch.setattr(sync.store, "written_by_others", nobody_else)
+    monkeypatch.setattr(sync.document_purge, "purge_documents", purge)
+    await _register(world)
+    assert world.source is not None
+    world.states.append(
+        {
+            "org": "team",
+            "namespace": _MIRROR,
+            "state_key": sync.store.state_key(world.source.source_id),
+            "state_value": "",
+            "detail": json.dumps({"rolling_since": start.isoformat()}),
+        }
+    )
+    first, _ = await _work(world)
+    assert (first.status, first.changed) == ("ok", 1)
+    [written] = world.document_writes
+    assert json.loads(written["metadata"])["derived_at"] == start.isoformat()
+
+    def exports() -> int:
+        return sum(r.url.path.endswith("/export") for r in world.native_requests)
+
+    now["at"] = start + timedelta(days=25)
+    fetched = exports()
+    quiet, _ = await _work(world)
+    assert (quiet.status, quiet.changed) == ("ok", 0)
+    assert len(world.document_writes) == 1 and exports() == fetched and purges == []
+
+    now["at"] = start + timedelta(days=26)
+    again, _ = await _work(world)
+    assert (again.status, again.rederived) == ("ok", 1)
+    assert len(world.document_writes) == 2 and exports() == fetched + 1
+    assert reuse == [False, False]  # embedded again, no stored vector reused
+    uri = written["source_uri"]
+    assert json.loads(world.document_writes[-1]["metadata"])["derived_at"] == now["at"].isoformat()
+    assert purges == [([uri], {uri: 2}, "window")]
+
+
+async def test_a_strict_crawl_turn_skips_a_removed_revision_before_its_checkout(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a strict crawl source checks out a Drive token for, or fetches, the
+    revision whose copy the governance pass removed at its window's end, keeps the record
+    of a file its complete union no longer lists, or never fetches a file listed at
+    another revision."""
+    start = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    checkouts: list[str] = []
+    drive = crawl_authority.Authority.drive
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
+
+    async def counted(self: crawl_authority.Authority, person: Any) -> Any:
+        checkouts.append(person.id)
+        return await drive(self, person)
+
+    monkeypatch.setattr(sync.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(sync, "utc_now", lambda: start + timedelta(days=30))
+    monkeypatch.setattr(crawl_authority.Authority, "drive", counted)
+    await _register(world)
+    assert world.source is not None
+    world.source = dataclasses.replace(world.source, kind_options={"rolling_rederive": False})
+    revision = _file()["modifiedTime"]
+
+    def stored(removed: dict[str, str]) -> None:
+        assert world.source is not None
+        key = sync.store.state_key(world.source.source_id)
+        world.states = [r for r in world.states if r["state_key"] != key]
+        detail = {"rolling_since": start.isoformat(), "rolling_expired": removed}
+        world.states.append(
+            {
+                "org": "team",
+                "namespace": _MIRROR,
+                "state_key": key,
+                "state_value": "",
+                "detail": json.dumps(detail),
+            }
+        )
+
+    def exports() -> int:
+        return sum(r.url.path.endswith("/export") for r in world.native_requests)
+
+    stored({"file": revision, "gone": revision})
+    skipped, _ = await _work(world)
+    listing = len(checkouts)  # the union's own checkouts, one a person listed
+    assert (skipped.status, skipped.skipped, skipped.changed) == ("ok", 1, 0)
+    assert exports() == 0 and world.document_writes == []
+    assert skipped.kind_state["rolling_expired"] == {"file": revision}
+    # Listed at another revision: the record goes and the file is fetched.
+    stored({"file": "2025-12-01T00:00:00.000Z"})
+    checkouts.clear()
+    fetched, _ = await _work(world)
+    assert (fetched.status, fetched.changed) == ("ok", 1) and exports() == 1
+    assert len(checkouts) == listing + 1 and fetched.kind_state["rolling_expired"] == {}

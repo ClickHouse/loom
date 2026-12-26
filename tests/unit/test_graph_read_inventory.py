@@ -87,6 +87,10 @@ TESTED_ELSEWHERE = {
         "the edges of `facts.path`: `_path_frontier_sql` places the test over the pairs;"
         " a path over typed triples crosses every open triple, a documented limit"
     ),
+    "server/memory/store/fact_relations.py::_oriented_halves": (
+        "the stored rows of a `facts.list` over a registered relation: `oriented_list_sql`"
+        " places the test over them, as `list_sql` does over its candidates"
+    ),
     "server/memory/store/graph_reads.py::TOP_ENTITIES_SQL": (
         "ranks the entities of `namespace.summary`: `graph_entities` lists a name only"
         " after `named_statements` found a pair a live row names for it"

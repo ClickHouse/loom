@@ -6,9 +6,9 @@ A draft is applied and declined as every ontology draft is, with
 `namespace.register_ontology` accepted or tombstoned, and both writes carry the drafted
 description and code refs. A ref is in id form, so it resolves to the repository it was
 drafted from even when another one shares its owner/name. A name registered at any
-status, of any kind, is never drafted: the Accept of a pending name would overwrite the
-description and refs an admin gave it. Each cause of drafting nothing, or less, is a
-`skipped` line and, for a surface that words it itself, a `code_skipped` entry.
+status, of any kind, is never drafted: the register would refuse the Accept of one stored
+as an entity type. Each cause of drafting nothing, or less, is a `skipped` line and, for
+a surface that words it itself, a `code_skipped` entry.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from functools import partial
 from typing import Any, Final
 
 from server.code.app import domain_types, memory_links
-from server.code.app.repo_scope import Repository, readable_repository
+from server.code.app.repo_scope import Repository
 from server.identity.api.models_namespace_catalog import NamespaceListOntologyInput
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
@@ -58,8 +58,9 @@ class _Kept:
 
 async def code_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     """The entity types drafted from code, when `sources` names "code": at most
-    `max_code_proposals`, the most used first, none of a name the namespace or an earlier
-    draft of this read holds (the drafts share the memory drafter's ids)."""
+    `max_code_proposals`, the best ranked first (`domain.group`), none of a name the
+    namespace or an earlier draft of this read holds (the drafts share the memory
+    drafter's ids)."""
     i = run.inp
     if "code" not in i.sources or i.max_code_proposals == 0:
         return []
@@ -83,10 +84,9 @@ async def _drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     repos = await _repositories(run, out)
     if not repos:
         return []
+    # Every origin: a seed relation's name and aliases are taken too (`name_taken`).
     listed = await handle_namespace_list_ontology(
-        NamespaceListOntologyInput(
-            org=i.org, namespace=i.namespace, status=None, origin="namespace"
-        )
+        NamespaceListOntologyInput(org=i.org, namespace=i.namespace, status=None)
     )
     taken = {key_text(n) for e in listed.entries for n in (e.name, *e.aliases)}
     taken |= {
@@ -144,15 +144,15 @@ async def _repositories(run: TuneRun, out: NamespaceTuneOutput) -> list[Reposito
     i = run.inp
     if i.code_repos:
         found = await asyncio.gather(
-            *(readable_repository(i.org, repo=r, namespace="") for r in i.code_repos)
+            *(code_refs.readable_kept_repository(i.org, r) for r in i.code_repos)
         )
         named: dict[str, Repository] = {}
-        for written, f in zip(i.code_repos, found, strict=True):
+        for entry, f in zip(i.code_repos, found, strict=True):
             if f is None:
-                line = f"repository {written} is unknown or not readable"
-                _skip(run, out, "repository_unknown", line, written)
+                line = f"repository {entry} is unknown or not readable"
+                _skip(run, out, "repository_unknown", line, entry)
             else:
-                named.setdefault(f.repository.repo_id, f.repository)
+                named.setdefault(f.repo_id, f)
         return list(named.values())
     listed = await code_refs.namespace_repositories(i.org, i.namespace)
     readable = await code_refs.readable_repo_ids(i.org, (r.repo_id for r in listed))

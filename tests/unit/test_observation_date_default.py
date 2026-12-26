@@ -61,8 +61,8 @@ async def test_set_from_messages_dates_the_facts_and_names_the_source(
     async def _zero(*_: Any, **__: Any) -> int:
         return 0
 
-    async def _cold(org: str, ns: str) -> dict[str, Any]:
-        return {}
+    async def _cold(org: str, ns: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     monkeypatch.setattr(mx, "_write_source_evidence", _no_evidence)
     monkeypatch.setattr(pipe, "run_pipeline", _pipeline)
@@ -71,7 +71,7 @@ async def test_set_from_messages_dates_the_facts_and_names_the_source(
     monkeypatch.setattr(mx, "_write_session_summary", _none)
     monkeypatch.setattr(mx, "record_input_projection_failure", _none)
     monkeypatch.setattr(_bulk_set_mod, "record_input_projection_failure", _none)
-    monkeypatch.setattr(ont, "load_namespace_ontology", _cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", _cold)
 
     out = await mx.handle_memory_set_from_messages(
         MemorySetFromMessagesInput(

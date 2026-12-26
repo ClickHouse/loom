@@ -27,6 +27,7 @@ import {
   LOCATE_MAX_ENTRIES,
   matchLine,
   MORE_MATCH,
+  SOURCES_WITHOUT_PATTERN,
   type LocateEntry,
   type LocateHolder,
   type LocateMatch,
@@ -54,10 +55,11 @@ type Shown =
   | { kind: "absent" }
   | { kind: "failed"; line: string };
 
-/** Why Check cannot be pressed, or null when it can. */
+/** Why Check cannot be pressed, or null when it can. A line's length counts code points, as
+ * the server does, so an emoji is one character, not two. */
 export function entriesProblem(entries: string[]): string | null {
   if (entries.length > LOCATE_MAX_ENTRIES) return TOO_MANY;
-  if (entries.some((e) => e.length > ENTRY_MAX_CHARS)) return TOO_LONG;
+  if (entries.some((e) => [...e].length > ENTRY_MAX_CHARS)) return TOO_LONG;
   return null;
 }
 
@@ -106,6 +108,7 @@ function MatchRow({ match, onLetBack }: { match: LocateMatch; onLetBack: (b: Let
 
 function EntryAnswer({ entry, onLetBack }: { entry: LocateEntry; onLetBack: (b: LetBack) => void }) {
   const kinds = entry.unrecognised?.kinds_not_reading ?? [];
+  const unpatterned = entry.unrecognised?.sources_without_pattern ?? [];
   return (
     <li className="space-y-1 py-2">
       <div className="font-mono text-xs break-all">{entry.entry}</div>
@@ -123,6 +126,11 @@ function EntryAnswer({ entry, onLetBack }: { entry: LocateEntry; onLetBack: (b: 
           {kinds.length > 0 && (
             <p className="text-xs text-text-muted">
               {KINDS_NOT_READING} <span className="font-mono">{kinds.join(", ")}</span>
+            </p>
+          )}
+          {unpatterned.length > 0 && (
+            <p className="text-xs text-text-muted">
+              {SOURCES_WITHOUT_PATTERN} {unpatterned.join(", ")}
             </p>
           )}
         </div>

@@ -1,10 +1,10 @@
 """The stores `catalog_stats.refresh` reads and writes, faked for unit tests: the source's
 sync state, its copies counted per item and access list, its newest clocks row and the
-rows a refresh writes, with the time passed in.
+rows a refresh writes, and the time it reads (`Stores.now`).
 
     def test_x(stores: Stores) -> None:
         stores.detail = {"status": "ok", "last_synced_at": ...}
-        await catalog_stats.refresh(source(), now=NOW)
+        await catalog_stats.refresh(source())
         assert stores.clocks()["clocks"]["content"]["state"] == "current"
 """
 
@@ -52,6 +52,7 @@ class Stores:
     state_reads: list[tuple[str, dict[str, str]]] = field(default_factory=list)
     count_reads: list[dict[str, Any]] = field(default_factory=list)
     lags: list[tuple[str, float]] = field(default_factory=list)
+    now: datetime = NOW  # the time a refresh reads (`catalog_stats.utc_now`)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Stores:
         async def newest_clocks_of(org: str, namespaces: Any, ids: Any) -> Any:
@@ -87,6 +88,7 @@ class Stores:
         monkeypatch.setattr(
             catalog_stats, "record_source_clock_lag", lambda c, s: self.lags.append((c, s))
         )
+        monkeypatch.setattr(catalog_stats, "utc_now", lambda: self.now)
         return self
 
     def rows(self, kind: str) -> list[dict[str, Any]]:

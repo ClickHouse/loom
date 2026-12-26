@@ -83,7 +83,11 @@ beforeEach(() => {
   vi.mocked(toastError).mockReset();
   vi.mocked(listAnswerFeedback).mockResolvedValue({ items: [answer()], next_cursor: "" });
   act(() => {
-    useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" }, whoami: person, myNamespaces: [admin] });
+    useStore.setState({
+      identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+      whoami: person,
+      myNamespaces: [admin],
+    });
   });
 });
 afterEach(() => {

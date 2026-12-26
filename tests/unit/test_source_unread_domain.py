@@ -96,7 +96,7 @@ def test_a_part_is_truncated_when_an_address_it_sampled_is_not_stored() -> None:
     t = Tally()
     for e in _entries("excluded", 3):
         t.note(e)
-    assert not t.part(stored=3).truncated
+    assert not t.part(stored=3).truncated and t.part(stored=3).stored_rows == 3
     assert t.part(stored=0).truncated  # no row kept, as for a private part with no mirror
 
 
@@ -133,11 +133,11 @@ def test_a_chat_channel_entrys_reason() -> None:
 
 
 def test_a_platform_admins_merge_leaves_an_uncounted_reason_out_and_sums_the_rest() -> None:
-    shared = Part(counts={"excluded": 2, "acl_stale": 3})
+    shared = Part(counts={"excluded": 2, "acl_stale": 3}, stored_rows=2)
     private = Part(counts={"excluded": 1}, uncounted=("acl_stale",), truncated=True)
     both = merged(shared, private)
     assert both.counts == {"excluded": 3} and both.uncounted == ("acl_stale",)
-    assert both.truncated
+    assert both.truncated and both.stored_rows == 2
     assert all(n >= 0 for n in both.counts.values())
 
 
@@ -145,17 +145,26 @@ def test_a_summary_reads_back_as_it_was_stored_and_anything_else_as_none() -> No
     summary = Summary(
         "p1",
         "2026-01-02T03:04:05+00:00",
-        Part(counts={"excluded": 2}, person=(PersonLine("sx_a", "2026-01-01T00:00:00+00:00", 2),)),
+        Part(
+            counts={"excluded": 2},
+            person=(PersonLine("sx_a", "2026-01-01T00:00:00+00:00", 2),),
+            stored_rows=2,
+        ),
         Part(counts={"acl_stale": 4}, uncounted=("over_budget",), truncated=True),
     )
     assert Summary.of(json.loads(json.dumps(summary.stored()))) == summary
     assert Summary.of(None) is None and Summary.of({"at": "x"}) is None
-    odd = Summary.of({"listing_id": "p", "shared": {"counts": {"x": -1, "y": True, "z": 2}}})
-    assert odd is not None and odd.shared.counts == {"z": 2} and odd.private == Part()
+    odd = Summary.of(
+        {
+            "listing_id": "p",
+            "shared": {"counts": {"x": -1, "y": True, "z": 2}, "stored_rows": -3},
+        }
+    )
+    assert odd is not None and odd.shared == Part(counts={"z": 2}) and odd.private == Part()
 
 
 def test_every_reason_is_one_the_table_comment_names() -> None:
-    ddl = (ROOT / "schemas/migrations/410_knowledge_source_unread.sql").read_text()
+    ddl = (ROOT / "schemas/migrations/434_knowledge_source_unread.sql").read_text()
     named = re.findall(r"--.*", ddl.split("`reason`")[0].split("`session_id`")[1])
     assert set(REASONS) == {w for line in named for w in re.findall(r"[a-z_]+", line)}
     assert REASONS[0] == "excluded" and len(REASONS) == len(set(REASONS))

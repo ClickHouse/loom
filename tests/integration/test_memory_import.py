@@ -1,11 +1,12 @@
 """memory.import end to end through the Python SDK's generated client
 (`agent.client.memory.import_`), as test_memory_bulk.py drives memory.bulk_set: items
-written under keys derived from their text and stamped `imported`, re-runs that add no
-version, an item its owner deleted or rejected that a re-run leaves so, a proposal left
-on trial, a dry run that writes nothing, each refusal named on its entry, categories
-linked or noted, a rescinded link left rescinded and a hash-only audit trail. Over raw
-HTTP and MCP: the exact 422 past 200 entries, a token bounded to one user, and the tool
-a gateway calls with the identity its token carries."""
+written under keys derived from their text and stamped `imported`, an item's end stored
+as memory.set stores it, re-runs that add no version, an item its owner deleted or
+rejected that a re-run leaves so, a proposal left on trial, a dry run that writes
+nothing, each refusal named on its entry, categories linked or noted, a rescinded link
+left rescinded and a hash-only audit trail. Over raw HTTP and MCP: the exact 422 past 200
+entries, a token bounded to one user, and the tool a gateway calls with the identity its
+token carries."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import hashlib
 import json
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("mimport")
@@ -162,6 +165,71 @@ async def test_a_rerun_naming_another_sensitivity_keeps_the_stored_level(
     assert _outcomes(same) == [("skipped", "unchanged")], same
     assert _outcomes(other) == [("skipped", "sensitivity_kept")], other
     assert got["sensitivity"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_an_items_end_is_stored_as_memory_set_stores_it(
+    control_plane_url: str, ch_client
+) -> None:
+    """The entry's `valid_to` lands in the column a memory.set with the same `valid_to`
+    writes, so a search drops the ended item while a key read returns it, and a re-run
+    neither brings it back nor takes another end."""
+    from loom import Agent
+
+    # Texts that share a word and state no common attribute, so no conflict check pairs them.
+    ended, open_ = "Porto warehouse closed for the winter.", "Porto ferry tickets sell at the pier."
+    end = "2024-03-01T02:00:00+02:00"
+    body = {
+        "entries": [
+            {"value": ended, "valid_at": "2023-11-01T00:00:00Z", "valid_to": end},
+            {"value": open_},
+        ]
+    }
+    ns = _ns()
+    async with Agent(org=ORG, namespace=ns, agent=AGENT, base_url=control_plane_url) as a:
+        # Each import's answer is checked before the waits below, so a refusal fails on its
+        # reason, not on a timeout.
+        out = await a.client.memory.import_(body)
+        assert _outcomes(out) == [("written", ""), ("written", "")], out
+        assert out["valid_to_written"] == 1
+        await a.call(
+            "memory.set",
+            memory_key="canteen_hours",
+            value="The canteen opens at noon.",
+            valid_to=end,
+        )
+        got = await a.call("memory.get", memory_key=_key(ended))
+        same = await a.client.memory.import_(body)
+        assert _outcomes(same) == [("skipped", "unchanged")] * 2 and same["valid_to_written"] == 0
+        other = await a.client.memory.import_(
+            {"entries": [{"value": ended, "valid_to": "2025-03-01T00:00:00Z"}]}
+        )
+        assert _outcomes(other) == [("skipped", "valid_to_kept")], other
+        query = {"query": "Porto", "top_k": 10, "auto_touch": False}
+
+        async def served() -> set[str] | None:
+            keys = {h["memory_key"] for h in (await a.call("memory.search", query))["results"]}
+            return keys if _key(open_) in keys else None
+
+        found = await eventually(served, description="the imported vectors to be searchable")
+
+    async def stored_ends() -> dict[str, Any] | None:
+        # Under the Postgres authority a row lands in ClickHouse once it is published.
+        rows = dict(
+            ch_client.query(
+                "SELECT memory_key, valid_to FROM loom.memory FINAL "
+                "WHERE org = {o:String} AND namespace = {n:String}",
+                parameters={"o": ORG, "n": ns},
+            ).result_rows
+        )
+        return rows if {_key(ended), _key(open_), "canteen_hours"} <= rows.keys() else None
+
+    ends = await eventually(stored_ends, description="the three rows to be published")
+    assert got["found"] is True and str(got["valid_to"]).startswith("2024-03-01T00:00:00")
+    assert ends[_key(ended)] == ends["canteen_hours"]
+    assert ends[_key(ended)].replace(tzinfo=None) == datetime(2024, 3, 1)
+    assert ends[_key(open_)] is None
+    assert _key(ended) not in found
 
 
 @pytest.mark.asyncio

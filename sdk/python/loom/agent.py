@@ -14,31 +14,44 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, overload
 
 from loom._address import op_path
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
+from loom.audience import (
+    DEFAULT_MEMBERSHIP_CACHE_S,
+    AudienceCoverage,
+    AudienceScope,
+    MembershipCheck,
+    configured_audience,
+)
 from loom.audit import AuditClient
 from loom.blacklist import BlacklistClient
 from loom.briefs import BriefsClient
 from loom.calibration import CalibrationClient
-from loom.capabilities import Capabilities
+from loom.capabilities import Capabilities, read_every_op
 from loom.client import OpsClient
 from loom.code import CodeClient
+from loom.compliance import ComplianceClient
 from loom.conflicts import ConflictsClient
 from loom.context import ContextClient
 from loom.conversations import ConversationsClient
 from loom.cost import CostClient
+from loom.credentials import StoredLogin
 from loom.decision import DecisionClient
+from loom.delegation import DelegationClient
 from loom.deployment import DeploymentClient
 from loom.erasure import ErasureClient
+from loom.errors import LoomError
 from loom.facts import FactsClient
 from loom.grants import GrantsClient
 from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
+from loom.live import LiveClient
+from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
 from loom.policy import PolicyClient
@@ -52,7 +65,8 @@ from loom.run import AmbientRun, RunClient, current_run_id, stamp_write
 from loom.session import Session
 from loom.session_protection import SessionProtection
 from loom.tasks import TasksClient
-from loom.tools import AgentTools
+from loom.tools import DEFAULT_MAX_RESULT_CHARS, AgentTools
+from loom.toolset_tools import DEFAULT_CLIENT, ToolsetTools
 from loom.tracker import TrackerClient
 from loom.transport import CallResult, Transport, resolve_credential
 from loom.working_memory import WorkingMemoryClient
@@ -106,12 +120,19 @@ class Agent:
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        auth: StoredLogin | MachineLogin | None = None,
+        audience: str | None = None,
+        membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
         write under a run is scoped to it: a restatement of another scope's
         row is inserted as a `duplicate`, not merged. `consumer` is stamped
-        on every op body that names none; '' stamps nothing."""
+        on every op body that names none; '' stamps nothing. `audience` (None
+        reads `LOOM_AUDIENCE`) names who will read every answer, sent as
+        `X-Loom-Audience` on every call; '' names none. `membership_cache_s` (0 to 600)
+        is how long `audience.check_members` keeps an answer."""
         # "" leaves org and namespace to the server (python-sdk.md#identity-defaults).
         self.org = org
         self.namespace = namespace
@@ -148,7 +169,7 @@ class Agent:
             )
         self.auto_run: bool = bool(auto_run)
 
-        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile)
+        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile, auth=auth)
 
         self.transport: Transport = Transport(
             base_url=base_url,
@@ -162,9 +183,15 @@ class Agent:
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
             key_source=source,
+            audience=configured_audience(audience),
+            require_write_labels=require_write_labels,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
+        # Checked here, so a bad value raises when the Agent is built.
+        self._membership = MembershipCheck(self, membership_cache_s=membership_cache_s)
+        #: What a reply's coverage tells the person who asked (`coverage.asker_note`).
+        self.coverage: AudienceCoverage = AudienceCoverage()
         self._caps: Capabilities | None = None
         self._attach_clients()
         # The ambient run, installed as the transport's
@@ -200,6 +227,8 @@ class Agent:
         self.instance: InstanceClient = InstanceClient(self)
         self.cost: CostClient = CostClient(self)
         self.audit: AuditClient = AuditClient(self)
+        # An org's evidence pack: a.compliance.plan / export.
+        self.compliance: ComplianceClient = ComplianceClient(self)
         self.facts: FactsClient = FactsClient(self)
         # `namespaces` (plural) is the registry client; `namespace` (singular)
         # remains this Agent's bound namespace string.
@@ -216,12 +245,34 @@ class Agent:
         self.code: CodeClient = CodeClient(self)
         self.tracker: TrackerClient = TrackerClient(self)
         self.context: ContextClient = ContextClient(self)
+        # Tokens that read as a person who approved this bot: a.delegation.token_for.
+        # A bot on several replicas replaces it once with its own shared GrantStore.
+        self.delegation: DelegationClient = DelegationClient(self)
+        # Named live operations: a.live.query(calls=[...]), the answer as the server sent it.
+        self.live: LiveClient = LiveClient(self)
 
     @property
     def ambient_run_id(self) -> str:
         """The ambient run's id once its first memory-plane call opened it
         ('' before that, or when auto_run is off)."""
         return self.ambient_run.run_id if self.ambient_run is not None else ""
+
+    @property
+    def audience(self) -> MembershipCheck:
+        """A bot's membership check: `await agent.audience.check_members(group,
+        persons)` says whether everyone in a conversation is a member of `group`, one of
+        the bot's registered audience groups, kept `membership_cache_s`. Not the audience
+        the Agent's calls name: that is the `audience` argument, or `with_audience`."""
+        return self._membership
+
+    def with_audience(self, audience: str) -> AudienceScope:
+        """A block whose calls name who will read every answer: `with
+        agent.with_audience("group:eng"):` (or `async with`) sends `X-Loom-Audience`
+        wherever the `audience` this Agent was built with goes (its op calls, downloads
+        and the assistant's chat) inside it, over that audience, and a content read's
+        answer must echo it (`NotAppliedError` otherwise).
+        Concurrent tasks keep their own blocks; nested, the innermost wins."""
+        return AudienceScope(self.transport, audience)
 
     def run_scope(self, **begin_kwargs: Any) -> Any:
         """One agent execution as an `async with` block:
@@ -432,7 +483,8 @@ class Agent:
         cached = self._caps
         if cached is not None and time.monotonic() - cached.fetched_at <= max_age_s:
             return cached
-        raw = await self.transport.post("/v1/ops.capabilities", {})
+        raw = await read_every_op(lambda body: self.transport.post("/v1/ops.capabilities", body))
+        assert raw is not None  # `post` answers a dict or raises
         # A bot's or a session's token may be fetched here: off the event loop.
         claims = await asyncio.to_thread(self.transport.token_claims)
         caps = Capabilities.from_response(raw, claims)
@@ -489,6 +541,7 @@ class Agent:
         or lists another revision of it: see `loom.publication.published_only`."""
         return await _published_only(self, hits, namespace=namespace)
 
+    @overload
     def tools(
         self,
         *,
@@ -496,18 +549,66 @@ class Agent:
         session_id: str | None = None,
         run_id: str | None = None,
         only: list[str] | None = None,
-        max_result_chars: int = 8_000,
+        max_result_chars: int = DEFAULT_MAX_RESULT_CHARS,
         code_namespace: str | None = None,
-    ) -> AgentTools:
-        """Loom's verbs as the model's tools, bound to a scope: see `AgentTools`."""
-        return AgentTools(
+    ) -> AgentTools: ...
+
+    @overload
+    def tools(
+        self,
+        *,
+        toolset: str,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        raise_errors: bool = False,
+        reply_chars: int | None = None,
+        client: str = DEFAULT_CLIENT,
+    ) -> ToolsetTools: ...
+
+    def tools(
+        self,
+        *,
+        toolset: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        only: list[str] | None = None,
+        max_result_chars: int | None = None,
+        code_namespace: str | None = None,
+        raise_errors: bool = False,
+        reply_chars: int | None = None,
+        client: str | None = None,
+    ) -> AgentTools | ToolsetTools:
+        """Loom's verbs as the model's tools, bound to a scope: see `AgentTools`. With
+        `toolset`, the tools the server's MCP listing carries on that toolset, run over
+        MCP: see `ToolsetTools`, which `load()` reads the listing for."""
+        if toolset is None:
+            if raise_errors or reply_chars is not None or client is not None:
+                raise LoomError("raise_errors, reply_chars and client apply to a toolset's tools")
+            return AgentTools(
+                self,
+                user_id=user_id,
+                session_id=session_id,
+                run_id=run_id,
+                only=only,
+                max_result_chars=max_result_chars,
+                code_namespace=code_namespace,
+            )
+        if only is not None or code_namespace is not None or max_result_chars is not None:
+            raise LoomError(
+                "only, max_result_chars and code_namespace apply to Loom's verbs; a toolset "
+                "lists the server's tools whole"
+            )
+        return ToolsetTools(
             self,
+            toolset=toolset,
             user_id=user_id,
             session_id=session_id,
             run_id=run_id,
-            only=only,
-            max_result_chars=max_result_chars,
-            code_namespace=code_namespace,
+            raise_errors=raise_errors,
+            reply_chars=reply_chars,
+            client=DEFAULT_CLIENT if client is None else client,
         )
 
     async def probe(

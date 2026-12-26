@@ -17,9 +17,11 @@ import pytest
 from scripts.codegen import op_reach_census as census
 from server.operations.base import Role
 from server.operations.dashboard import (
+    AGENT_READ,
     AGENT_STEP,
     CODE_QUESTION,
     NOT_IN_DASHBOARD,
+    NOT_YET_IN_DASHBOARD,
     TRACKER_QUESTION,
     _named_once,
 )
@@ -127,6 +129,34 @@ def test_an_op_a_reason_names_is_on_the_dashboard():
             assert "dashboard" in OPERATIONS_BY_NAME[other].reach, (name, other)
 
 
+def test_a_reason_that_says_yet_opens_with_the_interim_constant():
+    """A reason that promises a control is the interim one: it opens with
+    `NOT_YET_IN_DASHBOARD` and then names that control, so the change that adds the call
+    site finds the entry it deletes. Fails for a reason that promises a view in its own
+    words and names no control."""
+    opening = f"{NOT_YET_IN_DASHBOARD}:"
+    promised = [
+        name
+        for name, reason in NOT_IN_DASHBOARD.items()
+        if re.search(r"\byet\b", reason) and not reason.startswith(opening)
+    ]
+    assert promised == []
+    unnamed = [
+        name
+        for name, reason in NOT_IN_DASHBOARD.items()
+        if reason.startswith(opening) and not reason[len(opening) :].strip()
+    ]
+    assert unnamed == []
+
+
+def test_the_assistant_sql_tool_has_no_dashboard_call_site():
+    """Ask AI shows the statements an answer ran and runs none: no dashboard source posts
+    `insights.query`, and the op keeps its reason for staying off the dashboard."""
+    assert NOT_IN_DASHBOARD["insights.query"].startswith(AGENT_READ)
+    assert "dashboard" not in census.derive_static_reach().get("insights.query", ())
+    assert "dashboard" not in OPERATIONS_BY_NAME["insights.query"].reach
+
+
 def test_an_op_named_twice_is_refused():
     with pytest.raises(ValueError, match="code.ask is named twice"):
         _named_once({"code.ask": "a"}, {"code.ask": "b"})
@@ -143,14 +173,17 @@ def test_an_op_a_refusal_sends_the_agent_to_is_on_mcp():
 
 # The value of each person field that is no yes-or-no one, by op.
 _PERSON_VALUES: dict[str, dict[str, object]] = {
+    "blacklist.add": {"scope": "org"},
     "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
+    "erasure.export": {"scope_type": "speaker"},
+    "erasure.request": {"scope_type": "user_id"},
+    "grants.create": {"subject": "public"},
     "knowledge.source.worker_assign": {
         "org": "acme",
         "namespace": "team",
         "name": "wiki",
         "profile_digest": "a" * 64,
     },
-    "grants.create": {"subject": "public"},
     "knowledge.source.exclude": {"mode": "privacy"},
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }

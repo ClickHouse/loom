@@ -4,11 +4,13 @@ passages and the caller's recent turns."""
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_passages import CheckedPassages, collect
+from server.llm.cache import bypass
 from server.memory.app.ask.source_context import PreparedKnowledge, prepare_knowledge
 from server.observability import degradations
 from server.observability.genai import current_stage, llm_stage
@@ -101,8 +103,13 @@ class AskKnowledge:
 
 @dataclass(frozen=True)
 class CheckedAskLLM:
+    """A client whose calls recheck the knowledge passages they hand the model; with
+    `rolling` (a passage may be a rolling source's copy) each call skips the response
+    cache, so no answer derived from the copy outlives the request there."""
+
     client: Any
     knowledge: AskKnowledge
+    rolling: bool = False
 
     @property
     def model(self) -> str:
@@ -111,7 +118,7 @@ class CheckedAskLLM:
     async def complete(self, *args: Any, **kwargs: Any) -> Any:
         await self.knowledge.require()
         # The synthesis tier owns the stage; access renewal must not rename it.
-        with llm_stage(current_stage()):
+        with llm_stage(current_stage()), bypass() if self.rolling else nullcontext():
             result = await self.client.complete(*args, **kwargs)
         await self.knowledge.require()
         return result

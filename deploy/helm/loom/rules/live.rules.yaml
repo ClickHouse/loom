@@ -1,6 +1,7 @@
 # Live legs: reads of a registered upstream at request time, counted per kind (a
-# registration's engine, or a fresh read's source kind) by each web process that ran them.
-# No rule names a registration; the runbooks say where the audit rows name it.
+# registration's engine, or a fresh read's source kind) by each web process that ran them,
+# and the permission rechecks' share that failed, read from their audit rows. No rule names
+# a registration; the runbooks say where the audit rows name it.
 groups:
   - name: loom-live
     rules:
@@ -59,3 +60,26 @@ groups:
           summary: "{{ $value }} live sources are refused or past their check age"
           description: "A live source's last checklist run refused it, or no run passed within live_registration_check_max_age_s; its calls read unavailable. live.source.list shows it with serving refused or stale."
           runbook_url: __RUNBOOK_URL__#loomremoteregistrationunsafe
+      # The gauge is set only on the workers-lease holder, which runs the probes.
+      - alert: LoomLiveProbeFailing
+        expr: max(loom_live_probe_failing_operations{job="__JOB__"}) > 0
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} live operations fail their scheduled probe"
+          description: "An approved live operation's golden-parameter probe fails: the source's tables, grants or data changed under its approved spec. live.source.list names each operation and its probe_reason; the source's owners were notified."
+          runbook_url: __RUNBOOK_URL__#loomliveprobefailing
+      # Read on the supervisor lease holder from the rechecks' live.leg rows over 15
+      # minutes; a kind with fewer than 20 rechecks in the window has no series.
+      - alert: LoomPermissionRecheckFailing
+        expr: max by (kind) (loom_knowledge_permission_recheck_unavailable_ratio{job="__JOB__"}) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $labels.kind }}: {{ $value | humanizePercentage }} of permission rechecks could not be checked live"
+          description: "Agents that sent recheck_permissions got these hits served as last synced and named in coverage.recheck_unavailable. Likely an upstream rate limit, an expired source credential, a spent source budget or access lists and evidence that cannot be read. The runbook's per-source query names the source."
+          runbook_url: __RUNBOOK_URL__#loompermissionrecheckfailing

@@ -132,16 +132,17 @@ class _Team:
     def target(self, key: str) -> dict[str, str]:
         return {"target_kind": "memory", "target_key": key, "agent": AGENT}
 
-    def set(self, key: str, sha: str | None, token: str | None = None, **fields: Any) -> Any:
+    def set(
+        self, key: str, sha: str | None, token: str | None = None, **fields: Any
+    ) -> httpx.Response:
         body = {"source": "warehouse", "objects": ORDERS, **self.target(key), **fields}
         if sha is not None:
             body["if_match_sha256"] = sha
-        return self.refused("knowledge.schema_checks.set", token, **body)
+        return _settled(lambda: self.refused("knowledge.schema_checks.set", token, **body))
 
     def detach(self, key: str, **fields: Any) -> httpx.Response:
-        return self.refused(
-            "knowledge.schema_checks.set", **{**self.target(key), **fields}, objects=[]
-        )
+        body = {**self.target(key), **fields, "objects": []}
+        return _settled(lambda: self.refused("knowledge.schema_checks.set", **body))
 
     def person(self, subject: str, role: str = "admin") -> str:
         from server.auth.jwt import mint_token
@@ -336,7 +337,7 @@ def test_a_document_takes_a_check_and_one_users_document_does_not(
     team.call("knowledge.delete", source_uri=uri)
     gone = team.set("", read["content_sha256"], **target, objects=ORDERS[:1])
     assert gone.status_code == 404, gone.text
-    detached = team.refused("knowledge.schema_checks.set", **target, objects=[])
+    detached = team.detach("", **target)
     assert detached.status_code == 200, detached.text
     assert detached.json() == {"changed": True, "item": None}
     assert [r["event"] for r in _rows(ch_client, team.org)] == ["define", "remove"]
@@ -427,7 +428,7 @@ def test_twenty_concurrent_sets_of_one_target_leave_one_definition_in_force(
     declarations = [ORDERS, RUNS] * 10
 
     def one(objects: list[dict[str, str]]) -> httpx.Response:
-        return _settled(lambda: team.set("recipes/orders", sha, objects=objects))
+        return team.set("recipes/orders", sha, objects=objects)
 
     with ThreadPoolExecutor(max_workers=20) as pool:
         answers = list(pool.map(one, declarations))
@@ -493,7 +494,7 @@ def test_twenty_sets_of_new_targets_at_490_checks_attach_exactly_ten(
     hashes = {f"recipes/new-{i}": team.remember(f"recipes/new-{i}") for i in range(20)}
 
     def one(key: str) -> httpx.Response:
-        return _settled(lambda: team.set(key, hashes[key]))
+        return team.set(key, hashes[key])
 
     with ThreadPoolExecutor(max_workers=20) as pool:
         answers = list(pool.map(one, hashes))
@@ -510,12 +511,12 @@ def test_twenty_sets_of_new_targets_at_490_checks_attach_exactly_ten(
     assert attached == MAX_CHECKS
     # Changing an attached check at the ceiling is not counted, and a detach frees a place.
     held = next(a for a in answers if a.status_code == 200).json()["item"]["target_key"]
-    changed = _settled(lambda: team.set(held, hashes[held], objects=ORDERS[:1]))
+    changed = team.set(held, hashes[held], objects=ORDERS[:1])
     assert changed.status_code == 200 and changed.json()["changed"], changed.text
     waiting = next(k for k, a in zip(hashes, answers, strict=True) if a.status_code == 422)
-    assert _settled(lambda: team.set(waiting, hashes[waiting])).status_code == 422
-    assert _settled(lambda: team.detach(held)).status_code == 200
-    assert _settled(lambda: team.set(waiting, hashes[waiting])).status_code == 200
+    assert team.set(waiting, hashes[waiting]).status_code == 422
+    assert team.detach(held).status_code == 200
+    assert team.set(waiting, hashes[waiting]).status_code == 200
 
 
 def test_a_second_tenant_lists_and_gets_nothing(
@@ -694,6 +695,14 @@ def _seed_the_designed_size(team: _Team, keys: list[str]) -> None:
             "checks": len(keys),
             "start": start,
             "results": _DESIGNED_RESULTS,
+        },
+        # One result can hold 200 findings. Bound both the generated blocks and the
+        # blocks the insert combines before sorting. The measured reads keep their settings.
+        settings={
+            "max_block_size": 8192,
+            "min_insert_block_size_rows": 16384,
+            "min_insert_block_size_bytes": 32 * 1024 * 1024,
+            "max_threads": 1,
         },
     )
 

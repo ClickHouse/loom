@@ -3,11 +3,15 @@
 An answer row is seeded as a finished answer leaves it (`tests/integration/
 _answer_fixtures.py`). The asker labels the run, and the label keeps the answer's hash
 and namespaces read; a newer label replaces the labeler's earlier one. A caller who
-neither asked the run, nor is in its audience, nor reads every namespace it read, and a
-caller of another org, are answered as for a run nobody recorded. A namespace erasure
-removes the answer that read the namespace with its labels and keeps an answer that did
-not. The case that asks the assistant itself runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1`
-states that the server answers with its offline provider.
+neither asked the run, nor is in its audience, nor reads every namespace it read, a
+caller of another org and a run past its retention are answered as for a run nobody
+recorded. A call acting for a person labels as that person, and a bot as automation. A
+lowered note bound or retention applies to the next call, and the request ledger keeps
+the label and never the note. A namespace erasure removes the answer that read the
+namespace with its labels and keeps an answer that did not; a user erasure removes the
+user's labels, the answers they asked and an answer read for them alone. The case that
+asks the assistant itself runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that
+the server answers with its offline provider.
 
 An admin of the home namespace lists its labelled answers: each with the label it counts,
 a note only for an admin who reads every namespace the answer read (an audience the token
@@ -21,11 +25,13 @@ the answer read closes it; a newer label waits again.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -52,7 +58,11 @@ from tests.integration._answer_fixtures import (
     submit_label,
 )
 from tests.integration._audience_world import audience_world, person_token
-from tests.integration._eventually import acl_change_adopted_async, eventually
+from tests.integration._eventually import (
+    acl_change_adopted_async,
+    eventually,
+    overrides_adopted,
+)
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -65,6 +75,8 @@ OFFLINE_MODEL = "fake-echo-1"
 TOKEN_TTL_S = 2 * 3600
 # A judge's fingerprint (`server.observability.judge_trust.fingerprint`), '' for none.
 FINGERPRINT = re.compile(r"(?:jf1:[0-9a-f]{32})?")
+NOTE_SETTING = "answer_feedback_note_chars"
+RETENTION_SETTING = "answer_feedback_retention_days"
 
 
 @dataclass
@@ -88,6 +100,53 @@ class World:
             is_service_account=False,
             **kw,
         )
+
+    async def erased(self, scope_type: str, scope_value: str) -> dict[str, Any]:
+        """The receipt of an erasure of `scope_value`, sent again while a step left rows."""
+        admin = self.mint(
+            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops"
+        )
+        body = {
+            "org": self.org,
+            "scope_type": scope_type,
+            "scope_value": scope_value,
+            "requester": "ops@example.com",
+        }
+        receipt: dict[str, Any] = {}
+        for _ in range(3):
+            r = await past_rate_limit(
+                lambda: self.client.post(
+                    "/v1/erasure.request",
+                    json=body,
+                    headers={"Authorization": f"Bearer {admin}"},
+                    timeout=180.0,
+                )
+            )
+            assert r.status_code == 200, r.text[:400]
+            receipt = r.json()
+            if receipt["status"] == "completed":
+                break
+        assert receipt["status"] == "completed", receipt
+        return receipt
+
+    @asynccontextmanager
+    async def overridden(self, name: str, value: int) -> AsyncIterator[None]:
+        """The live setting `name` at `value` deployment-wide for the block, then reset."""
+        operator = self.mint(org="*", roles=["platform_admin"], subject="feedback-operator")
+        headers = {"Authorization": f"Bearer {operator}"}
+
+        async def change(**body: Any) -> None:
+            r = await self.client.post(
+                "/v1/admin/settings.set", json={"name": name, **body}, headers=headers
+            )
+            assert r.status_code == 200, r.text[:400]
+
+        await change(value=value)
+        try:
+            yield
+        finally:
+            await change(clear=True)
+            await overrides_adopted()
 
 
 @pytest.fixture
@@ -145,19 +204,27 @@ async def test_the_asker_labels_the_run_and_a_newer_label_replaces_the_earlier(
         return rows if [r["label"] for r in rows] == ["", "correct"] else []
 
     stored, label = await eventually(labelled, description="the newer label to replace")
+    # The label shares its answer's time, so it stays in the run's partition and expires
+    # with it.
+    answered_ms = stored.pop("answered_ms")
+    assert answered_ms > 0 and label.pop("answered_ms") == answered_ms
     assert stored == {
         "kind": "answer",
         "labeler": "",
         "labeler_kind": "",
         "label": "",
+        "criteria": {},
         "note": "",
         "answer_sha256": answer.answer_sha256,
         "fingerprint": "",
         "namespaces_read": [w.home, w.read],
-        "cited": 1,
+        "citations": [cited.as_tuple()],
         "audience": "",
+        "closed_ms": 0,
+        "agent": "-",
         "namespace": w.home,
         "user_id": w.asker,
+        "session_id": "-",
         "actor": seeded["actor"],
         "source_class": "observed",
         "retention_days": RETENTION_DAYS,
@@ -168,13 +235,17 @@ async def test_the_asker_labels_the_run_and_a_newer_label_replaces_the_earlier(
         "labeler": w.asker,
         "labeler_kind": "person",
         "label": "correct",
+        "criteria": {},
         "note": "",
         "answer_sha256": answer.answer_sha256,
         "namespaces_read": [w.home, w.read],
-        "cited": 0,
+        "citations": [],
         "audience": "",
+        "closed_ms": 0,
+        "agent": "-",
         "namespace": w.home,
         "user_id": w.asker,
+        "session_id": "-",
         "actor": seeded["actor"],
         "source_class": "asserted",
         "retention_days": RETENTION_DAYS,
@@ -224,33 +295,186 @@ async def test_assistant_feedback_submit_out_of_reach_answers_as_missing(
     assert labelled.status_code == 200, labelled.text[:400]
 
 
-async def test_a_namespace_erasure_removes_the_answers_that_read_it(
+async def test_a_caller_in_the_answers_audience_labels_it_without_reading_its_namespaces(
+    world: World, ch_client: Any
+) -> None:
+    """An answer read for one user takes that user's label although they read none of its
+    namespaces; a caller outside the audience who reads none of them is answered as for a
+    missing run."""
+    w = world
+    member, outsider = (f"{n}-{uuid.uuid4().hex[:6]}@example.com" for n in ("bo", "cy"))
+    answer = finished_answer(w.org, w.home, read=[w.read], audience=f"user:{member}")
+    seed_answer(ch_client, answer, asker=w.asker)
+    elsewhere = [f"elsewhere-{uuid.uuid4().hex[:6]}"]
+
+    admitted = await submit_label(
+        w.client, w.person(member, elsewhere), w.org, answer.run_id, "correct"
+    )
+    assert admitted.status_code == 200, admitted.text[:400]
+    refused = await submit_label(
+        w.client, w.person(outsider, elsewhere), w.org, answer.run_id, "correct"
+    )
+    assert refused.status_code == 404, refused.text[:400]
+    assert [r["labeler"] for r in rows_of(ch_client, w.org, answer.run_id)] == ["", member]
+
+
+async def test_a_call_acting_for_a_person_labels_as_that_person(
+    world: World, ch_client: Any
+) -> None:
+    """A trusted caller acting for the asker (`X-Loom-On-Behalf-Of`) stores the label
+    under the asker as their own assertion, with the actor its token gives."""
+    w = world
+    answer = finished_answer(w.org, w.home)
+    seed_answer(ch_client, answer, asker=w.asker)
+    gateway = w.mint(org=w.org, namespaces=[w.home], roles=["viewer"], subject="gateway")
+    who = await w.client.get(
+        "/v1/whoami",
+        headers={"Authorization": f"Bearer {gateway}", "X-Loom-On-Behalf-Of": w.asker},
+    )
+    if who.json().get("effective_subject") != w.asker:
+        pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+
+    acted = await submit_label(
+        w.client, gateway, w.org, answer.run_id, "wrong", on_behalf_of=w.asker
+    )
+    assert acted.status_code == 200, acted.text[:400]
+    assert acted.json()["labeler_kind"] == "person"
+    label = rows_of(ch_client, w.org, answer.run_id)[-1]
+    assert (label["labeler"], label["labeler_kind"], label["user_id"]) == (
+        w.asker,
+        "person",
+        w.asker,
+    )
+    assert (label["actor"], label["source_class"]) == (f"process:{w.asker}", "asserted")
+
+
+async def test_a_bot_with_no_person_behind_it_labels_as_automation(
     world: World, ch_client: Any
 ) -> None:
     w = world
-    reading = finished_answer(w.org, w.home, read=[w.read])
+    answer = finished_answer(w.org, w.home, read=[w.read])
+    seed_answer(ch_client, answer, asker=w.asker)
+    name = f"triage-{uuid.uuid4().hex[:6]}"
+    bot = w.mint(org=w.org, namespaces=[w.home, w.read], roles=["viewer"], subject=name)
+
+    labelled = await submit_label(w.client, bot, w.org, answer.run_id, "unsure")
+    assert labelled.status_code == 200, labelled.text[:400]
+    assert labelled.json()["labeler_kind"] == "automation"
+    label = rows_of(ch_client, w.org, answer.run_id)[-1]
+    principal = f"process:{name}"
+    assert (label["labeler"], label["labeler_kind"], label["user_id"]) == (
+        principal,
+        "automation",
+        "-",
+    )
+    assert (label["actor"], label["source_class"]) == (principal, "derived")
+
+
+async def test_a_lowered_note_bound_applies_to_the_next_label(world: World, ch_client: Any) -> None:
+    w = world
+    answer = finished_answer(w.org, w.home)
+    seed_answer(ch_client, answer, asker=w.asker)
+    token = w.person(w.asker, [w.home])
+    note = "Off by a week."
+    bound = len(note) - 1
+
+    async def refused() -> dict[str, Any] | None:
+        r = await submit_label(w.client, token, w.org, answer.run_id, "wrong", note)
+        return r.json()["detail"] if r.status_code == 422 else None
+
+    async with w.overridden(NOTE_SETTING, bound):
+        detail = await eventually(refused, description="the lowered note bound to apply")
+    assert (detail["reason"], detail["limit"]) == ("note_too_long", bound), detail
+    assert NOTE_SETTING in detail["message"], detail
+
+
+async def test_a_run_past_its_retention_answers_as_missing(world: World, ch_client: Any) -> None:
+    """A row past the retention it was written under is gone, and a lowered retention
+    hides a row it no longer covers from the next call."""
+    w = world
+    token = w.person(w.asker, [w.home])
+    expired, recent = finished_answer(w.org, w.home), finished_answer(w.org, w.home)
+    seed_answer(ch_client, expired, asker=w.asker, ago=timedelta(days=400))
+    seed_answer(ch_client, recent, asker=w.asker, ago=timedelta(days=11))
+
+    gone = await submit_label(w.client, token, w.org, expired.run_id, "wrong")
+    assert gone.status_code == 404, gone.text[:400]
+    kept = await submit_label(w.client, token, w.org, recent.run_id, "wrong")
+    assert kept.status_code == 200, kept.text[:400]
+
+    async def hidden() -> bool:
+        r = await submit_label(w.client, token, w.org, recent.run_id, "correct")
+        return r.status_code == 404
+
+    async with w.overridden(RETENTION_SETTING, 10):
+        await eventually(hidden, description="the lowered retention to hide the run")
+
+
+async def test_the_request_ledger_keeps_the_run_and_label_and_never_the_note(
+    world: World, ch_client: Any
+) -> None:
+    w = world
+    answer = finished_answer(w.org, w.home)
+    seed_answer(ch_client, answer, asker=w.asker)
+    nonce = uuid.uuid4().hex
+    r = await submit_label(
+        w.client, w.person(w.asker, [w.home]), w.org, answer.run_id, "wrong", f"See {nonce}."
+    )
+    assert r.status_code == 200, r.text[:400]
+
+    async def ledgered() -> list[Any]:
+        return list(
+            ch_client.query(
+                "SELECT namespace, run_id, args FROM loom.agent_events"
+                " WHERE org = {org:String} AND request_id = {rid:String}"
+                " AND operation = 'assistant.feedback.submit'",
+                parameters={"org": w.org, "rid": r.headers["X-Request-Id"]},
+            ).result_rows
+        )
+
+    [(namespace, run_id, args)] = await eventually(ledgered, description="the label's ledger row")
+    assert (namespace, run_id, args.get("label")) == (w.home, answer.run_id, "wrong"), args
+    assert "note" not in args and nonce not in json.dumps(args), args
+
+
+async def test_a_user_erasure_removes_their_labels_answers_and_answers_read_for_them(
+    world: World, ch_client: Any
+) -> None:
+    """The asker's label with its note, the answer they asked and an answer read for them
+    alone go; another person's label on their answer stays, and the census counts none of
+    the user's rows."""
+    w = world
+    other, third = (f"{n}-{uuid.uuid4().hex[:6]}@example.com" for n in ("vi", "wen"))
+    theirs = finished_answer(w.org, w.home)
+    seed_answer(ch_client, theirs, asker=w.asker)
+    read_for_them = finished_answer(w.org, w.home, audience=f"user:{w.asker}")
+    seed_answer(ch_client, read_for_them, asker=third)
+    for who, label, note in ((w.asker, "wrong", "Off by a week."), (other, "correct", None)):
+        r = await submit_label(w.client, w.person(who, [w.home]), w.org, theirs.run_id, label, note)
+        assert r.status_code == 200, r.text[:400]
+
+    receipt = await w.erased("user_id", w.asker)
+    assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
+    left = rows_of(ch_client, w.org, theirs.run_id)
+    assert [(r["kind"], r["labeler"]) for r in left] == [("label", other)]
+    assert rows_of(ch_client, w.org, read_for_them.run_id) == []
+
+
+async def test_a_namespace_erasure_removes_the_answers_that_read_it(
+    world: World, ch_client: Any
+) -> None:
+    """The answer that read the erased namespace goes whole, with the item it cited there
+    and its label, from its home namespace too; an answer that read only its home stays."""
+    w = world
+    cited = CitedItem("document", w.read, "kb://acme/refunds.md", 4, 0, True, "d-7")
+    reading = finished_answer(w.org, w.home, read=[w.read], citations=[cited])
     home_only = finished_answer(w.org, w.home)
     for answer in (reading, home_only):
         seed_answer(ch_client, answer, asker=w.asker)
         r = await submit_label(w.client, w.person(w.asker, [w.home]), w.org, answer.run_id, "wrong")
         assert r.status_code == 200, r.text[:400]
-    admin = w.mint(org=w.org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops")
-    erased = await past_rate_limit(
-        lambda: w.client.post(
-            "/v1/erasure.request",
-            json={
-                "org": w.org,
-                "scope_type": "namespace",
-                "scope_value": w.read,
-                "requester": "ops@example.com",
-            },
-            headers={"Authorization": f"Bearer {admin}"},
-            timeout=180.0,
-        )
-    )
-    assert erased.status_code == 200, erased.text[:400]
-    receipt = erased.json()
-    assert receipt["status"] == "completed", receipt
+    assert rows_of(ch_client, w.org, reading.run_id)[0]["citations"] == [cited.as_tuple()]
+    receipt = await w.erased("namespace", w.read)
     assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
 
     assert rows_of(ch_client, w.org, reading.run_id) == []
@@ -293,8 +517,8 @@ async def test_an_answer_the_assistant_finished_takes_its_askers_label(world: Wo
     assert asked.status_code == 200, asked.text[:400]
     answer = asked.json()
     assert answer["model"] == OFFLINE_MODEL, "the server's assistant is not its offline one"
-    assert answer["feedback_recorded"] is True, answer
-    assert answer["feedback_note_chars"] > 0, answer
+    assert answer["completion"]["feedback_recorded"] is True, answer
+    assert answer["completion"]["feedback_note_chars"] > 0, answer
     labelled = await submit_label(w.client, viewer, w.org, answer["run_id"], "partly_correct")
     assert labelled.status_code == 200, labelled.text[:400]
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, naming
 from server.core.ch import sequential_reads_active
 from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
@@ -296,8 +297,8 @@ async def test_the_copies_a_switch_left_are_withheld_whatever_the_source_s_row_s
     switched.add(("docs", ONE))
     held = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
     assert held.pairs == {("docs", ONE)} and held.stale == {("docs", ONE)}
-    assert held.hides("docs", assigned_source.assigned_uri(ONE, "page-1"))
-    assert not held.hides("wiki", assigned_source.assigned_uri(ONE, "page-1"))
+    assert held.hides_address("docs", assigned_source.assigned_uri(ONE, "page-1"), tags=())
+    assert not held.hides_address("wiki", assigned_source.assigned_uri(ONE, "page-1"), tags=())
     # Due for deletion: no copy of it is counted as one coming back.
     assert await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=ch) == {}
 
@@ -403,9 +404,9 @@ async def test_stamps_that_cannot_be_read_answer_every_namespace_unread_and_cach
 
 
 async def test_a_reserved_name_is_answered_without_a_read() -> None:
-    """Fails when a mirror's or a code store's name reaches the store."""
+    """Fails when a mirror's, a code store's or a derived shadow's name reaches the store."""
     ch = RecordingCH()
-    names = ["acl-" + "a" * 24, "crs-" + "b" * 24]
+    names = ["acl-" + "a" * 24, "crs-" + "b" * 24, naming.shadow_of("docs")]
     assert await copy_freshness.stamps(ORG, names, ch=ch) == dict.fromkeys(names, ())
     assert await copy_freshness.withheld(ORG, names, ch=ch) == copy_freshness.Withheld()
     assert not ch.calls
@@ -436,10 +437,21 @@ async def test_forget_drops_one_namespace() -> None:
     assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs", "wiki"], ["docs"]]
 
 
-async def test_an_address_that_is_no_copy_address_is_never_hidden_and_runs_no_read() -> None:
-    ch = RecordingCH()
+async def test_an_address_that_is_no_copy_address_is_hidden_by_no_copy_stamp() -> None:
+    """Fails when a source past the bound or unread stamps hide an address that is no
+    copy address, or when its document's tags are read with no native withhold."""
+    ch = _store(
+        [_source("docs", "stale", ONE, timedelta(days=30))],
+        [_state("docs", "stale", timedelta(days=2))],
+    )
     assert not await copy_freshness.hidden(ORG, "docs", "ledgers/ballast.md", ch=ch)
-    assert not ch.calls and not copy_freshness._cache
+    assert not ch.statements("FROM loom.documents")
+
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    down = RecordingCH().on(REGISTRY, refused)
+    assert not await copy_freshness.hidden(ORG, "wiki", "ledgers/ballast.md", ch=down)
 
 
 async def test_a_copy_address_is_hidden_exactly_when_its_source_is_withheld() -> None:
@@ -462,13 +474,13 @@ async def test_a_copy_address_is_hidden_exactly_when_its_source_is_withheld() ->
 
 
 async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
-    """Fails when `served` keeps a withheld copy or drops another address, reads a
-    stamp for a list that holds no copy address, or asks a store that cannot be read
-    once for each address of the list."""
+    """Fails when `served` keeps a withheld copy or drops another address, reads the
+    stamps more than once for a list or at all for a list with no copy address, or asks
+    a store that cannot be read once for each address of the list."""
     plain = ["ledgers/ballast.md", "ledgers/keel.md"]
-    idle = RecordingCH()
-    assert await copy_freshness.served(ORG, "docs", plain, ch=idle) == plain
-    assert not idle.calls and not copy_freshness._cache
+    idle = _store([], [])
+    assert await copy_freshness.served(ORG, "team", plain, ch=idle) == plain
+    assert _reads(idle) == (0, 0) and not idle.statements("FROM loom.documents")
 
     ch = _store(
         [
@@ -490,33 +502,30 @@ async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
     assert len(down.statements(REGISTRY)) == 1
 
 
-async def test_withheld_at_reads_the_namespaces_that_store_a_copy_address_once() -> None:
-    """Fails when pairs with no copy address read a stamp, when a namespace that stores
-    only other addresses is asked, when the namespaces are read in more than one
-    statement, or when unread stamps raise without `refuse_unread` or are answered with
-    it."""
+async def test_kept_at_reads_the_withheld_sources_of_every_namespace_once() -> None:
+    """Fails when the pairs' namespaces are read in more than one statement, or the
+    stamps of a namespace that holds no copy address among them are read, when a pair is
+    reordered or a served one dropped, or when unread stamps raise without `strict`, are
+    answered with it for a copy address, or fail a list that holds none."""
     plain = [("docs", "ledgers/ballast.md"), ("wiki", "ledgers/keel.md")]
-    idle = RecordingCH()
-    assert await copy_freshness.withheld_at(ORG, plain, ch=idle) == copy_freshness.Withheld()
-    assert not idle.calls and not copy_freshness._cache
-
     ch = _store(
         [_source("docs", "stale", ONE, timedelta(days=30))],
         [_state("docs", "stale", timedelta(days=2))],
     )
     copies = [("docs", assigned_source.assigned_uri(ONE, "page")), ("team", plain[0][1])]
-    held = await copy_freshness.withheld_at(ORG, [*copies, *plain], ch=ch)
-    assert held.pairs == {("docs", ONE)} and held.hides(*copies[0])
+    assert await copy_freshness.kept_at(ORG, [*copies, *plain], ch=ch) == [copies[1], *plain]
     assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs"]]
 
     def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         raise ConnectionError("store down")
 
+    # A namespace no earlier read kept.
     down = RecordingCH().on(REGISTRY, refused)
-    wiki = [("wiki", assigned_source.assigned_uri(TWO, "page"))]
-    assert (await copy_freshness.withheld_at(ORG, wiki, ch=down)).unread == {"wiki"}
+    copy, other = ("down", assigned_source.assigned_uri(TWO, "page")), ("down", plain[1][1])
+    assert await copy_freshness.kept_at(ORG, [copy, other], ch=down) == [other]
     with pytest.raises(copy_freshness.StampsUnread):
-        await copy_freshness.withheld_at(ORG, wiki, refuse_unread=True, ch=down)
+        await copy_freshness.kept_at(ORG, [copy], strict=True, ch=down)
+    assert await copy_freshness.kept_at(ORG, [other], strict=True, ch=down) == [other]
 
 
 def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -576,7 +585,28 @@ def test_hides_follows_the_pair_and_the_unread_namespaces(
     (the same table runs through the statement in
     `tests/integration/test_worker_copy_withhold.py`)."""
     held = copy_freshness.Withheld(frozenset({("docs", ONE)}), frozenset({"down"}))
-    assert held.hides(namespace, source_uri) is hidden
+    assert held.hides_address(namespace, source_uri, tags=()) is hidden
+
+
+def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
+    """Fails when the link filter's candidate read, ahead of the search legs, leaves out
+    more than the copies of sources past the bound: a copy of an unread namespace, a
+    native withhold's document or a namespace the audience cut would then never be a
+    candidate, though a leg may read it."""
+    pairs = frozenset({("docs", ONE)})
+    held = copy_freshness.Withheld(
+        pairs=pairs,
+        unread=frozenset({"down"}),
+        stale=pairs,
+        org="acme",
+        tagged=frozenset({("docs", "source:wiki")}),
+        unread_native=frozenset({"cards"}),
+        unread_clocks=frozenset({"clocks"}),
+        audience=frozenset({"cut"}),
+    )
+    # Every field is set, so a field a later change adds fails here until it is.
+    assert all(getattr(held, f.name) for f in dataclasses.fields(held))
+    assert held.past_bound_only() == copy_freshness.Withheld(pairs=pairs)
 
 
 def _called(tree: ast.AST) -> set[str]:
@@ -589,9 +619,12 @@ def _called(tree: ast.AST) -> set[str]:
 def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
     does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
-    together, or when the unchecked `_common_where` is named anywhere but in `_held_where`
-    and in the mirrored search, whose namespaces hold no assigned source: a leg added
-    later cannot read without the check."""
+    together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
+    in the mirrored search, whose namespaces hold no assigned source, in `cut_where`, the
+    scope of the read that counts the namespaces an audience cut, which serves no row and
+    counts each whatever the state of its copies, and in `_copy_where`, the same scope over
+    the copy rows, which `_scanned` leaves the withheld documents out of as it does the
+    chunks' and `_cut_scan` does not: a leg added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node
@@ -610,10 +643,12 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scan"}
-    for name in reading:
+    assert reading == {"_scanned", "_cut_scan"}
+    assert "cut_where" in _called(functions["_cut_scan"])
+    for name in reading - {"_cut_scan"}:
         called = _called(functions[name])
         assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
+    assert "_copy_where" in _called(functions["_scanned"]) & _called(functions["_cut_scan"])
 
     unchecked: dict[str, set[str]] = {}
     for path in sorted(APP.parent.parent.rglob("*.py")):
@@ -629,7 +664,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         }
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
-        "knowledge/app/search.py": {"_held_where"},
+        "knowledge/app/search.py": {"_held_where", "cut_where", "_copy_where"},
         "knowledge/app/source_search.py": {"_statement"},
     }
 

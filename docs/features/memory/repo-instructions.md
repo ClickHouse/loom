@@ -13,7 +13,7 @@ that already state a rule to mark. The op writes nothing. The client applies the
 own copy of the file, and a person reviews it like any other change.
 
 A rule in the file reaches every agent and every person who opens the repository, with or
-without Loom. A memory reaches only the sessions that recall it. Once the default branch
+without Loom. A memory reaches only the sessions it is served to. Once the default branch
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
 The Claude Code and Codex plugins do both: [they edit the file and sync the default
@@ -42,11 +42,23 @@ when all of these hold:
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
 | Not [out of date](#out-of-date-memories): no PR or issue it waits on merged or closed since            | `out_of_date`                                            |
 
-The plan ranks the rules by the days they were served in the last two weeks, then by
-reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+The plan ranks the rules by how much they helped (reported use, citations and evidence, less
+harm; a pinned one by the count it was written with), then by recency, and adds at most
+`limit` of them (5 by default, 20 at most). Being served ranks no rule higher: `served_days`
+says on how many of the last 14 days a listed one was.
 `memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
 first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
 its reason.
+
+Agents read an instruction file as trusted, so text copied from outside Loom becomes a rule
+only once a person writes it as their own. A memory that passes every check above but whose
+class is `imported` or `external`, or that was stored with no class, is left out: the plan
+lists it in `copied`, named or not, with its id, key, namespace, class and why, and counts it
+in `scanned.other`. Memories a migration or an import brought in, `loom import` included,
+arrive `imported`, so none of them becomes a rule until a person writes it again. A person
+who reviews one and writes it again with `memory.set` under their own token stores it as
+their own (`asserted`), and the next plan judges it as any other memory; `memory.update_by_id`
+keeps a memory's class.
 
 ## The marker
 
@@ -131,6 +143,7 @@ looks at that memory:
 | Now undecided                                                                          | remove, `no longer a decided rule`                |
 | No longer one line of text                                                             | remove, `no longer one line of text`              |
 | [Out of date](#out-of-date-memories)                                                   | remove, `out of date: PR #812 merged 2026-12-09`  |
+| Changed since the line was written, active, and its text copied from outside Loom      | leave the line, and list the memory in `copied`   |
 | Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
 | Otherwise                                                                              | leave the line                                    |
 
@@ -143,7 +156,7 @@ the caller reads, is never touched.
 ## Out-of-date memories
 
 A memory that calls a PR or issue unfinished ("until #812 lands") is
-[out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
+[out of date](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) once the item
 merges or closes after the text was written. The plan never adds such a memory: a named one
 is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged
 2026-12-09`. A line Loom wrote earlier for one is removed with the same label as its
@@ -203,7 +216,9 @@ Ask the agent to put Loom's rules for the repository into its instruction file. 
   stays in place; a file that holds a private key block is not edited;
 - writes the file only while it still holds the text the plan read, and commits nothing;
 - numbers each line it added, rewrote, removed or skipped, and warns with a `!` line about a
-  rule from your private namespace, which anyone who reads the repository will see.
+  rule from your private namespace, which anyone who reads the repository will see;
+- prints an `x Left out <key> (<id>): <reason>` line for each memory in `copied`, so you
+  can review it and write it again with `memory.set` to make it a rule.
 
 Then say, in the same session or a later one:
 

@@ -21,8 +21,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth.directory import directory
-from server.core import cell, instances, leases, org_admins, org_names, org_registry, pg
-from server.core.ch import get_client, sequential_reads
+from server.core import (
+    absorbs_here,
+    cell,
+    instances,
+    leases,
+    org_admins,
+    org_names,
+    org_registry,
+    pg,
+)
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     BackendUnavailableError,
@@ -123,8 +132,9 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _read(org: str) -> dict[str, Any] | None:
-    # A change made on another replica a moment ago is read here.
-    with sequential_reads():
+    # A change made on another replica a moment ago is read here. A decision statement:
+    # create, update, delete, a claim and the in-use check act on what it answers.
+    with sequential_reads(), decision_reads():
         row: dict[str, Any] | None = await get_client().query_one(_ROW, params={"org": org})
     return row
 
@@ -135,6 +145,12 @@ async def get(org: str) -> dict[str, Any]:
     if row is None:
         raise NotFoundError(f"the org directory has no org {quoted_name(org)}")
     return answer(row)
+
+
+async def recorded(org: str) -> bool:
+    """Whether the directory holds a row of `org`, in any state: a deleted org's tombstone
+    counts."""
+    return await _read(org) is not None
 
 
 async def claimable(org: str) -> org_admins.Claimable | None:
@@ -157,12 +173,18 @@ async def claimable(org: str) -> org_admins.Claimable | None:
 
 async def in_use(org: str) -> bool:
     """Whether `org` has a row here, a row in any table with an `org` column but the log
-    tables (`directory.org_in_use`), or is named by this deployment's configuration: a
-    sign-up may not take it. An org whose tokens were minted but have written nothing is
-    not seen."""
-    if org in cell.configured_orgs_here() | {settings.self_signup_org}:
+    tables (`directory.org_in_use`), is named by this deployment's configuration, or is
+    brought by an absorb begun here and not landed (`absorbs_here`): a sign-up may not take
+    it. An org whose tokens were minted but have written nothing is not seen."""
+    if await _read(org) is not None or await absorbs_here.unlanded(get_client(), [org]):
         return True
-    if await _read(org) is not None:
+    return await _used(org)
+
+
+async def _used(org: str) -> bool:
+    """Whether this deployment's configuration names `org`, or a table holds a row of it
+    (`directory.org_in_use`)."""
+    if org in cell.configured_orgs_here() | {settings.self_signup_org}:
         return True
     return await directory().org_in_use(org)
 
@@ -200,7 +222,9 @@ async def create(
 ) -> dict[str, Any]:
     """Create org `name`'s row, with an owner claim at claim version 1. The same request
     answers the row it made, at any age; a name with another row answers 409 `ORG_EXISTS`,
-    as a name in use does unless a platform admin creates it."""
+    as a name in use does unless a platform admin creates it, and a name an absorb begun
+    here and not landed brings does for anyone: each of its passes deletes the org's rows
+    here as its own copies, and its directory row lands last (`server.core.absorbs_here`)."""
     digest = org_names.request_hash(name, display_name, origin, nonce).hex()
     taken = org_names.reserved()
     if reason := org_names.chosen_refusal(name, taken, reserved_ok=origin == "admin"):
@@ -214,7 +238,14 @@ async def create(
             raise OrgExistsError(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
-        if origin != "admin" and await in_use(name):
+        # `in_use` with the row read above and the absorbs read for every origin.
+        if absorbed := await absorbs_here.unlanded(get_client(), [name]):
+            raise OrgExistsError(
+                f"org {quoted_name(name)} exists: an absorb from deployment "
+                f"{absorbed[name][0]} brings it here and has not landed",
+                name,
+            )
+        if origin != "admin" and await _used(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
         now = _now()
         new = {

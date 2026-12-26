@@ -46,6 +46,11 @@ function counted(n: number): string {
   return n.toLocaleString("en-US");
 }
 
+/** The noun a count of `n` takes: the singular for one. */
+function noun(n: number, singular: string): string {
+  return n === 1 ? singular : `${singular}s`;
+}
+
 function numberOf(value: number | null | undefined): number | null {
   return typeof value === "number" ? value : null;
 }
@@ -59,17 +64,23 @@ function numberOf(value: number | null | undefined): number | null {
 export function progressWords(p: KnowledgeSourceProgress | null | undefined): string {
   if (!p) return ABSENT;
   const done = numberOf(p.documents_done);
-  if (p.scope === "admitted") return done === null ? ABSENT : `${counted(done)} documents you can read`;
+  if (p.scope === "admitted") {
+    return done === null ? ABSENT : `${counted(done)} ${noun(done, "document")} you can read`;
+  }
   const parts: string[] = [];
   const items = numberOf(p.items_done);
   const total = numberOf(p.items_total);
-  if (items !== null && total !== null) parts.push(`${counted(items)} of ${counted(total)} items`);
+  if (items !== null && total !== null) parts.push(`${counted(items)} of ${counted(total)} ${noun(total, "item")}`);
   const estimate = numberOf(p.documents_total_estimate);
   if (done !== null) {
-    parts.push(estimate ? `${counted(done)} of ~${counted(estimate)} documents` : `${counted(done)} documents`);
+    parts.push(
+      estimate
+        ? `${counted(done)} of ~${counted(estimate)} ${noun(estimate, "document")}`
+        : `${counted(done)} ${noun(done, "document")}`,
+    );
   }
   const pages = numberOf(p.pages_listed);
-  if (pages !== null) parts.push(`${counted(pages)} pages`);
+  if (pages !== null) parts.push(`${counted(pages)} ${noun(pages, "page")}`);
   if (parts.length === 0) return ABSENT;
   const rate = numberOf(p.rate_per_hour);
   const written = rate === null ? "" : ` · ${counted(rate)}/h`;

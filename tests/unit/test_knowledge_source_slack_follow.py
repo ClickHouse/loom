@@ -49,6 +49,8 @@ from tests.unit.test_knowledge_source_slack import (
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (
+    _alert_thread,
+    _bot_rule,
     _Docs,
     _requests_of,
     _thread,
@@ -309,7 +311,7 @@ def test_a_follow_change_that_cannot_apply_is_refused(
 def test_removing_every_channel_and_the_follow_item_is_refused(world: _World) -> None:
     _following(world)
     detail = _refusal(app.handle_knowledge_source_update(_update(remove_items=[FOLLOW])))
-    assert "removes every channel and the follow item" in detail["message"]
+    assert "removes every channel and the follow and propose items" in detail["message"]
 
 
 # ---- the turn ---------------------------------------------------------------------------
@@ -494,6 +496,28 @@ def test_a_channel_item_the_follow_item_matches_is_read_once_as_the_item(
     entries = _entries(world)
     assert entries[DESIGN]["follow"] == "" and _read(world) == {DESIGN}
     assert [cid for cid, e in entries.items() if e["follow"]] == ["C0123ABCF"]
+
+
+def test_a_failed_follow_listing_keeps_the_threads_the_bot_thread_rule_left_out(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn whose follow listing failed, which resolves no followed channel and
+    so knows none's walk floor, drops the threads the rule left out in one: the next
+    listing would fetch each of them again. The thread starts the day before the channel's
+    stored copy, so no stored day holds the floor down to it."""
+    _reading(world, docs, monkeypatch)
+    _bot_rule(world, _stored(world), monkeypatch)
+    at = slack_domain.day_start(world.now[0].date()) - timedelta(hours=6)
+    ts = _alert_thread(world, ENG_API, at, [at + timedelta(minutes=30)])
+    world.advance(900)
+    assert _turn(world, _stored(world), monkeypatch).kind_state["bot_threads_left_out"] == 1
+    item = f"{ENG_API}/{ts}"
+    assert item in _detail(world)[source_sync_slack.BOT_THREADS_SEEN]
+    world.slack.queue("users.conversations", refused("internal_error"))
+    world.advance(900)
+    result = _turn(world, _stored(world), monkeypatch)
+    assert result.kind_state["follow_read"] == "failed"
+    assert item in _detail(world)[source_sync_slack.BOT_THREADS_SEEN]
 
 
 @pytest.mark.parametrize("failure", ["refused", "past_the_pages", "no_notice"])

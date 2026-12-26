@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "body": "{\"query\":\"\\nquery($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String, $duplicates: Boolean = false, $pulls: Boolean = false) {\\n  repository(owner: $owner, name: $name) {\\n    issue(number: $number) {\\n      timelineItems(last: 20,\\n          itemTypes: [MARKED_AS_DUPLICATE_EVENT, UNMARKED_AS_DUPLICATE_EVENT])\\n          @include(if: $duplicates) {\\n        nodes {\\n          __typename\\n          ... on MarkedAsDuplicateEvent { createdAt duplicate { __typename ... on Issue { number repository { nameWithOwner } } ... on PullRequest { number repository { nameWithOwner } } } canonical { __typename ... on Issue { number repository { nameWithOwner } } ... on PullRequest { number repository { nameWithOwner } } } }\\n          ... on UnmarkedAsDuplicateEvent { createdAt duplicate { __typename ... on Issue { number repository { nameWithOwner } } ... on PullRequest { number repository { nameWithOwner } } } canonical { __typename ... on Issue { number repository { nameWithOwner } } ... on PullRequest { number repository { nameWithOwner } } } }\\n        }\\n      }\\n      closedByPullRequestsReferences(first: 25, includeClosedPrs: true)\\n          @include(if: $pulls) {\\n        totalCount nodes { state number repository { nameWithOwner } }\\n      }\\n      comments(last: $last, before: $before) {\\n        totalCount\\n        pageInfo { hasPreviousPage startCursor }\\n        nodes { databaseId body url createdAt isMinimized author { __typename login ... on User { databaseId } ... on Bot { databaseId } } }\\n      }\\n    }\\n  }\\n}\\n\",\"variables\":{\"owner\":\"acme\",\"name\":\"handbook\",\"number\":3,\"last\":100,\"before\":null}}"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"data\":{\"repository\":{\"issue\":{\"comments\":{\"totalCount\":1,\"pageInfo\":{\"hasPreviousPage\":false,\"startCursor\":\"c0\"},\"nodes\":[{\"databaseId\":9003,\"body\":\"Seen on the main branch.\",\"url\":\"https://github.com/acme/handbook/issues/3#issuecomment-9003\",\"createdAt\":\"2026-01-01T03:00:00Z\",\"isMinimized\":false,\"author\":{\"__typename\":\"User\",\"login\":\"acme-writer\",\"databaseId\":501}}]}}}}}"
+  }
+}

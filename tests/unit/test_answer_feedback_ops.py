@@ -14,20 +14,23 @@ from datetime import datetime
 from typing import Any
 
 import pytest
+from annotated_types import Le
 from pydantic import ValidationError as WireError
 
 from server.assistant.api.models import AssistantFeedbackSubmitInput
 from server.assistant.api.ops import assistant_feedback_submit
 from server.assistant.app import feedback
-from server.assistant.domain.feedback import EPOCH, CitedItem
+from server.assistant.domain.feedback import EPOCH, MAX_NOTE_CHARS, CitedItem
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.operations import toolsets
 from server.operations.base import Role
-from server.settings import settings
+from server.settings import Settings, settings
+from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
 
 ORG, HOME, READ = "acme", "support", "policies"
@@ -53,7 +56,6 @@ def _auth(subject: str, **kw: Any) -> AuthInfo:
 def _answer_row(**kw: Any) -> dict[str, Any]:
     return {
         "answered_at": ANSWERED,
-        "ts": ANSWERED,
         "namespace": HOME,
         "run_id": RUN,
         "answer_sha256": "c" * 64,
@@ -148,6 +150,16 @@ def test_the_op_is_a_viewers_idempotent_row_scoped_write() -> None:
         True,
         False,
     )
+    assert op.maturity == "experimental"
+
+
+def test_mcp_does_not_serve_the_op_and_sends_a_person_elsewhere() -> None:
+    """An agent's own label would count as a person's verdict."""
+    assert assistant_feedback_submit.name in toolsets._MCP_HIDDEN_OPS
+    refusal = mcp_op._INSTEAD[assistant_feedback_submit.name]
+    assert refusal.startswith(f"{mcp_op.PERSON_DECISION}: ")
+    assert refusal.endswith(f". Tell the user. {mcp_op._NO_WORKAROUND}")
+    assert ", or the CLI's `loom call` with this operation" in refusal
 
 
 @pytest.mark.parametrize(
@@ -162,6 +174,14 @@ def test_the_op_is_a_viewers_idempotent_row_scoped_write() -> None:
 def test_the_wire_refuses_a_malformed_run_label_or_note(body: dict[str, Any]) -> None:
     with pytest.raises(WireError):
         AssistantFeedbackSubmitInput(**{"org": ORG, "run_id": RUN, "label": "wrong", **body})
+
+
+def test_the_wire_bound_on_a_note_is_the_settings_maximum() -> None:
+    """A setting raised past the wire bound would have the model refuse a note the
+    setting allows, with no `note_too_long` naming the limit; server.settings cannot
+    import the assistant plane, so the bound is a copy."""
+    field = Settings.model_fields["answer_feedback_note_chars"]
+    assert [m.le for m in field.metadata if isinstance(m, Le)] == [MAX_NOTE_CHARS]
 
 
 async def test_the_asker_stores_a_label_that_copies_the_answer(world: World) -> None:
@@ -254,6 +274,54 @@ async def test_an_unread_audience_admits_nobody_and_marks_the_request(world: Wor
     assert world.labels() == []
 
 
+async def test_an_unread_audience_leaves_a_reader_of_every_namespace_unmarked(
+    world: World,
+) -> None:
+    """The namespaces admit the caller, so the label is stored and the request is not the
+    server's failure, although the audience could not be read."""
+    world.answers(_answer_row(audience="group:support-leads"))
+    world.held = RuntimeError("the grant store")
+    await world.submit(_auth("bo@example.com"), label="correct")
+    assert world.checked == [HOME, READ] and len(world.labels()) == 1
+    assert not fail_closed.answered_unverified()
+
+
+async def test_a_user_audience_admits_its_user_while_the_grants_are_unread(
+    world: World,
+) -> None:
+    world.answers(_answer_row(audience="user:bo@example.com"))
+    world.readable, world.held = set(), RuntimeError("the grant store")
+    await world.submit(_auth("bo@example.com"), label="correct")
+    assert world.checked == [] and len(world.labels()) == 1
+    assert not fail_closed.answered_unverified()
+
+
+async def test_a_delegation_tokens_label_is_the_persons_assertion(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat client reading as a person through their consent labels as that person, and
+    its actor is a process: the bot writes for the person, it is not them."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    world.answers(_answer_row())
+    delegated = _auth(
+        "Bo@example.com",
+        creator="Bo@example.com",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act="sa:help-desk",
+        delegation_id="consent-1",
+    )
+    out = await world.submit(delegated, label="wrong")
+    (row,) = world.labels()
+    assert out.labeler_kind == "person"
+    assert (row["labeler"], row["user_id"], row["actor"], row["source_class"]) == (
+        "bo@example.com",
+        "bo@example.com",
+        "process:Bo@example.com",
+        "asserted",
+    )
+
+
 async def test_a_viewer_of_every_namespace_read_labels(world: World) -> None:
     world.answers(_answer_row())
     await world.submit(_auth("bo@example.com"), label="partly_correct")
@@ -344,6 +412,24 @@ async def test_a_note_on_a_retraction_or_past_the_bound_refuses_before_any_read(
     world.answers(_answer_row())
     await world.submit(_auth(ASKER), label="retracted", note="   ")
     assert world.labels()[0]["label"] == "retracted"
+
+
+async def test_a_note_bound_of_zero_refuses_every_note_and_takes_a_label_without_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "answer_feedback_note_chars", 0)
+    with pytest.raises(ValidationError) as refused:
+        await world.submit(_auth(ASKER), label="wrong", note="x")
+    assert (refused.value.extra.get("reason"), refused.value.extra.get("limit")) == (
+        "note_too_long",
+        0,
+    )
+    assert "answer_feedback_note_chars" in str(refused.value)
+    assert world.ch.calls == []
+    world.answers(_answer_row())
+    for note in ("", "   "):
+        await world.submit(_auth(ASKER), label="wrong", note=note)
+    assert [label["note"] for label in world.labels()] == ["", ""]
 
 
 async def test_a_fleet_below_the_tables_migration_refuses_before_the_run_is_read(

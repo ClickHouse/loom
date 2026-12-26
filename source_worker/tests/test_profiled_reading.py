@@ -187,8 +187,8 @@ async def test_a_record_the_profile_cannot_be_applied_to_is_refused() -> None:
 
 
 async def test_a_removal_check_reads_and_counts_nothing_for_the_turn() -> None:
-    """Fails when a removal check of a profiled mapping, a version 2 one that proves no
-    removal, calls the upstream or adds to the counts of the turn's fetches."""
+    """Fails when a removal check of a profiled mapping adds to the counts of the turn's
+    fetches: the record it reads is no document of the turn."""
     raw = _profiled()
     gone = {"is_error": True, "text_prefix": "gone"}
     raw["removed"] = {"mode": "fetch_not_found", "not_found": gone}
@@ -199,8 +199,8 @@ async def test_a_removal_check_reads_and_counts_nothing_for_the_turn() -> None:
     fetched = copy.deepcopy(reader.field_counts)
     assert fetched == FieldCounts(fields_dropped=2, redactions=Counter(domain=1))
     calls = len(upstream.calls)
-    assert await reader.removed("d2", deadline=_deadline()) == "unknown"
-    assert reader.field_counts == fetched and len(upstream.calls) == calls
+    assert await reader.removed("d2", deadline=_deadline()) == "present"
+    assert reader.field_counts == fetched and len(upstream.calls) == calls + 1
 
 
 def _engine(fields: dict[str, Any] | None = None) -> tuple[_Upstream, MappedReader]:

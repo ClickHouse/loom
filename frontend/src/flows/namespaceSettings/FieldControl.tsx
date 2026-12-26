@@ -64,11 +64,11 @@ export function FieldControl(props: FieldControlProps) {
       return <TextControl {...props} />;
     case "emails":
       return <OptOutControl {...props} />;
-    case "labels":
-      return <LabelSettingsPanel {...props} />;
     case "allow_deny":
     case "on_off":
       return <ChoiceControl {...props} />;
+    case "labels":
+      return <LabelSettingsPanel {...props} />;
   }
 }
 

@@ -8,9 +8,10 @@ row, but for the rows a build of the index that chose its own namespaces wrote i
 worker's name, which `clear_selection` turns back to the scan. Its build
 waits for a build slot and for room in the vector index memory budget
 (`server/core/vectors/index/budget.py`), as every index's does, and every index is
-turned off while that budget is 0: the build then drops every partition. The index
-holds a value row and a key row per version, and the recall check scores the two legs
-apart.
+turned off while that budget is 0: the build then drops every partition. The slots it
+counts include the document builds and each document copy under way
+(`vector_copy_backfill.held_flights`). The index holds a value row and a key row per
+version, and the recall check scores the two legs apart.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.knowledge.app import vector_copy_backfill
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.memory.store import vector_index as repo
@@ -53,6 +55,7 @@ MEMORY = build.Plane(
     parse_key=memory_index.parse_key,
     worn=memory_index.worn,
     indexes=INDEX_SPECS,
+    held_flights=vector_copy_backfill.held_flights,
     leg_of=memory_index.leg_of,
 )
 

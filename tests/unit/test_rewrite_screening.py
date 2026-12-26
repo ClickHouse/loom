@@ -60,6 +60,11 @@ def _controls_row(policy: str, patterns: list[str], source_id: str = "s-zoom") -
         "version": 1,
         "secret_policy": policy,
         "secret_allow_patterns": patterns,
+        "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
     }
 
 

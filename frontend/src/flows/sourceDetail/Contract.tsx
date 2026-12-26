@@ -8,7 +8,7 @@ import { wordRows } from "../../lib/catalogCard";
 import { humanizeError } from "../../lib/errorWords";
 import { listTimeTitle } from "../../lib/format";
 import { useAbortableEffect, useMounted, useVisiblePoll } from "../../lib/hooks";
-import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
+import type { KnowledgeSourceDetail, KnowledgeSourceTableContract } from "../../lib/knowledgeSources";
 import { NotAppliedError, requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import {
@@ -34,6 +34,32 @@ const ADVICE_FIELDS = ["mode_advice"] as const;
 
 type Advice = { kind: "none" } | { kind: "error"; error: unknown } | { kind: "ready"; advice: ModeAdvice };
 
+const KIND_WORDS: Record<string, string> = { table: "Table", push: "Push" };
+const ACCESS_WORDS: Record<string, string> = { namespace: "namespace", per_document: "per document" };
+const DELETION_WORDS: Record<string, string> = {
+  column: "marked rows",
+  snapshot: "snapshot",
+  listing: "complete listing",
+};
+
+/** The contract line: "Table contract 1 · Access: per document · Deletion: snapshot". A
+ *  value this dashboard has no words for is shown as the server wrote it. */
+function contractLine(c: KnowledgeSourceTableContract): string {
+  const kind = KIND_WORDS[c.kind] ?? c.kind;
+  const access = ACCESS_WORDS[c.access] ?? c.access;
+  const deletion = DELETION_WORDS[c.deletion_mode] ?? c.deletion_mode;
+  return `${kind} contract ${c.contract} · Access: ${access} · Deletion: ${deletion}`;
+}
+
+/** The line under it when the last turn's checks failed: the check and what it found, which
+ *  the server answers a namespace admin alone. */
+function failedLine(c: KnowledgeSourceTableContract): string {
+  if (!c.kit_check) return "Contract check failed";
+  return c.kit_detail
+    ? `Contract check failed: ${c.kit_check} — ${c.kit_detail}`
+    : `Contract check failed: ${c.kit_check}`;
+}
+
 /** "3 proven, 1 not proven": what a report proved of the words claimed. */
 function countsLine(words: Record<string, WordView>): string {
   const { claimed } = wordRows(words);
@@ -41,11 +67,12 @@ function countsLine(words: Record<string, WordView>): string {
   return `${proven} proven, ${claimed.length - proven} not proven`;
 }
 
-/** A source's contract, for the place's administrator: its words, link pattern, terms,
- *  credential mode, each data set's mode with the admin's choice, the deletion action, the
- *  last qualification with Qualify, and the revision of its spec that waits for approval.
- *  Below it, the card's mode advice. A change hands the details back to the dialog
- *  (`onChanged`), which reads the source and the list again. */
+/** A source's contract, for the place's administrator: the table contract a table or push
+ *  source's reader declares and whether its last turn's checks passed; its words, link
+ *  pattern, terms, credential mode, each data set's mode with the admin's choice, the
+ *  deletion action, the last qualification with Qualify, and the revision of its spec that
+ *  waits for approval. Below it, the card's mode advice. A change hands the details back to
+ *  the dialog (`onChanged`), which reads the source and the list again. */
 export function Contract({
   org,
   namespace,
@@ -92,6 +119,7 @@ export function Contract({
   const [polled, setPolled] = useState<{ from: KnowledgeSourceDetail; detail: KnowledgeSourceDetail } | null>(null);
   const shown = polled?.from === detail ? polled.detail : detail;
   const contract = shown.contract;
+  const table = shown.table_contract;
 
   const [wait, setWait] = useState<Wait | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -166,10 +194,16 @@ export function Contract({
   const busy = wait?.phase === "asking" || wait?.phase === "waiting";
   return (
     <div className="space-y-3">
+      {table && (
+        <div className="flex flex-col gap-1 text-sm">
+          <p>{contractLine(table)}</p>
+          {table.kit_passed === false && <p className="text-danger">{failedLine(table)}</p>}
+        </div>
+      )}
       <p role="status" className="m-0 min-h-5 text-sm">
         {said}
       </p>
-      {contract === undefined && <p className="text-sm text-text-muted">{CONTRACT_ABSENT}</p>}
+      {contract === undefined && !table && <p className="text-sm text-text-muted">{CONTRACT_ABSENT}</p>}
       {contract === null && <p className="text-sm text-text-muted">{CONTRACT_UNREAD}</p>}
       {contract && (
         <>

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,6 +33,7 @@ from server.observability import ledger
 from server.settings import settings
 from server.transport import http as http_transport
 from tests.unit.principals import principal
+from tests.unit.served_routes import flattened
 
 # The header the fixture's inner layer answers 403 on, before any route runs.
 _REFUSE = "X-Test-Refuse"
@@ -416,12 +416,6 @@ def test_a_route_reached_with_no_request_id_is_tagged_with_its_operation_alone(
     assert tags == ["me.ping"]
 
 
-def _routes(routes: list[Any]) -> Iterator[Any]:
-    for route in routes:
-        included = getattr(route, "original_router", None)
-        yield from _routes(included.routes) if included is not None else (route,)
-
-
 @pytest.mark.skipif(os.environ.get("LOOM_SKIP_APP_IMPORT") == "1", reason="app import disabled")
 def test_every_caller_api_route_of_the_server_files_its_own_operation(
     events: list, tags: list[str], monkeypatch: pytest.MonkeyPatch
@@ -433,7 +427,7 @@ def test_every_caller_api_route_of_the_server_files_its_own_operation(
     from server.main import app
     from server.settings import settings
 
-    me_routes = [r for r in _routes(app.routes) if getattr(r, "path", "").startswith("/v1/me/")]
+    me_routes = [r for r in flattened(app.routes) if getattr(r, "path", "").startswith("/v1/me/")]
     assert all(isinstance(r, APIRoute) for r in me_routes)
     assert {me_callers.route_operation(r.path) for r in me_routes} == ME_OPERATIONS
     assert len(me_routes) == len(ME_OPERATIONS)

@@ -367,6 +367,7 @@ async def test_a_coalesced_set_against_a_pinned_row_raises_as_alone(agent: Agent
     [
         ("skipped_pinned", "pinned", "PINNED_CONFLICT", 409),
         ("skipped_locked", "locked", "LOCKED", 423),
+        ("skipped_protected", "memory_protected", "LOCKED", 423),
         ("skipped_review_required", "review_required", "KEY_HOLDS_FACT", 409),
     ],
 )
@@ -392,11 +393,10 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
 
 async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> None:
     """Fails when a coalesced set the namespace's review rule stored as a proposal
-    comes back without `status: "proposed"` and the advisory line memory.set alone
-    answers: the caller's next recall does not return what it wrote. A duplicate, and
+    comes back without `status: "proposed"` and a notice that an admin must accept it: the caller's next recall does not return what it wrote. A duplicate, and
     a set that wrote nothing, wait for nobody and carry neither; the duplicate answers
     the status its row holds."""
-    from server.memory.domain.review_policy import SET_ADVISORY
+    from server.memory.domain.review_policy import MEMBER_ADVISORY
 
     t: Any = agent.transport
     t.row_verdicts = {"d": "duplicate"}
@@ -411,7 +411,7 @@ async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> Non
     # The first two sets went alone, and the server answered them itself.
     waiting = {k: (r.get("status"), r.get("advisories")) for k, r in by_key.items() if k in "cde"}
     assert waiting == {
-        "c": ("proposed", [SET_ADVISORY, "the value looks base64"]),
+        "c": ("proposed", [MEMBER_ADVISORY, "the value looks base64"]),
         "d": ("duplicate", None),
         "e": (None, None),
     }
@@ -589,6 +589,17 @@ async def test_a_set_with_point_only_fields_is_never_coalesced(agent: Agent) -> 
     assert {p["memory_key"] for p in sets} == {"a", "b", "c", "d"}
     bulk = [p for path, p in t.calls if path == "/v1/memory.bulk_set"]
     assert len(bulk) == 1 and [e["memory_key"] for e in bulk[0]["entries"]] == ["e", "f"]
+
+
+def test_a_coalesced_set_carries_no_entry_field_a_bulk_answer_must_prove() -> None:
+    """Fails when an entry field whose application `memory.bulk_set`'s answer proves (the
+    label fields) joins the fields a coalesced set carries: against a server a release
+    behind, the not-applied error of the flush would reach every set of it."""
+    from loom.memory import _BULK_ENTRY_KEYS
+    from loom.ops import APPLIED_FIELDS
+
+    proven = {f.removeprefix("entries[].") for f in APPLIED_FIELDS["memory.bulk_set"]}
+    assert "labels" in proven and not proven & _BULK_ENTRY_KEYS
 
 
 async def test_different_identities_keep_separate_windows(agent: Agent) -> None:

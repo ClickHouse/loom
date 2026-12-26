@@ -20,7 +20,7 @@ from .mcp_client import (
     MCPSourceClient,
     MCPSourceConfig,
     MCPSourceError,
-    _endpoint_url,
+    endpoint_url,
 )
 from .protocol import (
     AccountBinding,
@@ -65,7 +65,7 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 def _endpoint(value: str) -> bool:
     """Whether value is an `https` URL spelled as a profile's MCP endpoint must be."""
     try:
-        _endpoint_url(value)
+        endpoint_url(value)
     except MCPSourceError:
         return False
     return True
@@ -75,7 +75,7 @@ def _loopback(value: str) -> bool:
     """Whether value is an `http` URL under the endpoint spelling whose host is written
     exactly as one of the loopback names: the redirect address of a local install."""
     try:
-        _endpoint_url(value, scheme="http")
+        endpoint_url(value, scheme="http")
     except MCPSourceError:
         return False
     authority = urlsplit(value).netloc
@@ -360,7 +360,8 @@ class DirectBackend:
         profiles: tuple[ApprovedProfile, ...],
         watches: WatchRegistry | None = None,
     ) -> None:
-        # Startup refuses an empty, oversized or duplicated profile list.
+        # Startup refuses an oversized or duplicated profile list, and an empty one
+        # unless the worker serves live operations.
         self._store = store
         self._watches = watches
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
@@ -406,6 +407,22 @@ class DirectBackend:
             binding.org, binding.profile_digest, binding.connection_id
         )
         return _MCPReader(record, profile, await self._token(record, profile), self._watches)
+
+    async def bearer_for(self, account: AccountBinding) -> MCPBearer | None:
+        """The credential of a person's own account, for a live operation that reads as
+        them: the record must be the account's current one, owned by the person the
+        grant names, and its token is loaded, refreshed and checked as a read's is."""
+        record, profile = await self._resolve(
+            account.org, account.profile_digest, account.connection_id
+        )
+        binding = record.binding
+        if (binding.worker_id, binding.owner, binding.generation) != (
+            account.worker_id,
+            account.requester,
+            account.connection_generation,
+        ):
+            raise ReadFailure("denied")
+        return _bearer(record, profile, await self._token(record, profile))
 
     async def current(self, binding: ReadBinding | AccountBinding) -> ConnectionBinding:
         """The binding record alone: the recheck before each upstream request reads no

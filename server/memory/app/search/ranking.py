@@ -161,7 +161,7 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
     """Pluggable rerank: if the request or namespace names a reranker, send the pool's rows
     that no identifier pin holds to it; it returns a permutation of them (the input order
     when it fails). Yields to chronological_intent (the date-sort above owns the order)."""
-    from server.memory.app.rerank import RerankCandidate, rerank
+    from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank
 
     input = ctx.input
     if not (ctx.endpoint and ctx.all_hits and not ctx.chronological_intent):
@@ -193,7 +193,8 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
             prompt_template=ctx.prompt_template,
             query=input.query,
             candidates=candidates,
-            timeout_s=settings.memory_search_rerank_timeout_s,
+            org=input.org,
+            timeout_s=endpoint_timeout_s(ctx.endpoint, settings.memory_search_rerank_timeout_s),
         )
     # Candidates map back to their hits by identity: extraction writes a key once per
     # session, so a key names several hits.

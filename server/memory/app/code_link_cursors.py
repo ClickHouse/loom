@@ -11,6 +11,9 @@ The worker's state namespace (`memory_links.MEMORY_CURSOR_NS`, org '') holds:
   `loom.memory` still to rescan, with the identity its rescan has read to (`after`);
 - `revisions`: the first pass has run. The pass then drops the view that fills the queue,
   as a later boot or migrate run does (`server.core.schema.link_queue_view`).
+A key names one scope (`state_keys.scope_key`). A `seq/` or `rescan/` key whose first
+part is no org's names none (`state_keys.scope_of`): the worker reads none, and deletes
+one only when that part names no live org (`drop_deleted_orgs`).
 Only the worker writes them, under its `code_links/queue` lease, which the erasure steps
 of the link tables also take.
 """
@@ -33,13 +36,13 @@ from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.ch_params import fitting
 from server.core.schema import link_queue_view
+from server.core.state_keys import scope_of
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_links
 from server.memory.domain.code_link_keys import (
     RESCAN_PREFIX,
     SEQ_PREFIX,
     rescan_key,
-    scope_of,
     seq_key,
 )
 from server.memory.store import code_links as store
@@ -133,7 +136,7 @@ class _State:
 
     keys: dict[str, str]
     cursors: dict[Scope, SeqCursor]
-    entries: dict[str, str]  # rescan key -> its value
+    entries: dict[Scope, str]  # a range to rescan -> its entry's value
 
     @classmethod
     async def read(cls) -> _State:
@@ -141,19 +144,15 @@ class _State:
         # whichever replica answers.
         with sequential_reads():
             keys = await code.worker_cursors("", namespace=NS)
-        cursors = {
-            scope_of(k, SEQ_PREFIX): SeqCursor.from_json(v)
-            for k, v in keys.items()
-            if k.startswith(SEQ_PREFIX)
-        }
-        entries = {k: v for k, v in keys.items() if k.startswith(RESCAN_PREFIX)}
-        return cls(keys, cursors, entries)
+        cursors = {s: SeqCursor.from_json(v) for s, v in _scoped(keys, SEQ_PREFIX).items()}
+        return cls(keys, cursors, _scoped(keys, RESCAN_PREFIX))
 
     def cursor(self, scope: Scope) -> SeqCursor:
         return self.cursors.get(scope) or SeqCursor()
 
-    async def write_entries(self, values: Mapping[str, str]) -> None:
-        await code.write_worker_cursors(values, namespace=NS)
+    async def write_entries(self, values: Mapping[Scope, str]) -> None:
+        keyed = {rescan_key(*scope): v for scope, v in values.items()}
+        await code.write_worker_cursors(keyed, namespace=NS)
         self.entries.update(values)
 
     async def write_cursors(self, cursors: Mapping[Scope, SeqCursor]) -> None:
@@ -164,9 +163,27 @@ class _State:
     async def delete(self, keys: Collection[str]) -> None:
         await code.delete_worker_cursors(sorted(keys), namespace=NS)
         for k in keys:
-            self.entries.pop(k, None)
-            if k.startswith(SEQ_PREFIX):
-                self.cursors.pop(scope_of(k, SEQ_PREFIX), None)
+            if (entry := scope_of(k, RESCAN_PREFIX)) is not None:
+                self.entries.pop(entry, None)
+            if (cursor := scope_of(k, SEQ_PREFIX)) is not None:
+                self.cursors.pop(cursor, None)
+
+
+def _scoped(keys: Mapping[str, str], prefix: str) -> dict[Scope, str]:
+    """scope -> value of the keys under `prefix` that name one (`scope_of`)."""
+    scoped = ((scope_of(k, prefix), v) for k, v in keys.items() if k.startswith(prefix))
+    return {scope: v for scope, v in scoped if scope is not None}
+
+
+def _unscoped(keys: Collection[str]) -> dict[str, str]:
+    """key -> the part before its first `/`, as written, of the `seq/` and `rescan/` keys
+    that name no scope (`scope_of`)."""
+    return {
+        k: k[len(prefix) :].partition("/")[0]
+        for prefix in (SEQ_PREFIX, RESCAN_PREFIX)
+        for k in keys
+        if k.startswith(prefix) and scope_of(k, prefix) is None
+    }
 
 
 async def link_revisions(
@@ -242,7 +259,7 @@ async def _first_pass(batch: int, state: _State) -> tuple[dict[Scope, int], floa
         # cell-wide scan restarts (`workers.code_links.Backfill()`), as the reader would.
         await code.set_link_cursor("backfill", "{}", namespace=NS)
         state.keys["backfill"] = "{}"
-    await state.write_entries({rescan_key(*scope): rescan_value(None) for scope in named})
+    await state.write_entries({scope: rescan_value(None) for scope in named})
     generations = await _at_watermarks(state, marks, clock, batch)
     await code.set_link_cursor(MARKER, "1", namespace=NS)
     await _drop_queue_view()
@@ -294,20 +311,21 @@ async def rewind_after_restore() -> int:
     a cursor would pass unread; the rescan relinks, or unlinks, the rows ClickHouse holds
     of revisions the restore lost. A cursor at or below its generation read only what the
     restore kept, and stays, as does the marker; so does a deleted org's, which the next
-    pass deletes. Returns how many cursors it deleted."""
+    pass deletes, and a key that names no scope (`scope_of`). Returns how many cursors it
+    deleted."""
     with sequential_reads():
         keys = await code.worker_cursors(SEQ_PREFIX, namespace=NS)
     generations, _ = await pg_memory.link_generations()
     live = {org for org, _ in generations}  # a deleted org's keys go at the next pass
-    over = []
-    for k, v in keys.items():
-        scope = scope_of(k, SEQ_PREFIX)
-        if scope[0] in live and SeqCursor.from_json(v).seq > generations.get(scope, 0):
-            over.append(k)
+    over = [
+        scope
+        for scope, v in _scoped(keys, SEQ_PREFIX).items()
+        if scope[0] in live and SeqCursor.from_json(v).seq > generations.get(scope, 0)
+    ]
     if over:
-        entries = {rescan_key(*scope_of(k, SEQ_PREFIX)): rescan_value(None) for k in over}
+        entries = {rescan_key(*scope): rescan_value(None) for scope in over}
         await code.write_worker_cursors(entries, namespace=NS)
-        await code.delete_worker_cursors(over, namespace=NS)
+        await code.delete_worker_cursors([seq_key(*scope) for scope in over], namespace=NS)
     return len(over)
 
 
@@ -335,10 +353,13 @@ class _RevisionPass:
         """Delete the cursors and entries of every org the generation read returned no
         namespace of: a deleted org's, whose scope rows stay and whose name is never used
         again, so none is written again. Judged by org: a live org's entry for a namespace
-        with no scope row stays."""
+        with no scope row stays. A key that names no scope goes too when the part before
+        its first `/` names no org of the read: nothing else deletes a deleted org's, and
+        the worker reads none of them."""
         live = {org for org, _ in self.generations}
         keys = [seq_key(*s) for s in self.state.cursors if s[0] not in live]
-        keys += [k for k in self.state.entries if scope_of(k, RESCAN_PREFIX)[0] not in live]
+        keys += [rescan_key(*s) for s in self.state.entries if s[0] not in live]
+        keys += [k for k, org in _unscoped(self.state.keys).items() if org not in live]
         if keys:
             await self.state.delete(keys)
 
@@ -354,7 +375,7 @@ class _RevisionPass:
         if {tuple(r) for r in configured} == known:
             return
         if orgs := {r[0] for r in configured if tuple(r) not in known}:
-            await self.state.write_entries({rescan_key(org): rescan_value(None) for org in orgs})
+            await self.state.write_entries({(org, ""): rescan_value(None) for org in orgs})
             scopes = [s for s in self.state.cursors if s[0] in orgs and s in self.generations]
             cursors = {}
             for m in await self._marks(scopes):
@@ -388,7 +409,7 @@ class _RevisionPass:
         if not marks:
             return
         scopes = [(m.org, m.namespace) for m in marks]
-        await self.state.write_entries({rescan_key(*s): rescan_value(None) for s in scopes})
+        await self.state.write_entries({s: rescan_value(None) for s in scopes})
         cursors = {}
         for m in marks:
             old = self.state.cursor((m.org, m.namespace))
@@ -449,7 +470,7 @@ class _RevisionPass:
         passed = [
             s for s, c in cursors.items() if self.state.cursor(s).seq < page.floors[s] <= c.seq
         ]
-        await self.state.write_entries({rescan_key(*s): rescan_value(None) for s in passed})
+        await self.state.write_entries({s: rescan_value(None) for s in passed})
         await self.state.write_cursors(cursors)
         return [s for s in scopes if self.state.cursor(s).behind(self.generations[s])]
 
@@ -469,55 +490,51 @@ class _RevisionPass:
         """Rescan pages over the entries in (org, namespace) order, at least one a pass,
         each a fixed number of statements that saves its progress; a refused org's entries
         are passed over and kept."""
-        todo = sorted(
-            (k for k in self.state.entries if self.takes(scope_of(k, RESCAN_PREFIX)[0])),
-            key=lambda k: scope_of(k, RESCAN_PREFIX),
-        )
+        todo = sorted(s for s in self.state.entries if self.takes(s[0]))
         once = True
         while todo and (once or time.monotonic() < deadline):
             once = False
             todo = await self._rescan_page(todo)
 
-    def _next_group(self, keys: list[str]) -> tuple[list[str], tuple[str, ...] | None]:
+    def _next_group(self, ranges: list[Scope]) -> tuple[list[Scope], tuple[str, ...] | None]:
         """The entries the next rescan page reads, and the identity they were read to: the
         first alone when its read has started, else it and the next entries not started, up
         to `batch` of them and as many as one parameter carries, read as one range."""
-        after = rescan_after(self.state.entries[keys[0]])
+        after = rescan_after(self.state.entries[ranges[0]])
         if after is not None:
-            return keys[:1], after
+            return ranges[:1], after
         group = []
-        for key in keys[: self.batch]:
-            if rescan_after(self.state.entries[key]) is not None:
+        for scope in ranges[: self.batch]:
+            if rescan_after(self.state.entries[scope]) is not None:
                 break
-            group.append(key)
-        return group[: len(fitting([scope_of(k, RESCAN_PREFIX) for k in group]))], None
+            group.append(scope)
+        return fitting(group), None
 
-    async def _rescan_page(self, keys: list[str]) -> list[str]:
-        """Read up to `batch` identities, in identity order, of the next entries of `keys`
+    async def _rescan_page(self, ranges: list[Scope]) -> list[Scope]:
+        """Read up to `batch` identities, in identity order, of the next entries of `ranges`
         (`_next_group`), from where they were read to, in a fixed number of statements; link
         them, then delete each entry read to its end and note where the page stopped in the
         entries that hold its last identity. Returns the entries still to read."""
-        group, after = self._next_group(keys)
-        scopes = [scope_of(k, RESCAN_PREFIX) for k in group]
+        group, after = self._next_group(ranges)
         with sequential_reads():  # sees every row published before the watermarks
             idents, heads = await store.rescan_page(
-                scopes, after, self.batch, code.code_namespaces()
+                group, after, self.batch, code.code_namespaces()
             )
         if idents:
             await code_links.link_identities(idents, heads, self.result, refused=self.refused)
         # a full page stopped at its last identity: the ranges before it are read
         last = idents[-1] if len(idents) == self.batch else None
-        done: set[str] = set()
-        reached: dict[str, str] = {}
-        for k, s in zip(group, scopes, strict=True):
-            if last is None or _before(s, last):
-                done.add(k)
-            elif _holds(s, last):
-                reached[k] = rescan_value(last)
+        done: set[Scope] = set()
+        reached: dict[Scope, str] = {}
+        for scope in group:
+            if last is None or _before(scope, last):
+                done.add(scope)
+            elif _holds(scope, last):
+                reached[scope] = rescan_value(last)
         await self.state.write_entries(reached)
         if done:
-            await self.state.delete(done)
-        return [k for k in keys if k not in done]
+            await self.state.delete([rescan_key(*scope) for scope in done])
+        return [scope for scope in ranges if scope not in done]
 
     def report(self) -> None:
         """The pass's outcome: how many revisions it read, the namespaces it left behind

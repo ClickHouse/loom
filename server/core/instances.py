@@ -49,7 +49,7 @@ import os
 import socket
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -69,9 +69,8 @@ from server.core import (
 )
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import get_client, heartbeat_slot, query_tag, set_query_tag
+from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.core.election_fence import Term
-from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -131,6 +130,10 @@ _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at onc
 _live: tuple[float, list[dict[str, Any]]] | None = None
 _live_seq = 0
 _live_cached_seq = 0
+# Until when (monotonic) `live_replicas_at` answers None without a read: a read that failed
+# or named no live replica is kept one heartbeat, so a gate asked on every request adds no
+# read a request while the heartbeats cannot be read.
+_unread_until = -math.inf
 
 
 def _this_process() -> tuple[int, str, datetime]:
@@ -175,7 +178,7 @@ def row(*, stopped: bool = False) -> dict[str, Any]:
         "serving": int(
             bool(settings.serves_traffic)
             and not readiness.draining()
-            and not deployment_config.drift()
+            and not deployment_config.drifted()
             and not cell.gate_reason()
         ),
         "workers_lease": _workers_lease(),
@@ -333,8 +336,11 @@ async def read_carried_participants(
     return out
 
 
-async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
-    """Newest live beat per process. Ordinary reads cache this process's kind; security
+async def read_live(
+    ch: Any, *, all_deployments: bool = False, cache: bool = True
+) -> list[dict[str, Any]]:
+    """Newest live beat per process. Ordinary reads cache this process's kind
+    (`live_rows`), but for a caller that keeps its own read (`cache` off); security
     checks can include every process sharing the database."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1
@@ -347,7 +353,7 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
         )
     else:
         out = await _read_live_keeper(ch, all_deployments)
-    if not all_deployments and seq >= _live_cached_seq:
+    if cache and not all_deployments and seq >= _live_cached_seq:
         _live_cached_seq = seq
         _live = (time.monotonic(), out)
     return out
@@ -423,38 +429,6 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     return int(row["newest_age_ms"]), bool(row["live"])
 
 
-async def fleet_state(ch: Any, migration: int) -> bool | None:
-    """Whether every live replica, in every deployment, runs `migration` or later; None
-    when the heartbeats cannot be read or name no live replica. For a caller that must
-    tell a fleet that cannot be read from one that is behind: one that decides what to
-    retire."""
-    try:
-        live = await read_live(ch, all_deployments=True)
-        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
-    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
-        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return None
-
-
-# How long a process keeps the fleet's answer for one migration: a gate asked on every
-# request reads the heartbeats once per period.
-FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=64)
-
-
-async def fleet_at_cached(migration: int) -> bool:
-    """Whether every live replica runs `migration` or later (`fleet_state`), kept
-    `FLEET_CACHE_S` per migration in this process. A fleet that cannot be read answers
-    False and is kept for no later call."""
-    ready = _fleet.get(migration, MISS)
-    if ready is MISS:
-        ready = await fleet_state(get_client(), migration)
-        if ready is None:
-            return False
-        _fleet.put(migration, ready)
-    return bool(ready)
-
-
 def live_rows() -> list[dict[str, Any]]:
     """The live rows as of the last read; none before the first read or once
     that read is older than the live window (its store unreachable)."""
@@ -463,13 +437,40 @@ def live_rows() -> list[dict[str, Any]]:
     return _live[1]
 
 
-def every_live_replica_at(migration: int) -> bool:
+def every_row_at(rows: Iterable[Mapping[str, Any]], migration: int) -> bool:
+    """Whether the process of each live row runs `migration` or later."""
+    return all(int(r["schema_version"] or 0) >= migration for r in rows)
+
+
+def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | None = None) -> bool:
     """Whether every live replica of this deployment runs `migration` or later, as of
-    the last read. A table that migration adds is written only then: an older replica's
-    erasure has no step for it, so a row written while one serves could outlive an
-    erasure it runs. Unknown (no recent heartbeat read) counts as no."""
+    the last read, or of `live`, a caller's own read. A table that migration adds is
+    written only then: an older replica's erasure has no step for it, so a row written
+    while one serves could outlive an erasure it runs. Unknown (no recent heartbeat
+    read) counts as no."""
+    live = live_rows() if live is None else live
+    return bool(live) and every_row_at(live, migration)
+
+
+async def live_replicas_at(ch: Any, migration: int) -> bool | None:
+    """`every_live_replica_at` for a caller that tells a fleet behind from one it cannot
+    read: as of the last read, or of one made now when that one is stale; None when
+    neither names a live replica, which is kept one heartbeat."""
+    global _unread_until
     live = live_rows()
-    return bool(live) and all(int(r["schema_version"] or 0) >= migration for r in live)
+    if live:
+        return every_row_at(live, migration)
+    if time.monotonic() < _unread_until:
+        return None
+    try:
+        live = await read_live(ch)
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, None
+        log.debug("live replicas not read: %s", type(e).__name__)
+        live = []
+    if not live:
+        _unread_until = time.monotonic() + float(settings.instance_heartbeat_seconds)
+        return None
+    return every_row_at(live, migration)
 
 
 def live_hosts() -> int | None:
@@ -660,10 +661,11 @@ def copy_step(ch: Any) -> mode_steps.Step:
 
 
 def _reset_for_tests() -> None:
-    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat
+    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat, _unread_until
     _live = None
     _live_seq = 0
     _live_cached_seq = 0
+    _unread_until = -math.inf
     _pruned_at = -math.inf
     _on_beat = _no_read
 

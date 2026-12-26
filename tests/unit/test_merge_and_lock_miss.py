@@ -140,14 +140,15 @@ async def test_postgres_key_candidates_are_bounded_metadata_in_the_store(monkeyp
         assert projection.count(",") == 6  # Six fields; coalesce has one comma.
         assert "memory_id, agent, user_id, session_id, version," in projection
         assert "coalesce(row->>'status', 'active') AS status" in projection
-        assert "org = $1 AND namespace = $2 AND memory_key = $3" in sql
+        assert "org = $1 AND memory_key = $2" in sql
         assert "row->>'tombstoned_at' IS NULL" in sql
         assert "coalesce(row->>'status', 'active') IN ('active', 'duplicate', 'conflicted')" in sql
-        assert "agent = $4 AND user_id = $5 AND session_id = $6" in sql
+        assert "agent = $3 AND user_id = $4 AND session_id = $5" in sql
+        assert "(namespace = ANY($6::text[]))" in sql
         assert "user_id = $7 AND session_id = $8" in sql
         assert sql.endswith("ORDER BY version DESC LIMIT 10")
         assert "expires_at" not in sql
-        assert args == ("test", "personal", "k", "cursor", "u", "s", "u", "s")
+        assert args == ("test", "k", "cursor", "u", "s", ["personal"], "u", "s")
         return [
             dict(
                 memory_id=memory_id,

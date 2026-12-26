@@ -26,11 +26,12 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
-  accessListsEnforced,
+  accessListsState,
   assignSource,
   inspectKnowledgeSource,
   previewAssignment,
   updateKnowledgeSource,
+  type AccessLists,
   type AssignmentPreview,
   type SourceAssignment,
 } from "../api/knowledgeSources";
@@ -65,6 +66,17 @@ import {
 import { isOpAbsentNotMissing } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import {
+  anyRefused,
+  EMPTY_MAIL,
+  MAIL_WORDS,
+  mailboxLines,
+  mailboxRefusals,
+  mailFields,
+  MailSourceFields,
+  mailUnapplied,
+  type MailDraft,
+} from "./MailSourceFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The server's bounds on an assignment's items. The checks made here only save a round
@@ -212,6 +224,26 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
   };
 }
 
+/** Whether a source may be assigned as mirrored (`accessListsState`), read once; `pending`
+ *  while it is out or unread, so no switch to lists is offered before an answer. */
+function useAccessLists(): AccessLists {
+  const [lists, setLists] = useState<AccessLists>("pending");
+  useAbortableEffect(async (signal, live) => {
+    try {
+      const state = await accessListsState(signal);
+      if (live()) setLists(state);
+    } catch {
+      /* unread: the choice stays unavailable */
+    }
+  }, []);
+  return lists;
+}
+
+/** Why the lists choice is unavailable: mirrored sources off, or a replica behind. */
+function listsUnavailable(lists: AccessLists): string {
+  return lists === "off" ? ASSIGN_WORDS.mirroredOff : ASSIGN_WORDS.needsFleet;
+}
+
 /** Whether a refused save is a widening whose review no longer holds, or that was sent
  *  without one: the review is run again. */
 function reviewAgain(e: unknown): boolean {
@@ -254,16 +286,9 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const [access, setAccess] = useState<"namespace" | "mirrored">("namespace");
   const [trust, setTrust] = useState("");
   const [trustUnit, setTrustUnit] = useState<"hours" | "minutes">("hours");
-  // Whether every replica stores access lists; until it is read, no switch to lists is offered.
-  const [listsReady, setListsReady] = useState(false);
-  useAbortableEffect(async (signal, live) => {
-    try {
-      const ready = await accessListsEnforced(signal);
-      if (live()) setListsReady(ready);
-    } catch {
-      /* unread: the choice stays unavailable */
-    }
-  }, []);
+  // Whether a switch to lists is offered; until it is read, none is.
+  const lists = useAccessLists();
+  const listsReady = lists === "enforced";
   // The review in flight, for a dialog closed under it.
   const review = useRef<AbortController | null>(null);
   useEffect(() => () => review.current?.abort(), []);
@@ -585,7 +610,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
                   value: "mirrored",
                   label: ASSIGN_WORDS.listedPeople,
                   // A source that is mirrored already keeps the choice it holds.
-                  unavailable: stored === "namespace" && !listsReady ? ASSIGN_WORDS.needsFleet : undefined,
+                  unavailable: stored === "namespace" && !listsReady ? listsUnavailable(lists) : undefined,
                 },
               ]}
             />
@@ -772,6 +797,8 @@ export function AssignedSourceCreate({
   const id = useId();
   const expired = useStore((s) => s.sessionExpired);
   const [shown, setShown] = useState<Reviewed | null>(null);
+  // A mail source's mailboxes and attestations: kept here, so another account starts clear.
+  const [mail, setMail] = useState<MailDraft>(EMPTY_MAIL);
   // What the last call or the last read of the audience said, with the request it was said
   // of. `self`: the server refused the worker subject, so its field says it too; `trust`:
   // it refused the bound, which its field says alone.
@@ -782,16 +809,9 @@ export function AssignedSourceCreate({
     self?: boolean;
     trust?: boolean;
   } | null>(null);
-  // Whether every replica stores access lists; until it is read, a mirrored source is not offered.
-  const [listsReady, setListsReady] = useState(false);
-  useAbortableEffect(async (signal, live) => {
-    try {
-      const ready = await accessListsEnforced(signal);
-      if (live()) setListsReady(ready);
-    } catch {
-      /* unread: the choice stays unavailable */
-    }
-  }, []);
+  // Whether a mirrored source is offered; until it is read, none is.
+  const lists = useAccessLists();
+  const listsReady = lists === "enforced";
   const reader = draft.reader.trim();
   const owner = OWNER_READERS.includes(reader);
   // The namespace's webhooks that take the erasure notice, read once a table or push reader
@@ -844,8 +864,10 @@ export function AssignedSourceCreate({
   const trustInvalid = mirrored && draft.trust.trim() !== "" && trust === null;
   // A mirrored source lists everything on each pass, so it asks for no changes alone.
   const since = listed && draft.changedSince && !mirrored;
+  const mailed = mailFields(mail);
   // The local rules only save a round trip the server would refuse.
   const body: SourceAssignment | null =
+    mailed === null ||
     sourceNameProblem(name) ||
     !worker ||
     !reader ||
@@ -870,6 +892,7 @@ export function AssignedSourceCreate({
           paused: draft.paused,
           ...(owner && draft.ownerWebhook ? { owner_webhook: draft.ownerWebhook } : {}),
           ...(owner && draft.derived ? { derived: true } : {}),
+          ...mailed,
           // Left out for everyone in the namespace: a new source reads `namespace` then.
           ...(mirrored
             ? {
@@ -899,7 +922,10 @@ export function AssignedSourceCreate({
   const change = (next: Partial<AssignmentDraft>) => onDraft({ ...draft, ...next });
 
   const refused = (e: unknown, of: string, saving: boolean) => {
-    const refusal = refusalOf(e, saving);
+    const mailboxes = mailboxRefusals(e);
+    const refusal: ReturnType<typeof refusalOf> = mailboxes
+      ? { words: mailboxes.join(" "), dropped: true }
+      : refusalOf(e, saving);
     setSaid({ request: of, words: refusal.words, as: "alert", self: refusal.self, trust: refusal.trust });
     if (refusal.dropped) setShown(null);
     if (refusal.self) setFocusOn("subject");
@@ -918,7 +944,11 @@ export function AssignedSourceCreate({
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
       if (running.signal.aborted) return;
       const rule = accessRuleWords(out.access_rule, noun);
-      const savable = out.created && rule.stated;
+      // A refused mailbox is not saved: the review names each one and its rule. Nor is a
+      // mail source a server a release behind would take as a plain one.
+      const refusedMailbox = anyRefused(out.mailboxes);
+      const unapplied = mailUnapplied(body, out);
+      const savable = out.created && rule.stated && !refusedMailbox && !unapplied;
       setShown({
         key: reviewKey,
         body,
@@ -927,7 +957,15 @@ export function AssignedSourceCreate({
           ? [ASSIGN_WORDS.alreadyAssigned(body.name)]
           : !rule.stated
             ? [ASSIGN_WORDS.ruleUnstated]
-            : [rule.policy, ...rule.limits, ...copyLines(out), ASSIGN_WORDS.named(out.item_count, listed)],
+            : [
+                rule.policy,
+                ...rule.limits,
+                ...copyLines(out),
+                ASSIGN_WORDS.named(out.item_count, listed),
+                ...mailboxLines(out.mailboxes),
+                ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
+                ...(unapplied ? [MAIL_WORDS.unapplied] : []),
+              ],
         savable,
         bounds: boundsOf(out),
       });
@@ -971,7 +1009,10 @@ export function AssignedSourceCreate({
       const out = await assignSource({ org, namespace }, sent);
       if (!mounted.current) return;
       const saved = out.name || sent.name;
-      if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
+      // A server a release behind took the mail fields as unknown: the source it made reads
+      // its items with no guard, which the admin must hear until they dismiss it.
+      if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");
       onAssigned?.(saved, to, true);
@@ -1129,6 +1170,7 @@ export function AssignedSourceCreate({
         )}
         <Note id={`${id}-items-note`}>{listed ? ASSIGN_WORDS.containerNote : IDS_NOTE}</Note>
       </div>
+      <MailSourceFields draft={mail} onDraft={setMail} disabled={busy} />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}
         value={mirrored ? "mirrored" : "namespace"}
@@ -1139,7 +1181,7 @@ export function AssignedSourceCreate({
           {
             value: "mirrored",
             label: ASSIGN_WORDS.listedPeople,
-            unavailable: listsReady ? undefined : ASSIGN_WORDS.needsFleet,
+            unavailable: listsReady ? undefined : listsUnavailable(lists),
           },
         ]}
       />

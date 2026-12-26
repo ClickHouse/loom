@@ -24,7 +24,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound, shards, tier_lags
+from server.code.app.index import erasing, history_bound, shards, tier_lags, twin_purge
+from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
@@ -38,9 +39,12 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
+from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
-from server.core import governance_journal, leases, org_registry, pg, pg_registry
+from server.core import leases, org_registry, pg, pg_registry
+from server.core.ch import own_write_reads
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -60,7 +64,7 @@ async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeIngestResult()
-    with record_pass("code_ingest") as rec, governance_journal.not_journalled("code.reindex"):
+    with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
             await _run(result, org, namespace)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
@@ -107,6 +111,8 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "dependents": result.dependents_reingested,
         "closure_resolved": result.closure_resolved,
         "unit_risk_rows": result.unit_risk_rows,
+        "registration_files": result.registration_files,
+        "registration_rows": result.registration_rows,
         "namespaces_walked": result.namespaces_walked,
         "read_hits": result.read_hits,
         "read_misses": result.read_misses,
@@ -201,10 +207,10 @@ async def _refresh_leases(
     repos: list[Any], result: CodeIngestResult
 ) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
     """The refresh lease of each entry, taken without waiting and kept renewed until the
-    block ends or gives it up (`_give_up`): the lease `code.refresh` takes, so this pass
-    and a refresh or another process never index one entry at once. An entry another
-    process holds waits for the next pass; one whose lease cannot be taken is an error of
-    this pass and waits too."""
+    block ends or gives it up (`_give_up`), so this pass never indexes an entry beside
+    another holder of that lease (`refresh_lease_name`). An entry another process holds
+    waits for the next pass; one whose lease cannot be taken is an error of this pass and
+    waits too."""
     from server.code.app.ingest import refresh_lease_name
 
     leased: dict[tuple[str, str], leases.Lease] = {}
@@ -506,15 +512,17 @@ async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:
 
 
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:
-    """`repos` less the self-registered entries a host without the sandbox must
-    not clone or fetch (`compiler_tier.unsandboxed_skip`); each one skipped is
-    named on the pass note. The pass runs git and the parser on an entry, never
-    its build or a dependency install, so it asks as a `git_only` caller."""
+    """`repos` less the entries this host must not clone or fetch now: one whose stored
+    token has not opened (`repos.token_refusal`), and a self-registered one a host
+    without the sandbox must not reach (`compiler_tier.unsandboxed_skip`); each one
+    skipped is named on the pass note. The pass runs git and the parser on an entry,
+    never its build or a dependency install, so it asks as a `git_only` caller."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
+    from server.code.domain.index.repos import token_refusal
 
     kept: list[Any] = []
     for cfg in repos:
-        if reason := unsandboxed_skip(cfg, "code_ingest", git_only=True):
+        if reason := token_refusal(cfg) or unsandboxed_skip(cfg, "code_ingest", git_only=True):
             result.note = f"{cfg.namespace}: {reason}"
         else:
             kept.append(cfg)
@@ -578,8 +586,9 @@ async def _run_repo(
 
         present, failed = await clone_in_background(cfg, repo)
         if failed:
-            result.errors.append(f"{cfg.label}: clone failed (retrying): {failed}")
-            result.tier_failed(cfg, "fetch", f"clone {cfg.git_remote}: {failed}")
+            remote, why = gitrepo.failed_read(cfg, failed)
+            result.errors.append(f"{cfg.label}: clone failed (retrying): {why}")
+            result.fetch_failed(cfg, "clone", remote, why)
         if not present:
             result.note = f"{cfg.label}: cloning into {git_dir}"
             return None
@@ -658,31 +667,24 @@ async def _steady_state(
 ) -> None:
     """The walk every pass owes an entry whose first index exists: retiring the
     paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, then the extractor re-chunk,
+    (`_drain_pending_unscheduled`), the reconcile heal, the purge of the prefix twin rows
+    FINAL no longer serves (`twin_purge`), the extractor re-chunk, then the registration
+    facts of the files whose facts were not read (`registration_fill.fill_registrations`),
     each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
     runs after the cursors, in `_post_steps`."""
-    for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
+    steps = (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile, twin_purge.maybe_purge)
+    for step in steps:
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
             return
     await _maybe_rechunk(repo, cfg, head, result, budget=budget)
+    await fill_registrations(repo, cfg, result, budget=budget)
 
 
 # (path, blob) pairs a backfill found unindexable, kept in the reconcile state so the
 # next measure skips them; the newest win when a namespace has more.
 _UNINDEXABLE_KEPT = 2000
-
-
-async def _scope_of(cfg: Any, head: str) -> Any:
-    """The entry's scope as a path predicate: under a configured prefix and not
-    refused by the path layers of its denylist (content rules need the bytes). A path
-    refused only as generated is in scope, as ingest keeps its declarations."""
-    from server.code.app.index import gitrepo
-    from server.code.app.index.denylist import load_denylist, takes_path
-
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 async def _tombstone_gone(
@@ -723,6 +725,37 @@ _RETIRE_SCAN_KEY = "retire_scan_after"
 _RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
+def _owed_head(state: dict[str, Any], head: str) -> str:
+    """A retry must use the same revision as the commit walk, even if the
+    mirror has moved on. An unversioned record belongs to the indexed head."""
+    from server.code.app.index.dependents import owed_revision
+    from server.code.domain.index.compiler_tiers import state_value
+
+    return owed_revision(state) or state_value(state, "git_head") or head
+
+
+async def _retry_owed(
+    repo: Any,
+    cfg: Any,
+    revision: str,
+    owed: dict[str, Any],
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> None:
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    with own_write_reads(), git_text_source(cfg.git_dir, revision):
+        await resolve_owed_dependents(
+            repo,
+            cfg,
+            revision,
+            owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
+            reraise=True,
+        )
+
+
 async def _settle_retired_dependents(
     repo: Any,
     cfg: Any,
@@ -739,18 +772,8 @@ async def _settle_retired_dependents(
     raised so the repository waits. Any other failure, including the read of the
     current symbol keys, is recorded here in `result.errors`, leaves the record in
     storage for the next pass, and saves `after` as a hold does."""
-    from server.code.app.index.reconcile import resolve_owed_dependents
-
     try:
-        await resolve_owed_dependents(
-            repo,
-            cfg,
-            head,
-            owed,
-            result=result,
-            stop_after=budget.stop_after if budget is not None else None,
-            reraise=True,
-        )
+        await _retry_owed(repo, cfg, head, owed, result, budget)
     except customer.HOLDS:
         await keep(after)
         raise
@@ -830,7 +853,8 @@ async def _retire_refused(
 
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         # One read: the owed record and the scan's two marks are rows of the same state
-        state = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():
+            state = await repo.all_state(cfg.org, cfg.namespace)
         owed = owed_in(state)
         saved = after = state_value(state, _RETIRE_SCAN_KEY)
         due = _retire_scan_due(after, state_value(state, _RETIRE_DONE_KEY))
@@ -848,13 +872,13 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, head, owed, result, budget, keep, after
+                repo, cfg, _owed_head(state, head), owed, result, budget, keep, after
             ):
                 return
             owed = {}
         if not due:
             return
-        in_scope = await _scope_of(cfg, head)
+        in_scope = await scope_at(cfg, head)
         while True:
             if await _retire_spent(budget, keep, after, result, cfg, "retire@scan"):
                 return
@@ -864,7 +888,7 @@ async def _retire_refused(
             if batch:
                 if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(batch)}"):
                     return
-                await owe_dependents(repo, cfg, owed, batch)
+                await owe_dependents(repo, cfg, owed, batch, sha=head)
                 done = await _tombstone_gone(repo, cfg, head, batch)
                 _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
@@ -912,8 +936,8 @@ async def _drain_pending_unscheduled(
     try:
         from server.code.app.index.dependents import read_pending
 
-        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
-        if not queued:
+        queued, detail = await read_pending(repo, cfg.org, cfg.namespace)
+        if not queued and not detail.get("scans"):
             return
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
@@ -1030,6 +1054,16 @@ def _owed_after_backfill(
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
 
+def _reconcile_detail(state: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    last = state.get("reconcile") or {}
+    try:
+        return dict(json.loads(str(last.get("detail") or "{}")))
+    except ValueError:
+        return {}
+
+
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -1049,16 +1083,12 @@ async def _maybe_reconcile(
     if not settings.code_reconcile_enabled:
         return
     try:
-        prev = await repo.all_state(cfg.org, cfg.namespace)
-        last = prev.get("reconcile") or {}
-        detail = {}
-        try:
-            detail = json.loads(str(last.get("detail") or "{}"))
-        except ValueError:
-            detail = {}
+        with own_write_reads():
+            prev = await repo.all_state(cfg.org, cfg.namespace)
+        detail = _reconcile_detail(prev)
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.dependents import owed_in
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -1068,7 +1098,13 @@ async def _maybe_reconcile(
         from server.embedding.embedder import get_embedder
 
         prior = detail.get("unindexable") or {}
-        owed = await read_owed(repo, cfg.org, cfg.namespace)
+        owed = owed_in(prev)
+        if owed:
+            # Free space before retrying. New writes could change the target
+            # groups and make the saved checkpoint unusable.
+            await _drain_dependents(repo, cfg, head, None, result, budget)
+            await _retry_owed(repo, cfg, _owed_head(prev, head), owed, result, budget)
+            return
         found = await find_stale_paths(
             repo,
             cfg.git_dir,
@@ -1076,14 +1112,14 @@ async def _maybe_reconcile(
             cfg.namespace,
             head,
             max_commits=settings.code_reconcile_max_commits,
-            in_scope=await _scope_of(cfg, head),
+            in_scope=await scope_at(cfg, head),
             unindexable=prior,
         )
         drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
-            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget])
+            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget], sha=head)
             healed = await heal(
                 repo,
                 cfg,
@@ -1101,7 +1137,7 @@ async def _maybe_reconcile(
                     cfg=cfg,
                 )
         left = heal_budget - (healed.files if healed else 0)
-        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
+        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)], sha=head)
         backfilled, refused, kept = await _backfill_missing(
             repo, cfg, head, found, prior, budget, left=left
         )
@@ -1110,7 +1146,7 @@ async def _maybe_reconcile(
         # would have, inside the same budget.
         gone_paths = list(getattr(found, "gone", ()) or ())
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
-        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
+        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget], sha=head)
         gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
         deps = await resolve_owed_dependents(
             repo,
@@ -1162,6 +1198,11 @@ async def _maybe_reconcile(
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
+                    "dependents_scans": (
+                        deps.scans
+                        if deps is not None and deps.enqueued
+                        else (drained.scans if drained else 0)
+                    ),
                     "dependents_pending": (
                         deps.pending_total
                         if deps is not None and deps.enqueued
@@ -1235,7 +1276,8 @@ async def _record_stage_stamps(
     recorded: dict[str, str],
     reason: str,
 ) -> None:
-    """Write every stage key at the running stamps, `detail[reason] = True`."""
+    """Write every stage key at the given stamps (`current_stages`), with
+    `detail[reason] = True`."""
     import json
 
     from server.code.domain.extract.extractor_stamp import STAGES
@@ -1245,7 +1287,7 @@ async def _record_stage_stamps(
         await repo.set_state(
             cfg.org,
             cfg.namespace,
-            f"extractor_stamp_{s}",
+            stage_stamp_key(s),
             current_stages[s],
             detail=json.dumps({"at": now, "from": recorded.get(s, ""), reason: True}),
         )
@@ -1294,7 +1336,7 @@ async def _record_language_stamps(
     recorded: Mapping[str, str],
     reason: str,
 ) -> None:
-    """Write every family key at the running stamps."""
+    """Write every family key at the given stamps (`current`)."""
     import json
 
     from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES
@@ -1304,7 +1346,7 @@ async def _record_language_stamps(
         await repo.set_state(
             cfg.org,
             cfg.namespace,
-            f"extractor_stamp_lang_{lang}",
+            language_stamp_key(lang),
             current[lang],
             detail=json.dumps({"at": now, "from": recorded.get(lang, ""), reason: True}),
         )
@@ -1466,11 +1508,9 @@ async def _maybe_rechunk(
             detail = json.loads(str(row.get("detail") or "{}"))
         except ValueError:
             detail = {}
-        recorded = {
-            s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES
-        }
+        recorded = {s: str((prev.get(stage_stamp_key(s)) or {}).get("value") or "") for s in STAGES}
         recorded_langs = {
-            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
+            lang: str((prev.get(language_stamp_key(lang)) or {}).get("value") or "")
             for lang in LANGUAGE_FAMILIES
         }
         action, stages, detail = _stage_plan(value, detail, recorded, current, current_stages)

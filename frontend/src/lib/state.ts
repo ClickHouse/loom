@@ -55,7 +55,8 @@ export type View =
   | "admin:users"
   | "admin:orgs"
   | "admin:settings"
-  | "admin:transfers";
+  | "admin:transfers"
+  | "admin:deployment";
 
 export const ALL_VIEWS: View[] = [
   "memories",
@@ -87,6 +88,7 @@ export const ALL_VIEWS: View[] = [
   "admin:orgs",
   "admin:settings",
   "admin:transfers",
+  "admin:deployment",
 ];
 
 /** A page's URL reads like its label. The view ids stay (they are the stable keys in
@@ -732,7 +734,7 @@ export interface AppState {
    *  cleared by the tab's chip. */
   recallRunFilter: string | null;
   /** What the speaker erasure page starts with when a removal request opens it: set by the
-   *  request's Start a speaker preview, taken once by the Erasures tab. Never in the
+   *  request's Preview their words and items, taken once by the Erasures tab. Never in the
    *  address, which would carry the person's email. */
   speakerErasureStart: SpeakerErasureStart | null;
   setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;

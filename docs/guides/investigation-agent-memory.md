@@ -86,6 +86,8 @@ conversations in one call.
 ## Related
 
 - [Agent integration](agent-integration.md): what to write, from any client
+- [Migrate an agent framework to Loom](migrate-agent-framework.md): move a framework's
+  reads, memory and reports onto Loom
 - [Writing memory](../features/memory/writing.md)
 - [Knowledge](../features/knowledge.md)
 - [Working memory and profiles](../features/memory/working-memory-and-profiles.md)

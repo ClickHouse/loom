@@ -1636,7 +1636,10 @@ describe("Assistant: the worklist card", () => {
     const run = `assistant-${"a".repeat(32)}`;
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("answer_report", 1, { settle_op: "assistant.feedback.close", listing_role: "admin" })],
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("answer_report", 1, { settle_op: "assistant.feedback.close", listing_role: "admin" }),
+      ],
       entries: [
         entry({
           kind: "answer_report",

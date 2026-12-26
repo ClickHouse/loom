@@ -17,17 +17,18 @@ from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.api.models_kinds import StatusSet
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import NotLive, SettledNote
-from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyResume
 
 
-class MemoryLineageInput(_Identity, ReplyChars, AudienceInput):
+class MemoryLineageInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Assemble the provenance chain for a SHARED memory.
 
     Walks back-pointers loom.shared → loom.audit_log (on promotion_event UUID)
     → loom.learnings_queue (best-effort match on memory_key + decided_at near
-    promoted_at). `scope='shared'` is the only supported value; private memories
-    carry their own source_trace and need no walk.
+    promoted_at). `scope='shared'` is the only supported value; the namespace's own
+    rows carry their own source_trace and need no walk.
     """
 
     # The shared memory to trace; a key with no live shared row is read from `loom.memory` tags.
@@ -89,9 +90,13 @@ class MemoryLineageOutput(AudienceEcho):
     rationale: Annotated[str, CONTENT] = ""
     # Direct source pointers when the row came from a conversation/document/import
     # resource rather than a shared-memory promotion.
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # The source resource id stored on the memory row; empty for a shared-row walk.
     source_resource_id: str = ""
+    # The memory row's class when it was copied from outside Loom (`imported` or
+    # `external`), so over MCP its trace, source and import note are fenced as data; ''
+    # otherwise, and for a shared-row walk, whose rationale its promoter wrote in Loom.
+    source_class: str = ""
     # auto = auto-promote worker; review = learnings.review; unknown = unmatched.
     mechanism: Literal["auto", "review", "import", "unknown"] = "unknown"
     # The identities the shared row was promoted from; empty for a memory-only row.
@@ -99,7 +104,9 @@ class MemoryLineageOutput(AudienceEcho):
     # None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a
     # missed timing window.
     candidate: _LineageCandidate | None = None
-    # Up to 100 audit rows carrying the promotion event as request id; empty without one.
+    # The audit rows of the memory's own organization and namespace that carry the
+    # promotion event as request id: of the first 100, those the caller's label scope
+    # admits; empty without one.
     audit_chain: list[_LineageAuditEvent] = Field(default_factory=list)
 
 
@@ -123,10 +130,19 @@ class _DedupDuplicate(BaseModel):
     created_at: datetime | None = None
 
 
+# The longest key `confirm_canonical_key` takes; bulk review offers no group whose original's
+# key is longer, as no call could confirm it.
+MAX_DEDUP_CONFIRM_KEY = 256  # not a setting: the wire bound of confirm_canonical_key
+
+
 class _DedupCluster(BaseModel):
     canonical_id: str
     canonical_key: str = ""
     canonical_agent: str = ""
+    # The original memory's first write, absent when the original is unavailable.
+    canonical_created_at: datetime | None = None
+    # Identifies the versions previewed. Empty when bulk review is unavailable.
+    bulk_revision: str = ""
     dup_count: int
     duplicates: list[_DedupDuplicate] = Field(default_factory=list)
 
@@ -162,7 +178,7 @@ class MemoryDedupResolveInput(BaseModel):
     # Which side stays live; see the class docstring for each value.
     decision: Literal["keep_canonical", "keep_duplicate", "keep_both"]
     # Must equal the canonical row's key, else 400 CONFIRM_CANONICAL_KEY_MISMATCH.
-    confirm_canonical_key: str = Field(..., min_length=1, max_length=256)
+    confirm_canonical_key: str = Field(..., min_length=1, max_length=MAX_DEDUP_CONFIRM_KEY)
     # Removed, as a key does not name one row: accepted, unused and named in `ignored_args`.
     canonical_key: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Removed, as a key does not name one row: accepted, unused and named in `ignored_args`.
@@ -223,7 +239,9 @@ class MemoryDedupCollapseOutput(BaseModel):
     pairs: int = 0
     # ... whose canonical is a live active row.
     canonical_live: int = 0
-    # ... whose canonical is gone: memory.resolve_orphan_duplicates re-activates them.
+    # ... whose canonical is not a live active row: gone, conflicted or itself a duplicate.
+    # memory.resolve_orphan_duplicates re-activates those whose canonical is gone and
+    # those that name one another in a ring.
     orphans: int = 0
     # Mirror rows of live pairs still carrying a status other than `duplicate`.
     mirror_stale: int = 0
@@ -235,7 +253,7 @@ class MemoryDedupCollapseOutput(BaseModel):
     sample: list[_DedupCollapsePair] = Field(default_factory=list)
 
 
-class MemoryRelatedInput(_Identity, ReplyChars, AudienceInput):
+class MemoryRelatedInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Find memories sharing entities with the source memory.
 
     Entity-overlap recall for the indirect-connection case vector similarity
@@ -261,15 +279,23 @@ class _MemoryRelatedHit(DecisionTrustOptional):
     overlap_count: int
     # The stored names the row shares with the source entities' clusters.
     shared_entities: Annotated[list[str], CONTENT]
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt, type and shared names are fenced as data; '' otherwise. Under a
+    # copied source (the answer's `source_class`) a row that names none is fenced too.
+    source_class: str = ""
 
 
 class MemoryRelatedOutput(OmitsEmptyIdentity, AudienceEcho):
-    # Live memories sharing entities with the source (the source excluded), by overlap,
-    # without a match whose listed version was gone before its excerpt was read. Such a
-    # match's key was written again, or erased, while the read ran.
+    # Memories sharing entities with the source, by overlap, that a search serves by default
+    # for status and time: active or conflicted, and past neither expires_at nor valid_to.
+    # The source is left out, and so is a match whose listed version was gone before its
+    # excerpt was read: its key was written again, or erased, while the read ran.
     results: list[_MemoryRelatedHit]
     # The entities on the source row; empty when it is missing or has none.
     source_entities: Annotated[list[str], CONTENT]
+    # The source row's class when it was copied from outside Loom (`imported` or
+    # `external`), so over MCP its entities are fenced as data; '' otherwise.
+    source_class: str = ""
     # Reason code when results=[] for a precondition (not an empty result set):
     # "source_not_found" | "source_has_no_entities".
     reason: str = ""
@@ -317,14 +343,14 @@ class MemoryLinkInput(BaseModel):
     # with a label.
     relation: str = ""
     # Free-text label stored on the edge and returned by memory.provenance.
-    label: str = ""
+    label: Annotated[str, LEDGER_WITHHELD] = ""
     # Why this edge exists, in one human-readable sentence, and the concrete
     # observations that support it. Similarity is a discovery hint, not a
     # relationship: an edge should be explainable to the reader who finds it
     # in memory.provenance a month later.
-    explanation: str = Field(default="", max_length=2000)
+    explanation: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Up to 10 supporting observations; each is trimmed to 500 chars, blanks dropped.
-    evidence: list[str] = Field(default_factory=list, max_length=10)
+    evidence: Annotated[list[str], LEDGER_WITHHELD] = Field(default_factory=list, max_length=10)
     # Confidence that the RELATIONSHIP holds — not confidence in either memory.
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     # The run that asserted the edge (run.begin); joins the edge to its ledger.

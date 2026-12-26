@@ -44,6 +44,12 @@ async def _search(client: Any, bearer: str, world: World, **options: Any) -> dic
     return r.json()
 
 
+def _lifecycle(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """The answer's `applied` entries for `lifecycle`: a client that names no build of
+    this release is also told what its per-item scope left out."""
+    return [entry for entry in answer["applied"] if entry["field"] == "lifecycle"]
+
+
 def _source(hit: dict[str, Any]) -> str:
     """The source whose sync wrote `hit`, which `_archived` names in its address."""
     return str(hit["source_uri"]).rsplit("/", 1)[-1]
@@ -262,13 +268,14 @@ async def test_down_rank_names_the_factor_it_used_and_where_it_came_from(
     assert r.status_code == 200, r.text[:300]
     ranked = await _search(served, reader, world, lifecycle="down_rank")
     assert _order(ranked) == [NEW, OLD]
-    assert ranked["applied"] == [
+    assert _lifecycle(ranked) == [
         {
             "field": "lifecycle",
             "requested": "down_rank",
             "served": 0.1,
             "setting": "archived_down_rank_factor",
             "reason": None,
+            "left_out": None,
         }
     ]
 
@@ -276,7 +283,7 @@ async def test_down_rank_names_the_factor_it_used_and_where_it_came_from(
         served, admin, "namespace.register", {**register, "archived_down_rank_factor": None}
     )
     assert r.status_code == 200, r.text[:300]
-    [named] = (await _search(served, reader, world, lifecycle="down_rank"))["applied"]
+    [named] = _lifecycle(await _search(served, reader, world, lifecycle="down_rank"))
     assert named["setting"] == "search_archived_down_rank_factor"
 
 
@@ -319,7 +326,6 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     served: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import machines
-    from server.core import instances
 
     org, ns = unique_org("lifecycle-gate"), f"wiki-{uuid.uuid4().hex[:6]}"
     admin = token(mint_test_token, org, [ns], "admin")
@@ -330,7 +336,7 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     async def one_replica_behind(ch: Any, migration: int) -> bool | None:
         return False
 
-    monkeypatch.setattr(instances, "fleet_state", one_replica_behind)
+    monkeypatch.setattr(machines, "fleet_state", one_replica_behind)
     sent = {**at, "owner_email": OWNER, "archived_on": ARCHIVED_ON}
     r = await post(served, admin, "namespace.register", sent)
     assert r.status_code == 503, r.text[:300]

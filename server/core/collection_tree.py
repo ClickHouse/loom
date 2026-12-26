@@ -1,5 +1,5 @@
 """The walk up an org's collection tree, shared by the access gate (`sharing.Tree`) and the
-lapse rule of label removals (`label_scope.grant_facts`), so a collection inherits the
+lapse rule of label removals (`label_scope.target_grants`), so a collection inherits the
 same ancestors in both."""
 
 from __future__ import annotations

@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -276,6 +277,18 @@ def _recall_epoch_to_dt(x: float) -> datetime | None:
         return None
 
 
+def _recall_confidence(value: object) -> float:
+    """A metadata `confidence` as a float; 1.0 for one that is no finite number: text,
+    an integer past a float, or the infinity JSON reads `1e999` as."""
+    if not isinstance(value, (int, float)):
+        return 1.0
+    try:
+        number = float(value)
+    except OverflowError:
+        return 1.0
+    return number if math.isfinite(number) else 1.0
+
+
 def _recall_parse_dt(v: object) -> datetime | None:
     """Best-effort timestamp parse: ISO-8601 strings and unix epochs
     (int/float/numeric-string). Unparseable → None (never raises)."""
@@ -289,7 +302,8 @@ def _recall_parse_dt(v: object) -> datetime | None:
     if not s:
         return None
     body = s[:-1] if s.endswith((".", ",")) else s
-    if body.replace(".", "", 1).isdigit():
+    # `str.isdigit` passes digits `float` refuses.
+    if body.isascii() and body.replace(".", "", 1).isdigit():
         return _recall_epoch_to_dt(float(body))
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).replace(tzinfo=None)
@@ -308,7 +322,7 @@ def _recall_parse_metadata(raw: object) -> dict[str, Any]:
         return {}
     try:
         obj = json.loads(raw)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):  # nested past the parser's depth
         log.warning("import-recall: unparseable metadata JSON, dropping: %.80r", raw)
         return {}
     return obj if isinstance(obj, dict) else {}
@@ -410,7 +424,6 @@ def _recall_map_memory_row(
     source_id = row.get(_ic) if _ic else None
     _sc = colmap.get("ts")
     valid_at = _recall_parse_dt(row.get(_sc)) if _sc else None
-    confidence = meta.get("confidence")
     return {
         "memory_key": _recall_memory_key(table, source_id, content),
         "memory_type": loom_type,
@@ -420,13 +433,15 @@ def _recall_map_memory_row(
         ),
         "entities": _recall_entities(meta),
         "valid_at": valid_at,
-        "confidence": (float(confidence) if isinstance(confidence, (int, float)) else 1.0),
+        "confidence": _recall_confidence(meta.get("confidence")),
         "source_trace": _recall_source_trace(table, source_id),
         # Copied from another system: a declared downgrade, never `asserted`.
         "source_class": "imported",
         "source_resource_id": (
             f"{_RECALL_SOURCE}:{table}:{source_id if source_id not in (None, '') else '-'}"
         ),
+        # Judged against the rows imported before it as it is stored, not after its answer.
+        "wait_for_verdict": True,
     }
 
 

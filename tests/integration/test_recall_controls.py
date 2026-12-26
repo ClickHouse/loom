@@ -131,13 +131,20 @@ async def test_demote_tags_sinks_marked_rows(agent, ch_client, require_real_embe
 async def test_reinforcement_boost_raises_and_decays(agent, ch_client, require_real_embedder):
     """A reinforced memory scores higher with the boost on; a stale
     last_reinforced_at decays that boost back toward zero. Compared on the
-    SAME row so only the reinforcement term varies (cosine is identical)."""
+    SAME row so only the reinforcement term varies (cosine is identical), beside
+    a second row, since the boost is centred on the pool's mean."""
     await agent.memory.set(
         "reinf_target",
         "COW-safe IColumn::mutate prevents aliased-chunk corruption on merge output",
         memory_type="semantic",
     )
+    await agent.memory.set(
+        "reinf_peer",
+        "COW-safe column mutation keeps the read path's chunks unshared",
+        memory_type="semantic",
+    )
     _wait_for_embedding_row(ch_client, agent.org, agent.namespace, "reinf_target")
+    _wait_for_embedding_row(ch_client, agent.org, agent.namespace, "reinf_peer")
     q = "copy on write safe column mutation on merge output"
 
     def pick(res):
@@ -146,10 +153,13 @@ async def test_reinforcement_boost_raises_and_decays(agent, ch_client, require_r
                 return h.rank_score
         return None
 
-    # search_mode="semantic" returns the raw additive rank_score, so the
-    # reinforcement term shows as a clean delta (rrf fuses by rank, hiding it).
+    # search_mode="bm25_hybrid" returns the raw additive rank_score, so the
+    # reinforcement term shows as a clean delta (rrf fuses by rank, hiding it, and
+    # semantic has no such term).
     async def _score(**kw):
-        res = await agent.memory.search(q, top_k=10, auto_touch=False, search_mode="semantic", **kw)
+        res = await agent.memory.search(
+            q, top_k=10, auto_touch=False, search_mode="bm25_hybrid", **kw
+        )
         return pick(res)
 
     # Heavily reinforced, fresh → boost applied (capped at +0.5).

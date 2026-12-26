@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
@@ -36,6 +37,7 @@ from server.core import instances
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
+from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.ttl_cache import TtlCache
@@ -63,6 +65,8 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
+
+log = logging.getLogger(__name__)
 
 INDEX_INSERT_SETTINGS: dict[str, Any] = {
     "async_insert": 0,
@@ -448,12 +452,32 @@ async def write_index_rows(
         await insert_index_rows(out, ch=client)
 
 
+# Whether every live process runs `KEY_LEG_MIGRATION`, kept `KEY_LEG_CACHE_SECONDS`.
+# not a setting: how long a process may lag the end of a rollout, as the fleet gate's.
+KEY_LEG_CACHE_SECONDS: Final = 30.0
+_key_leg: TtlCache[int, bool] = TtlCache(
+    KEY_LEG_CACHE_SECONDS, name="memory.vector_key_leg", maxsize=1
+)
+
+
 async def key_leg() -> bool:
     """Whether a version's key row may be written: every live process of every
-    deployment sharing the store runs the key leg's migration (`instances.fleet_at_cached`).
-    A fleet that cannot be read writes no key row; a walk copies the rows a write left
-    out."""
-    return await instances.fleet_at_cached(KEY_LEG_MIGRATION)
+    deployment sharing the store runs the key leg's migration, as the heartbeats read
+    once per `KEY_LEG_CACHE_SECONDS` say. A fleet that cannot be read, or names no live
+    process, writes no key row and is kept for no later call; a walk copies the rows a
+    write left out."""
+    ready = _key_leg.get(KEY_LEG_MIGRATION)
+    if ready is None:
+        try:
+            live = await instances.read_live(_default_client(), all_deployments=True)
+        except Exception as e:  # noqa: BLE001 — an unread fleet writes the value rows alone, never fails the write
+            log.warning("memory vector key leg: the fleet is unread: %s", error_summary(e))
+            return False
+        if not live:
+            return False
+        ready = instances.every_row_at(live, KEY_LEG_MIGRATION)
+        _key_leg.put(KEY_LEG_MIGRATION, ready)
+    return ready
 
 
 # --- The index build ---

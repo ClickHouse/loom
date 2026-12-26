@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain import relation_map
+from server.identity.domain.relations import RelationDef
 from server.memory.app import projections as proj
 from server.memory.app.ask import retrieval_legs
 from server.memory.domain.graph_quality import IntervalRepair
@@ -216,6 +218,63 @@ async def test_retire_behind_repairs_honours_the_policy_and_writes_through_super
     # no repairs → nothing, not even the policy read
     ch = StubCH()
     assert await proj._retire_memories_behind_repairs(inp, [], tm, ch=ch) == 0 and ch.calls == []
+
+
+def test_a_close_across_two_forms_of_a_verb_names_the_carrier_of_the_closing_value() -> None:
+    # `bob` was stored under the alias's form before the alias was registered; `carol`, the
+    # value closing it, under the verb's own form. Its carrier is the successor.
+    rmap = relation_map.build([RelationDef("customer_of", aliases=("client_of",))])
+    links = [
+        {"subject": "acme", "relation": "client_of", "object": "bob", "memory_key": "acme/1"},
+        {"subject": "acme", "relation": "custom_of", "object": "carol", "memory_key": "acme/2"},
+    ]
+    mems = [_mem("acme/1", "m-bob"), _mem("acme/2", "m-carol")]
+    repairs = [_repair("acme", "client_of", "bob", "carol")]
+    victims = proj.retirement_victims(
+        repairs, links, mems, new_keys={"acme/2"}, same_verb=rmap.fold_for_write
+    )
+    assert [(v["memory_key"], v["superseded_by"]) for v in victims] == [("acme/1", "m-carol")]
+    # A row carrying both values, one under each form, holds the survivor and stays.
+    both = [*links, {**links[1], "memory_key": "acme/1"}]
+    assert (
+        proj.retirement_victims(repairs, both, mems, new_keys=set(), same_verb=rmap.fold_for_write)
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_retire_behind_a_close_across_forms_reads_every_form_of_the_verb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory import store as memory_repo
+
+    captured: list[list[dict[str, Any]]] = []
+
+    async def fake_supersede(org, victims, *, ch=None, skip=None, **_kw):
+        captured.append(victims)
+        return len(victims)
+
+    monkeypatch.setattr(memory_repo, "supersede_duplicates", fake_supersede)
+    rmap = relation_map.build([RelationDef("customer_of", aliases=("client_of",))])
+    ch = StubCH()
+    ch.one.append({"default_conflict_policy": "newest_wins"})
+    ch.all.append(
+        [
+            {"subject": "acme", "relation": "client_of", "object": "bob", "memory_key": "k_old"},
+            {"subject": "acme", "relation": "custom_of", "object": "carol", "memory_key": "k_new"},
+        ]
+    )
+    ch.all.append([_mem("k_old", "m-old"), _mem("k_new", "m-new")])
+    tm = [{"subject": "acme", "relation": "custom_of", "object": "carol", "memory_key": "k_new"}]
+    n = await proj._retire_memories_behind_repairs(
+        SimpleNamespace(org="o", namespace="n"),
+        [_repair("acme", "client_of", "bob", "carol")],
+        tm,
+        ch=ch,
+        rmap=rmap,
+    )
+    assert ch.calls[1][2]["relations"] == ["client_of", "custom_of"]
+    assert n == 1 and captured[0][0]["superseded_by"] == "m-new"
 
 
 def test_newest_wins_is_a_declared_policy() -> None:

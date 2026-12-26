@@ -2753,15 +2753,17 @@ describe("a question asked from the search", () => {
 });
 
 describe("answer feedback", () => {
-  /** An answer whose last event says its run takes a label. */
+  /** An answer whose completion says its run takes a label. */
   const labelled = (text: string) =>
     new Response(
       new ReadableStream<Uint8Array>({
         start(c) {
-          const run = { object: "loom.citations", id: `assistant-${"1".repeat(32)}`, choices: [], citations: [] };
-          const last = { ...run, support: "none", feedback_recorded: true, feedback_note_chars: 500 };
+          const id = `assistant-${"1".repeat(32)}`;
+          const cited = { object: "loom.citations", id, choices: [], citations: [], support: "none" };
+          const completion = { run_id: id, duration_ms: 0, feedback_recorded: true, feedback_note_chars: 500 };
           c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`));
-          c.enqueue(enc.encode(`data: ${JSON.stringify(last)}\n\n`));
+          c.enqueue(enc.encode(`data: ${JSON.stringify(cited)}\n\n`));
+          c.enqueue(enc.encode(`data: ${JSON.stringify({ object: "loom.done", id, completion })}\n\n`));
           c.enqueue(enc.encode("data: [DONE]\n\n"));
           c.close();
         },

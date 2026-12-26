@@ -19,12 +19,11 @@ import {
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
 import {
-  ANSWER_LABELS,
   amountOf,
+  ANSWER_LABELS,
   coverageOf,
   scopeOf,
   type AnswerLabel,
-  type AnswerRun,
   type AnswerScope,
   type Citation,
   type Completion,
@@ -68,8 +67,8 @@ export interface Turn {
   steps?: Step[];
   /** The run held more calls than `steps` lists. */
   stepsCut?: boolean;
-  /** How the answer ran: its cost and time; absent until it ends, and from a server that
-   *  sends none. */
+  /** How the answer ran: its cost and time, and its run: the run id a label names and
+   *  whether the run takes one; absent until it ends, and from a server that sends none. */
   completion?: Completion;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
@@ -79,9 +78,6 @@ export interface Turn {
   /** The answer is done but Loom's check of its sources never finished (cut off after its
    *  text): it reads "Check didn't finish" until a label lands. */
   checkLost?: true;
-  /** The answer's run, from the event with its checked citations: the run id a label names
-   *  and whether the run takes one; absent until then, or from a server that sends none. */
-  run?: AnswerRun;
   /** The person's own label of the answer, so a reload shows the pressed thumb. The note
    *  sent with it is never kept in the browser. */
   feedback?: AnswerLabel;
@@ -211,12 +207,25 @@ function keptCompletion(raw: unknown): Completion | undefined {
   if (!isRecord(raw)) return undefined;
   const durationMs = amountOf(raw.durationMs);
   if (durationMs === null) return undefined;
+  const run = keptRun(raw);
   const { costStatus } = raw;
-  if (costStatus === "unknown") return raw.costUsd === null ? { costUsd: null, costStatus, durationMs } : undefined;
+  if (costStatus === "unknown")
+    return raw.costUsd === null ? { costUsd: null, costStatus, durationMs, ...run } : undefined;
   const costUsd = amountOf(raw.costUsd);
   if ((costStatus === "reported" || costStatus === "estimated") && costUsd !== null)
-    return { costUsd, costStatus, durationMs };
+    return { costUsd, costStatus, durationMs, ...run };
   return undefined;
+}
+
+/** A stored completion's run, as far as it reads as one: the run id a label names, and
+ *  whether the run takes a label with the characters its note may hold. */
+function keptRun(raw: Record<string, unknown>): Pick<Completion, "runId" | "feedbackRecorded" | "feedbackNoteChars"> {
+  return {
+    ...(typeof raw.runId === "string" && raw.runId ? { runId: raw.runId } : {}),
+    ...(typeof raw.feedbackRecorded === "boolean"
+      ? { feedbackRecorded: raw.feedbackRecorded, feedbackNoteChars: amountOf(raw.feedbackNoteChars) ?? 0 }
+      : {}),
+  };
 }
 
 /** A stored turn as it is, its completion only when it reads as one, and of its steps only

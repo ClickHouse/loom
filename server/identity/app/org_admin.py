@@ -1,9 +1,12 @@
 """What an org admin's op checks about its target and its caller, for the ops
-that set an org-wide control (`org.set_model_calls`, `extraction_policy.set`)."""
+that set an org-wide control (`org.set_model_calls`, `extraction_policy.set`), and how a
+set answers once its write is committed."""
 
 from __future__ import annotations
 
-from server.core.errors import AuthInsufficientError, ValidationError
+from collections.abc import Awaitable
+
+from server.core.errors import AuthInsufficientError, LoomServerError, ValidationError
 from server.core.listed_names import quoted_name
 
 
@@ -46,3 +49,16 @@ def own_authority(org: str) -> None:
             f"changing who administers org {quoted_name(org)}, or how its people sign in, needs "
             "an org admin of it signed in itself, or a platform admin"
         )
+
+
+async def answer_after_write[T](read: Awaitable[T]) -> T:
+    """The answer of a set whose write is committed, which `read` builds from the stored
+    rows. A read that answers 503 leaves the change in force with no answer and no audit
+    row, so its 503 is answered with `outcome_unknown`, never as a call that wrote
+    nothing."""
+    try:
+        return await read
+    except LoomServerError as e:
+        if e.status_code == 503:
+            e.extra["outcome_unknown"] = True
+        raise

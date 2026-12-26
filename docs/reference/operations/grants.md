@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Accept an invitation link as the signed-in person.
 
-`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -78,6 +78,9 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and `admin` (maintainer). |
 | `granted_by` | `str` | `'admin'` | Ignored under auth: the server stamps the authenticated caller. |
 | `replace` | `bool` | `False` | The table replaces on (org, namespace, subject), so a create below the subject's current active role would lower it silently. |
+| `field_classes` | `list[str] \| None` | `None` | The field classes this grant lets its subject read unmasked: contact, customer_id, security_posture or a class the deployment defines. |
+| `expires_at` | `datetime \| None` | `None` | When the grant ends (UTC, kept to the second), in the future and before 2100; unset, it never ends, or over a live grant keeps that grant's (not with `replace`). |
+| `reason` | `str` | `''` | Why the grant is given, shown in grants.list: at most 500 characters, no NUL; empty over a live grant, it keeps that grant's (not with `replace`). |
 | `dry_run` | `bool` | `False` | For the subject `public`: answer what the grant would open (`preview`) and grant nothing. |
 | `preview_sha256` | `str` | `''` | For the subject `public`: the `preview.preview_sha256` of the caller's own dry run within the last 24 hours, which grants once the collection's grants, label settings and lapsing removals are still what that dry run saw. |
 
@@ -89,6 +92,8 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject, or on a dry run the role it would get. |
 | `granted` | `bool` | False for a dry run's answer: nothing was granted. |
 | `granted_at` | `datetime \| None` | When the grant row was written (UTC); None on a dry run. |
+| `field_classes` | `list[str]` | The field classes the grant now lists. |
+| `expires_at` | `datetime \| None` | When the grant ends (UTC), as written; None when it never ends. |
 | `preview` | `PublicGrantPreview \| None` | A dry run of a grant to `public`: what it would open, and its hash. |
 | `previewed` | `PublicGrantOpened \| None` | A confirmed grant to `public`: what the dry run it confirmed counted as opened, as its record keeps it. |
 | `applied` | `PublicGrantCounts \| None` | A confirmed grant to `public`: the counts taken again as it was granted. |
@@ -105,6 +110,8 @@ Give a person a role on a namespace by login handle or email.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `to` | `str` | required | The person to give `role`: a handle that owns an active namespace or holds a live grant, or a verified email, is granted; any other email gets a link, or a grant under single sign-on only; with no token, anyone else is granted as typed. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`. |
+| `expires_at` | `datetime \| None` | `None` | When a grant made at once ends (UTC, kept to the second), as grants.create takes it; an invitation link carries none, so an email that would get one is refused (422). |
+| `reason` | `str` | `''` | Why a grant made at once is given, as grants.create takes it; refused with a link. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -114,7 +121,7 @@ Give a person a role on a namespace by login handle or email.
 | `invite_id` | `str` | On "invited": the invitation, for grants.cancel_invite. |
 | `link_path` | `str` | On "invited": the dashboard path that accepts it, its secret in the fragment. |
 | `url` | `str` | On "invited": `link_path` on the server's public_base_url; "" when that is unset. |
-| `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made. |
+| `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made; on "granted", when the grant ends, None when it never ends. |
 | `emailed` | `bool` | True when the mail server took an email to `to`: the link, on "invited", or a notice of the grant, on "granted" by a verified email. |
 
 ## `grants.list`
@@ -126,6 +133,9 @@ List active grants on a namespace — who has access, at which role.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100` | Rows per page, one per person, newest grant first; 1 to 500. |
@@ -134,9 +144,10 @@ List active grants on a namespace — who has access, at which role.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_GrantEntry]` | Live grants on the namespace, active and pending (revoked ones excluded), newest first; one row per person, their other spellings in `also`. |
+| `rows` | `list[_GrantEntry]` | Live grants on the namespace, active and pending (revoked and expired ones excluded), newest first; one row per person, their other spellings in `also`. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more people follow this page (`next_cursor` is set). |
+| `defined_field_classes` | `list[str]` | Every field class this deployment defines, which a grant may list. |
 
 ## `grants.list_invites`
 
@@ -166,12 +177,31 @@ The pending requests the caller can decide, newest first.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `500` | At most this many requests, newest first; 1 to 2,000. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_PendingForMeEntry]` | Pending join or elevation requests the caller can decide, newest first; empty for an anonymous caller. |
+
+## `grants.resolve`
+
+For each spelling of a person, the live grant on the namespace it folds onto.
+
+`POST /v1/grants.resolve` · MCP `loom_grants_resolve` · role `admin` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `subjects` | `list[str]` | required | The people to look up, each a login handle, an email or a service-account `sub`; 1 to 500, each answered in the order sent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[_ResolvedGrant]` | One entry per spelling sent, in the order sent, a repeat answered each time it is sent. |
 
 ## `grants.revoke`
 
@@ -184,7 +214,7 @@ Remove a subject's grant on a namespace.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `subject` | `str` | required | Whose grant to revoke: a login handle, an email or a service-account `sub`; the person's row under each verified spelling goes, and a pending request is rejected. |
-| `dry_run` | `bool` | `False` | Report the rows the revoke would hide from readers outside the namespace's remaining grants, per place the caller reads, and change nothing. |
+| `dry_run` | `bool` | `False` | List the places the revoke would hide rows in, with their estimated rows, and change nothing; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

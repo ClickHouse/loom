@@ -32,7 +32,7 @@ export interface ChatMessage {
 }
 
 /** One citation of a finished answer, as the server checked it against Loom: `ref` is the
- *  memory key, document source, documentation page or code path it names. */
+ *  memory key, document source, documentation page, code path or live operation it names. */
 export interface Citation {
   kind: string;
   text: string;
@@ -52,6 +52,14 @@ export interface Citation {
   dateKind?: "created" | "modified" | "";
   /** The namespace the read found it in. */
   namespace?: string;
+  /** A verified live citation's call: its operation (`<namespace>/<live source>/<operation>`)
+   *  and that operation's title ("" when the answer did not offer it), when the rows were
+   *  read, how many its reply carried, and whether it answered every row. */
+  operation?: string;
+  operationTitle?: string;
+  fetchedAt?: string;
+  rowCount?: number | null;
+  complete?: boolean;
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -180,6 +188,14 @@ export interface Completion {
   costUsd: number | null;
   costStatus: "reported" | "estimated" | "unknown";
   durationMs: number;
+  /** The run a label names; absent from a server that does not say. */
+  runId?: string;
+  /** Whether the answer's run takes a label (`submitAnswerFeedback`); absent from a server
+   *  that does not say, which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then, 0 when the run takes none; absent with
+   *  `feedbackRecorded`. */
+  feedbackNoteChars?: number;
 }
 
 /** `v` when it is a finite number of zero or more, else null. */
@@ -194,37 +210,43 @@ export function completionOf(raw: unknown): Completion | null {
   if (durationMs === null) return null;
   const cost = amountOf(raw.cost_usd);
   const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
-  return cost !== null && status
-    ? { costUsd: cost, costStatus: status, durationMs }
-    : { costUsd: null, costStatus: "unknown", durationMs };
-}
-
-/** The run of an answer, from the event that carries its checked citations: the run id a
- *  label names, whether the server stored the answer's record so the run takes a label,
- *  and the characters a note may hold then. A server that predates labels sends neither
- *  field. */
-export interface AnswerRun {
-  run_id: string;
-  feedback_recorded?: boolean;
-  feedback_note_chars?: number;
-}
-
-/** The run an event names, or null when it names none. */
-export function answerRunOf(chunk: Record<string, unknown>): AnswerRun | null {
-  const { id, feedback_recorded: recorded, feedback_note_chars: chars } = chunk;
-  if (typeof id !== "string" || !id) return null;
-  return {
-    run_id: id,
-    ...(typeof recorded === "boolean" ? { feedback_recorded: recorded } : {}),
-    ...(typeof chars === "number" && Number.isInteger(chars) && chars >= 0 ? { feedback_note_chars: chars } : {}),
+  const feedback = {
+    ...(typeof raw.run_id === "string" && raw.run_id ? { runId: raw.run_id } : {}),
+    ...(typeof raw.feedback_recorded === "boolean"
+      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: amountOf(raw.feedback_note_chars) ?? 0 }
+      : {}),
   };
+  return cost !== null && status
+    ? { costUsd: cost, costStatus: status, durationMs, ...feedback }
+    : { costUsd: null, costStatus: "unknown", durationMs, ...feedback };
+}
+
+/** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
+ *  the caller's label. */
+export const ANSWER_LABELS = ["correct", "partly_correct", "wrong", "unsure"] as const;
+export type AnswerLabel = (typeof ANSWER_LABELS)[number];
+
+/** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
+ *  label with `retracted`. The label is stored under the person the session stands for and
+ *  replaces their earlier one; a run the caller cannot read answers as missing.
+ *  `drafts_opened` counts the review drafts a person's `wrong` holds on the items the
+ *  answer cited; a server a release behind sends none. */
+export async function submitAnswerFeedback(
+  body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
+  signal?: AbortSignal,
+): Promise<{
+  run_id: string;
+  label: AnswerLabel | "retracted";
+  labeler_kind: string;
+  recorded_at: string;
+  drafts_opened?: number;
+}> {
+  return post("/v1/assistant.feedback.submit", body, signal);
 }
 
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
-  /** The answer's run, from the event that carries its checked citations. */
-  onRun?: (run: AnswerRun) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
    *  the server neither serves nor documents, what it read, what its searches covered, and
    *  what its reads covered (null from a server that sends none), once its text is complete. */
@@ -260,6 +282,13 @@ function citationOf(raw: unknown): Citation | null {
     date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
     namespace: textOf(raw.namespace),
+    ...(raw.kind === "live" && {
+      operation: textOf(raw.operation),
+      operationTitle: textOf(raw.operation_title),
+      fetchedAt: textOf(raw.fetched_at),
+      rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
+      complete: raw.complete === true,
+    }),
   };
 }
 
@@ -289,8 +318,6 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   if (!isRecord(chunk)) return false;
   if (chunk.error) throw streamError(chunk.error, requestId);
   if (chunk.object === "loom.citations") {
-    const run = answerRunOf(chunk);
-    if (run) on.onRun?.(run);
     const all = Array.isArray(chunk.citations) ? chunk.citations : [];
     on.onCitations?.(
       all.map(citationOf).filter((c): c is Citation => c !== null),
@@ -380,27 +407,4 @@ export async function streamAssistantChat(
   }
   // The server always ends with [DONE]: a stream that stops short lost its connection.
   throw streamEnded(requestId);
-}
-
-/** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
- *  the caller's label. */
-export const ANSWER_LABELS = ["correct", "partly_correct", "wrong", "unsure"] as const;
-export type AnswerLabel = (typeof ANSWER_LABELS)[number];
-
-/** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
- *  label with `retracted`. The label is stored under the person the session stands for and
- *  replaces their earlier one; a run the caller cannot read answers as missing.
- *  `drafts_opened` counts the review drafts a person's `wrong` holds on the items the
- *  answer cited; a server a release behind sends none. */
-export async function submitAnswerFeedback(
-  body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
-  signal?: AbortSignal,
-): Promise<{
-  run_id: string;
-  label: AnswerLabel | "retracted";
-  labeler_kind: string;
-  recorded_at: string;
-  drafts_opened?: number;
-}> {
-  return post("/v1/assistant.feedback.submit", body, signal);
 }

@@ -6,6 +6,11 @@ A capability word is proven only by a qualification report run against the sourc
 current spec digest, or for a native kind by its release (`native_proof`). No report, an
 unreadable one or one for another digest proves nothing, so no word a reader merely
 declares lifts its mode.
+
+A spec may declare a link pattern: a link template with exactly one `{id}` that maps an
+upstream link to the id of the document it names (`check_link_pattern`, `link_id`). The
+worker holds the same rules, and both copies are held to
+`source_worker/tests/fixtures/link_pattern_cases.json`.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, get_args
+from typing import Final, Literal, get_args
 
 Word = Literal[
     "listing",
@@ -200,16 +205,19 @@ class Terms:
     note: str = ""
 
 
+def looser_terms(spec: Terms, terms: Terms) -> bool:
+    """Whether `terms` let Loom keep more than `spec`: a storage that keeps more, or both
+    bounded and more days. The note is not judged."""
+    spec_rank, rank = _STRICTNESS[spec.storage], _STRICTNESS[terms.storage]
+    if rank != spec_rank:
+        return rank < spec_rank
+    return terms.storage == "bounded" and terms.bounded_days > spec.bounded_days
+
+
 def tighter_terms(spec: Terms, admin: Terms | None) -> Terms:
-    """The stricter of the two: an admin may only tighten. Both bounded: the fewer days."""
-    if admin is None:
-        return spec
-    spec_rank, admin_rank = _STRICTNESS[spec.storage], _STRICTNESS[admin.storage]
-    if admin_rank > spec_rank:
-        return admin
-    if admin_rank == spec_rank and admin.storage == "bounded":
-        return admin if admin.bounded_days < spec.bounded_days else spec
-    return spec
+    """The stricter of the two: an admin may only tighten. Both bounded: the fewer days.
+    An admin's terms as strict as the spec's are kept, with the admin's note."""
+    return spec if admin is None or looser_terms(spec, admin) else admin
 
 
 ClockName = Literal["content", "permissions", "discoverability", "deletion"]
@@ -353,6 +361,18 @@ NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
                 "subscriptions",
             }
         ),
+        "github": frozenset(
+            {
+                "listing",
+                "list_changes",
+                "removal_evidence",
+                "complete_enumeration",
+                "service_auth",
+                "live_ops",
+                "revisions",
+                "subscriptions",
+            }
+        ),
         "recording": frozenset(),
         "repository": frozenset(
             {
@@ -371,10 +391,102 @@ PARTIAL_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "notion": frozenset({"listing"}),
         "linear": frozenset({"identities"}),
+        "github": frozenset({"subscriptions"}),
     }
 )
 # The p95 time from an upstream change to a searchable copy each kind aims for: a
 # reporting target, not the content clock's bound, which `default_bounds` sets.
 FRESHNESS_TARGET_S: Mapping[str, int] = MappingProxyType(
-    {"slack": 1800, "linear": 1800, "gdrive": 1800, "notion": 3600, "repository": 86400}
+    {
+        "slack": 1800,
+        "linear": 1800,
+        "gdrive": 1800,
+        "github": 1800,
+        "notion": 3600,
+        "repository": 86400,
+    }
 )
+
+
+LINK_PATTERN_MAX: Final = 512  # not a setting: the spec's bound on a link pattern
+_LINK_ID: Final = "{id}"
+_LINK_SCHEMES: Final = ("http", "https")
+LinkPatternRule = Literal["size", "scheme", "id", "host", "brace", "fragment"]
+
+
+def _authority_end(rest: str) -> int:
+    """Where the authority of `rest`, a link after its `://`, ends: at its first '/',
+    '?', '#' or '{', else at its end."""
+    ends = [at for at in map(rest.find, "/?#{") if at >= 0]
+    return min(ends, default=len(rest))
+
+
+def _id_in_authority(rest: str) -> bool:
+    """Whether the one `{id}` of `rest`, a pattern after its `://`, falls inside the
+    authority. It may follow a whole host, with its port, when a path, a query, a
+    fragment or nothing comes after it; anywhere else in the authority it is part of a
+    name, as in `https://docs.{id}.example/` and `https://docs.example:{id}/`."""
+    end = _authority_end(rest)
+    if rest.find(_LINK_ID) != end:
+        return False
+    host, after = rest[:end], rest[end + len(_LINK_ID) :]
+    return not host or host.endswith((".", "-", ":")) or after[:1] not in ("", "/", "?", "#")
+
+
+def check_link_pattern(pattern: str) -> LinkPatternRule | None:
+    """The first rule `pattern` breaks, checked in this order, or None: `size` (over
+    LINK_PATTERN_MAX characters), `scheme` (no `http://` or `https://`), `id` (not
+    exactly one `{id}`, or `{id}` inside the authority), `host` (no host, or a user
+    name), `brace` (another `{` or `}`), `fragment` (a `#`). `{id}` may follow the host
+    directly (`https://site.example{id}`): the id is then the link's path and query."""
+    if len(pattern) > LINK_PATTERN_MAX:
+        return "size"
+    scheme, separator, rest = pattern.partition("://")
+    if not separator or scheme.lower() not in _LINK_SCHEMES:
+        return "scheme"
+    if pattern.count(_LINK_ID) != 1 or _id_in_authority(rest):
+        return "id"
+    authority = rest[: _authority_end(rest)]
+    if not authority or "@" in authority:
+        return "host"
+    others = pattern.replace(_LINK_ID, "")
+    if "{" in others or "}" in others:
+        return "brace"
+    if "#" in pattern:
+        return "fragment"
+    return None
+
+
+def _origin_and_rest(link: str) -> tuple[str, str] | None:
+    """`link` as its origin, `scheme://authority` in lower case, and the rest."""
+    scheme, separator, rest = link.partition("://")
+    if not separator:
+        return None
+    end = _authority_end(rest)
+    return f"{scheme}://{rest[:end]}".lower(), rest[end:]
+
+
+def link_id(pattern: str, link: str) -> str | None:
+    """The upstream id `link` names under `pattern`, a pattern `check_link_pattern`
+    admits, or None: one prefix test and one suffix test, so no link costs any
+    backtracking. The link's fragment is dropped. Scheme and host compare in any case,
+    the rest exactly, and percent escapes stay as written. The id is the non-empty text
+    between what the pattern holds before `{id}` and what it holds after, and may hold
+    any character but '#'. In the host form the id is the link's path and query and
+    starts with '/', so a longer host never matches; otherwise a pattern without '?'
+    drops the link's query, so a link pasted with a tracking query names the stored id."""
+    before, _, after = pattern.partition(_LINK_ID)
+    want, split = _origin_and_rest(before), _origin_and_rest(link.partition("#")[0])
+    if want is None or split is None or want[0] != split[0]:
+        return None
+    prefix, rest = want[1], split[1]
+    if not prefix:
+        if not rest.startswith("/"):
+            return None
+    elif "?" not in pattern:
+        rest = rest.partition("?")[0]
+    if len(rest) <= len(prefix) + len(after):
+        return None
+    if not rest.startswith(prefix) or not rest.endswith(after):
+        return None
+    return rest[len(prefix) : len(rest) - len(after)]

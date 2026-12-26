@@ -428,9 +428,13 @@ class TasksClient:
         payload["question_namespaces"] = question_namespaces or None
         return await self._post("task.counts", payload)
 
-    async def history(self, task_id: str, *, limit: int = 200) -> dict[str, Any]:
+    async def history(
+        self, task_id: str, *, since_seq: int = 0, limit: int = 200
+    ) -> dict[str, Any]:
+        """The task's events after ``since_seq``, oldest first. ``truncated`` says the
+        task has more: pass the last event's ``seq`` as ``since_seq`` to read them."""
         payload = self._base()
-        payload.update({"task_id": task_id, "limit": limit})
+        payload.update({"task_id": task_id, "since_seq": since_seq or None, "limit": limit})
         return await self._post("task.history", payload)
 
     async def updates(

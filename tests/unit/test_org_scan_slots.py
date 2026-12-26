@@ -475,9 +475,7 @@ async def test_a_knowledge_search_keeps_its_request_on_every_counted_read(
     monkeypatch.setattr(source_access.store, "active_sources", _no_mirrored_sources)
     monkeypatch.setattr(knowledge_search, "resolve_search", _scope)
     monkeypatch.setattr(knowledge_search, "_run_search", _search)
-    search = _with_org(
-        "acme", include_hidden=False, page="", known_as_of=None, glossary=False, live_sources=[]
-    )
+    search = _knowledge_search_input()
     with request_work.bind(request_work.RequestWork()), ch_mod.query_tag("knowledge.search r1"):
         with pytest.raises(LookupError):
             await knowledge_search.handle_knowledge_search(search)
@@ -587,6 +585,14 @@ def _with_org(org: str, **fields: Any) -> Any:
     return type("In", (), {"org": org, **fields})()
 
 
+def _knowledge_search_input() -> Any:
+    """A `knowledge.search` request of org acme with every other field at its default, so
+    a field the handler starts reading has a value here."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+
+    return KnowledgeSearchInput(org="acme", namespace="ns", query="why")
+
+
 @pytest.fixture
 def accounts(table: _Table, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The account each search's first read runs on: every search is stopped there."""
@@ -634,9 +640,7 @@ async def _knowledge_search() -> None:
     from server.knowledge.app import knowledge_search
 
     with pytest.raises(LookupError):
-        await knowledge_search.handle_knowledge_search(
-            _with_org("acme", include_hidden=False, page="")
-        )
+        await knowledge_search.handle_knowledge_search(_knowledge_search_input())
 
 
 async def _conversation_search() -> None:
@@ -648,11 +652,11 @@ async def _conversation_search() -> None:
 
 async def _document_search() -> None:
     """memory.ask and the source passages search documents through run_checked_search."""
-    from server.knowledge.app import knowledge_search
+    from server.knowledge.app import knowledge_search, source_access
 
     request = type("Request", (), {"input": _with_org("acme")})()
     with pytest.raises(LookupError):
-        await knowledge_search.run_checked_search(request, _with_org("acme", marked=False))
+        await knowledge_search.run_checked_search(request, source_access.ReadPlan("acme"))
 
 
 async def _loom_search() -> None:

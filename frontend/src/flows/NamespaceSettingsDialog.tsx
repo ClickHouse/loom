@@ -3,6 +3,7 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import {
   getNamespace,
   reregisterNamespace,
+  setWriterProposals,
   deleteNamespace,
   type DocumentRulesOut,
   type MemoryProtection,
@@ -25,11 +26,11 @@ import { refusalLine } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
 import { saveProtection } from "../lib/memoryProtection";
 import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
-import { notApplied, requireApplied } from "../lib/notApplied";
+import { notApplied, NotAppliedError, requireApplied } from "../lib/notApplied";
 import { Loading, SectionHeading } from "../components/ui";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
-import type { PolicyControlsHandle, RereadOr, ReviewPolicy } from "./NamespacePolicyControls";
+import type { PolicyControlsHandle, RereadOr, ReviewPolicy, WriterProposals } from "./NamespacePolicyControls";
 import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
 import type { Hold } from "./namespaceSettings/fields";
@@ -217,6 +218,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     setSaving(false);
     return refused;
   };
+  const saveWriterProposals = (value: WriterProposals) =>
+    saveRule({ writer_proposals: value }, async (row) => {
+      const result = await setWriterProposals({ org, namespace }, row, value);
+      const fields = ["writer_proposals"];
+      const opts = { labels: NAMESPACE_FIELD_LABELS, governance: true };
+      requireApplied("namespace.register", result, fields, opts);
+      if (result.writer_proposals !== value) throw new NotAppliedError("namespace.register", fields, opts);
+      toast("Settings saved", "ok");
+      return true;
+    });
   const saveReviewPolicy = (value: ReviewPolicy) =>
     saveRule({ review_policy: value }, async (row) => {
       await reregisterNamespace({ org, namespace }, row, { review_policy: value });
@@ -367,7 +378,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         ns={info}
         isRepo={isRepo}
         canManage={canManage}
-        canDelete={admin}
+        admin={admin}
         saving={saving}
         locked={locked}
         lockedReason={lockedReason}
@@ -391,6 +402,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         unapplied={unapplied}
         save={save}
         register={register}
+        saveWriterProposals={saveWriterProposals}
         saveReviewPolicy={saveReviewPolicy}
         saveMemoryProtection={saveMemoryProtection}
         saveDocumentRules={saveDocumentRules}

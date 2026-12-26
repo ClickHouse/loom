@@ -36,12 +36,16 @@ List a namespace's record schemas, active ones only unless `include_proposed`.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_proposed` | `bool` | `False` | False lists `active` schemas only; True lists every non-tombstoned status. |
 | `limit` | `int` | `100` | At most this many schemas (1–500), ordered by name. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -63,6 +67,7 @@ Register a record schema as `proposed`, for an admin to approve or reject.
 | `fields` | `list[SchemaFieldInput]` | required | The field contracts (1–64); a bad type, constraint or pattern is rejected at register. |
 | `created_by` | `str` | `''` | Author fallback, stored only when the request has no principal to stamp. |
 | `status` | `Literal['active', 'proposed']` | `'active'` | For `memory_schema.register`, `active` is writable at once and `proposed` waits for approval; `memory_schema.propose` always stores `proposed`, regardless of this field. |
+| `link` | `SchemaLinkInput \| None` | `None` | Each record of the schema reads as a lead link from the item its address_field names to the record, attributed to the writing agent; a namespace admin confirms it with knowledge.links.confirm. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -86,6 +91,7 @@ Register a typed-record schema (named fields) for a namespace; typed records are
 | `fields` | `list[SchemaFieldInput]` | required | The field contracts (1–64); a bad type, constraint or pattern is rejected at register. |
 | `created_by` | `str` | `''` | Author fallback, stored only when the request has no principal to stamp. |
 | `status` | `Literal['active', 'proposed']` | `'active'` | For `memory_schema.register`, `active` is writable at once and `proposed` waits for approval; `memory_schema.propose` always stores `proposed`, regardless of this field. |
+| `link` | `SchemaLinkInput \| None` | `None` | Each record of the schema reads as a lead link from the item its address_field names to the record, attributed to the writing agent; a namespace admin confirms it with knowledge.links.confirm. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -33,9 +33,9 @@ from server.cli._client import (
 from server.cli.knowledge_source import (
     _ask,
     _control_refusal,
+    _minute,
     _noted,
     _show_sync_request,
-    _utc_minute,
 )
 
 # not a setting: an inspect read answers up to 200 documents, so at most one each 10 s.
@@ -294,7 +294,7 @@ def _revision_lines(revision: Mapping[str, Any]) -> list[str]:
     """A revision's digest and request, its report, word lines and link pattern check,
     then whether `knowledge.source.worker_assign` would approve it now."""
     digest = _shown(revision.get("spec_digest") or "")
-    lines = [f"revision {digest}: requested {_utc_minute(revision.get('requested_at'))}"]
+    lines = [f"revision {digest}: requested {_minute(revision.get('requested_at'))}"]
     held = revision.get("qualification")
     lines += (
         _qualification_lines(held) if isinstance(held, Mapping) else ["qualification: none yet"]
@@ -312,7 +312,7 @@ def _revision_lines(revision: Mapping[str, Any]) -> list[str]:
 
 
 def _qualification_lines(view: Mapping[str, Any]) -> list[str]:
-    line = f"qualification: {_shown(view.get('stage') or '')} at {_utc_minute(view.get('ran_at'))}"
+    line = f"qualification: {_shown(view.get('stage') or '')} at {_minute(view.get('ran_at'))}"
     if version := view.get("api_version"):
         line += f" (API version {_shown(version)})"
     lines = [line]
@@ -446,12 +446,12 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
         within = f"bound {age_words(bound)}" if isinstance(bound, int) and bound else "no bound"
         parts = [
             f"health {_shown(sync['health'])}",
-            f"last synced {_utc_minute(synced) if synced else 'never'}",
+            f"last synced {_minute(synced) if synced else 'never'}",
             f"success age {success} ({within})",
         ]
         rate = source.get("rate")
         if isinstance(rate, Mapping) and rate.get("paused_until"):
-            parts.append(f"paused until {_utc_minute(rate['paused_until'])}")
+            parts.append(f"paused until {_minute(rate['paused_until'])}")
         if isinstance(counts := sync.get("failed_counts"), Mapping):
             parts.append(f"failures: {_failures(counts)}")
         lines.append(f"{_shown(source.get('name') or '')}: {'; '.join(parts)}")

@@ -12,7 +12,7 @@ import pytest
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack_follow as sf
 from server.knowledge.domain.slack import channel_entry, stored_entry
-from server.knowledge.domain.sources import parse_items
+from server.knowledge.domain.sources import parse_items, require_propose_patterns
 
 NOW = "2026-12-01T10:00:00+00:00"
 LATER = "2026-12-02T10:00:00+00:00"
@@ -41,6 +41,7 @@ def _resolve(
     looked_up: dict[str, str] | None = None,
     confirmed: dict[str, sf.Confirmation] | None = None,
     now: str = NOW,
+    private_allowed: bool = False,
 ) -> sf.Resolution:
     return sf.resolve(
         candidates,
@@ -50,7 +51,7 @@ def _resolve(
         claimed=claimed,
         cap=cap,
         notice_sha256=notice,
-        private_allowed=False,
+        private_allowed=private_allowed,
         looked_up=looked_up or {},
         confirmed=confirmed or {},
         now=now,
@@ -245,6 +246,28 @@ def test_a_read_channel_the_follow_limit_left_out_takes_the_listing_s_status(
     # One left out before it was read holds no copies, so nothing of it is removed.
     unread = channel_entry(name="eng-api", follow="follow_capped", followed_since=NOW)
     assert _resolve(joined, {"C0000000A": unread}).entries["C0000000A"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("change", "status", "stopped_at"),
+    [("shared", "channel_external", LATER), ("archived", "archived", "")],
+)
+def test_a_private_source_s_channel_the_follow_limit_left_out_takes_its_check_s_status(
+    change: str, status: str, stopped_at: str
+) -> None:
+    """Fails when a private source's channel read before the follow limit left it out is
+    marked `channel_private` once the listing shows it archived or shared: an archived
+    channel's copies would be removed as for a change of audience, which a public
+    source's archived channel keeps."""
+    capped = channel_entry(_reading("secret-api"), follow="follow_capped")
+    joined = [_c("G0000000A", "secret-api", private=True, **{change: True})]
+    res = _resolve(joined, {"G0000000A": capped}, now=LATER, private_allowed=True)
+    entry = res.entries["G0000000A"]
+    assert (entry["follow"], entry["status"], entry["stopped_at"]) == (
+        "follow_capped",
+        status,
+        stopped_at,
+    )
 
 
 def test_a_channel_an_older_source_holds_is_left_to_it() -> None:
@@ -490,6 +513,9 @@ def test_pending_summary_counts_unsettled_waits_and_names_the_oldest() -> None:
     # A confirmation of a notice changed since starts nothing: the channel still waits.
     assert sf.pending_summary(entries, settled, every, "b" * 64)[0] == 2
     assert sf.pending_summary({}, {}, every, NOTICE) == (0, {})
+    # A source of private channels keeps the waiting time alone.
+    assert sf.pending_summary(entries, {}, every, NOTICE, named=False) == (2, {"since": NOW})
+    assert sf.pending_summary({}, {}, every, NOTICE, named=False) == (0, {})
 
 
 def test_a_waiting_channel_the_patterns_no_longer_match_waits_for_nothing_at_once() -> None:
@@ -546,3 +572,419 @@ def test_each_cleared_follow_state_is_built_new() -> None:
     detail["follow_skipped"].append("eng-web")
     cleared = sf.cleared_state()
     assert (cleared["follow_confirmed"], cleared["follow_skipped"]) == ({}, [])
+
+
+def test_a_source_with_a_propose_item_keeps_the_follow_keys_its_offers_read() -> None:
+    """Fails when clearing the follow keys of a source that holds a propose item resets
+    its confirmations or the lookup cursor: every turn would ask the same first missing
+    read offers, and one past them that turned private would never be asked."""
+    detail: dict[str, Any] = {
+        "follow_confirmed": {"C0A": {"at": NOW, "notice_sha256": NOTICE}},
+        "follow_lookup_cursor": "C0A",
+        "follow_read": "ok",
+    }
+    sf.clear_follow_state(detail, proposing=True)
+    assert detail == {
+        "follow_confirmed": {"C0A": {"at": NOW, "notice_sha256": NOTICE}},
+        "follow_lookup_cursor": "C0A",
+        "follow_read": "",
+    }
+    kept = sf.cleared_state().keys() - sf.cleared_state(proposing=True).keys()
+    assert kept == {"follow_confirmed", "follow_lookup_cursor"}
+
+
+# ---- the propose item -------------------------------------------------------------------
+
+RULES = sf.FollowItem(include=("eng-*",))
+
+
+def _propose(
+    public: list[sf.Candidate] | None,
+    members: list[sf.Candidate] | None,
+    entries: dict[str, dict[str, Any]] | None = None,
+    *,
+    rules: sf.FollowItem = RULES,
+    held: frozenset[str] = frozenset(),
+    room: int = 500,
+    notice: str = NOTICE,
+    looked_up: dict[str, str] | None = None,
+    confirmed: dict[str, sf.Confirmation] | None = None,
+    now: str = NOW,
+) -> sf.Proposal:
+    return sf.propose(
+        public,
+        members,
+        entries or {},
+        rules=rules,
+        held=held,
+        room=room,
+        notice_sha256=notice,
+        looked_up=looked_up or {},
+        confirmed=confirmed or {},
+        now=now,
+    )
+
+
+def _offer(name: str, since: str = NOW, follow: str = "proposed", **keys: str) -> dict[str, Any]:
+    return channel_entry(
+        name=name,
+        follow=follow,
+        origin=sf.PROPOSE,
+        followed_since=since,
+        proposed_since=since,
+        **keys,
+    )
+
+
+PUBLIC = [
+    _c("C1", "eng-a"),
+    _c("C2", "eng-b"),
+    _c("C3", "eng-c", shared=True),
+    _c("C4", "ops"),
+]
+
+
+def test_public_unshared_matching_channels_are_offered_and_none_is_read() -> None:
+    out = _propose(PUBLIC, [_c("C2", "eng-b")])
+    assert out.read and out.proposed == ("C1", "C2")
+    assert {cid: e["follow"] for cid, e in out.entries.items()} == {
+        "C1": "proposed",
+        "C2": "proposed",
+    }
+    assert all(
+        e["origin"] == sf.PROPOSE and e["proposed_since"] == NOW for e in out.entries.values()
+    )
+    # The app is in eng-b, and still nothing of it is read before a confirmation.
+    assert out.reading == () and out.retire == ()
+
+
+def test_a_confirmed_offer_waits_for_the_app_then_reads_from_the_confirmation() -> None:
+    entries = {"C1": _offer("eng-a")}
+    confirmed = {"C1": sf.Confirmation(LATER, NOTICE)}
+    waiting = _propose(None, [], entries, confirmed=confirmed, now=LATER)
+    assert waiting.entries["C1"]["follow"] == "awaiting_member" and waiting.reading == ()
+    assert waiting.entries["C1"]["in_channel"] == ""
+    joined = _propose(None, [_c("C1", "eng-a")], waiting.entries, confirmed=confirmed)
+    entry = joined.entries["C1"]
+    assert joined.reading == ("C1",)
+    assert entry["follow"] == "reading" and entry["read_from"] == LATER
+    assert entry["confirmed_at"] == LATER and entry["origin"] == sf.PROPOSE
+
+
+def test_a_confirmed_offer_the_app_is_in_reads_at_once_and_an_unconfirmed_one_waits() -> None:
+    entries = {"C2": _offer("eng-b")}
+    confirmed = {"C2": sf.Confirmation(LATER, NOTICE)}
+    read = _propose(None, [_c("C2", "eng-b")], entries, confirmed=confirmed)
+    assert read.entries["C2"]["follow"] == "reading" and read.reading == ("C2",)
+    unconfirmed = _propose(None, [_c("C2", "eng-b")], entries)
+    assert unconfirmed.entries["C2"]["follow"] == "proposed" and unconfirmed.reading == ()
+
+
+def test_a_notice_changed_before_the_app_joined_sends_the_offer_back_to_its_notice() -> None:
+    entries = {"C1": _offer("eng-a", follow="awaiting_member")}
+    stale = {"C1": sf.Confirmation(LATER, "b" * 64)}
+    out = _propose(None, [_c("C1", "eng-a")], entries, confirmed=stale, now=LATER)
+    assert out.entries["C1"]["follow"] == "pending_notice"
+    assert out.entries["C1"]["pending_since"] == LATER and out.reading == ()
+    # Confirmed again for the current notice: read, the app being in it.
+    again = {"C1": sf.Confirmation("2026-12-03T10:00:00+00:00", NOTICE)}
+    read = _propose(None, [_c("C1", "eng-a")], out.entries, confirmed=again)
+    assert read.entries["C1"]["follow"] == "reading"
+
+
+def test_a_notice_changed_while_the_offer_waits_for_the_app_sends_it_back_at_once() -> None:
+    """Fails when a confirmed offer the app is not in keeps waiting for the app under a
+    confirmation the notice outlived: no answer would let an admin confirm it again
+    before someone adds the app."""
+    entries = {"C1": _offer("eng-a", follow="awaiting_member")}
+    stale = {"C1": sf.Confirmation(LATER, "b" * 64)}
+    detail = {
+        "slack_channels": entries,
+        "follow_confirmed": {"C1": {"at": LATER, "notice_sha256": "b" * 64}},
+    }
+    assert sf.awaits_confirmation(entries["C1"], stale["C1"], RULES, NOTICE)
+    assert not sf.awaits_member(entries["C1"], stale["C1"], RULES, NOTICE)
+    assert sf.confirmed_offer(detail)
+    assert sf.awaiting_confirmation(detail, RULES, NOTICE) == [(NOW, "C1", "eng-a")]
+    out = _propose(None, [], entries, confirmed=stale, now=LATER)
+    entry = out.entries["C1"]
+    assert (entry["follow"], entry["pending_since"]) == ("pending_notice", LATER)
+    # Confirmed again before the app is added: it waits for the app once more.
+    again = {"C1": sf.Confirmation("2026-12-03T10:00:00+00:00", NOTICE)}
+    waits = _propose(None, [], out.entries, confirmed=again)
+    assert waits.entries["C1"]["follow"] == "awaiting_member" and waits.reading == ()
+
+
+def test_an_offer_back_to_its_notice_before_the_app_joined_is_kept_while_it_waits() -> None:
+    """Fails when an offer that waits for its notice again, the app not in it, is counted
+    missing from the app's channels and dropped, to be offered anew."""
+    stale = {"C1": sf.Confirmation(LATER, "b" * 64)}
+    turns = [f"2026-12-0{day}T10:00:00+00:00" for day in (3, 4, 5)]
+    out = _propose(None, [], {"C1": _offer("eng-a")}, confirmed=stale, now=turns[0])
+    for now in turns:
+        out = _propose(PUBLIC[:1], [], out.entries, confirmed=stale, now=now)
+        entry = out.entries["C1"]
+        assert (entry["follow"], entry["absent_resolutions"]) == ("pending_notice", "0")
+        assert entry["pending_since"] == turns[0]
+        assert out.proposed == () and out.retire == ()
+
+
+def test_no_public_listing_offers_and_drops_nothing_but_moves_confirmed_offers() -> None:
+    entries = {"C1": _offer("eng-a"), "C9": _offer("eng-gone")}
+    confirmed = {"C1": sf.Confirmation(LATER, NOTICE)}
+    out = _propose(None, [_c("C1", "eng-a")], entries, confirmed=confirmed)
+    assert out.proposed == () and set(out.entries) == {"C1", "C9"}
+    assert out.entries["C1"]["follow"] == "reading"
+
+
+@pytest.mark.parametrize("notice", [NOTICE, ""])
+def test_an_unread_membership_or_notice_changes_nothing(notice: str) -> None:
+    entries = {"C1": _offer("eng-a")}
+    confirmed = {"C1": sf.Confirmation(LATER, NOTICE)}
+    members = None if notice else [_c("C1", "eng-a")]
+    out = _propose(PUBLIC, members, entries, confirmed=confirmed, notice=notice)
+    assert not out.read and out.entries is entries and out.proposed == ()
+
+
+def test_held_channels_are_never_offered_and_a_held_read_offer_s_copies_are_retired() -> None:
+    """An offer not read yet leaves nothing to retire; a channel read from an offer that an
+    older source takes leaves it the channel, and this source's copies are retired."""
+    entries = {"C2": _offer("eng-b"), "C5": _offer("eng-e", follow="reading", confirmed_at=NOW)}
+    public = [*PUBLIC, _c("C5", "eng-e")]
+    out = _propose(public, [_c("C5", "eng-e")], entries, held=frozenset({"C1", "C2", "C5"}))
+    assert out.proposed == () and out.entries == {}
+    assert out.retire == ("C5",)
+
+
+def test_a_confirmed_offer_starts_its_reading_only_within_the_room_left() -> None:
+    """Fails when a confirmation starts a read the follow limit has no place for: the
+    follow item's channels read or waiting keep their places, and the next turn would
+    leave one of them out instead."""
+    confirmed = {cid: sf.Confirmation(LATER, NOTICE) for cid in ("C1", "C2")}
+    entries = {"C1": _offer("eng-a", follow="awaiting_member"), "C2": _offer("eng-b")}
+    joined = [_c("C1", "eng-a"), _c("C2", "eng-b")]
+    full = _propose(None, joined, entries, room=0, confirmed=confirmed)
+    assert {cid: (e["follow"], e["in_channel"]) for cid, e in full.entries.items()} == {
+        "C1": ("awaiting_member", "1"),
+        "C2": ("awaiting_member", "1"),
+    }
+    assert full.reading == ()
+    # One place frees: the first by name reads, the other still waits for one.
+    one = _propose(None, joined, full.entries, room=1, confirmed=confirmed)
+    assert one.reading == ("C1",) and one.entries["C2"]["follow"] == "awaiting_member"
+    assert (one.entries["C1"]["read_from"], one.entries["C1"]["in_channel"]) == (LATER, "")
+    # A read offer holds its place: a turn with the same room starts no second read.
+    again = _propose(None, joined, one.entries, room=1, confirmed=confirmed)
+    assert again.reading == ("C1",) and again.entries["C2"]["follow"] == "awaiting_member"
+
+
+def test_a_read_offer_shared_then_unshared_waits_for_its_notice_again() -> None:
+    """Fails when a read offer whose channel was shared, its copies removed, stays read
+    and unread for good once the channel is unshared: its audience changed, so its
+    members are told again before any read."""
+    shared = _offer(
+        "eng-a",
+        follow="reading",
+        read_from=NOW,
+        confirmed_at=NOW,
+        status="channel_external",
+        removal="done",
+    )
+    still = _propose([_c("C1", "eng-a", shared=True)], [_c("C1", "eng-a")], {"C1": shared})
+    assert still.entries["C1"]["follow"] == "reading" and still.proposed == ()
+    out = _propose(PUBLIC[:1], [_c("C1", "eng-a")], still.entries, now=LATER)
+    entry = out.entries["C1"]
+    assert (entry["follow"], entry["pending_since"], entry["origin"]) == (
+        "pending_notice",
+        LATER,
+        sf.PROPOSE,
+    )
+    assert out.reading == () and out.retire == ()
+    # The confirmation it was read under does not read it again; a new one does.
+    stale = {"C1": sf.Confirmation(NOW, NOTICE)}
+    assert _propose(None, [_c("C1", "eng-a")], out.entries, confirmed=stale).reading == ()
+    fresh = {"C1": sf.Confirmation("2026-12-03T10:00:00+00:00", NOTICE)}
+    read = _propose(None, [_c("C1", "eng-a")], out.entries, confirmed=fresh)
+    assert read.reading == ("C1",) and read.entries["C1"]["status"] == "ok"
+
+
+def test_a_lower_limit_leaves_read_offers_out_in_name_order_their_copies_kept() -> None:
+    """Fails when the offers read go on reading past the places left, which leaves the
+    follow item's read channels out instead, when one left out loses its copies or its
+    walk, or when it is not read again once a place frees."""
+    entries = {
+        cid: _offer(name, follow="reading", read_from=NOW, confirmed_at=NOW, walk_top="1.000100")
+        for cid, name in (("C1", "eng-a"), ("C2", "eng-b"))
+    }
+    joined = [_c("C1", "eng-a"), _c("C2", "eng-b")]
+    confirmed = {cid: sf.Confirmation(NOW, NOTICE) for cid in entries}
+    one = _propose(None, joined, entries, room=1, confirmed=confirmed)
+    assert {cid: e["follow"] for cid, e in one.entries.items()} == {
+        "C1": "reading",
+        "C2": "follow_capped",
+    }
+    assert one.reading == ("C1",) and one.retire == ()
+    left_out = one.entries["C2"]
+    assert sf.holds_copies(left_out) and (left_out["read_from"], left_out["walk_top"]) == (
+        NOW,
+        "1.000100",
+    )
+    none = _propose(None, joined, one.entries, room=0, confirmed=confirmed)
+    assert none.reading == () and none.retire == ()
+    assert {e["follow"] for e in none.entries.values()} == {"follow_capped"}
+    back = _propose(None, joined, none.entries, room=2, confirmed=confirmed)
+    assert back.reading == ("C1", "C2") and back.entries["C2"]["walk_top"] == "1.000100"
+    # Its notice changed while it was left out: its members are told again first.
+    changed = _propose(None, joined, none.entries, room=2, confirmed=confirmed, notice="b" * 64)
+    assert changed.reading == ()
+    assert {e["follow"] for e in changed.entries.values()} == {"pending_notice"}
+
+
+def test_read_offers_left_out_keep_their_places_only_while_a_free_place_reads_them() -> None:
+    """Fails when an offer left out by a lower limit, which a free place reads again, takes
+    no place ahead of the follow item's waiting channels, or when one no free place reads
+    again (not in the app's listing, shared, stopped, its notice changed) takes one."""
+    read = {"read_from": NOW, "confirmed_at": NOW}
+    entries = {
+        "C1": _offer("eng-a", follow="reading", **read),
+        "C2": _offer("eng-b", follow="follow_capped", **read),
+        "C3": _offer("eng-c", follow="follow_capped", **read),
+        "C4": _offer("eng-d", follow="follow_capped", **read),
+        "C5": _offer("eng-e", follow="follow_capped", status="channel_private", **read),
+        "C6": _offer("eng-f", follow="awaiting_member", in_channel="1"),
+        "C7": _offer("eng-g", follow="follow_capped", **read),
+    }
+    joined = [
+        _c("C1", "eng-a"),
+        _c("C2", "eng-b"),
+        _c("C3", "eng-c", shared=True),
+        _c("C5", "eng-e"),
+        _c("C6", "eng-f"),
+        _c("C7", "eng-g"),
+    ]
+    confirmed = {cid: sf.Confirmation(NOW, NOTICE) for cid in entries}
+    confirmed["C7"] = sf.Confirmation(NOW, "b" * 64)
+    # The one read and eng-b, which a free place reads again, as `propose` does.
+    assert sf.read_offer_places(entries, joined, confirmed, NOTICE) == 2
+    back = _propose(None, joined, entries, room=2, confirmed=confirmed)
+    assert back.reading == ("C1", "C2")
+    assert sf.read_offer_places(entries, joined, confirmed, "") == 1
+
+
+def test_a_read_offer_the_limit_left_out_takes_the_listing_s_status_once_shared() -> None:
+    """Fails when a read offer the follow limit left out keeps its copies after its channel
+    is shared with another organisation: no channel check reads it."""
+    capped = _offer("eng-a", follow="follow_capped", read_from=NOW, confirmed_at=NOW)
+    shared = [_c("C1", "eng-a", shared=True)]
+    out = _propose(None, shared, {"C1": capped}, room=0, now=LATER)
+    entry = out.entries["C1"]
+    assert (entry["follow"], entry["status"], entry["stopped_at"]) == (
+        "follow_capped",
+        "channel_external",
+        LATER,
+    )
+    confirmed = {"C1": sf.Confirmation(NOW, NOTICE)}
+    assert _propose(None, shared, out.entries, room=1, confirmed=confirmed).reading == ()
+    # Unshared, a listing sends it back to its notice, as a read one's.
+    again = _propose(PUBLIC[:1], [_c("C1", "eng-a")], out.entries, room=1, now=LATER)
+    assert again.entries["C1"]["follow"] == "pending_notice" and again.reading == ()
+
+
+def test_offers_past_the_room_left_are_capped_in_name_order() -> None:
+    public = [_c("C3", "eng-c"), _c("C1", "eng-a"), _c("C2", "eng-b")]
+    out = _propose(public, [], room=2)
+    assert out.proposed == ("C1", "C2") and out.capped_count == 1
+    # The offers kept take their places first.
+    kept = _propose(public, [], out.entries, room=2)
+    assert kept.proposed == () and kept.capped_count == 1
+
+
+def test_a_new_exclude_drops_an_offer_and_stops_a_read_channel() -> None:
+    entries = {
+        "C1": _offer("eng-a"),
+        "C2": _offer("eng-b", follow="reading", confirmed_at=NOW, read_from=NOW),
+    }
+    rules = sf.FollowItem(include=("eng-*",), exclude=("eng-a", "eng-b"))
+    out = _propose(PUBLIC, [_c("C2", "eng-b")], entries, rules=rules)
+    assert "C1" not in out.entries
+    assert out.entries["C2"]["follow"] == "stopped" and out.retire == ("C2",)
+
+
+def test_a_read_offer_the_app_left_stops_after_two_resolutions_without_it() -> None:
+    entries = {"C2": _offer("eng-b", follow="reading", confirmed_at=NOW, read_from=NOW)}
+    left = {"C2": sf.NOT_IN_CHANNEL}
+    once = _propose(None, [], entries, looked_up=left)
+    assert once.entries["C2"]["follow"] == "reading" and once.retire == ()
+    twice = _propose(None, [], once.entries, looked_up=left)
+    assert twice.entries["C2"]["follow"] == "stopped" and twice.retire == ("C2",)
+
+
+def test_an_offer_gone_from_the_public_listing_or_shared_is_dropped() -> None:
+    entries = {"C3": _offer("eng-c"), "C7": _offer("eng-gone", follow="awaiting_member")}
+    out = _propose(PUBLIC, [], entries)
+    assert "C3" not in out.entries and "C7" not in out.entries
+
+
+def test_the_offer_rules_read_their_waiting_and_confirmed_channels() -> None:
+    proposed = _offer("eng-a")
+    conf = sf.Confirmation(LATER, NOTICE)
+    assert sf.awaits_confirmation(proposed, None, RULES, NOTICE)
+    assert not sf.awaits_confirmation(proposed, conf, RULES, NOTICE)
+    assert sf.awaits_member(proposed, conf, RULES, NOTICE)
+    # A confirmation of an older notice leaves it waiting; another pattern drops it.
+    assert sf.awaits_confirmation(proposed, sf.Confirmation(LATER, "b" * 64), RULES, NOTICE)
+    assert not sf.awaits_confirmation(proposed, None, sf.FollowItem(include=("ops-*",)), NOTICE)
+    # A follow item's waiting channel is never an offer, nor the other way round.
+    assert not sf.awaits_confirmation(_pending("eng-a"), None, RULES, NOTICE)
+    # A confirmed offer the app is in waits for a place once a turn left it waiting.
+    assert sf.waits_for_a_place(_offer("eng-a", follow="awaiting_member", in_channel="1"))
+    assert not sf.waits_for_a_place(_offer("eng-a", in_channel="1"))
+    assert not sf.waits_for_a_place(_offer("eng-a", follow="awaiting_member"))
+    waiting = _offer("eng-a", follow="pending_notice", pending_since=NOW)
+    assert sf.waiting({"slack_channels": {"C1": waiting}}, RULES, NOTICE) == []
+    assert sf.awaiting_confirmation({"slack_channels": {"C1": waiting}}, RULES, NOTICE) == [
+        (NOW, "C1", "eng-a")
+    ]
+
+
+def test_an_offer_keeps_its_origin_and_age_in_the_stored_entry() -> None:
+    stored = stored_entry(_offer("eng-a"))
+    assert stored == {
+        "name": "eng-a",
+        "follow": "proposed",
+        "origin": sf.PROPOSE,
+        "followed_since": NOW,
+        "proposed_since": NOW,
+    }
+    assert channel_entry(stored)["status"] == "ok"
+    assert stored_entry(_offer("eng-a", in_channel="1"))["in_channel"] == "1"
+
+
+def test_a_propose_item_is_parsed_once_with_an_include_and_on_a_public_source() -> None:
+    item = {"type": "propose", "include": ["ENG-*", "eng-*"], "exclude": ["eng-x"]}
+    assert parse_items("slack", [item]) == [
+        {"type": "propose", "include": ["eng-*"], "exclude": ["eng-x"]}
+    ]
+    refused = [
+        [{"type": "propose", "include": ["a-*"]}, {"type": "propose", "include": ["b-*"]}],
+        [{"type": "propose", "include": [f"c{n}" for n in range(21)]}],
+        [{"type": "propose", "include": ["x" * 101]}],
+    ]
+    for items in refused:
+        with pytest.raises(BadConfigError):
+            parse_items("slack", items)
+    with pytest.raises(BadConfigError, match="private"):
+        parse_items("slack", [item], private=True)
+    # A follow item beside it is its own.
+    both = parse_items("slack", [item, {"type": "follow", "include": ["eng-*"]}])
+    assert [i["type"] for i in both] == ["propose", "follow"]
+
+
+def test_a_propose_item_set_without_an_include_is_refused_and_one_removed_by_its_type() -> None:
+    """Fails when an add or update sets a propose item that offers every public channel,
+    or when a removal must repeat the item's patterns."""
+    bare = parse_items("slack", [{"type": "propose"}])
+    assert bare == [{"type": "propose", "include": [], "exclude": []}]
+    with pytest.raises(BadConfigError, match=r"^add_items: a propose item's include"):
+        require_propose_patterns([{"type": "channel", "id": "C1"}, *bare], "add_items")
+    require_propose_patterns(parse_items("slack", [{"type": "propose", "include": ["a"]}]), "x")

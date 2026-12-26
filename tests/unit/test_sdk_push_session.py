@@ -2,8 +2,9 @@
 
 A scripted server behind the Agent's transport answers the claim, keeps the source's
 copies, answers `stored` from them, stores what `put_batch` sends unless a test scripts its
-answer, and retires what a commit's `absent` observations name. The TypeScript SDK's
-`push-session.test.ts` holds the same cases.
+answer or refuses the call whole, and retires what a commit's `absent` observations name.
+The TypeScript SDK's `push-session.test.ts` holds the same cases, and one of its own for a
+runtime without Web Crypto.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, PushError, PushNotDue, PushSession, PushTurnExpired
+from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurnExpired
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
 from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
@@ -35,6 +36,8 @@ class FakeTurn:
         self.source: dict[str, Any] = {}
         self.absent_held = 0
         self.put_batch: Callable[[list[str]], list[dict[str, Any]] | None] = lambda ids: None
+        # The answer to a put_batch call refused whole, for the ids it sends; None stores.
+        self.refuse_call: Callable[[list[str]], httpx.Response | None] = lambda ids: None
         self._asked_full = False
 
     def ops(self, op: str) -> list[dict[str, Any]]:
@@ -52,6 +55,8 @@ class FakeTurn:
         elif op == "knowledge.source.worker.stored":
             answer = self._stored(body)
         elif op == "knowledge.source.worker.put_batch":
+            if refusal := self.refuse_call([e["document_id"] for e in body["entries"]]):
+                return refusal
             answer = self._put(body)
         elif op == "knowledge.source.worker.commit":
             answer = self._commit(body)
@@ -164,7 +169,7 @@ async def test_a_session_claims_by_name_sends_commits_and_retires_in_commits_of_
         "uploaded": 2,
         "absent": 45,
     }
-    assert (result.status, result.written, result.retired, result.refused) == ("ok", 2, 45, {})
+    assert result == PushResult(status="ok", written=2, retired=45)
     # A push turn has no upstream to pace: no renew, and no budget asked for.
     assert not fake.ops("knowledge.source.worker.renew")
     assert not any("budget_want_rps" in body for _, body, _ in fake.sent)
@@ -195,6 +200,56 @@ async def test_a_split_batch_is_halved_until_the_failing_entry_goes_alone() -> N
     assert len({key for _, key in calls}) == len(calls)
     assert result.written == 15
     assert result.refused == {"validation_failed": 1}
+
+
+async def test_a_split_at_the_last_entry_sends_that_entry_again_alone() -> None:
+    """Fails when a batch the server splits at its last entry, as it does once the texts
+    before that entry fill the call's bound, ends the session instead of sending that
+    entry again alone."""
+    fake = FakeTurn()
+    answers = [[{"status": "stored"}, {"status": "failed", "error_code": "BATCH_SPLIT"}]]
+    fake.put_batch = lambda ids: answers.pop(0) if answers else None
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        await push.put(_doc("a"))
+        await push.put(_doc("b"))
+        result = await push.finish()
+    sent = [
+        [e["document_id"] for e in b["entries"]]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+    ]
+    assert sent == [["a", "b"], ["b"]]
+    assert (result.written, result.refused, sorted(fake.copies)) == (2, {}, ["a", "b"])
+
+
+async def test_a_call_refused_whole_is_halved_until_the_entry_at_fault_goes_alone() -> None:
+    """Fails when a put_batch call the server refuses whole, for a field of one entry
+    that put() does not check or for the request's size, ends the session instead of
+    counting that entry and storing the rest."""
+    fake = FakeTurn()
+
+    def refuse(ids: list[str]) -> httpx.Response | None:
+        if "e05" in ids:
+            detail = {"code": "VALIDATION_FAILED", "message": "source_author: too long"}
+            return httpx.Response(422, json={"detail": detail})
+        if "e09" in ids:
+            return httpx.Response(413, text="request entity too large")
+        return None
+
+    fake.refuse_call = refuse
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        for i in range(12):
+            await push.put(_doc(f"e{i:02d}"))
+        result = await push.finish()
+    calls = [len(b["entries"]) for b in fake.ops("knowledge.source.worker.put_batch")]
+    # 12, its halves of 6, 3 and 1 down to e05 alone; then e09's half of 6, down to it.
+    assert calls == [12, 6, 3, 3, 1, 2, 1, 1, 6, 3, 3, 1, 2]
+    assert sorted(fake.copies) == [f"e{i:02d}" for i in range(12) if i not in (5, 9)]
+    assert (result.status, result.written) == ("ok", 10)
+    assert result.refused == {"validation_failed": 1, "too_large": 1}
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert (done["counts"]["failed"], done["counts"]["too_large"]) == (1, 1)
 
 
 async def test_a_refused_entry_is_counted_and_the_rest_sent_again_under_the_next_key() -> None:
@@ -230,6 +285,46 @@ async def test_a_dependency_outage_ends_the_turn_and_carries_its_wait() -> None:
             await push.finish()
     assert caught.value.code == "PROVIDER_UNAVAILABLE"
     assert caught.value.retry_after_s == 30 and caught.value.retryable
+    assert caught.value.category == "dependency"
+    assert str(caught.value).endswith("run the session again after 30 s")
+    last = fake.ops("knowledge.source.worker.commit")[-1]
+    assert last["done"] and last["error"] == "internal"
+
+
+@pytest.mark.parametrize(
+    ("entry", "code", "category"),
+    [
+        ({"error_code": "MODEL_ENDPOINT_INSECURE"}, "MODEL_ENDPOINT_INSECURE", "configuration"),
+        (
+            {"error_code": "MODEL_ENDPOINT_INSECURE", "retry_after_s": 0},
+            "MODEL_ENDPOINT_INSECURE",
+            "configuration",
+        ),
+        ({"error_code": "PUBLICATION_PENDING"}, "PUBLICATION_PENDING", "dependency"),
+        # An entry that names no code: the session names the server's own failure.
+        ({}, "INTERNAL_ERROR", "internal"),
+    ],
+)
+async def test_a_failed_entry_that_asks_no_wait_ends_the_turn_with_its_code(
+    entry: dict[str, Any], code: str, category: str
+) -> None:
+    """Fails when an entry the server failed with a code and no wait, such as one whose
+    embedding call it does not send for its endpoint, is counted and the session goes on,
+    the error names a wait, or a code the SDK never resends does not read its category:
+    the session raises PushError with the server's code, INTERNAL_ERROR for an entry that
+    names none, a wait of 0 and `retryable` false, and ends the turn `internal`."""
+    fake = FakeTurn()
+    fake.put_batch = lambda ids: [{"status": "failed", **entry}]
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+            await push.finish()
+    assert caught.value.code == code
+    assert caught.value.retry_after_s == 0 and not caught.value.retryable
+    assert caught.value.category == category
+    assert caught.value.documents == 0
+    assert str(caught.value).endswith("run the session again")
     last = fake.ops("knowledge.source.worker.commit")[-1]
     assert last["done"] and last["error"] == "internal"
 
@@ -301,6 +396,22 @@ async def test_an_exception_ends_the_turn_with_an_error() -> None:
     assert commit["done"] and commit["error"] == "internal"
 
 
+async def test_an_unfinished_session_whose_last_send_fails_ends_the_turn_with_an_error() -> None:
+    """Fails when leaving the session without finish() sends what is buffered, that send
+    fails, and the turn is left to run out instead of ending with an error."""
+    fake = FakeTurn()
+    fake.put_batch = lambda ids: [
+        {"status": "failed", "error_code": "PROVIDER_UNAVAILABLE", "retry_after_s": 30}
+    ]
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+    assert caught.value.code == "PROVIDER_UNAVAILABLE"
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert commit["done"] and commit["error"] == "internal"
+
+
 async def test_a_call_the_turn_has_no_time_for_names_the_way_through() -> None:
     fake = FakeTurn()
     fake.turn_ends_in_s = 20
@@ -334,6 +445,45 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
     assert caught.value.retry_after_s == 15
     assert waits == [15, 15, 15]
     assert len(fake.ops("knowledge.source.worker.claim")) == 4
+
+
+async def test_a_source_whose_turns_go_on_is_claimed_again_after_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `none` answer whose attention names a status the source's turns go on
+    under (`qualification_required`) raises PushNotDue at once, instead of claiming again
+    after the answer's wait as for another turn of the source that still runs."""
+    fake = FakeTurn()
+    attention = [{"namespace": "docs", "name": "pages", "status": "qualification_required"}]
+    fake.claims = [{"status": "none", "retry_after_s": 15, "attention": attention}]
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(push_module, "_sleep", sleep)
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        result = await push.finish()
+    assert (result.status, waits) == ("ok", [15])
+    assert len(fake.ops("knowledge.source.worker.claim")) == 2
+
+
+async def test_a_stored_answer_that_repeats_its_page_ends_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `stored` answer that names the page just read as the next one is read
+    again without end, instead of raising PushError (UNREADABLE) and ending the turn."""
+    fake = FakeTurn()
+    monkeypatch.setattr(fake, "_stored", lambda body: {"items": [], "next": "page-2"})
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+            await push.keep(["a"])
+            await push.finish()
+    assert caught.value.code == "UNREADABLE"
+    assert len(fake.ops("knowledge.source.worker.stored")) == 2
+    assert fake.ops("knowledge.source.worker.commit")[-1]["error"] == "internal"
 
 
 @pytest.mark.parametrize(
@@ -533,3 +683,28 @@ async def test_a_document_is_put_once_a_session() -> None:
         await push.put(_doc("a"))
         with pytest.raises(ValueError, match="once"):
             await push.put(_doc("a"))
+
+
+def test_a_push_error_carries_what_its_keywords_name_and_push_failed_by_default() -> None:
+    named = PushError(
+        "the provider is down",
+        code="PROVIDER_UNAVAILABLE",
+        retry_after_s=30,
+        documents=3,
+        request_id="req-1",
+    )
+    assert (named.code, named.retry_after_s, named.documents, named.request_id) == (
+        "PROVIDER_UNAVAILABLE",
+        30,
+        3,
+        "req-1",
+    )
+    assert named.retryable is True
+    bare = PushError("stopped")
+    assert (bare.code, bare.retry_after_s, bare.documents, bare.request_id) == (
+        "PUSH_FAILED",
+        0,
+        0,
+        "",
+    )
+    assert bare.retryable is False

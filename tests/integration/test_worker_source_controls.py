@@ -530,12 +530,12 @@ def test_a_caller_of_another_namespace_reads_a_missing_source(
         assert "handbook" not in closed.text and "paused" not in closed.text
 
 
-def test_a_live_or_native_source_refuses_what_does_not_apply(
+def test_a_live_source_refuses_a_refresh_and_a_native_source_pauses_alone(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
     """Fails when a `live` registration takes a refresh request though it stores nothing,
-    when a native source takes a pause, or when a pause carries an item change into a
-    worker source."""
+    when a native source's pause or resume is refused or not read back, or when a pause
+    carries an item change into a worker source."""
     base = control_plane_url
     org = worker_source_org(unique_org("wsc-refusals"))
     _store(_registration(org, name="lookup", mode="live"))
@@ -546,9 +546,13 @@ def test_a_live_or_native_source_refuses_what_does_not_apply(
     assert _code(live) == (422, "BAD_CONFIG"), live.text[:300]
     assert live.json()["detail"]["message"] == "a live source stores nothing to refresh"
     assert _requested(ch_client, org, TEAM, "lookup") == ""
-    native = _post(base, admin, "knowledge.source.update", {**at, "name": NATIVE, "paused": True})
-    assert _code(native) == (422, "BAD_CONFIG"), native.text[:300]
-    assert native.json()["detail"]["message"] == "paused: only a worker source is paused"
+    for paused in (True, False):
+        native = _post(
+            base, admin, "knowledge.source.update", {**at, "name": NATIVE, "paused": paused}
+        )
+        assert native.status_code == 200, native.text[:300]
+        seen = _post(base, admin, "knowledge.source.inspect", {**at, "name": NATIVE})
+        assert seen.json()["paused"] is paused, seen.text[:300]
     before = _version(ch_client, org, TEAM, "lookup")
     for change in (
         {"add_items": [{"type": "file", "id": "f1"}]},

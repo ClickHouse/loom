@@ -44,7 +44,6 @@ import {
 // As the fixtures carry it: with forward slashes on Windows too.
 const CWD = path.resolve("/work/repo").replace(/\\/g, "/");
 const SESSION = "590ba6ac-8ac8-450b-b33a-5a9171cfd566";
-const ENTRY = path.join(PLUGIN, "hooks", "loom-code-shunt.mjs");
 // The code hook bundle's entry (integrations/code-hook), which Gemini CLI runs.
 const BUNDLE_ENTRY = path.join(PLUGIN, "..", "code-hook", "hooks", "loom-code-shunt.mjs");
 /** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */

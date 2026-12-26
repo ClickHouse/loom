@@ -3,14 +3,18 @@
 version in a header. The spec passes `spec-check` and qualifies offline on its recorded
 fixtures, a turn the server asks to qualify reads the upstream with a token the worker
 minted and reports the version the spec was reviewed against, and a turn after the
-upstream moved to another version ends held. No test sends a request over the
-network."""
+upstream moved to another version ends held. The profile reviewed against the new
+version, its fixtures recorded again at it, qualifies as a revision and reads the
+upstream. No test sends a request over the network."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import sys
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -27,12 +31,24 @@ from turn_fakes import Loom
 _PROVEN = {"listing", "service_auth"}
 
 
+@pytest.fixture(autouse=True)
+def _process() -> Iterator[None]:
+    """What `main` sets for its process is put back: the umask and the log level."""
+    package = logging.getLogger("loom_source_worker")
+    level, umask = package.level, os.umask(0)
+    os.umask(umask)
+    yield
+    os.umask(umask)
+    package.setLevel(level)
+
+
 async def _turn(
-    ledger: Ledger, raw: bytes, qualify: dict[str, Any] | None = None
+    ledger: Ledger, *raws: bytes, qualify: dict[str, Any] | None = None
 ) -> tuple[Loom, TurnReport]:
-    profile = parse_profile(raw, transport=ledger, resolve=ledger.resolve)
-    backend = ServiceBackend([profile], {"http_mapped": partial(HttpSite, **ledger.options())})
-    loom = Loom(reader="http_mapped", digest=profile.digest)
+    """One turn of a worker that mounts the profiles `raws`, bound to the last."""
+    profiles = [parse_profile(raw, transport=ledger, resolve=ledger.resolve) for raw in raws]
+    backend = ServiceBackend(profiles, {"http_mapped": partial(HttpSite, **ledger.options())})
+    loom = Loom(reader="http_mapped", digest=profiles[-1].digest)
     loom.features = ["contract_v2", "api_version_hold"]
     loom.qualify = qualify
     try:
@@ -112,3 +128,28 @@ async def test_an_upstream_on_another_version_holds_the_source(tmp_path: Path) -
     # The profile reviewed against the new version reads it.
     _, report = await _turn(ledger, longtail_profile(tmp_path, value="2026-07"))
     assert (report.error, report.counts["uploaded"]) == ("", 2)
+
+
+async def test_the_profile_reviewed_against_a_new_version_qualifies_as_a_revision(
+    tmp_path: Path,
+) -> None:
+    """Fails when the profile reviewed against the upstream's new version, mounted beside
+    the assigned one, does not prove the spec's words live, for that version, in the turn
+    bound to it, or that turn puts a document."""
+    ledger = Ledger()
+    ledger.version = "2026-07"
+    reviewed = longtail_profile(tmp_path, value="2026-07")
+    loom, report = await _turn(
+        ledger,
+        longtail_profile(tmp_path),
+        reviewed,
+        qualify={"stage": "live", "reason": "request", "revision": True},
+    )
+
+    assert report.error == "" and loom.sent("put") == []
+    (last,) = [commit for commit in loom.sent("commit") if commit["done"]]
+    qualification = last["qualification"]
+    assert qualification["spec_digest"] == parse_profile(reviewed).digest
+    assert (qualification["stage"], qualification["api_version"]) == ("live", "2026-07")
+    assert _proven(qualification["results"]) == _PROVEN
+    assert ledger.granted == ["ledger-token-1"]

@@ -1,5 +1,11 @@
-"""The `slack` kind's spec: its threads and channel-days, their origin locator and when a
-copy was last confirmed current. Pure: rendering stays in `server.knowledge.domain.slack`.
+"""The `slack` kind's spec: its threads and channel-days, their origin locator, when a
+copy was last confirmed current, and its private-channel options. Pure: rendering stays in
+`server.knowledge.domain.slack`.
+
+A source that reads private channels names who reads their copies when it is added
+(`private_channels`): `members`, each copy read by its channel's current members through
+the namespace's mirror, or `namespace`, every reader of the namespace, which a person
+attests is the channels' intended audience (`audience_attested`).
 """
 
 from __future__ import annotations
@@ -15,10 +21,14 @@ from server.knowledge.domain.kinds.base import (
     FACET_PREFIXES,
     KindLag,
     KindSpec,
+    OptionSpec,
+    answer_attested,
+    attestation_parser,
     capabilities,
+    parse_private_access,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
-from server.knowledge.domain.sources import ITEM_FIELDS
+from server.knowledge.domain.sources import ITEM_FIELDS, SLACK_PRIVATE_MIGRATION
 
 _RELIST = timedelta(seconds=slack.RELIST_S)
 
@@ -53,11 +63,40 @@ def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
     return parse_iso_aware(entry.get("walked_at"))
 
 
+# The statement a person attests for `access: namespace`; the stored attestation holds
+# its SHA-256, so a later change of the words is told apart.
+AUDIENCE_ATTESTATION = (
+    "The readers of this namespace are the intended audience of the private channels this "
+    "source reads."
+)
+
+
+# Who reads the copies of the private channels the source reads; absent reads public
+# channels only. Set when the source is added.
+PRIVATE_CHANNELS = OptionSpec(
+    key="private_channels",
+    default=None,
+    parse=parse_private_access,
+    expects='{"access": "members"} or {"access": "namespace"}',
+    gate=SLACK_PRIVATE_MIGRATION,
+)
+# A person's statement that the namespace's readers are the private channels' intended
+# audience, which `private_channels` access `namespace` needs.
+AUDIENCE_ATTESTED = OptionSpec(
+    key="audience_attested",
+    default=None,
+    parse=attestation_parser(AUDIENCE_ATTESTATION),
+    expects="true",
+    person_only=True,
+    gate=SLACK_PRIVATE_MIGRATION,
+    answer=answer_attested,
+)
+
 SPEC = KindSpec(
     kind="slack",
     item_types=tuple(ITEM_FIELDS["slack"]),
     document_item_types=frozenset({"slack_thread", "slack_channel_day"}),
-    options=(AUTHOR_TAGS,),
+    options=(AUTHOR_TAGS, PRIVATE_CHANNELS, AUDIENCE_ATTESTED),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -83,4 +122,11 @@ SPEC = KindSpec(
     synced_at=synced_at,
 )
 
-__all__ = ["SPEC", "document_id", "synced_at"]
+__all__ = [
+    "AUDIENCE_ATTESTATION",
+    "AUDIENCE_ATTESTED",
+    "PRIVATE_CHANNELS",
+    "SPEC",
+    "document_id",
+    "synced_at",
+]

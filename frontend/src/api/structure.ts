@@ -248,6 +248,16 @@ export interface EntityMatchKey {
   contact: boolean;
 }
 
+/** The approved live operation that reads an entity kind's record's current state, with
+ *  the record's key as its `key_param` (`server/memory/domain/entity_kinds.py::LiveBinding`):
+ *  a read of a record carries it as the call to make. */
+export interface EntityLiveBinding {
+  /** A live source's name in the kind's namespace. */
+  registration: string;
+  operation: string;
+  key_param: string;
+}
+
 /** An entity kind's identity spec, on an entity type
  *  (`server/memory/domain/entity_kinds.py::EntitySpec`): patterns and field names, never a
  *  value. */
@@ -267,6 +277,8 @@ export interface EntitySpec {
   suggest_min_score: number;
   /** The kind's records are people. */
   person: boolean;
+  /** Set through the API; null: none. A spec sent without it keeps the stored one. */
+  live?: EntityLiveBinding | null;
 }
 
 /** One refusal of a spec, as a 422 lists them in `refusals`: `field` is the spec's path
@@ -322,6 +334,9 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** An entity type's entity kind spec; null or unset when it has none, and unset from a
    *  server that predates entity kinds. */
   entity?: EntitySpec | null;
+  /** An entity type's parent type, "" for a top-level type; unset from a server that
+   *  predates parent types. */
+  parent_type?: string;
   /** Digest of the namespace's own row for the term, `absent` when it stores none: a save
    *  sends it back so it lands only over the term as read. Unset from a server a release
    *  behind. */
@@ -453,6 +468,8 @@ export interface TermChanges extends Partial<RelationFields> {
   transitive?: boolean;
   /** An entity type's entity kind spec; null clears it. Left out, the stored spec stays. */
   entity?: EntitySpec | null;
+  /** An entity type's parent type, "" for none. */
+  parent_type?: string;
 }
 
 /** The term a save is of: the stored one, or the kind and name of a new one (`sha256`
@@ -502,6 +519,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   to_types: docsText("ui.structure.relation_to_types"),
   attributes: docsText("ui.structure.relation_attributes"),
   entity: docsText("ui.structure.entity_kind"),
+  parent_type: docsText("ui.structure.parent_type"),
 };
 
 /** POST /v1/namespace.register_ontology. The register replaces a term's description,
@@ -772,6 +790,9 @@ export interface TryTerm extends Partial<RelationFields> {
   /** Sent when changed, so `layer_effect` says what the whole save does; a server a release
    *  behind refuses the key. */
   cardinality?: string;
+  /** An entity type's parent type as the edit leaves it, which the line names; a server a
+   *  release behind refuses the key. */
+  parent_type?: string;
 }
 
 /** On a seed relation: whether a save keeps following the seed or makes a copy of it. */
@@ -946,4 +967,49 @@ export async function registerCategory(
     description,
     ...(ifMatchSha256 ? { if_match_sha256: ifMatchSha256 } : {}),
   });
+}
+
+/** Remove a category no memory is filed under, at the SHA-256 of the description read.
+ *  `removed: false` when no live category has the name. A 409 `PRECONDITION_FAILED` says why
+ *  it stays (`categoryKept`). */
+export async function removeCategory(
+  id: Scope,
+  name: string,
+  ifMatchSha256: string,
+): Promise<{ removed: boolean; category_id: string }> {
+  return post("/v1/namespace.remove_category", { ...scope(id), name, if_match_sha256: ifMatchSha256 });
+}
+
+/** Why a removal left the category in place, from its 409: memories are filed under it
+ *  (`in_use`, with how many), or its description changed since it was read (`moved`). Null
+ *  for any other failure. */
+export function categoryKept(e: unknown): { in_use: number } | "moved" | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null;
+  if (e.detail.reason === "category_moved") return "moved";
+  if (e.detail.reason !== "category_in_use") return null;
+  return { in_use: typeof e.detail.item_count === "number" ? e.detail.item_count : 0 };
+}
+
+/** The formats a vocabulary file is written in. */
+export type OntologyFileFormat = "yaml" | "json";
+
+/** A vocabulary file as `namespace.export_ontology` answers it: the loom-ontology/1
+ *  document, how many terms it holds and what it leaves out, code refs in repositories the
+ *  caller cannot read (counted, never named) and terms this server cannot read
+ *  (`kind/name`). */
+export interface OntologyExport {
+  document: string;
+  format: OntologyFileFormat;
+  terms: number;
+  partial: { code_refs_hidden: number; unreadable: string[] };
+}
+
+/** POST /v1/namespace.export_ontology: the namespace's vocabulary as a file, with each
+ *  term's meta when `withMeta`; a server without the op answers as for an absent op
+ *  (`isOpAbsent`). */
+export async function exportOntology(
+  id: Scope,
+  { format, withMeta }: { format: OntologyFileFormat; withMeta: boolean },
+): Promise<OntologyExport> {
+  return post("/v1/namespace.export_ontology", { ...scope(id), format, with_meta: withMeta });
 }

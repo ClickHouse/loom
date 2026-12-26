@@ -164,11 +164,6 @@ def _refused(e: PreconditionFailed | Locked, key: str) -> tuple[int, list[str]]:
         ]
     if e.code == "PRECONDITION_FAILED":
         return 1, [f"{key} changed since it was read; run the command again."]
-    if e.code == "PINNED_CONFLICT":
-        return 1, [
-            f"{key} was not changed: it contradicts pinned memory "
-            f"{detail.get('pinned_blocker_id', '')}. Edit or unpin that memory first."
-        ]
     if e.code == "EXPIRED":
         return 1, [f"{key} has expired; nothing was changed."]
     return 1, [f"{key} was not changed: {_line(detail.get('message') or e)}"]

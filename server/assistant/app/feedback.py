@@ -57,7 +57,7 @@ from server.assistant.domain.feedback import (
 )
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
-from server.auth.context import current_auth
+from server.auth.context import current_auth, process_caller
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
 from server.core import ch, request_work
@@ -73,8 +73,8 @@ from server.core.principals import USER, principal_id
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app import reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
-from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.trust import actor_for
 from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
 from server.observability import degradations
 from server.operations.base import Role
@@ -97,30 +97,31 @@ class Labeler:
     key: str
     kind: LabelerKind
     user_id: str  # the folded person; '-' for automation
-    actor: str  # the request's writer principal, kind:subject from the token
+    actor: str  # the credential's principal, kind:subject as `writer_actor` gives it
 
 
 def _person_of(auth: AuthInfo) -> str:
     """The person the credential labels for, unfolded; '' for none. A sign-in, a personal
-    token and a delegation token read as their person (`person_behind`); a token acting
-    for someone names them as its subject; then an end user, then the user the token
-    reads as."""
+    token and a delegation token read as their person (`person_behind`); an end-user
+    token as its user, whom its issuer acts for; a token acting for someone as its
+    subject; then the user the token reads as."""
     if runtime.single_user(auth):
         return auth.subject
-    person = person_behind(auth)
+    person = person_behind(auth) or principal_id(auth.subject, USER)
     if person:
         return person
-    if auth.impersonated_by:
-        return auth.subject
-    return principal_id(auth.subject, USER) or auth.read_user_id or ""
+    return auth.subject if auth.impersonated_by else auth.read_user_id or ""
 
 
 async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
     """Who labels, from the credential alone (never the body). A directory that ties the
-    token to two accounts refuses the subject (403 `subject_refused`), and one that cannot
-    be read refuses (503), as a knowledge report's reporter does: a label is never stored
-    under a spelling that stops matching once it folds."""
-    actor = writer_actor()
+    token to two accounts refuses (403), and one that cannot be read refuses (503), as a
+    knowledge report's reporter does: a label is never stored under a spelling that stops
+    matching once it folds. The actor is `auth`'s principal as `writer_actor` gives it, a
+    delegation token's a process (`process_caller`), so no check takes a bot for the person
+    it labels for. It is read from `auth`, not the ambient token, so the auth-off single
+    user's answers and labels name the same actor on every route."""
+    actor = actor_for(auth.subject, is_service_account=process_caller(auth))
     person = _person_of(auth)
     if person:
         try:
@@ -128,8 +129,7 @@ async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
         except PersonUnresolved as e:
             if e.tied:
                 raise AuthInsufficientError(
-                    "the directory ties the token to two accounts; a label needs one person",
-                    reason="subject_refused",
+                    "the directory ties the token to two accounts; a label needs one person"
                 ) from e
             raise BackendUnavailableError("the directory could not be read; retry") from e
     if person:
@@ -145,16 +145,6 @@ async def asker_of(auth: AuthInfo, org: str) -> Labeler | None:
     except (AuthInsufficientError, BackendUnavailableError) as e:
         log.warning("answer asker not resolved: %s", type(e).__name__)
         return None
-
-
-def _cited(value: Any) -> CitedItem:
-    """One stored citation tuple, by position, as a `CitedItem`."""
-    kind, namespace, key, version, chunk, verified, doc_id = (
-        value.values() if isinstance(value, dict) else value
-    )
-    return CitedItem(
-        kind, str(namespace), str(key), int(version), int(chunk), bool(verified), str(doc_id)
-    )
 
 
 def _record(org: str, row: dict[str, Any]) -> AnswerRecord:
@@ -179,20 +169,18 @@ def _filed(record: AnswerRecord) -> AnswerRecord:
     return record
 
 
-async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -> bool:
-    """Whether the caller is in the run's audience. A grant subject that cannot be read
-    admits nobody and marks the request the server's, as an unverified gate does."""
+async def _in_audience(record: AnswerRecord, auth: AuthInfo, labeler: Labeler) -> bool | None:
+    """Whether the caller is in the run's audience; None when the grant subjects it holds
+    could not be read and its own names do not admit it."""
     if not record.audience:
         return False
+    own = frozenset((f"{USER}{labeler.key}", f"{USER}{auth.subject}"))
     try:
-        held = frozenset(await sharing.principals(auth, record.org))
+        held = own | frozenset(await sharing.principals(auth, record.org))
     except Exception as e:  # noqa: BLE001 — an unread audience admits nobody, never fails open
         log.warning("answer audience not read: %s", type(e).__name__)
-        fail_closed.note_answered_unverified()
-        held = frozenset()
-    return audience_admits(
-        record.audience, held | {f"{USER}{labeler.key}", f"{USER}{auth.subject}"}
-    )
+        return audience_admits(record.audience, own) or None
+    return audience_admits(record.audience, held)
 
 
 async def readable_answer(
@@ -201,22 +189,28 @@ async def readable_answer(
     """The run's answer record when the caller may label it: they asked it (by the token's
     principal, or as the same person with any token), they are in its audience, or they
     read its home namespace and every namespace it read as a viewer now. None otherwise,
-    and for a missing run, alike; a gate that cannot verify the caller answers None and
-    marks the request the server's (`authz.row_in_scope`)."""
+    and for a missing run, alike. The asker and audience paths need no role on the home
+    namespace now: both facts come from the stored row, so a run id cannot be probed
+    through them (docs/architecture/assistant.md, "Answer feedback"). A refusal that an
+    unread audience or a gate that cannot verify the caller may have caused marks the
+    request the server's (`authz.row_in_scope`)."""
     row = await feedback_store.answer_by_run(
         org, run_id, retention=settings.answer_feedback_retention_days
     )
     if row is None:
         return None
     record = _record(org, row)
-    if labeler.actor and labeler.actor == record.actor:
+    if labeler.actor == record.actor:
         return _filed(record)
     if labeler.kind == "person" and labeler.user_id == record.user_id:
         return _filed(record)
-    if await _in_audience(record, auth, labeler):
+    admitted = await _in_audience(record, auth, labeler)
+    if admitted:
         return _filed(record)
     for namespace in dict.fromkeys((record.home, *record.namespaces_read)):
         if not await authz.row_in_scope(org, namespace, Role.VIEWER):
+            if admitted is None:
+                fail_closed.note_answered_unverified()
             return None
     return _filed(record)
 
@@ -224,8 +218,9 @@ async def readable_answer(
 async def handle_assistant_feedback_submit(
     input: AssistantFeedbackSubmitInput,
 ) -> AssistantFeedbackSubmitOutput:
-    """Store the caller's label on the run, in place of their earlier one. The note is
-    checked before any read, so a refused note costs no query."""
+    """Label an assistant answer's run: correct, partly_correct, wrong, unsure, or
+    retracted, replacing your earlier label. The note is checked before any read, so a
+    refused note costs no query."""
     auth = runtime.caller(current_auth(), input.org)
     note = input.note.strip()
     if input.label == "retracted" and note:
@@ -440,6 +435,16 @@ def _label(row: Mapping[str, Any]) -> LabelRow | None:
         version=int(row["version"]),
         recorded_at=row["ts"],
         fingerprint=str(row["fingerprint"]),
+    )
+
+
+def _cited(value: Any) -> CitedItem:
+    """One stored citation tuple, by position, as a `CitedItem`."""
+    kind, namespace, key, version, chunk, verified, doc_id = (
+        value.values() if isinstance(value, dict) else value
+    )
+    return CitedItem(
+        kind, str(namespace), str(key), int(version), int(chunk), bool(verified), str(doc_id)
     )
 
 

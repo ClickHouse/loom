@@ -9,8 +9,10 @@ surface user. The chart itself is in [Kubernetes](kubernetes.md), the authority 
 
 The overlay `deploy/helm/loom/values-clickhouse-cloud.yaml` layers on the EKS one. It is for
 a deployment on an empty ClickHouse: the authority is chosen at a deployment's first boot,
-and on a ClickHouse that already holds memory the pods refuse to start, as no migration
-moves memory from the ClickHouse authority to Postgres.
+and on a ClickHouse that already holds memory under the ClickHouse authority the pods
+refuse to start. To bring an existing deployment (Loom Lite, the bundled ClickHouse, a
+self-managed one) onto these services, move it first with `loom deployment move`
+([moving a deployment to other stores](deployment-moves.md)).
 
 ## The services
 
@@ -175,8 +177,9 @@ hold the cell's document graphs.
 Originals go to the bucket, and under the Postgres authority (every cell) context offloads
 too, so no ClickHouse backup carries their bytes: the pod role needs S3 rights on
 `document_s3_prefix`, under the Postgres authority on `<document_s3_prefix>-offloads` and
-`<document_s3_prefix>-scip` (compiler-tier upload parts) too, and the bucket versioning with
-a `NoncurrentVersionExpiration` rule ([backup and
+`<document_s3_prefix>-scip` (compiler-tier upload parts) and
+`<document_s3_prefix>-governance-journal` (the governance journal) too, and the bucket
+versioning with a `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
 count is what keeps `chunk_vectors` and any table that still partitions by org within the

@@ -1,6 +1,6 @@
 ---
 title: "Best memory MCP server for coding agents in 2026"
-description: Compare the best memory MCP servers for Claude Code, Codex, Cursor and Gemini CLI in 2026. ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse with code-linked stale-memory detection.
+description: Compare the best memory MCP servers for Claude Code, Codex, Cursor and Gemini CLI in 2026. ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse that flags a memory when the code it is about changed.
 seo:
   title: "Best memory MCP server for coding agents in 2026 — ClickHouse Loom"
 ---
@@ -17,7 +17,7 @@ For a single developer who wants zero Docker containers on one laptop, ClickHous
 
 ## Memory MCP servers compared (2026)
 
-| MCP server                        | Transport / deployment                                                                               | Storage backend                                                                   | Shared team access                                                     | Links lessons to code symbols & flags stale notes?                                                     |
+| MCP server                        | Transport / deployment                                                                               | Storage backend                                                                   | Shared team access                                                     | Links lessons to code symbols & flags changed code?                                                    |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | **ClickHouse Loom**               | Streamable HTTP MCP (`<loom>/mcp`), Docker / Kubernetes (Helm), Apache-2.0                           | ClickHouse (OSS, Cloud, or chDB embedded Keeper; optional Postgres at first boot) | Yes — namespace-scoped tokens, read/write roles, SSO, SQL auditability | Yes — `memory_code_links` worker reports `fresh`, `moved`, `changed` (commit), `unresolved`, `missing` |
 | **MCP reference `server-memory`** | Local stdio MCP ([modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers))    | Local JSONL knowledge graph                                                       | Single-user local file                                                 | No                                                                                                     |

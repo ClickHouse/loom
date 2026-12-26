@@ -14,6 +14,7 @@ import pytest
 
 from server.memory.api.models_apply import ApplyRow, MemoryApplyOutput
 from server.memory.app.loom_search import answer_first as af
+from server.memory.app.search.evidence import _dedup_redundant_chunks
 from server.memory.domain import fact_quality as fq
 from tests.unit._search_plan import held_back_text
 
@@ -147,6 +148,32 @@ def test_junk_class_keeps_real_rows(key, value, kw):
     assert fq.junk_class(key, value, **kw) is None
 
 
+@pytest.mark.parametrize(
+    ("text", "coding_class"),
+    [
+        ("User opened a bakery downtown in March.", "narration"),
+        ("The user ran a half marathon in Boston in April.", "narration"),
+        ("User found a tumor in March.", "narration"),
+        ("User is currently training for a marathon.", "session_status"),
+        ("User is trying to get pregnant.", "session_status"),
+    ],
+)
+def test_what_a_person_did_is_junk_only_on_a_coding_row(text, coding_class):
+    for tags in (None, [], ["source_role:user"]):
+        assert fq.junk_class("k", text, tags=tags) is None
+    for tags in (
+        ["source:claude-code"],
+        ["source:Codex-CLI"],
+        ["crystallized", "from_observation"],
+    ):
+        assert fq.junk_class("k", text, tags=tags) == coding_class
+
+
+def test_a_status_on_a_chat_row_is_junk_only_when_it_names_work():
+    assert fq.junk_class("k", "User is currently testing server/main.py.") == "session_status"
+    assert fq.junk_class("k", "User is currently debugging the merge scheduler.") is None
+
+
 # ── the pool filter ──────────────────────────────────────────────────────────
 
 
@@ -178,6 +205,61 @@ def test_restatement_of_a_higher_ranked_fact_leaves():
     kept, dropped = fq.drop_junk_and_restatements(hits)
     assert [h.memory_key for h in kept] == ["user_coffee_type", "fav_place"]
     assert dropped["restatement"] == 1
+
+
+@pytest.mark.parametrize(
+    "idea",
+    [
+        {"_row_tags": ("decision:proposed",)},
+        # The type of the passage it shows: the row is the assistant's own preference.
+        {"_row_tags": ("source:codex", "source_role:assistant"), "_chunk_typed": True},
+        {"_row_identity": ("_shared", "-", "-")},  # a promoted copy: it holds no tags
+    ],
+    ids=["proposed", "passage", "promoted-copy"],
+)
+def test_a_fact_a_pack_drops_later_stands_for_no_other(idea):
+    """Fails when the idea takes the decided fact with it out of a pack. A decided fact
+    still stands for the idea that restates it."""
+    floated = _hit("idea", "Cache CI in Redis", rank=0.9)
+    vars(floated).update(idea)
+    decided = _hit("decided", "Cache CI in Redis with a one-day TTL", rank=0.8)
+    kept, _ = fq.drop_junk_and_restatements([floated, decided], settled_only=True)
+    assert kept == [floated, decided]
+    kept, dropped = fq.drop_junk_and_restatements([decided, floated], settled_only=True)
+    assert kept == [decided] and dropped == {"restatement": 1}
+    # An explicit search serves the idea, which says it all.
+    kept, _ = fq.drop_junk_and_restatements([floated, decided])
+    assert kept == [floated]
+
+
+def test_a_fact_a_pack_drops_later_takes_no_evidence_with_it():
+    """Fails when a digest or a passage that holds an idea's words leaves a pack with it."""
+    floated = _hit("idea", "Cache CI in Redis", rank=0.9)
+    floated._row_tags = ("decision:proposed",)
+    told = "Cache CI in Redis with a one-day TTL, the team agreed"
+    evidence = [
+        _hit("summary:s1", told, source="summary", rank=0.8),
+        _hit("chunk:s2:1", told, source="chunk", rank=0.7),
+    ]
+    kept, _ = fq.drop_junk_and_restatements([floated, *evidence], settled_only=True)
+    assert kept == [floated, *evidence]
+    # An explicit search serves the idea, which says it.
+    kept, dropped = fq.drop_junk_and_restatements([floated, *evidence])
+    assert kept[0] is floated and len(kept) == 1 and dropped["restated_evidence"] == 2
+
+
+def test_a_fact_a_pack_drops_later_takes_no_passage_with_it():
+    """Fails when the passage ranked behind an idea of the same words leaves a pack's pool
+    before the pack drops the idea."""
+    said = "The team moves the nightly billing export job to the new Kubernetes cluster"
+    floated = _hit("idea", said, rank=0.9)
+    floated._row_tags = ("decision:proposed",)
+    passage = _hit("chunk:s2:1", said, source="chunk", rank=0.8)
+    assert _dedup_redundant_chunks([floated, passage], settled_only=True) == [floated, passage]
+    # An explicit search serves the idea, and a decided fact stands for the passage.
+    assert _dedup_redundant_chunks([floated, passage]) == [floated]
+    floated._row_tags = ()
+    assert _dedup_redundant_chunks([floated, passage], settled_only=True) == [floated]
 
 
 def test_junk_facts_and_question_echo_chunks_leave():
@@ -317,6 +399,8 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
             exclude_keys=None,
             quality_filter=quality_filter,
             reviewed_only=False,
+            _serve_line=None,
+            _follow_replaced=False,
         ),
         all_hits=list(hits),
         actual_work={},
@@ -374,6 +458,43 @@ def test_digest_narration_summary_leaves():
     )
     kept, dropped = fq.drop_junk_and_restatements([s])
     assert kept == [] and sum(dropped.values()) == 1
+
+
+_DIGEST_FACTS = [
+    "User lives in Lisbon.",
+    "User has two sisters.",
+    "User is allergic to peanuts.",
+    "User plays the cello.",
+]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["User opened a bakery downtown in March.", "User's shop has a blue door.", *_DIGEST_FACTS],
+        [*_DIGEST_FACTS[:2], "User's attempt to get a visa was refused in June.", *_DIGEST_FACTS],
+        # a work word in one line says nothing about the line above it
+        [
+            "User opened a bakery downtown in March.",
+            "User keeps her recipe repo tidy.",
+            *_DIGEST_FACTS,
+        ],
+        ["User read lines 1-1000 of server/main.py.", *_DIGEST_FACTS],
+    ],
+    ids=["first-line", "middle-line", "work-word-below", "junk-line"],
+)
+def test_one_line_of_a_digest_hides_no_other(lines):
+    digest = _hit("summary:s1", "\n".join(lines), source="summary")
+    assert fq.drop_junk_and_restatements([digest]) == ([digest], {})
+
+
+def test_a_digest_of_junk_lines_leaves():
+    text = (
+        "On 2026-09-20, the user edited a file located at /Users/l/notes/x.md\n\n"
+        "On 2026-09-20, the user read lines 1-1000 of server/main.py"
+    )
+    digest = _hit("summary:s1", text, source="summary")
+    assert fq.drop_junk_and_restatements([digest]) == ([], {"narration": 1})
 
 
 def test_facts_first_lifts_a_close_fact_over_the_transcript():
@@ -466,6 +587,34 @@ def test_precision_floor_holds_foreign_rows_to_a_margin(monkeypatch):
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["home_hi", "far_hi", "pinned"]
 
 
+def test_precision_floor_keeps_a_past_time_hit_with_no_measured_similarity():
+    # A version at another time with no measured similarity is `words`: its similarity
+    # is 0.
+    p = _payload(
+        {"memory_key": "words", "namespace": "z", "similarity": 0.0, "matched_on": "words"},
+        {"memory_key": "vector", "namespace": "z", "similarity": 0.1, "matched_on": "vector"},
+    )
+    assert af.apply_precision_floor(p, "z", floor=0.37) == 1
+    assert [h["memory_key"] for h in p["memory"]["results"]] == ["words"]
+
+
+def test_a_past_time_hit_with_no_measured_similarity_stays_behind_a_lead(monkeypatch):
+    # An unchanged key found by its vector leads; a key edited since, found by the words of
+    # its earlier text, has no measured similarity to set beside the lead's and is served
+    # too.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.37)
+    p = _payload(
+        {"memory_key": "kept", "namespace": "z", "similarity": 0.6, "matched_on": "vector"},
+        {"memory_key": "edited", "namespace": "z", "similarity": 0.0, "matched_on": "words"},
+        {"memory_key": "far", "namespace": "z", "similarity": 0.4, "matched_on": "vector"},
+    )
+    af.answer_first(p, "z")
+    assert [h["memory_key"] for h in p["memory"]["results"]] == ["kept", "edited"]
+    assert p[af.HELD_BACK] == {"memory": {"home_fact_leads": 1}}
+
+
 def test_precision_floor_zero_disables():
     p = _payload({"memory_key": "a", "similarity": 0.01})
     assert af.apply_precision_floor(p, "z", floor=0.0) == 0
@@ -539,6 +688,29 @@ def test_cleanup_classes_junk_and_names_the_canonical_of_a_restatement():
     assert out["what_i_test"]["class"] == "probe"
     assert out["user_coffee_type"]["canonical"] == "coffee_type"
     assert candidate_line(out["user_coffee_type"]).startswith("[restatement of coffee_type] ")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_finds_what_a_person_did_only_on_a_coding_row():
+    from server.memory.app import activity_trivia_cleanup as atc
+
+    tags = {
+        "plugin": ["source:claude-code"],
+        "replay": ["crystallized", "from_observation"],
+        "chat": [],
+    }
+
+    class _Rows:
+        async def query_all(self, sql, params):
+            if sql is not atc.CANDIDATES_SQL:
+                return []
+            assert "tags" in sql.split("FROM")[0]
+            value = "User opened a bakery downtown in March."
+            return [{"memory_key": k, "value": value, "tags": t} for k, t in tags.items()]
+
+    found = await atc.find(_Rows(), "o", "ns")
+    assert found["scanned"] == 3
+    assert [r["memory_key"] for r in found["candidates"]] == ["plugin", "replay"]
 
 
 def test_cleanup_leaves_a_hint_note_and_the_facts_its_words_contain():

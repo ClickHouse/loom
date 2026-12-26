@@ -80,7 +80,7 @@ class _Leg:
             have = {r.memory_id for r in world.records}
             return [{"mid": m} for m in leg.attested.get(ns, []) if m not in have][:limit]
 
-        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
+        async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
             leg.writes.append(
                 {"id": str(row.memory_id), "actor": actor, "verified_at": verified_at}
             )
@@ -142,7 +142,7 @@ class _Leg:
         monkeypatch.setattr(dr.store, "reviewed_since", reviewed_since)
         monkeypatch.setattr(dr.store, "namespaces_with_attested_decisions", namespaces)
         monkeypatch.setattr(dr.store, "attested_without_records", attested_without_records)
-        monkeypatch.setattr(dr, "heads_by_ids", heads_by_ids)
+        monkeypatch.setattr(dr, "heads_by_ids_for_write", heads_by_ids)
         monkeypatch.setattr(dr, "time", self.clock)
         monkeypatch.setattr(dr, "_now", lambda: T0)
         monkeypatch.setattr(dr.org_registry, "takes_work", lambda org, refused: org not in refused)
@@ -228,7 +228,7 @@ async def test_a_row_another_write_fixed_or_removed_is_neither_audited_nor_count
     async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> Any:
         return reads.pop(0)
 
-    monkeypatch.setattr(dr, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", heads_by_ids)
     for under_lease in ({MID: fixed}, {}):
         reads[:] = [{MID: _decision()}, under_lease]
         leg.state.pop("reconciled_through", None)

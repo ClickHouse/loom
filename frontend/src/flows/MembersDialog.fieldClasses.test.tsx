@@ -36,7 +36,9 @@ const DEFINED = ["contact", "customer_id", "security_posture"];
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"] } });
+  useStore.setState({
+    whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
+  });
   vi.mocked(api.listGrants).mockResolvedValue({ rows: ROWS, defined_field_classes: DEFINED } as never);
 });
 

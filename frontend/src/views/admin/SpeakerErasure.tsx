@@ -93,7 +93,6 @@ export const NOT_ADDED_YET =
 export const ORG_TOO_LARGE_LINE =
   "Too many namespaces for one org-wide preview; choose namespaces to preview (500 at a time).";
 const STARTED = "Erasure started; it shows below as in progress until it ends";
-const ALSO_USER = "Also erase what is filed under this email…";
 /** The word the admin types to erase. */
 export const CONFIRM_WORD = "erase";
 
@@ -408,6 +407,13 @@ export function mirrorLine(
   return said.join(" ");
 }
 
+/** What a platform admin reads of the derived rows behind a mirror that the preview does
+ *  not list; nothing when the line carries no figure. */
+export function mirrorDerived(derived?: number | null): string {
+  if (derived == null) return "";
+  return ` ${plural(derived, "derived row", "derived rows")} built from this person's items behind this mirror ${derived === 1 ? "is" : "are"} not listed.`;
+}
+
 /** One matched account, once for every block that answers it, with the namespaces it was
  *  answered in. */
 export interface MatchedAccount extends SpeakerMatchedId {
@@ -547,17 +553,10 @@ function withAdded(
 /** The page that erases one person's words and items across sources: who, then where their
  *  words and items are and what an erasure would change, then a confirm step whose summary is built
  *  from the answer on screen. Identifiers and the answer stay in component state only: a
- *  reload returns to the erasures table. `onAlsoUser`, given to an org admin, is offered
- *  with the started toast to erase the first email's user across the org. */
-export function SpeakerErasure({
-  onBack,
-  start = {},
-  onAlsoUser,
-}: {
-  onBack: (started?: boolean) => void;
-  start?: SpeakerStart;
-  onAlsoUser?: (userId: string) => void;
-}) {
+ *  reload returns to the erasures table. The started toast offers no user erasure, which
+ *  belongs after every erasure of a person's words has completed and the person has been
+ *  answered. */
+export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: boolean) => void; start?: SpeakerStart }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
@@ -861,9 +860,7 @@ export function SpeakerErasure({
     try {
       const body = requestOf(answer);
       await requestSpeakerErasure(identity.org, body);
-      const first = identifiers.emails[0];
-      if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
-      else toast(STARTED, "ok");
+      toast(STARTED, "ok");
       onBack(true);
     } catch (e) {
       const refused = erasureRefusal(e);
@@ -1251,7 +1248,7 @@ function PreviewStep({
           <Alert
             key={`${b.namespace}/${m.code}`}
             state="info"
-            text={`${where(b.namespace)}${mirrorLine(m, m.count)}`}
+            text={`${where(b.namespace)}${mirrorLine(m, m.count)}${mirrorDerived(m.derived)}`}
           />
         )),
       )}

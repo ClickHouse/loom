@@ -12,9 +12,12 @@ from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.code.app import enrich, memory_links
 from server.code.app.symbol import edit_lessons
 from server.code.domain.anchor import Definition
+from server.code.domain.lesson import code_lessons
 from server.code.domain.units import CodeUnit
 from server.memory.app import code_link_reads, code_plane_reads
+from server.memory.domain.code_change import DependencyChange, dependency_fields
 from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.store.code_links import LINK_COLS
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 
@@ -106,6 +109,18 @@ async def test_no_caller_lesson_without_scope_source_or_budget(monkeypatch, case
     assert read.await_count == (1 if case == "budget" else 0)
 
 
+def test_the_changed_code_a_lesson_names_leaves_no_caller_lesson_out(monkeypatch) -> None:
+    change = DependencyChange(path="web/b.py", symbol="web.b::f", changed_since=REVISION)
+    direct = {**FRESH, "memory_key": "direct"}
+    attached = {**FRESH, "linked_symbols": ["App.mount"]}
+    unit = _unit("App.mount")
+    unit.lessons = code_lessons.validate_python([direct | dependency_fields([change], 0)])
+    cap = sum(map(code_plane_reads.lesson_tokens, (direct, attached)))
+    monkeypatch.setattr(settings, "code_result_lessons_tokens", cap)
+    assert edit_lessons._attach(unit, "App.mount", [FRESH], set()) == 1
+    assert unit.lessons == [direct, attached]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("head", [REVISION, "b" * 40])
 async def test_verified_lesson_lookup_requires_its_index_revision_and_source(monkeypatch, head):
@@ -148,7 +163,8 @@ async def test_verified_lesson_lookup_requires_its_index_revision_and_source(mon
 async def test_verified_lesson_only_ranks_fresh_rows(monkeypatch):
     states = ["moved", "moved", "moved", "fresh", "changed"]
     links = [
-        {
+        LINK_COLS
+        | {
             "namespace": "history",
             "agent": "writer",
             "user_id": "-",
@@ -212,7 +228,7 @@ async def test_verified_caller_requires_matching_fingerprint(
 ):
     path = "web/app.py"
     symbol = "web.app::App::mount"
-    link = {
+    link = LINK_COLS | {
         "namespace": "history",
         "agent": "writer",
         "user_id": "-",

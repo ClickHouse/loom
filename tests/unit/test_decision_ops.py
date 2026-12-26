@@ -268,6 +268,7 @@ def env(monkeypatch):
             source_resource_id=last.source_resource_id,
             tags=list(last.tags),
             valid_at=last.valid_at,
+            entities=list(last.entities),
         )
 
     async def fake_rows_by_identity(idents):
@@ -292,6 +293,7 @@ def env(monkeypatch):
                     memory_key=key,
                     value=sets[-1].value,
                     source_resource_id=sets[-1].source_resource_id,
+                    source_class=sets[-1].source_class or "",
                     valid_at=sets[-1].valid_at,
                 )
         return out
@@ -753,8 +755,14 @@ def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
     revised = record_input(reasoning="The fix failed review.", supersedes=[old])
     failed = failure(revised)
     assert calls["resting"] == [[first.memory_key]]
+    # The failure names each document as the answer does, its copied class included.
     assert failed.extra["resting_documents"] == [
-        {"namespace": "docs", "source_uri": "runbook.md", "title": "Rollback runbook"}
+        {
+            "namespace": "docs",
+            "source_uri": "runbook.md",
+            "title": "Rollback runbook",
+            "source_class": "",
+        }
     ]
     assert failed.extra["resting_documents_total"] == 1
     assert failed.message.endswith(
@@ -1044,6 +1052,37 @@ def test_record_checks_its_depends_on_edges_as_relation_pairs(env, monkeypatch) 
     assert seen == [([("fact:a", "depends_on"), ("fact:b", "depends_on")], "decision.record")]
 
 
+def test_a_decisions_edges_carry_no_text_of_the_decision(env, monkeypatch) -> None:
+    """Every edge `decision.record` writes, `depends_on` out of the decision and `caused` or
+    `influenced` into it, carries the op alone as its evidence and no explanation. Fails
+    when an edge quotes the decision's scenario or outcome: an edge names no class, so the
+    provenance of the memory at its other end would serve a copied decision's words
+    unfenced."""
+    import server.memory.app.ops as mops
+    from server.memory.app import upstream_settle
+
+    _, calls, h = env
+    written: list[dict] = []
+
+    async def check_edges(*_a, **_k):
+        return upstream_settle.DependsOnCheck()
+
+    async def linked(*rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
+    monkeypatch.setattr(mops, "link_edge", linked)
+    asked = record_input(depends_on=["fact:a"])
+    asyncio.run(h.handle_decision_record(asked))
+    edges = [(r["relation"], r["explanation"], list(r["evidence"])) for r in written]
+    edges += [(ln.relation, ln.explanation, list(ln.evidence)) for ln in calls["link"]]
+    assert edges == [
+        ("depends_on", "", ["decision.record"]),
+        ("caused", "", ["decision.record"]),
+        ("influenced", "", ["decision.record"]),
+    ]
+
+
 def test_a_failed_depends_on_edge_answers_the_decisions_refusal(env, monkeypatch) -> None:
     import server.memory.app.ops as mops
     from server.core.errors import DependsOnNotLinkedError
@@ -1127,6 +1166,8 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     assert mem.files == files
     assert mem.source_resource_id == source
     assert mem.source_class == "derived"
+    # The decision's typed record stores the class its row does.
+    assert calls["record"][0].source_class == "derived"
     # An outcome rewrites the memory row; it keeps the files, even when the realized
     # outcome names another one, the citation and the declared class.
     asyncio.run(
@@ -1142,11 +1183,67 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     after = calls["set"][-1]
     assert after.files == files
     assert after.source_resource_id == source and after.source_class == "derived"
+    assert calls["record"][-1].source_class == "derived"
     # The caller's tags stay beside the rebuilt `decision` ones, each once, including a
     # caller tag that happens to start with `decision:`.
     assert {"team:db", "decision:area:db", "decision:outcome-known"} <= set(after.tags)
     assert "decision:category:legacy" in after.tags
     assert after.tags.count("decision") == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        ("", "imported"),
+        ("mirrored", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("derived", "derived"),
+        ("asserted", None),
+        ("extracted", None),
+        ("observed", None),
+    ],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "derived",
+        "asserted",
+        "extracted",
+        "observed",
+    ],
+)
+def test_a_rewrite_stores_the_class_its_row_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, written: str | None
+) -> None:
+    """Fails when a rewrite over a row that stores no class, or one Loom does not know,
+    declares none: the version keeps the row's text, which is read as copied, and would be
+    stored as its writer's own statement. A row written in Loom declares none."""
+    from server.memory.app import decision
+
+    sent: dict[str, Any] = {}
+
+    async def write(**fields: Any) -> str:
+        sent.update(fields)
+        return "written"
+
+    monkeypatch.setattr(decision, "_write_decision", write)
+    row = SimpleNamespace(
+        org="o",
+        namespace="n",
+        memory_key="decision:deploy:x",
+        valid_at=None,
+        files=[],
+        source_class=stored,
+        source_resource_id="",
+        pinned=False,
+        entities=[],
+    )
+    writer = SimpleNamespace(agent="a", user_id="-", session_id="-", record_json="{}")
+    payload = {"scenario": "Roll back or hotfix?", "outcome": "rollback"}
+    asyncio.run(decision.rewrite_decision(row, writer, payload, tags=[], if_match_sha256="h"))
+    assert sent["source_class"] == written
 
 
 def test_record_input_refuses_a_class_the_body_may_not_declare() -> None:
@@ -1286,6 +1383,7 @@ def test_outcome_keeps_an_empty_files_list_from_the_live_row(env, monkeypatch) -
             source_resource_id="",
             tags=[],
             valid_at=None,
+            entities=[],
         )
 
     monkeypatch.setattr(h, "get_by_key", row_without_files)
@@ -1396,7 +1494,7 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
         return None
 
     monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
@@ -1427,6 +1525,46 @@ def test_a_secret_in_a_long_reasoning_makes_the_row_high(env) -> None:
     reasoning = "the runner needs a token " * 20 + token
     asyncio.run(h.handle_decision_record(record_input(reasoning=reasoning)))
     assert calls["set"][-1].sensitivity == "high"
+
+
+def test_the_miners_entities_go_on_the_row_unless_it_is_high(env) -> None:
+    """Fails when the entities an in-process miner passes are not on the row memory.set
+    writes, when a 'high' row takes them (the entity extractor mines no 'high' text), or
+    when a record without them sends any (memory.set then keeps the head's)."""
+    _, calls, h = env
+    asyncio.run(h.handle_decision_record(record_input(), entities=["ben", "friday"]))
+    assert calls["set"][-1].entities == ["ben", "friday"]
+    asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["set"][-1].entities == []
+    secret = "the runner needs a token " * 20 + "ghp_" + "Ab1" * 12
+    asyncio.run(h.handle_decision_record(record_input(reasoning=secret), entities=["ben"]))
+    assert (calls["set"][-1].sensitivity, calls["set"][-1].entities) == ("high", [])
+
+
+def test_an_outcome_keeps_the_names_only_a_quote_writes(env) -> None:
+    """Fails when decision.outcome drops a name the decision's text never wrote, such as a
+    speaker's, which only a quote writes: its new text would store none, and the entity
+    extractor would tag the row from the statement alone."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    _, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input(), entities=["ana ruiz", "rollback"]))
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="rolled back in 90s"
+    )
+    asyncio.run(h.handle_decision_outcome(outcome))
+    assert calls["set"][-1].value.endswith("Realized: rolled back in 90s.")
+    assert calls["set"][-1].entities == ["ana ruiz", "rollback"]
+
+
+def test_a_rewrite_keeps_the_names_but_those_it_takes_out_of_the_text() -> None:
+    """Fails when a name the rewritten text no longer writes stays, when a sentinel is kept
+    as a name, or when a name only an unchanged quote writes, one the new text still
+    writes (as a plural) or one neither text writes is dropped."""
+    stored = ["ana ruiz", "acme", "export", "postgresql", "_none_"]
+    before = ["ship the export on Friday", "Acme signed off"]
+    after = ["ship the exports on Friday", "shipped a day late"]
+    assert svc.kept_names(stored, before, after) == ["ana ruiz", "export", "postgresql"]
 
 
 def test_a_blacklisted_phrase_in_a_long_reasoning_refuses_the_whole_decision(env) -> None:

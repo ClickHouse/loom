@@ -150,3 +150,37 @@ def test_the_docker_smoke_workflow_builds_the_stt_target_and_runs_the_smoke() ->
     run = next(s["run"] for s in steps if "docker_transcriber_smoke.py" in s.get("run", ""))
     assert run.endswith(f"docker_transcriber_smoke.py {tag}")
     assert any(s.get("with", {}).get("image-ref") == tag for s in steps)
+
+
+def test_the_smoke_names_the_cpu_features_that_pick_the_kernel(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text(
+        "flags\t\t: fpu sse4_1 avx avx2 avx512f avx512_vnni\nflags\t\t: fpu avx2 avx_vnni\n"
+    )
+    assert smoke._kernel_features(cpuinfo) == "avx2 avx512f avx_vnni avx512_vnni"
+    cpuinfo.write_text("Features\t: fp asimd evtstrm aes\n")
+    assert smoke._kernel_features(cpuinfo) == "none"
+    assert smoke._kernel_features(tmp_path / "absent") == "none"
+    cpuinfo.write_text("flags\t\t: fpu sse4_1 avx avx2 bmi2\n")
+    monkeypatch.setattr(smoke, "_CPUINFO", cpuinfo)
+    _run(monkeypatch, _Docker())
+    line = "transcriber: of avx2, avx512f, avx_vnni, avx512_vnni the host CPU names: avx2\n"
+    assert line in capsys.readouterr().out
+
+
+def test_startup_refusal_reaches_the_smoke_when_the_service_writes_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    def command(argv, **kwargs):
+        if argv[1] == "inspect":
+            return subprocess.CompletedProcess(argv, 0, "false\\n", "")
+        assert argv[1] == "logs" and argv[-1] == "stopped"
+        return subprocess.CompletedProcess(argv, 0, "", "the bundled clip was refused\\n")
+
+    monkeypatch.setattr(smoke.subprocess, "run", command)
+    with pytest.raises(SystemExit, match="the bundled clip was refused"):
+        smoke._wait_healthy("http://127.0.0.1", "stopped")

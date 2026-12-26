@@ -2,15 +2,17 @@
 starts nothing and reads only the queue's age; a pass reads the queue's age at most once a
 minute, behind the gate too, and the gate before the queue and the queue before any slot,
 once at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
-waiting; its deadline follows the live settings; a store that cannot answer mid-pass starts
-nothing and cuts no running call, and a cancelled pass cancels its runs; a mirror's job runs
-inside the private scope, books into the mirror's private events and charges no namespace's
-cap; a booking is an awaited insert, never the best-effort queue, which a retry names by its
-token."""
+waiting; a job of an org that takes no work gets no run and no slot, and while the orgs the
+pass refuses are unknown the queue is not read; the pass's deadline follows the live
+settings; a store that cannot answer mid-pass starts nothing and cuts no running call, and a
+cancelled pass cancels its runs; a mirror's job runs inside the private scope, books into
+the mirror's private events and charges no namespace's cap; a booking is an awaited insert,
+never the best-effort queue, which a retry names by its token."""
 
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import dataclasses
 import time
@@ -24,13 +26,15 @@ from server.core import diagnostics, leases, org_registry
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import extractors, ingest_jobs, ingest_run
 from server.knowledge.app import media as app_media
+from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import MediaCapabilities
-from server.knowledge.store import transcribed_audio
+from server.knowledge.store import ingestions, transcribed_audio
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.workers import transcribe
 from server.observability import budget, events, metrics, metrics_gauges
 from server.observability.events import AgentEvent
 from server.workers import cost_event, pass_context
+from tests.unit.held_routes_fake import held_out
 
 MIRROR = "acl-" + "1" * 24
 ROUTE = MediaCapabilities(
@@ -70,6 +74,8 @@ class Fleet:
         self.routed = True  # a route takes audio or video
         self.ready = True
         self.due: list[dict[str, Any]] = []
+        # The orgs the pass refuses, None while unknown; the due read here keeps their jobs.
+        self.refused: list[str] | None = []
         self.held: set[str] = set()
         self.reads: list[str] = []
         self.ran: list[tuple[str, Lane]] = []
@@ -93,14 +99,17 @@ class Fleet:
             self.read["gate"].set()
             return self.ready
 
-        async def due(limit: int, *, lane: Lane, **_: Any) -> list[dict[str, Any]]:
+        async def due(
+            limit: int, *, lane: Lane, held: HeldRoutes = NONE_HELD, **_: Any
+        ) -> list[dict[str, Any]]:
             assert lane is Lane.TRANSCRIBE
             self.reads.append("due")
             self.read["due"].set()
             if self.due_fails:
                 self.due_fails -= 1
                 raise BackendUnavailableError("the queue read failed", operation="query")
-            return list(self.due)
+            up = [j for j in self.due if not held_out(held, j["format"], j["content_type"])]
+            return up[:limit]
 
         async def take(name: str, **_: Any) -> Any:
             self.reads.append(name)
@@ -122,12 +131,12 @@ class Fleet:
             self.due = [j for j in self.due if j["ingestion_id"] != job["ingestion_id"]]
             return "pending"
 
-        async def work_refused() -> list[str]:
-            return []
+        async def work_refused() -> list[str] | None:
+            return None if self.refused is None else list(self.refused)
 
         monkeypatch.setattr(extractors, "transcribes", lambda: self.routed)
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
-        monkeypatch.setattr(ingest_jobs, "due", due)
+        monkeypatch.setattr(ingestions, "due", due)
         monkeypatch.setattr(leases, "take", take)
         monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
@@ -147,7 +156,15 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> Fleet:
 
 
 def _job(n: int) -> dict[str, Any]:
-    return {"ingestion_id": f"job-{n}", "org": "o", "namespace": "ns"}
+    """A due job of the lane: audio with no transcript stored yet."""
+    return {
+        "ingestion_id": f"job-{n}",
+        "org": "o",
+        "namespace": "ns",
+        "format": "audio",
+        "content_type": "audio/mpeg",
+        "transcript_sha256": "",
+    }
 
 
 def test_a_pass_reads_the_gate_before_the_queue_and_runs_nothing_behind_it(fleet: Fleet) -> None:
@@ -238,6 +255,185 @@ def test_each_due_job_runs_on_a_slot_of_its_own_and_the_rest_wait(
     assert [r[0] for r in fleet.ran] == ["job-1", "job-2", "job-3"]
     assert result == transcribe.TranscribeResult(started=3, ended=3, gated=False)
     assert fleet.held == {app_media.SLOT.format(0)}  # each run gave its slot back
+
+
+def test_a_due_job_of_an_org_that_takes_no_work_gets_no_run_and_no_slot(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The check in `ingest_jobs.offered`, on jobs the queue read let through: a deleted
+    org's, which no refused list names, so the ClickHouse queue read offers it, and a
+    suspended org's, as a read that did not filter would offer."""
+    settings_override(knowledge_stt_jobs_in_flight=2)
+    fleet.refused = ["suspended"]
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")
+    fleet.due = [{**_job(1), "org": "gone"}, {**_job(2), "org": "suspended"}, _job(3)]
+    fleet.release.set()  # a run ends as it starts
+    result = asyncio.run(transcribe.run_pass())
+    # Unchecked, the first two would fill both slots and the third would wait for one.
+    assert fleet.ran == [("job-3", Lane.TRANSCRIBE)]
+    # One slot, for the job kept; the fill after its run finds the other two still due.
+    assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+
+
+def test_a_job_whose_transcriber_is_held_takes_no_slot_and_no_lease(
+    fleet: Fleet, settings_override: Any
+) -> None:
+    """The audio route's transcriber was found down: the queue read leaves its job out, so
+    it takes no slot or lease, and the video job of another namespace, routed to another
+    service, takes the one free slot at the first fill."""
+    from server.knowledge.app import dependency_holds
+
+    settings_override(
+        knowledge_stt_jobs_in_flight=1,
+        document_extractors_json='{"audio": "http://stt-audio", "video": "http://stt-video"}',
+    )
+    dependency_holds.hold_service("http://stt-audio")
+    video = {**_job(2), "namespace": "calls", "format": "video", "content_type": "video/mp4"}
+    fleet.due = [_job(1), video]
+    fleet.release.set()  # a run ends as it starts
+    result = asyncio.run(transcribe.run_pass())
+    assert fleet.ran == [("job-2", Lane.TRANSCRIBE)]
+    assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+
+
+def test_a_fill_reaches_a_job_whose_transcriber_answers_past_forty_namespaces_held(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Forty namespaces hold audio jobs, routed to the held transcriber, ahead of another
+    namespace's video job, routed to one that answers. The first fill's one queue read
+    leaves the audio jobs out, so the video job takes the free slot at once; the next fill
+    reads once and finds nothing due."""
+    from server.knowledge.app import dependency_holds
+
+    settings_override(
+        knowledge_stt_jobs_in_flight=1,
+        document_extractors_json=(
+            '{"audio": "http://stt-audio:8080", "video": "http://stt-video"}'
+        ),
+    )
+    dependency_holds.hold_service("http://stt-audio:8080")
+    queue = {
+        f"ns{n}": [{**_job(3 * n + i), "namespace": f"ns{n}"} for i in range(3)] for n in range(40)
+    }
+    video = {**_job(999), "namespace": "calls", "format": "video", "content_type": "video/mp4"}
+    queue["calls"] = [video]
+    limits: list[int] = []
+
+    async def due(limit: int, *, held: HeldRoutes, **_: Any) -> list[dict[str, Any]]:
+        """Each namespace's first job its held routes leave in, not yet run, in the order
+        the statement sorts them."""
+        limits.append(limit)
+        ran = {i for i, _ in fleet.ran}
+        firsts = [
+            next(
+                (
+                    j
+                    for j in jobs
+                    if j["ingestion_id"] not in ran
+                    and not held_out(held, j["format"], j["content_type"])
+                ),
+                None,
+            )
+            for jobs in queue.values()
+        ]
+        return [j for j in firsts if j is not None][:limit]
+
+    monkeypatch.setattr(ingestions, "due", due)
+    fleet.release.set()  # a run ends as it starts
+    ctx = pass_context.begin("knowledge_transcribe")
+    try:
+        result = asyncio.run(transcribe.run_pass())
+    finally:
+        pass_context.clear()
+    assert fleet.ran == [("job-999", Lane.TRANSCRIBE)]
+    assert limits == [8, 8]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+    assert ctx.outcome == {"started": 1, "ended": 1, "passed_over": 0, "held_route": ""}
+
+
+@pytest.mark.parametrize("answer", ["answered", "held again"])
+def test_a_route_whose_hold_ended_starts_one_job_until_its_service_answers(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any, answer: str
+) -> None:
+    """Three slots are free and three namespaces' audio jobs are due on the transcriber
+    whose hold just ended. A fill starts one, which asks the service; the other two take
+    no slot, and a fill while that run lasts starts none of them. Once the service
+    answered, the next fill starts both; once its failed call held it again, none."""
+    from server.knowledge.app import dependency_holds
+
+    url = "http://stt"
+    settings_override(
+        knowledge_stt_jobs_in_flight=3, document_extractors_json=f'{{"audio": "{url}"}}'
+    )
+    ended = dependency_holds.hold_service(url).until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    fleet.due = [{**_job(n), "namespace": f"ns{n}"} for n in range(3)]
+
+    async def fills() -> list[int | None]:
+        running: dict[asyncio.Task[str | None], dict[str, Any]] = {}
+        passed: collections.Counter[str] = collections.Counter()
+        started = [await transcribe._fill(running, passed)]
+        assert passed == {url: 2}, "the two jobs past the first are passed over"
+        started.append(await transcribe._fill(running, passed))
+        if answer == "answered":
+            dependency_holds.service_answered(url)
+        else:
+            dependency_holds.hold_service(url)
+        started.append(await transcribe._fill(running, passed))
+        fleet.release.set()
+        await asyncio.gather(*running)
+        return started
+
+    started = asyncio.run(fills())
+    assert started == ([1, 0, 2] if answer == "answered" else [1, 0, 0])
+    assert [i for i, _ in fleet.ran][:1] == ["job-0"]
+
+
+def test_a_probe_in_flight_leaves_its_route_out_so_another_transcriber_s_job_starts(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Nine namespaces' audio jobs wait on the transcriber whose hold just ended, ahead of a
+    video job routed to another. The first fill starts one audio job, which asks the
+    service; while it runs, the next fill's one read leaves the route's jobs out, so the
+    video job, past the first read's eight candidates, starts in the same pass."""
+    from server.knowledge.app import dependency_holds
+
+    settings_override(
+        knowledge_stt_jobs_in_flight=3,
+        knowledge_transcribe_interval_seconds=0.02,
+        document_extractors_json='{"audio": "http://stt-audio", "video": "http://stt-video"}',
+    )
+    ended = dependency_holds.hold_service("http://stt-audio").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    video = {**_job(99), "namespace": "calls", "format": "video", "content_type": "video/mp4"}
+    fleet.due = [{**_job(n), "namespace": f"ns{n}"} for n in range(9)] + [video]
+    while_probing: list[str] = []
+
+    async def video_started() -> None:
+        while True:
+            fleet.started.clear()
+            if len(fleet.ran) >= 2:
+                break
+            await fleet.started.wait()
+        while_probing.extend(i for i, _ in fleet.ran)
+
+    _scenario(fleet, lambda: asyncio.wait_for(video_started(), timeout=5))
+    assert while_probing == ["job-0", "job-99"]
+
+
+def test_a_fill_while_the_refused_orgs_are_unknown_reads_no_queue_and_takes_no_slot(
+    fleet: Fleet,
+) -> None:
+    """`work_refused` answers None while the process may pick nothing (the cell gate is
+    shut): the fill stops there, before the queue read that takes the list."""
+    fleet.refused = None
+    fleet.due = [_job(1)]
+    result = asyncio.run(transcribe.run_pass())
+    assert result == transcribe.TranscribeResult(started=0, ended=0, gated=False)
+    assert fleet.reads == ["gate"]  # no queue read, so no slot asked for
+    assert fleet.ran == [] and fleet.held == set()
 
 
 def test_a_pass_starts_no_call_it_could_not_finish_before_its_deadline(
@@ -428,10 +624,10 @@ def test_a_booking_names_the_call_and_goes_where_its_namespace_reads(
     monkeypatch.setattr(app_media, "write_worker_event", write)
     for ns in ("ns", MIRROR):
         job = {"org": "o", "namespace": ns, "ingestion_id": "job-1", "attempts": 2}
-        asyncio.run(app_media.ledger_row(job, ROUTE, 61.25, 0.0, outcome="transcribed"))
+        asyncio.run(app_media.ledger_row(job, ROUTE, 61.25, 0.0, outcome="transcribed", run=1_700))
     public, private = booked
     assert public["private"] is False and private["private"] is True
-    assert public["token"] == "worker.knowledge_transcribe:job-1:2"
+    assert public["token"] == "worker.knowledge_transcribe:job-1:1700"
     assert public["args"] == {
         "audio_seconds": "61.250",
         "backend": "local",

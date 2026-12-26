@@ -51,10 +51,12 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         {"creator": "user@example.com"},
         {"impersonated_by": "admin@example.com"},
         {"agent_principal": "agent:helper"},
+        {"act": "sa:helpdesk"},
         {"namespaces": ("shop",)},
         {"ns_roles": (("shop", "viewer"), ("wiki", "viewer"))},
         {"read_scope": "own_user"},
         {"read_user_id": "alice"},
+        {"working_roles": (("shop", "writer"),)},
     ],
     ids=[
         "subject",
@@ -62,10 +64,12 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         "creator",
         "impersonator",
         "agent",
+        "delegating_bot",
         "namespaces",
         "ns_roles",
         "read_scope",
         "read_user_id",
+        "ns_working",
     ],
 )
 def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> None:
@@ -83,6 +87,11 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
             _viewer(creator=PERSON, reads_as_creator=True),
             _viewer(creator=PERSON),
         ),
+        # only the personal token signed with `live_accounts` reads its creator's accounts
+        (
+            _viewer(creator=PERSON, reads_as_creator=True, live_accounts=True, issued_at=1),
+            _viewer(creator=PERSON, reads_as_creator=True, issued_at=1),
+        ),
         # a sign-in session reads mirrored documents as its subject; a root token does not
         (
             _person("viewer", session_id="sid", first_party=True),
@@ -93,6 +102,11 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
         (
             _viewer(token_id=ANSWER, session_protection=True, answer_mirrors=True),
             _viewer(token_id=ANSWER, answer_mirrors=True),
+        ),
+        # only a bot's own answer reads mirrored documents through the bot's labels
+        (
+            _viewer(token_id=ANSWER, creator="sa:viewer", reads_as_bot=True),
+            _viewer(token_id=ANSWER, creator="sa:viewer"),
         ),
         # a third-party client's session wields writer in place of platform_admin
         (
@@ -107,9 +121,11 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
     ],
     ids=[
         "personal_token",
+        "live_accounts",
         "sign_in_session",
         "answer_token",
         "answer_mirrors",
+        "bot_answer",
         "unwielded_platform_admin",
         "own_reach",
     ],

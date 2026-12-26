@@ -26,6 +26,7 @@ from loom_source_worker.host import (
     MAX_MAPPINGS,
     PUT_HEADROOM_BYTES,
     HostLimits,
+    HostState,
     RunSummary,
     load_mappings,
     run_once,
@@ -41,8 +42,10 @@ from loom_source_worker.sync_types import (
     ToolDefinition,
     ToolResult,
 )
+from loom_source_worker.upstream_http import Spacing
+from mapped_fakes import Clock
 from test_reader_contract import _mapping, _raw, _Upstream
-from test_sync_engine import _NO_COUNTS, _Server
+from test_sync_engine import _NO_COUNTS, _ok, _refused, _Server
 
 # What the host's gateway adds to a call; the worker is never given it.
 _CREDENTIAL = "gateway-credential-0001"
@@ -81,6 +84,33 @@ class _Assigned(_Server):
         if arguments["done"] and not answer.is_error:
             self.due_turns -= 1
             self.due = self.due_turns > 0
+        return answer
+
+
+class _ByMapping(_Assigned):
+    """`_Assigned` with a source of each mapping in `left`, by digest, and the turns it
+    has left: a claim answers the first of them it names with a turn left, and `none`
+    once none has one, naming the source in `waiting` of each digest it named as
+    waiting for a person, as the server does."""
+
+    def __init__(self, left: dict[str, int], waiting: dict[str, dict[str, str]]) -> None:
+        super().__init__()
+        self.left, self.waiting = left, waiting
+        self.due_turns = sum(left.values())
+
+    def _claim(self, arguments: dict[str, Any]) -> ToolResult:
+        named = arguments["profile_digests"]
+        due = [key for key, left in self.left.items() if key in named and left > 0]
+        if not due:
+            waiting = [self.waiting[key] for key in named if key in self.waiting]
+            return _ok({"status": "none", "retry_after_s": 45, "attention": waiting})
+        self.source["profile_digest"] = due[0]
+        return super()._claim(arguments)
+
+    def _commit(self, arguments: dict[str, Any]) -> ToolResult:
+        answer = super()._commit(arguments)
+        if arguments["done"] and not answer.is_error:
+            self.left[self.source["profile_digest"]] -= 1
         return answer
 
 
@@ -142,6 +172,7 @@ async def _run(
     allowed: frozenset[str] = frozenset({"docs"}),
     limits: HostLimits | None = None,
     raw: dict[str, Any] | None = None,
+    state: HostState | None = None,
 ) -> RunSummary:
     return await run_once(
         call_tool=host.call_tool,
@@ -151,6 +182,7 @@ async def _run(
         org="acme",
         home_namespace="team",
         limits=limits or HostLimits(),
+        state=state or HostState(),
     )
 
 
@@ -219,6 +251,9 @@ async def test_host_backend_never_sees_a_token(
         "allowed_refs",
         "home_namespace",
         "call_timeout_s",
+        "spacings",
+        "clock",
+        "sleep",
     ]
     assert list(inspect.signature(run_once).parameters) == [
         "call_tool",
@@ -228,6 +263,7 @@ async def test_host_backend_never_sees_a_token(
         "org",
         "home_namespace",
         "limits",
+        "state",
     ]
     server = _Assigned()
     server.due_turns = 2
@@ -239,8 +275,11 @@ async def test_host_backend_never_sees_a_token(
     host.fetch_raises.clear()
     read = await _run(host, tmp_path)
 
-    assert [turn.error for turn in failed.turns] == ["upstream_unavailable"]
-    assert [turn.counts["uploaded"] for turn in read.turns] == [4]
+    # The failure costs its page alone, which the next turn reads.
+    assert [(turn.error, turn.failed_reasons) for turn in failed.turns] == [
+        ("", {"upstream_unavailable": 1})
+    ]
+    assert [turn.counts["uploaded"] for turn in failed.turns + read.turns] == [4, 1]
     # Each function was given the connection, the tool and its arguments, and no more.
     assert {(name, len(args), len(kwargs)) for name, args, kwargs in host.received} == {
         ("list_tools", 1, 0),
@@ -376,6 +415,7 @@ async def test_run_once_is_quiet_without_a_source_and_without_the_ops(
         org="acme",
         home_namespace="team",
         limits=HostLimits(),
+        state=HostState(),
     )
     assert nothing == RunSummary() and host.received == []
 
@@ -504,6 +544,212 @@ async def test_a_mappings_pace_holds_across_the_readers_of_one_connection() -> N
     assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
 
 
+async def test_a_run_leaves_a_profile_its_pace_ended_out_of_its_claims(tmp_path: Path) -> None:
+    """Fails when a run claims the sources of a profile whose mapping's pace ended a turn
+    with a wait longer than a turn before that pace lets a request start: each such turn
+    would end at its first call with nothing sent, a claim and a commit through the
+    host's channel for nothing, until the run's bound. The turn, which listed at once
+    and could fetch nothing, ends `timeout`: no turn reads a document at that pace."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    paced = digest(_mapping(raw))
+    server = _Assigned(profile_digest=paced)
+    server.due_turns = 3
+    host = _Host(server)
+
+    (turn,) = (await _run(host, tmp_path, raw=raw)).turns
+
+    assert (turn.outcome, turn.listing, turn.error) == ("done", "partial", "timeout")
+    assert turn.paced_until is not None and turn.paced_until[0] == paced
+    # The source is still due, and the run sent no second claim.
+    assert server.due and server.claims == 1
+    assert [call[0] for call in host.upstream_calls()] == ["list_tools", "call_tool"]
+
+
+async def test_a_run_claims_the_other_mappings_while_one_waits_for_its_pace(
+    tmp_path: Path,
+) -> None:
+    """Fails when a run ends, or claims the sources of a mapping whose pace ended a turn
+    with a wait longer than a turn, while another mapping's source is due; or when the
+    claim that finds nothing due names a source of the mapping left out among those
+    that wait for a person, which the run's claims did not ask about."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    paced = digest(_mapping(raw))
+    handbook = {**_WAITING, "name": "handbook"}
+    server = _ByMapping({paced: 2, _DIGEST: 1}, waiting={paced: handbook, _DIGEST: _WAITING})
+    host = _Host(server)
+    directory = _mappings(tmp_path)
+    (directory / "paced.json").write_text(json.dumps(raw))
+
+    summary = await run_once(
+        call_tool=host.call_tool,
+        list_tools=host.list_tools,
+        mappings_dir=directory,
+        allowed_refs=frozenset({"docs"}),
+        org="acme",
+        home_namespace="team",
+        limits=HostLimits(),
+        state=HostState(),
+    )
+
+    assert [claim["profile_digests"] for claim in server.sent("claim")] == [
+        sorted([paced, _DIGEST]),
+        [_DIGEST],
+        [_DIGEST],
+    ]
+    assert [(turn.outcome, turn.listing, turn.error) for turn in summary.turns] == [
+        ("done", "partial", "timeout"),
+        ("done", "complete", ""),
+    ]
+    assert summary.turns[1].counts["uploaded"] == len(_PAGES)
+    # The paced mapping's source is still due, and its waiting source is not named.
+    assert server.left == {paced: 1, _DIGEST: 0}
+    assert summary.attention == [_WAITING]
+
+
+async def test_a_run_claims_again_a_profile_whose_pace_wait_fits_in_a_turn(tmp_path: Path) -> None:
+    """Fails when a run leaves a profile out of its claims, and so ends, after its
+    mapping's pace ended a turn that stored documents with a wait that leaves the next
+    turn a call's timeout: the next turn waits for that pace within its own time and
+    reads on, so a moderately paced mapping's import would take one run a turn."""
+    # One call every 0.4 s in a turn that reads for 1 s. The first turn lists at 0,
+    # fetches at 0.4 and 0.8 and is cut at the next listing call, which may start 0.4 s
+    # on, leaving a turn claimed then more than the call's 0.25 s. The second, claimed
+    # at once, lists at 1.2 and fetches at 1.6.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 2.5}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 2
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 1
+    host = _Host(server)
+    clock = Clock()
+
+    summary = await _run(
+        host,
+        tmp_path,
+        raw=raw,
+        limits=HostLimits(call_timeout_s=0.25),
+        state=HostState(clock=clock, sleep=clock.sleep),
+    )
+
+    assert [(turn.outcome, turn.listing, turn.paced_until) for turn in summary.turns] == [
+        ("done", "partial", None),
+        ("done", "partial", None),
+    ]
+    assert [turn.counts["uploaded"] for turn in summary.turns] == [2, 1]
+    # The second turn waited for the pace and sent its listing call.
+    listings = [call for call in host.upstream_calls() if call[:2] == ("call_tool", "list")]
+    assert len(listings) == 2 and server.claims == 2
+
+
+async def test_a_profile_left_out_for_its_pace_stays_out_in_the_jobs_next_run(
+    tmp_path: Path,
+) -> None:
+    """Fails when each run starts with no profile left out: a job that runs more often
+    than a mapping's pace would claim its sources at every run, and each such turn would
+    send a claim and a commit through the host's channel for nothing."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 3
+    host = _Host(server)
+    state = HostState()
+
+    first = await _run(host, tmp_path, raw=raw, state=state)
+    second = await _run(host, tmp_path, raw=raw, state=state)
+
+    assert len(first.turns) == 1 and second == RunSummary()
+    assert server.claims == 1 and server.due
+    assert [call[0] for call in host.upstream_calls()] == ["list_tools", "call_tool"]
+
+
+async def test_a_turn_its_pace_ended_rests_its_profile_when_its_last_commit_is_lost(
+    tmp_path: Path,
+) -> None:
+    """Fails when a run rests a profile only after a turn whose last commit landed: a
+    turn its pace ended, whose commit was lost, would leave no rest, and the job's next
+    run would claim the profile before its pace allows a request."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 3
+    server.scripted["commit"] = [_refused("CLAIM_LOST")]
+    host = _Host(server)
+    state = HostState()
+
+    first = await _run(host, tmp_path, raw=raw, state=state)
+    second = await _run(host, tmp_path, raw=raw, state=state)
+
+    (turn,) = first.turns
+    assert turn.outcome == "lost" and turn.paced_until is not None
+    assert second == RunSummary() and server.claims == 1
+
+
+class _Timed(_Host):
+    """`_Host` that notes when each call for the upstream server is sent, on `clock`."""
+
+    def __init__(self, server: _Server, clock: Clock) -> None:
+        super().__init__(server)
+        self.clock = clock
+        self.sent_at: list[float] = []
+
+    async def list_tools(self, *args: Any, **kwargs: Any) -> list[ToolDefinition]:
+        self.sent_at.append(self.clock())
+        return await super().list_tools(*args, **kwargs)
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
+        if args[0] != LOOM_REF:
+            self.sent_at.append(self.clock())
+        return await super().call_tool(*args, **kwargs)
+
+
+async def test_a_mappings_pace_holds_from_one_run_to_the_next(tmp_path: Path) -> None:
+    """Fails when each run paces a mapping's calls afresh: the first call of a job's
+    next run would reach the upstream with no wait after the last call of the run
+    before, faster than the mapping's pace, at every run of a job that runs more often
+    than that pace."""
+    # One call every 0.5 s in a turn that reads for 1 s, with a call timeout of 0.25 s:
+    # each turn's pace leaves the next turn its call, so no profile is left out.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 2}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 2
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 1
+    clock = Clock()
+    host = _Timed(server, clock)
+    limits = HostLimits(turns=1, call_timeout_s=0.25)
+    state = HostState(clock=clock, sleep=clock.sleep)
+
+    await _run(host, tmp_path, raw=raw, limits=limits, state=state)
+    sent = len(host.sent_at)
+    await _run(host, tmp_path, raw=raw, limits=limits, state=state)
+
+    assert server.claims == 2 and len(host.sent_at) > sent
+    # The second run's tool listing, which its first call starts with, waits for the
+    # pace of the first run's last call.
+    assert host.sent_at[sent] - host.sent_at[sent - 1] == pytest.approx(0.5)
+
+
+def test_a_backend_drops_the_pace_of_a_connection_or_mapping_it_no_longer_runs() -> None:
+    """Fails when the spacings a job keeps from run to run hold one for each connection
+    and mapping a run ever bound: a long-running job whose connections or mappings
+    change would keep every one of them for its lifetime."""
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.01}}
+    held = digest(_mapping(raw))
+    spacings = {
+        (ref, profile): Spacing() for ref in ("docs", "gone") for profile in (held, "e" * 64)
+    }
+    host = _Host(_Assigned())
+    HostBackend(
+        host.call_tool,
+        host.list_tools,
+        mappings={held: _mapping(raw)},
+        allowed_refs=frozenset({"docs"}),
+        home_namespace="team",
+        spacings=spacings,
+    )
+    assert list(spacings) == [("docs", held)]
+
+
 async def test_a_put_over_the_channels_request_cap_is_counted_and_not_sent(
     tmp_path: Path,
 ) -> None:
@@ -568,9 +814,24 @@ async def test_each_channel_refusal_has_its_code(
 
     (turn,) = (await _run(host, tmp_path, raw=raw)).turns
 
-    assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
     last = server.commits[-1]
-    assert (last["done"], last["error"]) == (True, committed) and server.observed() == []
+    assert last["done"] and server.observed() == []
+    # A fetch the upstream may answer at the next pass costs its document, and only
+    # CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn. A selected source lists
+    # the tools inside each fetch until a listing succeeds.
+    if committed in sync.TRANSIENT and at == "call":
+        assert (turn.outcome, turn.error, turn.listing) == ("done", "", "complete")
+        assert turn.failed_reasons == {committed: 1} == last["failed_reasons"]
+        assert sorted(server.copies) == [page for page in _PAGES if page != "page-2"]
+        return
+    assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
+    assert last["error"] == committed
+    if committed in sync.TRANSIENT and selection == "selected":
+        assert host.upstream_calls() == [("list_tools",)] * sync.CONSECUTIVE_TRANSIENT_MAX
+        assert turn.counts == {**_NO_COUNTS, "listed": 3, "failed": 3}
+        assert turn.failed_reasons == {committed: 3}
+        assert sorted(server.copies) == chosen
+        return
     if at == "listing":
         # The tools are listed once and no tool is called after a listing that was
         # refused or failed: no document is counted, uploaded or retired.
@@ -608,6 +869,7 @@ async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
         org="acme",
         home_namespace="team",
         limits=HostLimits(),
+        state=HostState(),
     )
 
     if at == "loom":

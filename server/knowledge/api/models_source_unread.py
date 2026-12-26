@@ -22,7 +22,8 @@ class UnreadItem(BaseModel):
     reason: str = Field(
         ...,
         description="Why the item was not read: `excluded`, `not_member`, `pending_notice`, "
-        "`acl_stale`, `shared_channel`, `over_cap`, `too_large` or `over_budget`.",
+        "`acl_stale`, `ignored_label`, `creator_excluded`, `shared_channel`, `over_cap`, "
+        "`too_large` or `over_budget`.",
     )
     address: str = Field(
         default="", description="The item's address as its source names it; '' on a keep-out line."
@@ -30,7 +31,9 @@ class UnreadItem(BaseModel):
     rule_id: str = Field(
         default="",
         description="The rule that kept the item out: a rule id, `retention`, "
-        "`follow_exclude`, or `person` on a keep-out line; '' for a reason no rule gives.",
+        "`follow_exclude`, `label:<name>` for an ignored label, `creator:<index>` for the "
+        "source item at that index that excludes the item's creator, or `person` on a "
+        "keep-out line; '' for a reason no rule gives.",
     )
     item_key: str = Field(
         default="", description="The source item the address belongs to, such as `channel:<id>`."
@@ -56,21 +59,28 @@ class UnreadItem(BaseModel):
 class KnowledgeSourceUnread(BaseModel):
     """The summary of the source's last complete full listing."""
 
-    listing_id: str = Field(..., description="The id of the pass that made the listing.")
-    at: str = Field(..., description="When the listing was recorded, ISO UTC.")
+    listing_id: str = Field(
+        ...,
+        description="The id of the pass that made the listing; '' on a `private_only` answer.",
+    )
+    at: str = Field(
+        ...,
+        description="When the listing was recorded, ISO UTC; '' on a `private_only` answer.",
+    )
     counts: dict[str, int] = Field(
         default_factory=dict,
-        description="Items not read, by reason, only of the reasons counted: exact, except a "
-        "Slack source's `excluded`, which counts only what the turn that ended its listing "
-        "kept out.",
+        description="Items not read, by reason, only of the reasons counted: exact, except "
+        "where a listing spans many turns (a Slack source's, a `notion` workspace's, a "
+        "`github` source's), whose counts of items kept out one by one cover only what the "
+        "turn that ended the listing kept out.",
     )
     uncounted: list[str] = Field(
         default_factory=list, description="The reasons whose count could not be read."
     )
     truncated: bool = Field(
         default=False,
-        description="Whether the sample leaves out an address the listing noted; counts with no "
-        "address never set it.",
+        description="Whether the sample leaves out an address the listing noted, or on inspect "
+        "its rows expired; counts with no address never set it.",
     )
     items: list[UnreadItem] = Field(
         default_factory=list,

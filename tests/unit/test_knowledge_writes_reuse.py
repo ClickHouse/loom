@@ -6,6 +6,7 @@ every address it stores at, live or not, whose copies a mirror's other sources k
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import datetime
 from typing import Any
 
@@ -20,14 +21,15 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import source_sync, vector_reuse
 from server.knowledge.app import writes as kh
 from server.knowledge.domain.chunking import embedding_text
-from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.domain.provenance import pipeline_actor
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.rechunk_stubs import offline
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _doc
+from tests.unit.test_knowledge_source_sync import ATTESTED
 from tests.unit.test_knowledge_upsert_turn_map import _map
 from tests.unit.test_knowledge_writes import _source, _Store
 from tests.unit.test_source_worker_ops import library as library  # the fixture
@@ -55,7 +57,7 @@ class _Calls:
             return {}
 
         monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
-        monkeypatch.setattr(chunks_repo, "vectors_by_input", found_none)
+        monkeypatch.setattr(copy_repo, "vectors_by_input", found_none)
 
     def paths(self) -> list[tuple[str, list[str], list[str], bool]]:
         return [
@@ -123,10 +125,13 @@ def test_a_sync_write_embeds_as_a_sync_or_a_discussion(
 
     monkeypatch.setattr(source_sync, "_may_write", free)
     item = {"id": "f1", "name": "Weekly", "modifiedTime": "2026-01-02T03:04:05Z"}
+    # An attested Drive source keeps its copies, so it may reuse a stored vector; a rolling
+    # one embeds again (`rolling.rolling_of`).
+    src = dataclasses.replace(_source(), kind_options=ATTESTED)
     with pipeline_actor(source_sync.SYNC_WORKER_ACTOR):
         asyncio.run(
             source_sync.write_document(
-                _source(), item, "doc-a", "body text", ingested_format="markdown", turn_map=turn_map
+                src, item, "doc-a", "body text", ingested_format="markdown", turn_map=turn_map
             )
         )
     assert calls.paths() == [(path, [], ["doc-a"], True)]

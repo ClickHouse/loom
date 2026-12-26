@@ -24,7 +24,8 @@ from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
 from server.core import pg, pg_grants, pg_registry
 from server.core.errors import GrantBusyError
-from server.core.naming import is_sso_namespace_name, slugify
+from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
+from server.core.principals import PERSONAL_PREFIX
 from server.core.ttl_cache import TtlCache
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ CLAIM_TTL_S = 30
 
 # The prefix of the namespace Loom provisions for a person.
 PROVISIONED_NAMESPACE_PREFIX = "personal-"
+# What the name of a person's own place starts with, for a statement to read few other rows:
+# `is_own_namespace` decides.
+OWN_PREFIXES: Final = (PROVISIONED_NAMESPACE_PREFIX, SSO_NAMESPACE_PREFIX, PERSONAL_PREFIX)
 
 
 def is_own_namespace(namespace: str) -> bool:
@@ -141,14 +145,15 @@ async def ensure_personal_namespace(
 
 async def namespace_owner(ch: Any, org: str, namespace: str) -> str | None:
     """Who owns `namespace` (its row's `owner_email`), None with no row."""
-    from server.core.ch import sequential_reads
+    from server.core.ch import decision_reads, sequential_reads
 
     if pg.enabled():
         rows = await pg_registry.select(
             ("owner_email",), "org = $1 AND namespace = $2", org, namespace
         )
         return str(rows[0]["owner_email"]) if rows else None
-    with sequential_reads():  # a row another replica just provisioned
+    # A decision statement: the auto-claim passes over a name someone owns.
+    with sequential_reads(), decision_reads():  # a row another replica just provisioned
         row = await ch.query_one(
             """
             SELECT toString(ifNull(owner_email, '')) AS owner

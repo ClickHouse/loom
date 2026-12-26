@@ -25,6 +25,7 @@ import {
   foundLine,
   groupsOf,
   listed,
+  mirrorDerived,
   mirrorLine,
   namingLabel,
   narrowedSelection,
@@ -704,6 +705,16 @@ describe("SpeakerErasure", () => {
     );
   });
 
+  // Fails when a platform admin's mirror line loses the derived rows behind it that the
+  // preview does not list, or a line without the figure (anyone else's) says any.
+  it("says how many derived rows sit behind a mirror only when the line carries the figure", () => {
+    expect(mirrorDerived(2)).toBe(" 2 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(1)).toBe(" 1 derived row built from this person's items behind this mirror is not listed.");
+    expect(mirrorDerived(0)).toBe(" 0 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(null)).toBe("");
+    expect(mirrorDerived(undefined)).toBe("");
+  });
+
   // Fails when a member ID found from the email that is another person's (a reused email)
   // cannot be left out, or still reaches the next preview or the erasure request.
   it("leaves a Slack member ID found from the email out of the next preview and the request", async () => {
@@ -1079,26 +1090,24 @@ describe("SpeakerErasure", () => {
       expect(body.requester).toBe("ana@acme.com");
     });
 
-    it("offers an org admin the erase of the first email's user with the started toast", async () => {
+    it("starts an org admin's erasure with a toast that offers no user erasure", async () => {
       signIn(["org_admin"]);
-      const onAlsoUser = vi.fn();
       vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ documents: [doc("zoom://a")] })));
       vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({
         erasure_id: "e1",
         status: "in_progress",
       });
-      render(<SpeakerErasure onBack={() => undefined} onAlsoUser={onAlsoUser} />);
+      render(<SpeakerErasure onBack={() => undefined} />);
       await userEvent.click(screen.getByRole("radio", { name: "This namespace (eng)" }));
       await preview("Ana@Acme.com\nana.r@acme.com");
       await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
       await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       await waitFor(() => expect(toast).toHaveBeenCalled());
-      const [text, kind, opts] = vi.mocked(toast).mock.calls[0];
-      expect([text, kind]).toEqual(["Erasure started; it shows below as in progress until it ends", "ok"]);
-      expect(opts?.action?.label).toBe("Also erase what is filed under this email…");
-      opts?.action?.run();
-      expect(onAlsoUser).toHaveBeenCalledWith("Ana@Acme.com");
+      // A user erasure comes after every erasure of the person's words and the person's answer.
+      expect(vi.mocked(toast).mock.calls).toEqual([
+        ["Erasure started; it shows below as in progress until it ends", "ok"],
+      ]);
     });
 
     it("starts with the namespaces and the email an erasure's details reopen it with", () => {

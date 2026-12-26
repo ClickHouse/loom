@@ -279,6 +279,65 @@ def test_a_repeat_writes_nothing(world: _World) -> None:
     assert world.written == []
 
 
+def test_a_repeat_names_a_row_carrying_a_removal_only_to_its_readers(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a repeat, which writes nothing, leaves the row its kind read served
+    unnoted: the call's audit row, which names the key, is then listed to every reader of
+    the namespace, though the row carries a removal. The read is the store's, over the
+    rows the world holds."""
+    import json
+
+    from server.core import request_work
+    from server.memory.store import reads
+    from server.observability.audit import audit_row, input_subject
+
+    removal = "finance#0:default_label"
+    world.add("m-1")
+    _set_aside(reason="constraint", note="infra budget cut")
+    world.written.clear()
+
+    async def sliced(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                **{f: getattr(h, f) for f in ("agent", "user_id", "session_id", "memory_key")},
+                **{f: getattr(h, f) for f in ("memory_id", "memory_type", "actor", "version")},
+                "tags": list(h.tags),
+                "created_at": h.created_at,
+                "sensitivity": h.sensitivity,
+                "head_value": h.text,
+                "source_class": h.source_class,
+                "namespace": "n",
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [removal],
+            }
+            for h in world.heads
+        ]
+
+    monkeypatch.setattr(kind_records, "kind_heads", reads.kind_heads)
+    monkeypatch.setattr(reads, "query_all_sliced", sliced)
+    body = MemorySetAsideInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        memory_key=KEY,
+        reason="constraint",
+        note="infra budget cut",
+    )
+    with request_work.bind(request_work.RequestWork()):
+        out = asyncio.run(kind_records.handle_memory_set_aside(body))
+        row = audit_row("memory.set_aside", "o", "n", "human:ana", input_subject(body))
+    assert world.written == [] and [r.changed for r in out.rows] == [False]
+    label = {
+        "namespace": "n",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert json.loads(row["subject"])["row_labels"] == [label]
+
+
 def _note(memory_id: str, agent: str, user_id: str = "-") -> tuple[RowRef, RowNotes]:
     """A row at the key with an open `revised` note on its edge to `fact:sla`."""
     e = Edge(KEY, "fact:sla", "depends_on", datetime(2026, 12, 1, tzinfo=UTC))

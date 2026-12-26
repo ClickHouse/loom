@@ -138,6 +138,8 @@ def _summary_row(
         latency_p99_ms=float(lat_q[2]) if lat_q else 0.0,
         cache_hits=int(r.get("cache_hits") or 0) if scan else 0,
         cache_saved_usd=float(r.get("cache_saved_usd") or 0.0) if scan else 0.0,
+        cache_read_tokens=int(r.get("cache_read_tokens") or 0) if scan else 0,
+        cache_write_tokens=int(r.get("cache_write_tokens") or 0) if scan else 0,
         response_tokens=int(r.get("response_tokens") or 0) if scan else None,
         unpriced_ops=int(r["unpriced_ops"]),
         storage_bytes=r.get("storage_bytes"),
@@ -715,6 +717,9 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
                 turn_at,  # aware UTC: the driver reads a naive one as local
                 t.prompt_id,
                 reasoning,
+                input.plugin_version,
+                input.recall_mode,
+                input.recall_arm,
             ]
         )
     try:

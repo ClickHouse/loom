@@ -23,13 +23,14 @@ authority the same reads go to Postgres's `loom.working_memory`, through its
 run and session indexes.
 
 A block has one head across its namespace and the namespace's derived shadow:
-each read keeps the newest row of a block the request's label scope admits, and
-notes each block it serves for the run's record (`note_served`).
+each read keeps the newest row of a block the request's label scope admits. The
+blocks a rendering carries, in part or whole, are noted for the run's record
+(`note_served_blocks`); a block a read drops or the cut leaves out is not.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -51,6 +52,9 @@ class ScratchpadBlocks:
     block_keys: list[str] = field(default_factory=list)
     # "run" when at least one block came from the run scope, else "session".
     scope: str = ""
+    # The rows whose text `rendered` carries, in part or whole: those a read notes for the
+    # run's record.
+    served: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _real(value: Any) -> str:
@@ -62,6 +66,7 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
     marker. Pure; the unit under test."""
     parts: list[str] = []
     keys: list[str] = []
+    kept: list[dict[str, Any]] = []
     total = 0
     for row in blocks:
         key = str(row.get("block_key") or "").strip()
@@ -70,6 +75,7 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
             continue
         parts.append(f"## {key}\n{content}")
         keys.append(key)
+        kept.append(row)
         total += len(content)
     if not parts:
         return ScratchpadBlocks()
@@ -79,24 +85,39 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
         cut = max(0, max_chars - len(TRUNCATED_MARK))
         text = text[:cut].rstrip() + TRUNCATED_MARK
         truncated = True
+        kept = carried(kept, parts, cut)
     return ScratchpadBlocks(
         rendered=text,
         block_count=len(parts),
         total_chars=total,
         truncated=truncated,
         block_keys=keys,
+        served=kept,
     )
 
 
-def note_served(rows: Iterable[Mapping[str, Any]]) -> None:
+def carried[R](rows: Sequence[R], parts: Sequence[str], cut: int, *, sep: str = "\n\n") -> list[R]:
+    """The rows of `parts`, one part each, whose part begins before `cut` once the parts
+    are joined by `sep`: the blocks a text cut there carries, in part or whole."""
+    out: list[R] = []
+    start = 0
+    for row, part in zip(rows, parts, strict=True):
+        if start >= cut:
+            break
+        out.append(row)
+        start += len(part) + len(sep)
+    return out
+
+
+def note_served_blocks(rows: Iterable[Mapping[str, Any]]) -> None:
     """Note each served block with its label columns for the run's record
     (`request_work.note_served_row`): a block from the derived shadow adds its label set,
     and every block the removals it carries."""
     for row in rows:
         request_work.note_served_row(
             str(row["namespace"]),
-            label_set_id=int(row.get("label_set_id") or 0),
-            reach_removed=row.get("reach_removed") or (),
+            label_set_id=row.get("label_set_id"),
+            reach_removed=row.get("reach_removed"),
         )
 
 
@@ -136,16 +157,12 @@ async def _select(
 async def run_rows(
     ch: Any, org: str, namespace: str, run_id: str, *, limit: int
 ) -> list[dict[str, Any]]:
-    """The run's blocks, each noted for the run's record. The run id is unique to one
-    execution: it IS the scope."""
+    """The run's blocks. The run id is unique to one execution: it IS the scope."""
     if pg.enabled():
-        rows = await pg_working_memory.run_blocks(
+        return await pg_working_memory.run_blocks(
             org, namespace, run_id, scope=request_scope(), limit=limit
         )
-    else:
-        rows = await _select(ch, org, namespace, "run_id = {run:String}", {"run": run_id}, limit)
-    note_served(rows)
-    return rows
+    return await _select(ch, org, namespace, "run_id = {run:String}", {"run": run_id}, limit)
 
 
 async def _session_rows(
@@ -159,9 +176,9 @@ async def _session_rows(
     limit: int,
 ) -> list[dict[str, Any]]:
     """The session axis's blocks written without a run, on the identity axes the
-    caller named, each noted for the run's record."""
+    caller named."""
     if pg.enabled():
-        rows = await pg_working_memory.session_blocks(
+        return await pg_working_memory.session_blocks(
             org,
             namespace,
             session_id,
@@ -170,8 +187,6 @@ async def _session_rows(
             scope=request_scope(),
             limit=limit,
         )
-        note_served(rows)
-        return rows
     clauses = ["session_id = {sid:String}", "run_id = {norun:String}"]
     params: dict[str, Any] = {"sid": session_id, "norun": SENTINEL}
     if agent:
@@ -180,9 +195,7 @@ async def _session_rows(
     if user_id:
         clauses.append("user_id = {uid:String}")
         params["uid"] = user_id
-    rows = await _select(ch, org, namespace, " AND ".join(clauses), params, limit)
-    note_served(rows)
-    return rows
+    return await _select(ch, org, namespace, " AND ".join(clauses), params, limit)
 
 
 async def load(
@@ -199,7 +212,8 @@ async def load(
 ) -> ScratchpadBlocks | None:
     """Blocks for the identity, run scope first then session scope. None
     when the request names neither a session nor a run (no scope to read
-    a scratchpad for) or when nothing is stored."""
+    a scratchpad for) or when nothing is stored. The blocks the rendering
+    carries are noted for the run's record."""
     sid = _real(session_id)
     rid = _real(run_id)
     if not sid and not rid:
@@ -234,5 +248,6 @@ async def load(
     out = render(rows, max_chars=max_chars)
     if not out.block_count:
         return None
+    note_served_blocks(out.served)
     out.scope = scope
     return out

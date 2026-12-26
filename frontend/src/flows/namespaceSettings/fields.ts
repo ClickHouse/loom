@@ -67,19 +67,19 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     control: "emails",
   },
   {
-    name: "label_settings",
-    tab: "governance",
-    governance: true,
-    label: "Labels",
-    control: "labels",
-  },
-  {
     name: "label_person_writes",
     tab: "governance",
     governance: true,
     label: "Label people's writes",
     control: "on_off",
     adminOnly: true,
+  },
+  {
+    name: "label_settings",
+    tab: "governance",
+    governance: true,
+    label: "Labels",
+    control: "labels",
   },
 ];
 
@@ -89,7 +89,7 @@ export type SettingValues = Omit<SharedSettingsFields, "dry_run" | "preview_sha2
 
 const SENT_AS: Readonly<Record<string, readonly (keyof SettingValues)[]>> = {
   attribution_opt_out: ["attribution_opt_out_add", "attribution_opt_out_remove"],
-  label_settings: ["default_label", "working_for", "declassify_role", "label_person_writes", "declassify_review"],
+  label_settings: ["default_label", "working_for", "declassify_role", "declassify_review"],
 };
 
 // The words a not-applied line names a field by where its row's label names several.
@@ -97,7 +97,6 @@ const SENT_WORDS: Readonly<Partial<Record<keyof SettingValues, string>>> = {
   default_label: "Default label",
   working_for: "Working for",
   declassify_role: "Declassify role",
-  label_person_writes: "Label people's writes",
   declassify_review: "Declassify review",
 };
 
@@ -189,18 +188,21 @@ export const PREVIEW_WORDS: Readonly<Record<string, string>> = {
 
 export const countWords = (key: string): string => PREVIEW_WORDS[key] ?? key.replaceAll("_", " ");
 
+/** Whether `e` is the 409 `PRECONDITION_FAILED` that refuses a confirm for `reason`. */
+const confirmRefused = (e: unknown, reason: string): boolean =>
+  e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED" && e.detail["reason"] === reason;
+
 /** A confirm refused because the subject changed since its dry run: the counts are stale. */
-export function previewChanged(e: unknown): boolean {
-  return (
-    e instanceof ApiError &&
-    e.status === 409 &&
-    e.code === "PRECONDITION_FAILED" &&
-    e.detail["reason"] === "preview_changed"
-  );
-}
+export const previewChanged = (e: unknown): boolean => confirmRefused(e, "preview_changed");
+
+/** A confirm refused because the server holds no dry run of the caller's with its hash: one
+ *  past its expiry, or recorded before the key it is kept under changed. */
+export const previewExpired = (e: unknown): boolean => confirmRefused(e, "preview_required");
 
 export const previewChangedLine = (subject: SettingsSubject): string =>
   `The ${subject.kind} changed since the dry run. Run it again.`;
+
+export const PREVIEW_EXPIRED_LINE = "The dry run expired. Run it again.";
 
 /** A save the server stored whose subject could not be read again: the rows still show
  *  the settings read before it. */
@@ -243,8 +245,9 @@ export function sentValue(field: SettingField, text: string): SettingValues {
 }
 
 /** Whether a row's control holds a draft a tab's Save sends: a date, a list of names or a
- *  choice. The other rows change through their own dry run and confirm. */
-export const isDraftRow = (field: SettingField): boolean => field.control !== "emails";
+ *  choice. The other rows save through their own control: the opt-out list after its dry
+ *  run, the label settings from their panel. */
+export const isDraftRow = (field: SettingField): boolean => field.control !== "emails" && field.control !== "labels";
 
 /** Whether `list` still holds every entry of `before`, a repeated one as often: a removal
  *  that took no one off leaves it so, whatever was added since. An entry is its hint and

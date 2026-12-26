@@ -17,7 +17,7 @@ import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
 KINDS: Final = ("privacy", "restorable")
@@ -31,13 +31,20 @@ PRIVACY_CAUSES: Final = (
     "erasure",
     "credential_revoked",
     "source_removed",
+    "rolling_expired",
+    "excluded_author",
 )
+# The privacy causes a provider's terms decide. The terms bound everything the source's
+# text produced, so a decision deleted for one also takes, one hop, the rows any writer
+# derived from it (docs/architecture/decision-lineage.md, "Terms causes").
+TERMS_CAUSES: Final = ("rolling_expired",)
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
 # nothing holds it, so a hold's release cancels the record.
 RETIREMENT_QUEUE: Final = "retirement_queue"
 OPEN_STATES: Final = ("candidate", "deferred")  # at most one per address and cause
 PURGE_ACTOR: Final = "worker:knowledge-document-purge"
+MAX_CANDIDATES: Final = 10_000  # not a setting: the addresses one candidate count takes
 # not a setting: the record's transitions; set_state refuses any other. A deferred record
 # is deferred again with new hold numbers.
 TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
@@ -48,6 +55,9 @@ TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
     "cancelled": frozenset(),
 }
 NIL_DOC_ID: Final = "00000000-0000-0000-0000-000000000000"
+# A record's time against a document version, which is nanoseconds since the epoch.
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND: Final = timedelta(microseconds=1)
 # The audit row that says no live copy of a source is left after a purge its credential's
 # revocation decided: the receipt of the purge.
 COPIES_PURGED: Final = "knowledge.source.copies_purged"
@@ -65,7 +75,8 @@ PRIVACY_REMOVAL_MIGRATION: Final = 289
 # How a removal was decided: absence from a complete listing, the item's own lookup, a
 # feed's or worker's report, the item leaving the source's scope, retention, a rule, an
 # exclusion list, a person's opt-out, the source's removal, a revoked or expired
-# credential, or a person erasure. The cause stays in its own column.
+# credential, or a person erasure. The cause stays in its own column; a rolling source's
+# copy removed at its window's end (`rolling_expired`) was decided by retention.
 Mechanism = Literal[
     "listing",
     "lookup",
@@ -93,6 +104,8 @@ MECHANISM_OF_CAUSE: Final[Mapping[str, Mechanism]] = {
     "erasure": "erasure",
     "credential_revoked": "revocation",
     "source_removed": "source_removed",
+    "rolling_expired": "retention",
+    "excluded_author": "privacy_exclusion",
     "source_retired": "source_removed",
     "store_retired": "lookup",
     "copy_expired": "revocation",
@@ -200,6 +213,27 @@ def deferral_id(cause: str) -> str:
 def record_doc_id(doc_id: str) -> str:
     """'' for the zero UUID, which a row written before documents carried ids holds."""
     return "" if doc_id == NIL_DOC_ID else doc_id
+
+
+def of_purged_document(
+    doc_id: str, version: int, purged: Iterable[tuple[str, int, datetime]]
+) -> bool:
+    """Whether a stored row, by its document id ('' for none) and its version (its
+    writer's clock in nanoseconds), is of a document a privacy removal record in state
+    `purged` at its address stands for. `purged`: each such record's document id, the
+    version of the head its removal read (0 for a record that holds none) and when it
+    entered the state. A record names the row's id (the zero UUID for a row with none),
+    or entered the state after the version was written and holds no version or one at or
+    above the row's: each text write of a document stored another id, and a row above
+    the version a record holds was written after the removal's read. A record's time is
+    counted in whole nanoseconds since the epoch, as a version is: a float of seconds
+    cannot hold one."""
+    own = doc_id or NIL_DOC_ID
+    return any(
+        named == own
+        or (version < (at - _EPOCH) // _MICROSECOND * 1000 and (below == 0 or version <= below))
+        for named, below, at in purged
+    )
 
 
 @dataclass(frozen=True, slots=True)

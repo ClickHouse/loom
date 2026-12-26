@@ -190,8 +190,6 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     stopped_matching: "No longer selected. Its copy stays.",
   },
   refused: {
-    labelled: "Written from reads of other namespaces, or carries a removal",
-    labelled_copy_refused: "Written from reads of other namespaces, or carries a removal. Found when written.",
     collision: "The key is used here by another memory",
     removed: "Its copy was deleted here",
     rejected: "Its copy was rejected here",
@@ -203,6 +201,8 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     is_a_copy: "Already a copy from another namespace",
     changed: "Changed while the rule ran. The next run looks again.",
     blacklisted: "Blocked by a guardrail of this namespace",
+    label_too_wide: "Its copy's label would name too many namespaces",
+    derived_from_mirror: "Its copy's label would name an access mirror",
     held: "The key here is locked",
   },
 };

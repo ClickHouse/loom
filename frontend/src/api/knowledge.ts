@@ -1541,11 +1541,13 @@ export interface KnowledgeHit {
   discussion?: DiscussionHit | null;
 }
 
-/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+/** A searched namespace a search ranked otherwise than by its vector search method: one
+ *  whose method is `hnsw` or `ivf` by brute force, or any by the exact scan under
+ *  `brute_force`. */
 export interface VectorIndexSkip {
   namespace: string;
-  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
-   *  `requested`, `unverified` or `failed`. */
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `permission`,
+   *  `page_size`, `version_resolved`, `requested`, `unverified` or `failed`. */
   reason: string;
 }
 
@@ -1898,75 +1900,6 @@ export interface VectorSearchSetAnswer extends VectorSearchStatus {
   applied?: { field: string; requested: string; served: string }[];
   /** The fields of the call the server did not apply. */
   ignored_args?: string[];
-}
-
-/** A vector search method of any class. */
-export type VectorMethodId = "exact" | "codes_first" | "hnsw" | "ivf";
-/** `report` past the report share of the method's threshold, `over` past the check share. */
-export type VectorThresholdState = "clear" | "report" | "over";
-/** What a report's `share` is a share of. */
-export type VectorBinding =
-  | "vector_rows"
-  | "conflict_scan"
-  | "graph_memory"
-  | "graph_parts"
-  | "graph_rebuild"
-  | "filtered_share"
-  | "below_minimum";
-export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
-
-/** One scope `knowledge.vector_search_report` lists. */
-export interface VectorSearchReportEntry {
-  org: string;
-  /** The namespace whose control sets the scope: a mirror's owner, a shadow's target. */
-  namespace: string;
-  /** `repository@branch` for a code branch's namespace; "" elsewhere. */
-  label: string;
-  vector_class: VectorClass;
-  /** "" for the whole namespace, `private`, `shared` or `chunks`, `mirror` or `derived`. */
-  scope: string;
-  scope_kind: "namespace" | "memory" | "derived" | "mirror";
-  configured: VectorMethodId;
-  serving: VectorMethodId;
-  threshold_state: VectorThresholdState;
-  not_helping: boolean;
-  share: number;
-  binding: VectorBinding;
-  scan_cpu_share: number;
-  scope_vectors: number;
-  projected_p95_ms: number;
-  cpu_ms_per_search: number;
-  filtered_share: number | null;
-  rate_source: "ledger" | "default";
-  /** Every served method that would bring the scope under the report share, cheapest
-   *  first; empty for a mirror and for a scope none brings under it. */
-  recommended: VectorMethodId[];
-  /** What a change to the first recommended method takes; null with none. */
-  cost: { storage_bytes: number; memory_bytes: number; build_seconds: number } | null;
-  flags: VectorReportFlag[];
-  evaluated_at: string;
-}
-
-/** What `knowledge.vector_search_report` answers: a page of scopes, ranked by their share
- *  of the scan CPU. */
-export interface VectorSearchReport {
-  entries: VectorSearchReportEntry[];
-  next_cursor: string | null;
-  /** When the threshold watch last completed a pass; null before its first, or unread. */
-  last_pass_at: string | null;
-  /** The share past which a scope is listed. */
-  report_share: number;
-  degraded?: string[];
-}
-
-/** The vector scopes past their method's report share, or whose graph is not helping
- *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
- *  read. */
-export async function vectorSearchReport(
-  body: { org: string | null; page_size: number; cursor?: string | null },
-  opts: RequestOpts = {},
-): Promise<VectorSearchReport> {
-  return post<VectorSearchReport>("/v1/knowledge.vector_search_report", body, opts.signal);
 }
 
 /** The back-fill of a namespace's coded copy of its document vectors. */

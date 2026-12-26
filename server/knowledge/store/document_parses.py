@@ -462,30 +462,10 @@ async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> No
 CURRENT_SQL = (
     "if(p.content_sha256 != '', p.content_sha256 = d.content_sha256, p.doc_version = d.version)"
 )
-# `{names}` is the request's label condition of the namespace, after FINAL.
 _LIVE_DOCUMENTS = (
     "SELECT source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
     " AND {names}{one} AND superseded_at IS NULL{checked}"
 )
-
-
-class _Label(NamedTuple):
-    """The request's label condition of the namespace over the documents (`names`), and
-    its names alone over the records `p` (`records`) and over an unaliased read of the
-    records (`keys`), which hold no label column."""
-
-    names: str
-    records: str
-    keys: str
-
-
-async def _label(org: str, namespace: str, params: dict[str, Any]) -> _Label:
-    label = await label_scope.scope(org, [namespace])
-    return _Label(
-        label_scope.namespaces_sql(label, params),
-        label_scope.key_sql(label, params, alias="p"),
-        label_scope.key_sql(label, params),
-    )
 
 
 def _one(column: str, source_uri: str) -> str:
@@ -493,16 +473,26 @@ def _one(column: str, source_uri: str) -> str:
     return f" AND {column} = {{uri:String}}" if source_uri else ""
 
 
+async def _scoped(
+    params: dict[str, Any], org: str, namespace: str, *, alias: str = "p"
+) -> tuple[str, str]:
+    """The namespace's documents the request reads (`label_scope.namespaces_sql`), and the
+    same namespaces by name for the parse records beside them, under `alias`
+    (`label_scope.key_sql`), each bound in `params`."""
+    scope = await label_scope.scope(org, [namespace])
+    names = label_scope.namespaces_sql(scope, params)
+    return names, label_scope.key_sql(scope, params, alias=alias)
+
+
 def _current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
-    """CURRENT_SQL as a semi-join on `p`, the records current for the namespace's live
-    documents that `names` (the caller's label condition) admits, or for the one at
-    `source_uri` (with `checked`, only those the content checks measure: `check_off`
-    unset): two key-prefix reads of light columns, never `content`, point reads for one
-    document."""
+    """CURRENT_SQL as a semi-join on `p`, the records current for the live documents
+    `names` (the label scope's condition) keeps, or for the one at `source_uri` (with
+    `checked`, only those the content checks measure: `check_off` unset): two key-prefix
+    reads of light columns, never `content`, point reads for one document."""
     kw = {
+        "names": names,
         "one": _one("source_uri", source_uri),
         "checked": " AND check_off = 0" if checked else "",
-        "names": names,
     }
     return (
         "((p.content_sha256 != '' AND (p.source_uri, p.content_sha256) IN ("
@@ -533,8 +523,7 @@ async def parse_coverage(
     """The namespace's live documents (or the one at `source_uri`), how many have no
     record current for their text, how many have one older than `links_since`, how many
     have one at `links_since` or later that holds fewer links than their text, and how
-    many have one older than `bytes_since`. A document the request's label scope leaves
-    out is not counted."""
+    many have one older than `bytes_since`."""
     current = f"p.source_uri != '' AND {CURRENT_SQL}"
     params: dict[str, Any] = {
         "org": org,
@@ -542,7 +531,7 @@ async def parse_coverage(
         "since": int(links_since),
         "bytes_since": int(bytes_since),
     }
-    label = await _label(org, namespace, params)
+    names, keys = await _scoped(params, org, namespace, alias="")
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT count() AS live,
@@ -552,11 +541,11 @@ async def parse_coverage(
                        AND p.md_links_cut = 1) AS links_cut,
                countIf({current} AND p.parse_version < {{bytes_since:UInt16}}) AS before_bytes
         FROM (SELECT source_uri, version, content_sha256 FROM loom.documents FINAL
-              WHERE org = {{org:String}} AND {label.names}
+              WHERE org = {{org:String}} AND {names}
                 AND superseded_at IS NULL{_one("source_uri", source_uri)}) AS d
         LEFT JOIN (SELECT source_uri, doc_version, content_sha256, parse_version, md_links_cut
                    FROM {TABLE} FINAL
-                   WHERE org = {{org:String}} AND {label.keys}
+                   WHERE org = {{org:String}} AND {keys}
                      AND tombstoned_at IS NULL{_one("source_uri", source_uri)}) AS p
         ON p.source_uri = d.source_uri
         """,
@@ -588,13 +577,13 @@ async def warned(
         "after": after_uri,
         "limit": int(limit),
     }
-    label = await _label(org, namespace, params)
+    names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
-        WHERE p.org = {{org:String}} AND {label.records} AND p.tombstoned_at IS NULL
-          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri, label.names)}
+        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
+          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
         ORDER BY p.source_uri
         LIMIT {{limit:UInt32}}
@@ -633,18 +622,20 @@ def _link_rows(rows: Sequence[dict[str, Any]]) -> list[MdLinkRow]:
 _OWN_NAMESPACE = "l.target_namespace IN ('', {ns:String})"
 
 
-def _links_of_live(source_uri: str, where: str, label: _Label) -> str:
+def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
     """The links holding `where` of the records current for live documents (or the one at
-    `source_uri`) at `since` or later. The records are chosen in a subquery: a filter beside
-    the ARRAY JOIN moves to PREWHERE, where ClickHouse refuses the statement whose sets of
-    live documents are empty (a report of a deleted document)."""
+    `source_uri`) at `since` or later, under the label scope's terms `scoped` (`_scoped`).
+    The records are chosen in a subquery: a filter beside the ARRAY JOIN moves to PREWHERE,
+    where ClickHouse refuses the statement whose sets of live documents are empty (a report
+    of a deleted document)."""
+    names, keys = scoped
     return f"""
         SELECT p.source_uri AS uri, i AS ordinal, l.section_key AS section_key, l.line AS line,
                l.raw AS raw, l.target_namespace AS target_namespace, l.target_uri AS target_uri
         FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
-              WHERE p.org = {{org:String}} AND {label.records}
+              WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
-                AND {_current_of_live(source_uri, label.names)}) AS p
+                AND {_current_of_live(source_uri, names)}) AS p
         ARRAY JOIN p.md_links AS l, arrayEnumerate(p.md_links) AS i
         WHERE {where}"""
 
@@ -664,7 +655,6 @@ async def unresolved_links(
     ordinal) in that order, at most `limit`. The anti-join runs in ClickHouse; a one-user
     document exists for every reader of the namespace, as knowledge.get serves it."""
     since = f" AND {after_key_sql(('p.source_uri', 'i'), ('String', 'UInt32'))}" if after else ""
-    # `ns` names the namespace a link points into, compared with the link's own target.
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -673,13 +663,13 @@ async def unresolved_links(
         "limit": int(limit),
         **after_key_params(after or ()),
     }
-    label = await _label(org, namespace, params)
+    scoped = await _scoped(params, org, namespace)
     live = (
         "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
-        f" AND {label.names} AND superseded_at IS NULL"
+        f" AND {scoped[0]} AND superseded_at IS NULL"
     )
     rows = await (ch or _default_client()).query_all(
-        f"""{_links_of_live(source_uri, _OWN_NAMESPACE, label)} AND l.target_uri NOT IN ({live})
+        f"""{_links_of_live(source_uri, _OWN_NAMESPACE, scoped)} AND l.target_uri NOT IN ({live})
           AND (l.alt_uri = '' OR l.alt_uri NOT IN ({live})){since}
         ORDER BY uri, ordinal
         LIMIT {{limit:UInt32}}
@@ -708,9 +698,9 @@ async def cross_links(
         "since": int(links_since),
         "limit": int(limit),
     }
-    label = await _label(org, namespace, params)
+    scoped = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
-        f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})", label)}
+        f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})", scoped)}
         ORDER BY uri, ordinal
         LIMIT {{limit:UInt32}}
         """,
@@ -764,7 +754,7 @@ async def over_budget(
         "after": after_uri,
         "limit": int(limit),
     }
-    label = await _label(org, namespace, params)
+    names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT p.source_uri AS source_uri, p.content_bytes AS content_bytes,
@@ -782,10 +772,10 @@ async def over_budget(
             SELECT source_uri, version, content_sha256, tags, metadata, actor, format,
                    ingestion_id
             FROM loom.documents FINAL
-            WHERE org = {{org:String}} AND {label.names}{_one("source_uri", source_uri)}
+            WHERE org = {{org:String}} AND {names}{_one("source_uri", source_uri)}
               AND superseded_at IS NULL AND check_off = 0 AND ingestion_id = '' AND format = ''
         ) AS d ON d.source_uri = p.source_uri
-        WHERE p.org = {{org:String}} AND {label.records} AND p.tombstoned_at IS NULL
+        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND {CURRENT_SQL} AND p.parse_version >= {{bytes_since:UInt16}} AND p.fm_check != 0
           AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
                                                                p.section_bytes))
@@ -845,16 +835,16 @@ async def identical_bodies(
         "places": IDENTICAL_PLACES,
         "limit": IDENTICAL_BODIES_MAX + 1,
     }
-    label = await _label(org, namespace, params)
+    names, keys = await _scoped(params, org, namespace)
     # one document's report: the texts of its record alone, kept where its current record
     # holds them (its places sort first)
     own, held = (
         (
             f"""
           AND tupleElement(s, 'body_sha256') IN (
-              SELECT arrayJoin(sections.body_sha256) FROM {TABLE} FINAL
-              WHERE org = {{org:String}} AND {label.keys}
-                AND source_uri = {{uri:String}} AND tombstoned_at IS NULL)""",
+              SELECT arrayJoin(sections.body_sha256) FROM {TABLE} AS p FINAL
+              WHERE p.org = {{org:String}} AND {keys}
+                AND p.source_uri = {{uri:String}} AND p.tombstoned_at IS NULL)""",
             " AND tupleElement(places[1], 1) = {uri:String}",
         )
         if source_uri
@@ -868,10 +858,10 @@ async def identical_bodies(
                           1, {{places:UInt32}}) AS places
         FROM {TABLE} AS p FINAL
         ARRAY JOIN p.sections AS s
-        WHERE p.org = {{org:String}} AND {label.records} AND p.tombstoned_at IS NULL
+        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
           AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {_current_of_live("", label.names, checked=True)}{own}
+          AND {_current_of_live("", names, checked=True)}{own}
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body

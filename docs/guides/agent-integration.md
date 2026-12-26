@@ -121,7 +121,7 @@ that works cases; [trace and resume](trace-and-resume.md) covers checkpoints.
   read from.
 - **Never launder an inference into a fact.** Write "Inferred from A and B: C" with
   `confidence` below 1.0.
-- **Resolve dates** ("on <YYYY-MM-DD>", not "yesterday") and set `valid_at` to when the
+- **Resolve dates** ("on `<YYYY-MM-DD>`", not "yesterday") and set `valid_at` to when the
   observation was made.
 - **No secrets.** For a class of thing the user never wants remembered, `blacklist.add` the
   pattern: matching writes are refused with 422 `BLACKLISTED`.
@@ -137,6 +137,7 @@ A `memory.set` reply is a receipt. Read it:
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory_id`, `version`, `content_sha256`  | The write persisted. Without them it did not; never tell the user something was saved when it wasn't.                                              |
 | `conflict_verdict: conflict`, `peers`     | The write collides with an existing fact (both rows are marked `conflicted`). Show both values and ask which is current; don't overwrite silently. |
+| `conflict_verdict: pending`               | Over HTTP and the SDKs, a new memory stored before its check. Send `wait_for_verdict: true` to read the verdict here, as a call over MCP does.     |
 | 409 `PINNED_CONFLICT`                     | A person pinned the existing fact. Report it; do not retry under a new key.                                                                        |
 | `duplicate_of`, `merged_into_key`, `noop` | The fact was already known; nothing new was stored.                                                                                                |
 | `advisories`                              | A shape warning: base64, double-encoded JSON, a value over `LOOM_MEMORY_VALUE_ADVISORY_CHARS`.                                                     |
@@ -158,8 +159,9 @@ hash is refused instead of overwriting.
 
 2. **Search once per question.** Over MCP, `loom_search` covers memory, profile, knowledge and
    conversations in one call. In the SDK, use `agent.memory.search(query)`, or
-   `agent.memory.ask(question)` for a cited answer. Page with `next_page` only when the answer
-   needs more rows (a list, a count).
+   `agent.memory.ask(question)` for a cited answer. Read more rows only when the answer
+   needs them (a list, a count): over MCP, send the `memory.cut.next` call `loom_search`
+   names as it is; in the SDK, search with `paging=True` and pass `next_page` as `page`.
 3. **Treat an abstain as an answer.** `abstain: true` means nothing cleared the similarity
    gates; reply "not in memory", not with the nearest weak hit. `abstain_code` names the gate
    ([abstain codes](../features/memory/search-and-ask.md)). While `pending_extraction` is above
@@ -179,8 +181,8 @@ else:
 
 ## 6. Record runs
 
-A run is one execution of a task: its goal, what it recalled and relied on, what it wrote and
-its outcome. Recorded runs let ranking learn which memories help ([runs](../features/runs.md)).
+A run is one execution of a task: its goal, what it was served and what it used, what it wrote
+and its outcome. Recorded runs let ranking learn which memories help ([runs](../features/runs.md)).
 
 ```python
 async with agent.run_scope(goal="Fix the flaky CI job") as run:
@@ -193,7 +195,7 @@ The scope calls `run.begin` on entry and `run.complete` on exit, with status `co
 `failed` and, as `memories_used`, the keys its `memory.ask` answers cited plus those passed to
 `used()`. Writes inside the block carry its `run_id`. Without the SDK, call `run.begin` and
 `run.complete(run_id, status=..., memories_used=[...])` yourself. `memories_used` is what the
-agent relied on, not everything it was shown; recalled keys are tracked separately.
+agent used, not everything it was served; the served keys are recorded apart.
 
 An agent outside the plugins should also hand the finished transcript to
 `memory.set_from_messages` (or close an `agent.session(...)`), so the server extracts what was
