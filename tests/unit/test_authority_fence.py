@@ -1030,18 +1030,14 @@ def test_a_network_clickhouse_shows_in_a_form_it_cannot_parse_fails_the_lift() -
     lock is never set that the lift could not undo, and on those releases this is the list
     that needs it. From 26.11 `system.users` shows the network as it was set."""
     create = "CREATE USER u HOST IP '::ffff:0.0.0.0/96'"
-    [row] = clickhouse_local.run(
-        [create], "SELECT *, version() AS v FROM system.users WHERE name = 'u'"
-    )
+    [row] = clickhouse_local.run([], "SELECT version() AS v")
     release = version_key(str(row["v"]))[:2]
     shown = (
         _MAPPED_NETWORK_SHOWN_BEFORE
         if release < _MAPPED_NETWORK_SHOWN_AS_SET
         else "::ffff:0.0.0.0/96"
     )
-    assert {c: tuple(sorted(row[c])) for c in mover.HOST_LISTS} == {**_NONE, "host_ip": (shown,)}
-    shown_before_26_11 = {**_NONE, "host_ip": (_MAPPED_NETWORK_SHOWN_BEFORE,)}
+    assert _host_lists(create) == {**_NONE, "host_ip": (shown,)}
+    unparsed = {**_NONE, "host_ip": (_MAPPED_NETWORK_SHOWN_BEFORE,)}
     with pytest.raises(AssertionError, match="Invalid address"):
-        clickhouse_local.run(
-            [create, mover.hosts_statement("u", shown_before_26_11, "")], "SELECT 1"
-        )
+        clickhouse_local.run([create, mover.hosts_statement("u", unparsed, "")], "SELECT 1")
