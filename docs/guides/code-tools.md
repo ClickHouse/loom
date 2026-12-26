@@ -151,10 +151,12 @@ and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
 For a question about one behavior, two test files in a three-file preview
-can help identify the implementation. The SDK can suggest the remaining
-function or method when a word in the question also appears in its name or
-owner, its source preview and a test name or test filename. This check
-skips named symbols and requests for tests or documentation.
+can help identify the implementation. The SDK checks the opening of a
+Python or Go function or method, or a TypeScript module function. A word
+in the question must also appear in the function name or owner, the source
+preview and a test name or test filename. Both search methods must find
+the function and the matching test. This check skips explicit calls,
+backtick names and requests for tests or documentation.
 
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,

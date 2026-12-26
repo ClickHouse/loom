@@ -691,6 +691,10 @@ async def test_a_test_filename_can_back_a_typescript_function() -> None:
     "query",
     [
         "Which tests cover partial records?",
+        "Where does Decode() skip partial records?",
+        "Where does `Decoder` skip partial records?",
+        "Where does Decoder skip partial records?",
+        "Where are records tested?",
         "Find the guide on partial records",
         "Trace a partial record through the caller",
         "Where does a partial record go from encoder to writer?",
@@ -731,3 +735,46 @@ async def test_an_isolated_hit_needs_corroborating_test_evidence(
         "Where are partial records skipped?", namespace="code-lib"
     )
     assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(
+    ("path", "symbol", "opening"),
+    [
+        ("pkg/io.go", "pkg.codec::ReadRecord", "func ReadRecord(stream *Reader) error"),
+        ("pkg/io.go", "pkg.codec::Reader::ReadRecord", "func (r *Reader) ReadRecord() error"),
+        ("pkg/io.go", "pkg.codec::Reader::ReadRecord", "func (r *Writer) ReadRecord() {"),
+        ("pkg/io.go", "other.codec::Reader::ReadRecord", "func (r *Reader) ReadRecord() {"),
+        ("pkg/io.go", "pkg.codec::Reader::ReadRecord", "func (r *Reader) ReadRecord() struct {"),
+        ("pkg/io.py", "pkg.io::record", "def send(record):"),
+        ("pkg/io.py", "pkg.io::record", "# def record():"),
+        ("pkg/io.ts", "pkg.io::record", "export function record(): string;"),
+        ("pkg/io.ts", "other.io::record", "export function record() {"),
+    ],
+)
+async def test_a_test_name_cannot_replace_a_function_opening(
+    path: str, symbol: str, opening: str
+) -> None:
+    preview = _preview_with_tests()
+    preview["results"][1].update(path=path, symbol=symbol, body=f"1\t{opening}\n", end_line=1)
+    result = await CodeClient(_agent(preview)).file_selection("read record", namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(
+    ("path", "symbol", "opening"),
+    [
+        ("pkg/io.py", "pkg.io::read_record", "def read_record(stream):"),
+        ("pkg/io.py", "pkg.io::Reader::record", "    def record(self):"),
+        ("pkg/io.go", "pkg.codec::Reader::Record", "func (r *Reader) Record() ([]byte, error) {"),
+    ],
+)
+async def test_a_test_name_can_back_a_function_or_method(
+    path: str, symbol: str, opening: str
+) -> None:
+    preview = _preview_with_tests()
+    preview["results"][1].update(path=path, symbol=symbol, body=f"1\t{opening}\n")
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Where are partial records skipped?", namespace="code-lib"
+    )
+    assert result.shortlist == (path,)
+    assert result.path is None and result.preview is preview

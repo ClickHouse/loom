@@ -325,9 +325,13 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
 
 # Only a simple signature with a visible body. A Go prototype can also be a
 # function chunk, and the brace of an anonymous return type starts no body.
-_GO_FUNCTION = re.compile(
-    r"func[ \t]+([A-Za-z_]\w*)[ \t]*\([\w \t,.*\[\]]*\)[ \t]*"
-    r"(?:(?:\[\]|\*)?(?!(?:interface|struct)\b)[A-Za-z_]\w*(?:\.\w+)?[ \t]*)?\{",
+_GO_SIGNATURE = r"([A-Za-z_]\w*)[ \t]*\([\w \t,.*\[\]]*\)[ \t]*"
+_GO_TYPE = r"(?:\[\]|\*)?(?!(?:interface|struct)\b)[A-Za-z_]\w*(?:\.\w+)?"
+_GO_FUNCTION = re.compile(r"func[ \t]+" + _GO_SIGNATURE + rf"(?:{_GO_TYPE}[ \t]*)?\{{", re.ASCII)
+_GO_METHOD = re.compile(
+    r"func[ \t]+\((?:[A-Za-z_]\w*[ \t]+)?\*?([A-Za-z_]\w*)\)[ \t]+"
+    + _GO_SIGNATURE
+    + rf"(?:(?:{_GO_TYPE}|\([\w \t,.*\[\]]+\))[ \t]*)?\{{",
     re.ASCII,
 )
 _TS_FUNCTION = re.compile(
@@ -338,11 +342,13 @@ _TS_FUNCTION = re.compile(
 )
 
 
-def _top_level_function(row: Mapping[str, Any]) -> str | None:
-    """A package function in Go or a module function in TypeScript."""
-    if row.get("kind") != "function":
+def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Match the owner and function against the source opening."""
+    if row.get("kind") not in ("function", "method"):
         return None
     path = row["path"]
+    if path.endswith(".py"):
+        return _python_names(row)
     scope, _, leaf = row["symbol"].partition("::")
     number, _, source = row["body"].partition("\n")[0].partition("\t")
     if number != str(row["start_line"]):
@@ -354,6 +360,8 @@ def _top_level_function(row: Mapping[str, Any]) -> str | None:
             or not package.isidentifier()
         ):
             return None
+        if method := _GO_METHOD.match(source):
+            return (method[1], method[2]) if leaf == f"{method[1]}::{method[2]}" else None
         match = _GO_FUNCTION.match(source)
     elif path.endswith((".ts", ".tsx", ".mts", ".cts")):
         if scope != path.rsplit(".", 1)[0].replace("/", "."):
@@ -361,7 +369,7 @@ def _top_level_function(row: Mapping[str, Any]) -> str | None:
         match = _TS_FUNCTION.match(source)
     else:
         return None
-    return match[1] if match and match[1] == leaf else None
+    return ("", match[1]) if row["kind"] == "function" and match and match[1] == leaf else None
 
 
 def _spelling(name: str, *, all_words: bool = False) -> tuple[str, ...]:
@@ -406,11 +414,12 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
     if not any(path.endswith(".py") for path in files):
         # A file stem repeating one word of the function adds no evidence.
         names = {
-            row["path"]: ("", leaf)
+            row["path"]: pair
             for row in rows
             if row["path"] in files
-            and (leaf := _top_level_function(row))
-            and len(terms & _parts(leaf)) >= 2
+            and (pair := _function_names(row))
+            and not pair[0]
+            and len(terms & _parts(pair[1])) >= 2
         }
     capitals = {_root(w) for w in words if w.isupper()}
     explicit = []
@@ -463,11 +472,15 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     """A test can corroborate a topic when it crowds out other implementations."""
     if len(files) != 1 or len(rows) != 3 or _anchors(query):
         return ()
-    words = set(re.findall("[a-z]+", query.lower()))
+    tokens = re.findall("[a-zA-Z]+", query)
+    if any(c in query for c in "`()") or any(word.istitle() for word in tokens[1:]):
+        return ()
+    words = {word.lower() for word in tokens}
     if words & (TEST_WORDS | DOC_WORDS) or {"from", "to"} <= words or "?" in query[:-1]:
         return ()
     if re.search(
-        r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?|examples?|specs?)\b",
+        r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?"
+        r"|examples?|specs?|(?:re)?test(?:s|ed|ing)?)\b",
         query,
         re.I,
     ):
@@ -479,10 +492,8 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     ) or any(not _TEST_PATH.search(r["path"]) for r in tests):
         return ()
     source = next(row for row in rows if row["path"] == path)
-    if source.get("kind") not in ("function", "method"):
-        return ()
-    scope, *names = source["symbol"].split("::")
-    if not scope or not names or any(not name.isidentifier() for name in names):
+    names = _function_names(source)
+    if not names:
         return ()
     terms = _parts(query) & _parts(" ".join(names)) & _parts(source["body"])
     topics = {t for t in terms if len(t) >= 4 and t not in ("from", "with", "into")}
