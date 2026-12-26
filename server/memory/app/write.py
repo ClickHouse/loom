@@ -39,6 +39,7 @@ from server.memory.app import (
     blacklist_guard,
     change_requests,
     graph_holders,
+    held_writes,
     kind_status,
     labels,
     older_notes,
@@ -74,7 +75,6 @@ from server.memory.app.set_commit import (
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
-from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
 from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
 from server.memory.domain.expire_reasons import carried_reason, is_sweep_tombstone
@@ -89,12 +89,17 @@ from server.memory.store import (
     conflict_candidates,
     key_write_lock,
     pg_memory,
+    pg_publish,
     protection_gate,
     review_gate,
 )
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
+from server.memory.store.pg_memory import (
+    AdmissionDeadlineError,
+    ContendedBeforeCommitError,
+    HeadMoved,
+)
 from server.memory.store.rows import Identity, MemoryRow, next_version, served_now, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -318,9 +323,11 @@ def _pinned_dry_run_output(
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
-    with `labelled`), and the earlier notes near it are listed (`older_notes`)."""
+    with `labelled`), a write that can be held (`held_writes`) and did not commit is held,
+    and the earlier notes near it are listed (`older_notes`)."""
     near = input._near = [] if older_notes.wanted(input) else None
-    out = await handle_memory_set(input, labelled=True)
+    with pg_publish.watching():
+        out = await handle_memory_set(input, labelled=True, holds=True)
     return await older_notes.beside(input, out, near) if near else out
 
 
@@ -342,9 +349,11 @@ async def handle_memory_set(
     op: str = MEMORY_SET,
     retry_what: str = "the write",
     labelled: bool = False,
+    holds: bool = False,
 ) -> MemorySetOutput:
-    """Count the write outcome for every terminal shape, then delegate; a write that stored
-    a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
+    """Turn `stage` and `only_for` into tags once (`as_said`), so a hold stores the
+    line; count the write outcome for every terminal shape, then delegate. A write that
+    stored a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
 
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
@@ -352,7 +361,11 @@ async def handle_memory_set(
     unmapped 4xx (an HTTPException or a Loom error, a refused body among them) and a
     required suite's refusal are `rejected`, and anything else — including the driver
     failures a ClickHouse outage actually raises — is `error`. A dry run is no write: what
-    it raises counts no outcome, as the verdict it answers counts none.
+    it raises counts no outcome, as the verdict it answers counts none. Nor does the replay
+    of a held write that fails: the write was counted `held`, and what the replay raises is
+    the admission's to record as its verdict (`held_admission._replay`), which may be a
+    wait. With `holds`, a write `held_writes` can hold is held instead of failing, and
+    counted `held`.
 
     The write's ontology notes are read once its row is built, before it writes anything
     (`_set_read_notes`), and answered only when it states its facts on a row
@@ -366,14 +379,29 @@ async def handle_memory_set(
     the served version's added (`labels.stored_label`).
     """
 
+    replay = held_writes.replayed_ticket(input) is not None
+
     def count(outcome: str) -> None:
-        if not input.dry_run:
+        if not input.dry_run and not replay:
             count_write(outcome)
 
     try:
         if labelled:
+            # On the caller's input, before `as_said` copies it: what reads that input once
+            # the op answers (a check's read receipts, the MCP span) names the person the
+            # label makes the row's.
             input._label = await _write_label(input, op)
-        out = await _handle_memory_set(input, op=op, retry_what=retry_what)
+        if not input.private and not replay:
+            # Once, as the write runs it: the line `only_for` names can come from the
+            # request's headers, which the replay of a held write has not, so a replay runs
+            # with the tags it was held with, marked as they were
+            # (`held_admission._request`). A private note's save says them from the call's
+            # address (`private_notes.as_note`).
+            input = as_said(input, input.session_id)
+        out = await _set_or_hold(input, op=op, retry_what=retry_what, holds=holds)
+        if out.admission == "held":
+            count("held")  # a failed hold is counted below
+            return out  # a held write stores no row, so it flags no scan ceiling
     except protection.MemoryProtectedError:
         count("protected")
         raise
@@ -586,10 +614,14 @@ async def _set_expiry(
     existing: Any,
     _cfg_task: Any,
     resolved_memory_type: str,
+    now: datetime,
+    replayed: held_writes.HeldExpiry | None,
     *,
     held: bool = False,
 ) -> datetime | None:
-    """Phase 3 of memory.set: the expiry the new version row carries. `held`: an agent's
+    """Phase 3 of memory.set: the expiry the new version row carries, a head's kept if live
+    at `now`; for the replay of a held write, `replayed`'s, which may have passed: the reads
+    hide the row then, and the expiry pass applies its post-action. `held`: an agent's
     restatement of a protected row, which sets none the caller did not send."""
     from server.memory.app import conflicts as _cf
     from server.observability.otel import traced
@@ -600,12 +632,13 @@ async def _set_expiry(
         # immediately re-stamp an expiry.
         expires_at = None
     elif input.ttl_seconds is not None:
-        expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds)
-    elif (
-        existing is not None
-        and existing.expires_at is not None
-        and existing.expires_at > naive_utc_now()
-    ):
+        # A held write's TTL runs from when it was held.
+        start = replayed.held_at if replayed is not None else datetime.now(UTC)
+        expires_at = start + timedelta(seconds=input.ttl_seconds)
+    elif replayed is not None and replayed.kept:
+        # The expiry it keeps of its head, as each carrying commit moved it; passed or not.
+        expires_at = datetime.fromisoformat(replayed.kept["expires_at"])
+    elif existing is not None and existing.expires_at is not None and existing.expires_at > now:
         # Preserve a LIVE expiry — edits to other fields must not silently
         # change the user's expiry choice. A past expiry is not preserved:
         # re-setting an expired key is a fresh write, not a revival of a
@@ -623,6 +656,44 @@ async def _set_expiry(
         if type_cfg.retention_days > 0:
             expires_at = datetime.now(UTC) + timedelta(days=type_cfg.retention_days)
     return expires_at
+
+
+def _with_kept_post_action(
+    input: MemorySetInput, replayed: held_writes.HeldExpiry | None
+) -> MemorySetInput:
+    """`input`, the replay of a held write that keeps its head's expiry (`_set_expiry`),
+    with that head's post-action and reason where it sends none, as for a live head."""
+    if replayed is None or not replayed.kept:
+        return input
+    kept = replayed.kept
+    return input.model_copy(
+        update={
+            "on_expire": input.on_expire or kept["on_expire"],
+            "expire_reason": input.expire_reason or carried_reason(kept["expire_reason"]),
+        }
+    )
+
+
+async def _set_expiry_with_replay(
+    input: MemorySetInput,
+    existing: Any,
+    _cfg_task: Any,
+    resolved_memory_type: str,
+    *,
+    held: bool,
+) -> tuple[MemorySetInput, datetime | None, datetime]:
+    """`input` as its row takes it, the expiry the row carries (`_set_expiry`) and the time
+    it judged the head's expiry at, which a hold keeps (`held_writes.note_pass`). The
+    replay of a held write takes what it keeps of its head's expiry
+    (`held_writes.replayed_expiry`), that head's post-action included
+    (`_with_kept_post_action`)."""
+    replayed = await held_writes.replayed_expiry(input)
+    input = _with_kept_post_action(input, replayed)
+    judged_at = naive_utc_now()
+    expires_at = await _set_expiry(
+        input, existing, _cfg_task, resolved_memory_type, judged_at, replayed, held=held
+    )
+    return input, expires_at, judged_at
 
 
 def nested_value_refusal() -> HTTPException:
@@ -769,6 +840,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     input, existing = w.input, w.existing
     if not input.if_match_sha256:
         return
+    await held_writes.refuse_condition_over_held(input)
     if input.if_match_sha256 == "absent" and _absent(existing):
         return
     current_sha = served_sha256(existing)
@@ -846,13 +918,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
-    # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
-    source_trace = getattr(input, "_trace", "") or input.source_trace
-    source_class = _prov.source_class_for(
-        default="asserted",
-        requested=getattr(input, "source_class", None),
-        source_trace=source_trace,
-    )
+    source_trace = app_provenance.set_source_trace(input)
+    source_class = app_provenance.set_source_class(input)
 
     memory_row = {
         "org": input.org,
@@ -967,7 +1034,6 @@ async def _handle_memory_set(
         with state_writer((PRIVATE_TO,) if addressed.home != addressed.team else ()):
             out = await _handle_memory_set(note, op=op, retry_what=retry_what)
         return await private_notes.told(out, addressed)
-    input = as_said(input, input.session_id)
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
     if input.citations:
@@ -1027,18 +1093,19 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
     raise ContendedBeforeCommitError(f"{input.memory_key!r} kept changing during this write")
 
 
-async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
+async def _verdict_generations(w: _SetWrite, deadline: float) -> dict[tuple[str, str], int]:
     """The generations a Postgres-authority verdict is reached at: the check must see
     every commit through them, in the target and, for a write stored apart, in the shadow,
     whose rows of the write's own label set are its peers too (`label_scope.beside_write`);
-    the commit judges both. A verdict that reads no peer (`memory_stage.reads_no_peer`)
-    captures only the policy's: no commit to the namespace in between can move it."""
+    the commit judges both. Each capture waits for ClickHouse's copy until `deadline`. A
+    verdict that reads no peer (`memory_stage.reads_no_peer`) captures only the policy's: no
+    commit to the namespace in between can move it."""
     if memory_stage.reads_no_peer(w.memory_row):
         return dict(w.policy)
     namespaces = dict.fromkeys((w.input.namespace, w.stored_in))
     captured: dict[tuple[str, str], int] = {}
     for generations in await gather_or_cancel(
-        *(pg_admission.capture(w.input.org, ns) for ns in namespaces)
+        *(pg_admission.capture(w.input.org, ns, deadline=deadline) for ns in namespaces)
     ):
         captured |= generations
     return {**captured, **w.policy}
@@ -1146,7 +1213,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     if held and existing is not None:
         input = _as_held(input, existing)
-    expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
+    input, expires_at, judged_at = await _set_expiry_with_replay(
+        input, existing, _cfg_task, resolved_memory_type, held=held
+    )
 
     w = _SetWrite(
         input=input,
@@ -1167,7 +1236,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     review = await _review_outcome(w, ch)
     pin_step = await _agents_pin_step(w, ch)
     try:
-        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+        out = await _set_decided_or_note(
+            w, ch, _cfg_task, embedder, review=review, advice=advice, judged_at=judged_at
+        )
     finally:
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)
@@ -1261,6 +1332,42 @@ def _waits_for_review(out: MemorySetOutput) -> bool:
     return out.status == "proposed"
 
 
+async def _set_or_hold(
+    input: MemorySetInput, *, op: str, retry_what: str, holds: bool
+) -> MemorySetOutput:
+    """`_handle_memory_set`'s answer, or with `holds`, when it fails with an error a hold
+    takes, the held write's (`held_writes.hold_set`)."""
+    with held_writes.noting() as passes:
+        try:
+            return await _handle_memory_set(input, op=op, retry_what=retry_what)
+        except held_writes.HOLDABLE as e:
+            if not holds:
+                raise
+            return await held_writes.hold_set(input, e, passes)
+
+
+async def _set_decided_or_note(
+    w: _SetWrite,
+    ch: Any,
+    _cfg_task: Any,
+    embedder: Any,
+    *,
+    review: str,
+    advice: list[str],
+    judged_at: datetime,
+) -> MemorySetOutput:
+    """Run `_set_decided`. A pass that fails with an error a hold takes
+    (`held_writes.HOLDABLE`) keeps, for the hold, the advisories its answer would have
+    carried, the label its row would store and `judged_at`, when it judged its head's expiry
+    live (`held_writes.note_pass`)."""
+    try:
+        return await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    except held_writes.HOLDABLE:
+        advisories = [review_policy.set_advisory(review), *advice] if review else advice
+        held_writes.note_pass(advisories, w.label, judged_at)
+        raise
+
+
 async def _set_decided(
     w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: str
 ) -> MemorySetOutput:
@@ -1287,6 +1394,11 @@ async def _set_decided(
         # newest the pair serves even before that version is tombstoned.
         w.version = version_over(w.existing, w.version)
     _set_build_memory_row(w)
+    if w.stored_apart and not input.if_match_sha256:  # a conditional one was refused above
+        # In the shadow this write's commit supersedes no write held to the target's key, so
+        # it answers 409 while one is held. A replay meets its own hold here and is refused
+        # too: the shadow version it is served need not be a later write's.
+        await held_writes.refuse_condition_over_held(input)
     w.noted = await _set_read_notes(w)
 
     # Non-searchable type, or a 'high' sensitivity row: single insert is the
@@ -1309,7 +1421,7 @@ async def _set_decided(
     w.admission_deadline = deadline
     while True:
         if pg.enabled() and w.peer_rows is None:
-            w.generations = await _verdict_generations(w)
+            w.generations = await _verdict_generations(w, deadline)
         _cfg, conflict_result, peers_out, _rejected_dry_run = await _set_conflict_verdict(
             w, _cfg_task
         )
@@ -1337,10 +1449,11 @@ async def _set_decided(
             conflict_result = await settled(w, _set_dual_write(w, ch, _cfg, conflict_result))
             break
         except VerdictStale:
-            # Writes that are each other's peers commit one at a time; past the
-            # deadline the namespace is busier than its admissions can follow.
+            # Writes that are each other's peers commit one at a time; past the deadline the
+            # namespace is busier than its admissions can follow, which is the contention a
+            # write is held on.
             if time.monotonic() >= deadline:
-                raise ContendedBeforeCommitError(
+                raise AdmissionDeadlineError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
             _set_build_memory_row(w)  # the next verdict stamps a fresh row

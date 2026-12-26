@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import naming, org_quota
+from server.core import naming, org_quota, pg
 from server.core.errors import DerivationPendingError, ValidationError
 from server.memory.api.models_admin import ConsolidationsListInput, MemoryConsolidateInput
 from server.memory.app import consolidate
@@ -36,6 +36,7 @@ from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
     MEMORY_PERSISTED_COLS,
     MemoryRow,
+    pg_held,
     pg_memory,
 )
 from server.observability import degradations
@@ -1152,9 +1153,12 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
 def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict[str, Any]]:
     """`_write_canonical` reading `heads` at the keys of the same names; with the commits it
     makes, each running its `landed` and `then` as the commit does, and the lineage each
-    `landed` links."""
+    `landed` links. No write is held to any key."""
     commits: list[dict[str, Any]] = []
     by_key = {h.memory_key: h for h in heads}
+
+    async def _nothing_held(_at: Any, _keys: list[str]) -> set[str]:
+        return set()
 
     async def _head(identity, *, memory_key, **_):
         assert identity.session_id == "-"  # the canonical row's own identity
@@ -1186,6 +1190,7 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
     monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _commit)
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", _linked)
+    monkeypatch.setattr(pg_held, "held_keys", _nothing_held)
     return commits
 
 
@@ -1214,6 +1219,7 @@ async def test_a_canonical_over_a_merged_key_goes_above_it_with_every_merged_row
     assert lineage == {"lineage": [("dog_food", over["memory_id"])]}
     assert commit["sources"] == [(str(r["memory_id"]), 5) for r in cluster]
     assert commit["live_sources"] and commit["documented"] == [True]
+    assert commit["carry_held"]  # a write held to the key since the target was read
     # the vector, written by the commit's `then`, at the row's own version and identity
     [(table, [vector])] = ch.inserts
     assert table == "loom.memory_embeddings"
@@ -1304,6 +1310,41 @@ async def test_a_key_another_cluster_of_the_pass_claimed_is_not_read_again(
         _input(), cluster, "pets", {"pets"}, high=False, namespace=_input().namespace
     )
     assert (key, head, read) == (consolidate._cluster_key("pets", cluster), None, [key])
+
+
+@pytest.mark.asyncio
+async def test_a_write_held_to_the_summarys_key_counts_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres a write held to a key counts as written and keeps the summary off it:
+    the summary takes the cluster's own key over a key no merged row holds, and a merged
+    row's key ends the merge as a row changed since the read. The writes are read under the
+    target, where every write is held, also for a summary stored in its derived shadow."""
+    cluster = _two_row_cluster()
+    over = next(r for r in cluster if r["memory_key"] == "dog_food")
+    asked: list[Any] = []
+
+    async def _head(identity, *, memory_key, **_):
+        return _existing(over["memory_id"], memory_key) if memory_key == "dog_food" else None
+
+    async def _held(at: Any, keys: list[str]) -> set[str]:
+        asked.append(at)
+        return {"pets", "dog_food"} & set(keys)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_head))
+    monkeypatch.setattr(pg_held, "held_keys", _held)
+    own = consolidate._cluster_key("pets", cluster)
+    for namespace in ("n", naming.shadow_of("n")):
+        target = await consolidate._summary_target(
+            _input(), cluster, "pets", set(), high=False, namespace=namespace
+        )
+        assert target == (own, None)
+    with pytest.raises(consolidate._HeldSince):
+        await consolidate._summary_target(
+            _input(), cluster, "dog_food", set(), high=False, namespace="n"
+        )
+    assert set(asked) == {("o", "n", "a", "u", "-")}
 
 
 @pytest.mark.asyncio

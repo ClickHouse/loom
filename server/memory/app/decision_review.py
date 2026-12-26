@@ -70,6 +70,7 @@ from server.memory.api.models_decision import (
     DecisionReviewOutput,
 )
 from server.memory.app import decisions as svc
+from server.memory.app import held_writes
 from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
 from server.memory.app.decision_trust import (
     caller_aliases,
@@ -786,6 +787,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if action in HASHED_ACTIONS:
         sha = _check_hash(head, input.if_match_sha256)
         _check_lock(head, action)
+        await held_writes.refuse_condition_over_held(head)
     else:
         sha = served_content_sha256(head.value)
     facts = row_facts(head, current_sha256=sha)

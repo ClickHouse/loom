@@ -8,21 +8,26 @@ document is left to its hold with a wait row (erased whole at the release, losin
 quoting revisions when kept, or only those up to the judged one when revised during the
 hold, its namespace's cached answers dropped then), a row whose sources were all left
 out or sit only behind a mirror line the request leaves is kept (one built from a copy
-behind a line it includes is erased), one outside the reach is counted and left,
-a decision is counted once, the census skips held documents and counts an erased one by
-the removal that took it, the receipts of a list read their wait rows together, a
-withheld mirror receipt answers no derived field, and a confirmation of a preview
-holding a derived row in any state waits for the rollout, its record read only then.
+behind a line it includes is erased), one outside the reach is counted and left, a write
+held to a row's key is judged as its next version (deleted when it quotes, the row erased
+when it is held to the row's own identity, an erase judged again when a write is held to the
+row's own identity since the judgement or a version stands over the tombstone that ends its
+head, and none read off the Postgres authority), a decision is counted once, the census
+skips held documents and counts an erased one by the removal that took it, the receipts of a
+list read their wait rows together, a withheld mirror receipt answers no derived field, and
+a confirmation of a preview holding a derived row in any state waits for the rollout, its
+record read only then.
 
 A defect these fail on: a purge before its record (a resume loses the count), a write
 the erasure never judged tombstoned, redacted or counted as residue, one rewritten row
 or one document a purge left that stops every later one, a later run asked for a row
 with nothing left to write, cached answers left in a namespace whose rows went, a held
 document erased or counted, a wait row with no revisions for a kept one, a decision
-counted as a derived memory too, a row outside the reach erased, a census that counts a
-held document's rows or looks for the document as judged rather than as removed (a
-revision written between the two never reads clean), a held document's address on a
-withheld receipt, or a confirmation accepted while an earlier build runs."""
+counted as a derived memory too, a row outside the reach erased, a held write that quotes
+the person left to be admitted after the erasure, a census that counts a held document's
+rows or looks for the document as judged rather than as removed (a revision written between
+the two never reads clean), a held document's address on a withheld receipt, or a
+confirmation accepted while an earlier build runs."""
 
 from __future__ import annotations
 
@@ -33,11 +38,12 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.core import naming
 from server.core.errors import OverloadedError
 from server.erasure.app import handlers, hold_waits, speaker_derived, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import PERSON_DERIVED_MIGRATION
-from server.erasure.store import census, speaker_items
+from server.erasure.store import census, derived_rows, speaker_items
 from server.knowledge.app import document_removals, document_state, speaker_documents
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.removals import Removal
@@ -313,6 +319,250 @@ async def test_a_row_outside_the_reach_is_counted_and_left(d: DerivedWorld) -> N
     assert run.counts["derived_outside_scope"] == 1
     assert run.counts["derived_erased_memory"] == 0
     assert not any(c.startswith(("tombstone", "redact")) for c in d.calls)
+
+
+@pytest.mark.parametrize("stored", [WIKI, naming.shadow_of(WIKI)])
+async def test_a_quoting_write_held_to_a_row_goes_and_has_the_row_erased(
+    d: DerivedWorld, stored: str
+) -> None:
+    """The row quotes nobody now, but a write held to it does: committed at its hold, it
+    would be the head the erase ends. The held write that quotes nobody stays held. A row
+    in the derived shadow has the writes held to its key under the target judged with it."""
+    run = _run(d)
+    m = d.memo("notes/ship", "draft", ns=stored)
+    d.preview_row(dw.memo_key(m), "memory", stored, [PLANNING])
+    d.hold("h1", "notes/ship", f"Decided: {SHIP}")
+    d.hold("h2", "notes/ship", "Decided: the export ships soon")
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["held_writes"], item["held_writes_seen"]) == (
+        "erase",
+        ["h1"],
+        ["h1", "h2"],
+    )
+    assert d.calls.index("erase_held:h1") < d.calls.index("tombstone:notes/ship")
+    assert set(d.held) == {"h2"} and m.tombstoned
+    assert run.counts["derived_erased_memory"] == 1
+
+
+async def test_a_write_held_under_another_identity_is_judged_with_the_rows_at_its_key(
+    d: DerivedWorld,
+) -> None:
+    run = _run(d)
+    m = d.memo("notes/ship", "draft")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    d.hold("h1", "notes/ship", f"Decided: {SHIP}", agent="other")
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["held_writes"], item["held_writes_seen"]) == ("keep", ["h1"], [])
+    assert not d.held and not m.tombstoned
+
+
+@pytest.mark.parametrize("stored", [WIKI, naming.shadow_of(WIKI)])
+async def test_a_write_held_to_an_erased_rows_key_since_its_judgement_has_it_judged_again(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}", ns=stored)
+    d.preview_row(dw.memo_key(m), "memory", stored, [PLANNING])
+    _write_after_judging(monkeypatch, lambda: d.hold("h1", "notes/ship", "Decided: later"))
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["held_writes"], item["held_writes_seen"]) == ("erase", [], ["h1"])
+    assert d.calls.count("tombstone:notes/ship") == 1 and m.tombstoned
+    assert set(d.held) == {"h1"}  # it quotes nobody: admitted over the tombstone
+
+
+async def _authority_heads(org: str, keys: Any) -> dict[Any, derived_erasure.HeadNow]:
+    """The world's heads, as the Postgres authority answers them."""
+    heads = await derived_rows.memory_heads_at(org, keys)
+    return {
+        k: derived_erasure.HeadNow(
+            h.memory_id, h.version, h.value, h.label_set_id, h.tombstoned, False, ""
+        )
+        for k, h in heads.items()
+    }
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+async def test_a_write_held_before_the_tombstone_s_commit_has_the_row_judged_again(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """A quoting write held after the erase read the key's held writes, before its
+    tombstone's commit, is carried over the tombstone: still held, or admitted over it
+    since (the head then, as any write over the tombstone), it has the row judged again,
+    as a commit then would have, and so goes."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    tombstone = derived_erasure.tombstone
+
+    async def held_first(org: str, key: Any, *, at: int, trace: str) -> int | None:
+        if len(m.values) == 1:
+            d.hold("h1", "notes/ship", f"Decided again: {SHIP}")
+        ended = await tombstone(org, key, at=at, trace=trace)
+        if admitted and d.held:
+            d.held.clear()
+            m.write(f"Decided again: {SHIP}")
+        return ended
+
+    monkeypatch.setattr(derived_erasure, "tombstone", held_first)
+    monkeypatch.setattr(derived_erasure, "authority_heads", _authority_heads)
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["head"]) == ("erase", 300 if admitted else 200)
+    assert m.tombstoned and not d.held
+
+
+async def test_a_write_admitted_over_a_tombstone_the_step_did_not_write_has_it_judged_again(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another pass ended the judged head (an expiry, or an earlier run that stopped before
+    it recorded its next judgement), and its tombstone's commit carried a quoting write
+    held since, admitted over it before the step reads the key: the row is judged again as
+    it reads now, and the write goes."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    tombstone = derived_erasure.tombstone
+
+    async def ended_before(org: str, key: Any, *, at: int, trace: str) -> int | None:
+        if len(m.values) == 1:
+            m.values.append(m.values[-1])  # the other pass's tombstone
+            m.tombstoned = True
+            m.write(f"Decided again: {SHIP}")
+        return await tombstone(org, key, at=at, trace=trace)
+
+    monkeypatch.setattr(derived_erasure, "tombstone", ended_before)
+    monkeypatch.setattr(derived_erasure, "authority_heads", _authority_heads)
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["head"]) == ("erase", 300)
+    assert m.tombstoned
+
+
+async def test_a_resume_past_its_own_tombstone_judges_a_write_admitted_since_again(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step failed once its tombstone, which carried a quoting write held since the
+    erase read the key, was written, before it recorded anything: the write admitted over
+    the tombstone before the resume has the row judged again, and so goes."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    tombstone = derived_erasure.tombstone
+
+    async def failed_after(org: str, key: Any, *, at: int, trace: str) -> int | None:
+        if len(m.values) > 1:
+            return await tombstone(org, key, at=at, trace=trace)
+        d.hold("h1", "notes/ship", f"Decided again: {SHIP}")
+        await tombstone(org, key, at=at, trace=trace)
+        raise RuntimeError("the step stopped after the tombstone's commit")
+
+    monkeypatch.setattr(derived_erasure, "tombstone", failed_after)
+    monkeypatch.setattr(derived_erasure, "authority_heads", _authority_heads)
+    with pytest.raises(RuntimeError):
+        await speaker_derived.step(run)
+    d.held.clear()  # admitted over the tombstone
+    m.write(f"Decided again: {SHIP}")
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["head"]) == ("erase", 300)
+    assert m.tombstoned
+
+
+@pytest.mark.parametrize("how", ["committed", "held"])
+async def test_a_write_over_a_head_its_writer_deleted_has_it_judged_again(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A head its writer deleted ends at itself. A quoting write to the row's identity made
+    after the step read the held writes, before it read the head, has the row judged
+    again, whether held or committed, and so goes."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    m.values.append(m.values[-1])  # its writer's delete, carrying the text
+    m.tombstoned = True
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    tombstone = derived_erasure.tombstone
+    written: list[bool] = []
+
+    async def written_first(org: str, key: Any, *, at: int, trace: str) -> int | None:
+        if not written:
+            written.append(True)
+            if how == "held":
+                d.hold("h1", "notes/ship", f"Decided again: {SHIP}")
+            else:
+                m.write(f"Decided again: {SHIP}")
+        return await tombstone(org, key, at=at, trace=trace)
+
+    monkeypatch.setattr(derived_erasure, "tombstone", written_first)
+    monkeypatch.setattr(derived_erasure, "authority_heads", _authority_heads)
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert item["action"] == "erase"
+    assert not d.held and m.tombstoned
+
+
+async def test_a_write_held_under_another_identity_leaves_the_erase_as_judged(
+    d: DerivedWorld,
+) -> None:
+    """Only a write held to the row's own identity would have superseded its head: one held
+    under another identity that quotes nobody stays held and the row is erased once."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING])
+    d.hold("h1", "notes/ship", "Decided: later", agent="other")
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["held_writes"], item["held_writes_seen"]) == ("erase", [], [])
+    assert d.calls.count("tombstone:notes/ship") == 1 and m.tombstoned
+    assert set(d.held) == {"h1"}
+
+
+async def test_a_held_write_off_the_reach_or_its_erased_sources_is_left(d: DerivedWorld) -> None:
+    run = _run(d, reach="scope")
+    m = d.memo("notes/ship", "draft")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="outside")
+    d.hold("h1", "notes/ship", f"Decided: {SHIP}")
+    await speaker_derived.step(run)
+    assert "held_writes" not in d.items()[dw.memo_key(m)] and set(d.held) == {"h1"}
+
+
+async def test_no_held_write_is_read_or_deleted_off_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_read(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("read Postgres")
+
+    monkeypatch.setattr(derived_erasure.pg, "enabled", lambda: False)
+    monkeypatch.setattr(derived_erasure.pg_held, "held_values", no_read)
+    monkeypatch.setattr(derived_erasure.pg_held, "erase", no_read)
+    assert await derived_erasure.held_writes("o", "n", ["k"]) == []
+    assert await derived_erasure.held_since("o", ("n", "a", "-", "-", "k"), ()) is False
+    monkeypatch.setattr(derived_erasure.memory_repo, "memory_rows_by_identity_keys", no_read)
+    assert await derived_erasure.moved_past("o", ("n", "a", "-", "-", "k"), (), 1) is False
+    assert await derived_erasure.erase_held("o", ["h1"]) == 0
+
+
+async def test_a_write_admitted_between_the_two_reads_is_the_head_at_the_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`moved_past` reads the held writes before the head: a write admitted as the first
+    read runs is no longer held, but it is the head when the second reads it."""
+    key = ("n", "a", "-", "-", "k")
+    head = 200
+
+    async def held_writes(org: str, namespace: str, keys: Any) -> list[Any]:
+        nonlocal head
+        head = 300  # admitted over the tombstone at 200
+        return []
+
+    async def authority_heads(org: str, keys: Any) -> dict[Any, derived_erasure.HeadNow]:
+        return {key: derived_erasure.HeadNow("m", head, "{}", 0, False, False, "")}
+
+    monkeypatch.setattr(derived_erasure, "held_writes", held_writes)
+    monkeypatch.setattr(derived_erasure, "authority_heads", authority_heads)
+    assert await derived_erasure.moved_past("o", key, (), 200)
 
 
 async def test_a_decision_with_a_derived_from_edge_counts_once(d: DerivedWorld) -> None:

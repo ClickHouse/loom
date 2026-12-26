@@ -202,6 +202,26 @@ async def refuse_unpublished_documents(selected: dict[str, list[str]]) -> None:
         )
 
 
+async def refuse_held_writes(selected: dict[str, list[str]]) -> None:
+    """The bundle carries committed memories only: a write the Postgres authority holds is
+    not in it. Export once every selected namespace's held writes are decided."""
+    from server.core import pg
+    from server.memory.store import pg_held
+
+    if not pg.enabled():
+        return
+    waiting = []
+    for org, names in selected.items():
+        for ns in names:
+            if n := await pg_held.undecided(org, ns):
+                waiting.append(f"{org}/{ns} ({n})")
+    if waiting:
+        raise TransferRefused(
+            "held writes wait for their verdict: " + ", ".join(waiting) + ". Stop writes "
+            "and export once the held_admission worker has decided them."
+        )
+
+
 def select_namespaces(
     rows: list[dict[str, Any]],
     grants: list[dict[str, Any]],
@@ -1471,6 +1491,7 @@ async def _export(
     await refuse_shadow_refusals(ch, content)
     await refuse_unpublished_documents(content)
     await _refuse_owed_deletions(ch, content)
+    await refuse_held_writes(content)
     async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]

@@ -48,7 +48,7 @@ import weakref
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence, Set
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import unquote
 
 from server.core import governance_journal, mode_steps, org_names, pg, readiness
@@ -57,8 +57,14 @@ from server.core.principals import (
     SERVICE_ACCOUNT,
     USER,
     bot_of,
+    end_user_revocation_subject,
     org_of_end_user_revocation,
+    principal_id,
 )
+from server.operations.base import Role
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthorizationClaims
 
 log = logging.getLogger(__name__)
 
@@ -989,18 +995,19 @@ async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str) -> 
 
 
 async def cutoffs(
-    subjects: list[str], *, org: str, permanent: bool = False
+    subjects: list[str], *, org: str, permanent: bool = False, as_of: int | None = None
 ) -> dict[str, int | None]:
     """Each of `subjects` that is revoked in `org` ('' for no one org; `*` for any org),
     read from the store as `refresh` reads it: None when outright, else the cutoff (unix
     seconds) a token must be issued at or after to live. `permanent` excludes temporary
     suspensions. A subject's revocation in that org and the org's own SCIM revocation of it
-    count as its own row does (`_own_keys`)."""
+    count as its own row does (`_own_keys`). `as_of` (unix seconds), under the Postgres
+    authority, reads the revocations in force at that time or later, lapsed or not."""
     found: dict[str, int | None] = {}
     if not subjects:
         return found
     anywhere = subjects if org == "*" else ()
-    for r in await _read_revocations(_keys_of(subjects, org), anywhere):
+    for r in await _read_revocations(_keys_of(subjects, org), anywhere, as_of=as_of):
         if permanent and not never_lapses(r):
             continue
         key, cutoff = str(r["jti"]), _cutoff_seconds(r.get("issued_before"))
@@ -1023,6 +1030,103 @@ async def scim_revocations(subjects: list[str], *, org: str = "") -> dict[str, d
     return {str(r["jti"]).removeprefix(prefix): r for r in rows}
 
 
+async def claims_revoked(claims: AuthorizationClaims, *, as_of: int | None = None) -> bool:
+    """Whether current storage revokes `claims`, stored to act on later (a source
+    registration's approval, a held write), as the verifier would revoke their token now: by
+    its token, sign-in session or a parent token, by the revocation of a holder of the token
+    (`claims_token`), its revocation in the token's org (in any org for a token of no one
+    org, `token_scope`) and its org's own SCIM's included (`_own_keys`), outright or by a
+    cutoff after the issue it is judged by, or by the removal of an org admin role in its
+    org from a holder (`jwt._check_org_admin_kept`). The subject an on-behalf call acts for
+    is refused only outright, as `authz.check_acted_for` refuses it: a cutoff ends that
+    subject's own tokens, not the trusted caller's. `as_of` (unix seconds), under the
+    Postgres authority, judges them by the revocations in force at that time or later, so a
+    token that expired then is judged by those that lapsed with it (`revoke`) too. Further
+    back than the sweep keeps a lapsed revocation, what revoked them may be gone, and they
+    are revoked."""
+    from server.auth import pg_revocation
+    from server.auth.jwt import _holders
+
+    # A day inside the sweep's retention, for a clock here behind Postgres's.
+    if as_of is not None and time.time() - as_of > (pg_revocation.KEPT_DAYS - 1) * 86_400:
+        return True
+
+    ids = [v for v in (claims.token_id, claims.session_id, *claims.parents) if v]
+    # The token's holders as the verifier reads them, each with the iat it is judged by.
+    holders = [(s, iat) for s, iat in _holders(claims_token(claims)) if s]
+    subjects = list(holders)
+    if _carries_org_admin(claims):
+        subjects += [(org_admin_key(claims.org, s), iat) for s, iat in holders]
+    acted_for = [claims.subject] if _acts_for(claims) else []
+    found = await cutoffs(
+        [*ids, *(s for s, _ in subjects), *acted_for], org=token_scope(claims.org), as_of=as_of
+    )
+    return (
+        any(key in found for key in ids)
+        or any(
+            subject in found and (issued is None or kills(found[subject], issued))
+            for subject, issued in subjects
+        )
+        or any(subject in found and found[subject] is None for subject in acted_for)
+    )
+
+
+def check_snapshot(claims: AuthorizationClaims) -> None:
+    """Raise as the request verifier does when its revocation snapshot revokes `claims`
+    (`TokenError`, or `AuthUnavailable` while the snapshot is not loaded)."""
+    from server.auth.jwt import (
+        _check_not_revoked,
+        _check_org_admin_kept,
+        _check_org_scim,
+        _check_revoked_in_org,
+    )
+
+    token = claims_token(claims)
+    _check_not_revoked(token)
+    if _carries_org_admin(claims):
+        _check_org_admin_kept(token, claims.org)
+    _check_org_scim(token, claims.org)
+    _check_revoked_in_org(token, claims.org)
+
+
+def claims_token(claims: AuthorizationClaims) -> dict[str, Any]:
+    """`claims` as the fields of the token the verifier checked: an on-behalf call's is its
+    trusted caller's, which the call moved to `impersonated_by`, and a strict caller's has
+    no creator, where the call put the subject it acts for (`gateway.effective_auth`)."""
+    acts_for = _acts_for(claims)
+    strict = acts_for and claims.bot_flags.acting_for == "strict"
+    return {
+        "sub": _revoked_as(claims.org, claims.impersonated_by if acts_for else claims.subject),
+        "iat": claims.issued_at,
+        "jti": claims.token_id,
+        "sid": claims.session_id,
+        "parents": list(claims.parents),
+        "creator": "" if strict else claims.creator,
+        "parent_subjects": list(claims.parent_subjects),
+        "parent_iats": list(claims.parent_iats),
+    }
+
+
+def _carries_org_admin(claims: AuthorizationClaims) -> bool:
+    """Whether `claims` hold org_admin in a named org, whose removal since the token's issue
+    the verifier checks by the roles it was minted with (`jwt._check_org_admin_kept`)."""
+    return Role.ORG_ADMIN in claims.roles and claims.org not in ("", "*")
+
+
+def _acts_for(claims: AuthorizationClaims) -> bool:
+    """Whether `claims` are an on-behalf call's: an end user's own token names its issuer
+    in `impersonated_by`, and no call acts for an end user."""
+    return bool(claims.impersonated_by) and not principal_id(claims.subject, USER)
+
+
+def _revoked_as(org: str, subject: str) -> str:
+    """The subject a token of `subject` in `org` is revoked by: an end user's names its org
+    (`end_user_revocation_subject`), as the verifier checks it."""
+    if principal_id(subject, USER):
+        return end_user_revocation_subject(org, subject)
+    return subject
+
+
 def _keys_of(subjects: list[str], org: str = "") -> list[str]:
     """Every key a revocation of `subjects` is stored under, in `org`: their own keys
     (`_own_keys`), and the cutoffs beside their own rows and their rows in `org`."""
@@ -1043,16 +1147,22 @@ def _subject_of(key: str) -> str:
     return key
 
 
-async def _read_revocations(keys: list[str], anywhere: Sequence[str] = ()) -> list[dict[str, Any]]:
+async def _read_revocations(
+    keys: list[str], anywhere: Sequence[str] = (), *, as_of: int | None = None
+) -> list[dict[str, Any]]:
     """The unexpired revocation rows for `keys`, and those of the revocations of the
     subjects `anywhere` in every org, read as of every write that landed, on whichever
-    replica the read reaches (Postgres's primary under the Postgres authority)."""
+    replica the read reaches (Postgres's primary under the Postgres authority). `as_of`
+    (unix seconds), read under that authority alone, takes those in force at that time or
+    later, lapsed or not."""
     from server.core.ch import decision_reads, get_client, own_write_reads
 
     if pg.enabled():
         from server.auth import pg_revocation
 
-        return await pg_revocation.rows_of(keys, anywhere)
+        return await pg_revocation.rows_of(keys, anywhere, as_of=as_of)
+    if as_of is not None:
+        raise ValueError("_read_revocations: as_of is read under the Postgres authority only")
     where = "jti IN {keys:Array(String)}"
     params: dict[str, Any] = {"keys": keys}
     if anywhere:

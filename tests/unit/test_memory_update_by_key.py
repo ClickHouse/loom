@@ -8,13 +8,15 @@ takes the update_by_id write path, none answers not_found, several answer
 from __future__ import annotations
 
 import asyncio
+import types
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
 
-from server.core import pg_lease
+from server.core import naming, pg_lease
+from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.memory.api.models_crud import MemoryUpdateInput
 from server.memory.app import handlers as mem_handlers
@@ -836,3 +838,177 @@ async def test_a_pipeline_revision_under_a_keyed_request_names_no_key(wired, key
     assert out.updated and keyed["asked"] == []
     [written] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
     assert written["client_op_id"] == ""
+
+
+@pytest.mark.parametrize(
+    "op", ["memory.update_by_id", "memory.update", "pipeline", "tags", "conditional", "read"]
+)
+async def test_a_revision_tells_its_landing_whether_it_overwrites_held_writes(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Under Postgres a caller's revision that sends a value with no condition supersedes
+    the writes held to its key; one of its tags alone, one conditional on a hash or on the
+    version its caller read (`revise_fetched_row`: `memory.apply_everywhere`, an accepted
+    change request) and `revise_as_pipeline`'s, which nobody asked for, carry them
+    (`update._commit_revision`)."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+
+    land = update_mod._land_revision
+    landed: list[bool] = []
+
+    async def _land(*args: Any, overwrites_held: bool, **kw: Any) -> Any:
+        landed.append(overwrites_held)
+        return await land(*args, overwrites_held=overwrites_held, **kw)
+
+    monkeypatch.setattr(update_mod, "_land_revision", _land)
+    old, new = "Deploys happen on Tuesday", "Deploys happen on Thursday"
+    head = _row(value=old)
+    wired([_cand(_ID_A)], head)
+    if op == "pipeline":
+        sha = served_content_sha256(old)
+        out = await update_mod.revise_as_pipeline(
+            "test", "personal", _ID_A, new, if_match_sha256=sha, if_match_files=[]
+        )
+    elif op == "memory.update":
+        out = await update_mod.handle_memory_update(
+            MemoryUpdateInput(org="test", namespace="personal", memory_key="deploy_day", value=new)
+        )
+    elif op == "tags":
+        out = await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, tags=["deploys"])
+        )
+    elif op == "conditional":
+        out = await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(
+                org="test", memory_id=_ID_A, value=new, if_match_sha256=served_content_sha256(old)
+            )
+        )
+    elif op == "read":
+        out = await update_mod.revise_fetched_row(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, value=new),
+            head,
+            op="memory.change_request_decide",
+        )
+    else:
+        out = await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, value=new)
+        )
+    assert out.updated
+    assert landed == [op in ("memory.update_by_id", "memory.update")]
+
+
+@pytest.mark.parametrize(
+    ("namespace", "sent", "refused"),
+    [
+        (naming.shadow_of("personal"), {"value": "Deploys happen on Thursday"}, True),
+        (naming.shadow_of("personal"), {"tags": ["ops"]}, False),
+        ("personal", {"value": "Deploys happen on Thursday"}, False),
+    ],
+    ids=["shadow_value", "shadow_tags", "target_value"],
+)
+async def test_a_revision_of_a_shadow_row_answers_409_while_a_write_is_held_to_its_key(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, namespace: str, sent: dict[str, Any], refused: bool
+) -> None:
+    """A caller's revision that sends a value to a shadow row supersedes no write held to
+    the target's key, which would commit over it once admitted, though sent before it: it
+    answers 409 `held_write`, the writes read under the target's name. One that keeps the
+    value carries the held write, and one in the target supersedes it in its commit: neither
+    reads the held writes."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import held_writes
+
+    asked: list[Any] = []
+
+    async def _held(identity: Any, keys: list[str]) -> set[str]:
+        asked.append((identity, keys))
+        return set(keys)
+
+    land = update_mod._land_revision
+    landed: list[bool] = []
+
+    async def _land(*args: Any, **kw: Any) -> Any:
+        landed.append(True)
+        return await land(*args, **kw)
+
+    monkeypatch.setattr(update_mod, "_land_revision", _land)
+    monkeypatch.setattr(held_writes, "pg", types.SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(held_writes.pg_held, "held_keys", _held)
+    wired([_cand(_ID_A)], _row(namespace=namespace))
+    body = MemoryUpdateByIdInput(org="test", memory_id=_ID_A, **sent)
+    if refused:
+        with pytest.raises(PreconditionFailedError) as refusal:
+            await update_mod.handle_memory_update_by_id(body)
+        assert refusal.value.extra["reason"] == "held_write"
+        assert asked == [(("test", "personal", "cursor", "-", "-"), ["deploy_day"])]
+        assert landed == []  # refused before its commit
+    else:
+        assert (await update_mod.handle_memory_update_by_id(body)).updated
+        assert asked == [] and landed == [True]
+
+
+async def test_the_replay_of_a_held_update_whose_memory_is_now_a_shadow_row_is_superseded(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update is held only over a head in the target (`hold_update_by_id`): a replay
+    that finds its memory's version in the shadow revises a head it was not held for, so it
+    is judged superseded, as its commit would judge it, and reads no held write. It does
+    not meet its own hold, which would refuse it."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import held_writes
+    from server.memory.store import pg_held_admission
+
+    asked: list[Any] = []
+
+    async def _held(identity: Any, keys: list[str]) -> set[str]:
+        asked.append((identity, keys))
+        return set(keys)
+
+    ticket = types.SimpleNamespace(operation="memory.update_by_id", memory_id=_ID_A)
+    monkeypatch.setattr(held_writes, "pg", types.SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(held_writes.pg_held, "held_keys", _held)
+    monkeypatch.setattr(pg_held_admission, "unrecorded_ticket", lambda: ticket)
+    wired([_cand(_ID_A)], _row(namespace=naming.shadow_of("personal")))
+    body = MemoryUpdateByIdInput(org="test", memory_id=_ID_A, value="Deploys happen on Thursday")
+    with pytest.raises(pg_held_admission.HeldNotAdmitted) as judged:
+        await update_mod.handle_memory_update_by_id(body)
+    assert judged.value.outcome == "superseded" and asked == []
+
+
+@pytest.mark.parametrize("pipeline", [True, False])
+async def test_a_pipeline_revision_carries_a_held_write_a_callers_conditional_one_answers_409(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, pipeline: bool
+) -> None:
+    """While a write is held to the key, a caller's conditional revision answers 409
+    `held_write` (`held_writes.refuse_condition_over_held`); `revise_as_pipeline`'s, always
+    conditional, is Loom's own and lands, carrying the held write over it."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import held_writes
+
+    async def _held(identity: Any, keys: list[str]) -> set[str]:
+        return set(keys)
+
+    land = update_mod._land_revision
+    landed: list[bool] = []
+
+    async def _land(*args: Any, overwrites_held: bool, **kw: Any) -> Any:
+        landed.append(overwrites_held)
+        return await land(*args, overwrites_held=overwrites_held, **kw)
+
+    monkeypatch.setattr(update_mod, "_land_revision", _land)
+    monkeypatch.setattr(held_writes, "pg", types.SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(held_writes.pg_held, "held_keys", _held)
+    old, new = "Deploys happen on Tuesday", "Deploys happen on Thursday"
+    sha = served_content_sha256(old)
+    wired([_cand(_ID_A)], _row(value=old))
+    if pipeline:
+        out = await update_mod.revise_as_pipeline(
+            "test", "personal", _ID_A, new, if_match_sha256=sha, if_match_files=[]
+        )
+        assert out.updated and landed == [False]
+        return
+    with pytest.raises(PreconditionFailedError) as refused:
+        await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, value=new, if_match_sha256=sha)
+        )
+    assert refused.value.extra["reason"] == "held_write"
+    assert landed == []

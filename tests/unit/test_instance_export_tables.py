@@ -559,6 +559,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
     "the redactions of history reads: on the target, history starts at the import": frozenset(
         {"loom.memory_redactions"}
     ),
+    "held writes, which are not committed memories: the bundle carries committed memories "
+    "only, and a decided held write keeps only its verdict": frozenset({"loom.memory_held_writes"}),
     "the source worker's accounts, enrollments and approvals, which hold upstream "
     "credentials: the target's admins enroll a worker again": frozenset(
         {

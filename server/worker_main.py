@@ -12,7 +12,9 @@ round's tokens with it), with `LOOM_CELL` set the
 cell's own rows (its passes verify tokens), and under the Postgres authority its cell
 heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
 provider participant id, by which the `loom cell` commands count it as writing from this
-Postgres. No port, no instance row, no migrations, no grant watermark, no label scope loader.
+Postgres. Under the Postgres authority with the held_admission worker on, it also installs
+the label scope loader that worker's replays read through. No port, no instance row, no
+migrations, no grant watermark.
 """
 
 from __future__ import annotations
@@ -82,8 +84,21 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
             # The workers read LIVE settings too: their passes see the deployment's overrides.
             track(boot.start_runtime_overrides()),
         ]
+        _install_admission_state()
         await boot.await_warm_up(settings.boot_warmup_timeout_s, ("runtime_overrides",))
     return tasks
+
+
+def _install_admission_state() -> None:
+    """The label scope loader the held-write admission's replays read through as their
+    writer, installed only where that worker runs; its claims check reads the keyring and
+    revocation list the child keeps current whatever runs. No grant watermark: the check
+    reads the writer's grants again itself, and the child's caches live on their TTL."""
+    from server.auth import namespace_labels
+    from server.memory.app import run_reads
+
+    if pg.enabled() and settings.pg_held_admission_enabled:
+        namespace_labels.install(bot_of=run_reads.bot_family)
 
 
 async def _drain() -> None:

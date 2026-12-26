@@ -40,13 +40,18 @@ kept row's earlier versions that meet the same test are scrubbed. Each decision 
 recorded (`derived` items) before any write, and the writes are applied from the record,
 so a resume or a replay repeats them. An erase names the head it was judged on and acts
 only on that head and the versions below it: a row a write superseded since is judged
-again. A row outside the erasure's reach that meets the test is counted and left, recorded
-with the hashes of the person's words it holds (`speaker_outside`); the rows earlier
-erasures left that this reach holds are judged the same way against the runs they recorded
-too, and marked once the step's writes are done. A held document is left for its hold: a
-wait row (`speaker_derived` with the judged revision, or `speaker_derived_scrub` with the
-revisions to delete) that the release leg runs here. A per-item row is judged and erased
-as any other, and counted only on its mirror line (`LINE_COUNT`).
+again. A write held to a row's key in its target namespace (Postgres authority) is judged
+with the row as the key's next version: one that quotes the person is deleted, and one held
+to the row's own identity that quotes has the row erased at its head, as a commit at its
+hold would have left it to be; an erase is judged again when a write was held to the row's
+own identity since the judgement, or a version stands over the tombstone that ends its head.
+A row outside the erasure's reach that meets the test is counted and left, recorded with the
+hashes of the person's words it holds (`speaker_outside`); the rows earlier erasures left
+that this reach holds are judged the same way against the runs they recorded too, and marked
+once the step's writes are done. A held document is left for its hold: a wait row
+(`speaker_derived` with the judged revision, or `speaker_derived_scrub` with the revisions
+to delete) that the release leg runs here. A per-item row is judged and erased as any other,
+and counted only on its mirror line (`LINE_COUNT`).
 """
 
 from __future__ import annotations
@@ -898,6 +903,16 @@ async def _judged(
     return [(ITEM, ns, p.key, dumps(values[p.key] | p.marks())) for p in rows], judge.left
 
 
+@dataclass
+class _HeldJudged:
+    """The writes held to one row's key judged with it: those that quote the person,
+    which go, those held to its own identity, and whether one of those quotes."""
+
+    quoting: list[str] = field(default_factory=list)
+    seen: list[str] = field(default_factory=list)
+    own_quotes: bool = False
+
+
 @dataclass(slots=True)
 class _Judge:
     """The judgement of one page's rows of one stored namespace: whether the erasure
@@ -1014,7 +1029,9 @@ class _Judge:
         """Each memory's or shadow row's decision, by record key, judged on its value
         decoded. A decision `speaker.decisions` purges is left to it. A deleted one is
         judged on every stored version, and a kept one in reach loses the versions below
-        its head that meet the test."""
+        its head that meet the test. The writes held to a row's key are judged with it
+        (`held_writes`): those that quote go, and one held to its own identity that quotes
+        has the row erased at its head."""
         run, ns = self.run, self.ns
         keys = {p.key: cast(MemoryKey, derived_rows.parse_key(p.key)[1]) for p in rows}
         decisions = set(await run.values("decision", ns, [key_text(k) for k in keys.values()]))
@@ -1024,19 +1041,29 @@ class _Judge:
                 run.org, (await derived_rows.memory_heads_at(run.org, list(keys.values()))).values()
             )
         }
+        held_writes = await self.held_writes(
+            [p for p in rows if key_text(keys[p.key]) not in decisions], keys
+        )
         out: dict[str, dict[str, Any]] = {}
         below: dict[MemoryKey, _Pending] = {}  # judged on its stored versions
         for p in rows:
             key = keys[p.key]
             head = heads.get(key)
             value = out[p.key] = {"kind": p.kind}
+            judged = held_writes.get(p.key)
+            if judged is not None:
+                # Not `held`, which marks a document a legal hold covers.
+                value |= {"held_writes": judged.quoting, "held_writes_seen": judged.seen}
+            texts = [] if head is None else [graph_holders.as_text(head.value)]
             if key_text(key) in decisions:
                 value["action"] = "decision"
             elif head is None:
                 value["action"] = "gone"
             elif self.runs[p.key] is None:
                 value["action"] = "keep"
-            elif not head.gone and self.quotes(p, texts := [graph_holders.as_text(head.value)]):
+            elif (judged is not None and judged.own_quotes) or (
+                not head.gone and self.quotes(p, texts)
+            ):
                 value |= self.erase(p, texts, head.label_set_id, head=head.version)
             elif head.gone or self.reach:
                 below[key] = p
@@ -1065,6 +1092,37 @@ class _Judge:
                 )
             else:
                 out[p.key] |= {"action": "scrub" if named[key] else "keep", "versions": named[key]}
+        return out
+
+    async def held_writes(
+        self, rows: Sequence[_Pending], keys: Mapping[str, MemoryKey]
+    ) -> dict[str, _HeldJudged]:
+        """The writes held to the keys of `rows` with erased sources, read in the target
+        namespace under any identity, by record key. Each is judged as its key's next
+        version against its own identity's row, else the first of `rows` at that key."""
+        if not self.reach:
+            return {}
+        judged = sorted((p for p in rows if self.runs[p.key] is not None), key=lambda p: p.key)
+        if not judged:
+            return {}
+        target = target_of(self.ns)
+        # A shadow row's key is named under the target too, where its writes are held.
+        named = {p.key: (target, *keys[p.key][1:]) for p in judged}
+        own = {named[p.key]: p for p in judged}
+        first: dict[str, _Pending] = {}
+        for p in judged:
+            first.setdefault(keys[p.key][4], p)
+        out: dict[str, _HeldJudged] = {}
+        for h in await derived_erasure.held_writes(self.run.org, target, sorted(first)):
+            identity = (target, h.agent, h.user_id, h.session_id, h.memory_key)
+            p = own.get(identity) or first[h.memory_key]
+            j = out.setdefault(p.key, _HeldJudged())
+            quotes = self.quotes(p, [graph_holders.as_text(h.value)])
+            if quotes:
+                j.quoting.append(h.held_id)
+            if named[p.key] == identity:
+                j.seen.append(h.held_id)
+                j.own_quotes |= quotes
         return out
 
 
@@ -1152,7 +1210,10 @@ async def _apply_namespace(
     ]
     changed, moved, left = await _apply_documents(run, ns, erase_docs, scrub_docs)
     for key, v in items:
-        if v.get("kind") == "document" or v.get("action") not in ("erase", "scrub"):
+        if v.get("kind") == "document":
+            continue
+        await derived_erasure.erase_held(run.org, [str(i) for i in v.get("held_writes") or ()])
+        if v.get("action") not in ("erase", "scrub"):
             continue
         if v["action"] == "erase":
             if not await _erase_memory(run, ns, key, v, reason):
@@ -1175,10 +1236,14 @@ async def _erase_memory(
     """One erased memory: the version that ends the head it was judged on, recorded
     (`through`) once written, then every version up to it redacted, oldest first, so a
     version's redaction scrubs its later copies with it. A version above it is a later
-    write the erasure never judged. False, nothing written, when a write superseded the
-    judged head."""
+    write the erasure never judged. False, nothing redacted, when a write superseded the
+    judged head, one was held to the row's own identity since the judgement, or the memory
+    moved past the tombstone that ends it (`_end_head`): the row is judged again."""
     mkey = cast(MemoryKey, derived_rows.parse_key(key)[1])
-    through = await _end_head(run.org, mkey, int(v["head"]), reason)
+    seen = v.get("held_writes_seen") or ()
+    if await derived_erasure.held_since(run.org, mkey, seen):
+        return False
+    through = await _end_head(run.org, mkey, int(v["head"]), reason, seen)
     if through is None:
         return False
     if v.get("through") != through:
@@ -1196,16 +1261,21 @@ async def _erase_memory(
     return True
 
 
-async def _end_head(org: str, key: MemoryKey, head: int, reason: str) -> int | None:
-    """The version that ends the judged head `head` of the memory at `key`: a tombstone
-    written exactly over it while it is the live head, the head itself once deleted, or
-    the tombstone right above it (an earlier run's, or its writer's delete, which
-    carries its text forward). None while a later write superseded it."""
+async def _end_head(
+    org: str, key: MemoryKey, head: int, reason: str, seen: Collection[str]
+) -> int | None:
+    """The version that ends the judged head `head` at `key`: a tombstone written over it
+    while it is live, the head itself once deleted, or the tombstone right above it. None
+    while a later write superseded it, or once the memory moved past that end
+    (`derived_erasure.moved_past`): a tombstone's commit carries the writes held to its
+    key (`pg_memory._carries`), so the row is judged again as it reads now."""
     ended = await derived_erasure.tombstone(org, key, at=head, trace=reason)
-    if ended is not None:
-        return ended
-    above = await derived_rows.version_above(org, key, head)
-    return above.version if above is not None and above.tombstoned else None
+    if ended is None:
+        above = await derived_rows.version_above(org, key, head)
+        ended = above.version if above is not None and above.tombstoned else None
+    if ended is None:
+        return None
+    return None if await derived_erasure.moved_past(org, key, seen, ended) else ended
 
 
 async def _apply_documents(

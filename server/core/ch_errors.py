@@ -43,6 +43,7 @@ UNKNOWN_DATABASE_CODE = 81
 TOO_MANY_ROWS_CODE = 158
 TOO_MANY_BYTES_CODE = 307
 TIMEOUT_EXCEEDED_CODE = 159  # not a setting: ClickHouse's error code
+TOO_SLOW_CODE = 160  # not a setting: ClickHouse's error code
 # The server, the user or the query ran out of memory (MEMORY_LIMIT_EXCEEDED).
 MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 # UNFINISHED, which a mutation awaited with `mutations_sync` (or `lightweight_deletes_sync`)
@@ -109,6 +110,12 @@ def is_shared_memory_limit(e: BaseException) -> bool:
         return False
     lowered = text.lower()
     return any(scope in lowered for scope in _SHARED_MEMORY)
+
+
+def is_time_limit(e: BaseException) -> bool:
+    """ClickHouse ended a slow statement at, or as it projects past, the time limit Loom
+    set (159 TIMEOUT_EXCEEDED, 160 TOO_SLOW), as a client timeout would."""
+    return isinstance(e, DatabaseError) and error_code(e) in (TIMEOUT_EXCEEDED_CODE, TOO_SLOW_CODE)
 
 
 def is_passing_state(e: BaseException) -> bool:

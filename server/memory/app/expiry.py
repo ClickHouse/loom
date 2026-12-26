@@ -391,7 +391,7 @@ async def _over_unmoved_heads(
     moved meanwhile, or redacted in place), it is left whole. What is left the next pass
     sees (`moved_skipped`)."""
     import server.memory.store as memory_repo
-    from server.memory.store import pg_memory
+    from server.memory.store import pg_held_admission, pg_memory
 
     reads = [row for _, row, _ in mirrors]
 
@@ -407,9 +407,19 @@ async def _over_unmoved_heads(
         graph_write_marks.settle_rows(version_rows)
 
     try:
-        await memory_repo.insert_versions_over_heads(
-            version_rows, reads, ch=ch, exact=True, on_commit=committed, landed=settled
-        )
+        # The sweep picks its rows by what they hold, so each carries the base of a write
+        # held over it, an anonymized one too: had the write committed first, its row would
+        # not have expired, unless it kept the head's expiry, which it keeps.
+        with pg_held_admission.applying_expiry():
+            await memory_repo.insert_versions_over_heads(
+                version_rows,
+                reads,
+                ch=ch,
+                exact=True,
+                on_commit=committed,
+                landed=settled,
+                carry_held=True,
+            )
         return version_rows, mirrors
     except pg_memory.AdmissionContendedError:
         heads = await _retry_heads(reads, ch=ch)
@@ -424,14 +434,16 @@ async def _over_unmoved_heads(
     if not version_rows:
         return [], []
     try:
-        await memory_repo.insert_versions_over_heads(
-            version_rows,
-            [row for _, row, _ in mirrors],
-            ch=ch,
-            exact=True,
-            on_commit=committed,
-            landed=settled,
-        )
+        with pg_held_admission.applying_expiry():
+            await memory_repo.insert_versions_over_heads(
+                version_rows,
+                [row for _, row, _ in mirrors],
+                ch=ch,
+                exact=True,
+                on_commit=committed,
+                landed=settled,
+                carry_held=True,
+            )
     except pg_memory.AdmissionContendedError:
         _leave(res, mirrors)
         return [], []

@@ -9,19 +9,29 @@ search documents' vectors in `loom.memory_vector_stage`, and records what they o
 ClickHouse in `loom.memory_deliveries`, which the publication lanes send. The transaction
 is short and does no other I/O.
 
-Lock order inside a commit: the namespaces' refusal locks and the users' `user_erasure`
-locks, tried in one statement, then the users' refusal locks, sorted (shared, except a
-forget's user scope, which it takes exclusively), then the policy scopes' advisory locks
-(sorted, shared), then heads by key, then the namespaces' generation rows by (org,
-scope), then deliveries by seq, then the idempotency key's row, then the orgs'
-loom.org_usage_counts rows by org. The generation rows, which every commit of a
-namespace takes, are taken by the commit's one write statement (`_WRITE`) and held
-through the COMMIT after it. A write that misses keeps what it locked: a commit of one
-namespace judges again holding its row and heads, taking no head another transaction
-holds (NOWAIT); otherwise, or when one does, it rolls back to its savepoint, letting go
-of them, before it judges again. The first commit that judges a namespace inserts its
-row one statement earlier (`_NEW_SCOPES`). A redaction and an erasure page lock their heads
-before the generation rows too.
+Lock order inside a commit, each kind in sorted order except 6:
+
+1. the namespaces' refusal locks and the users' `user_erasure` locks, tried in one
+   statement;
+2. the users' refusal locks (shared, but a forget's user scope, exclusive);
+3. the policy scopes' advisory locks (shared);
+4. heads by key;
+5. the namespaces' generation rows by (org, scope);
+6. the held writes whose base it moves or whose verdict it records, in no order: the
+   generation rows before them, held `FOR UPDATE`, order the commits that take them;
+7. deliveries by seq, then the idempotency key's row, then the orgs'
+   `loom.org_usage_counts` rows by org;
+8. the held writes a commit forgets, by (org, held_id) in each of its two statements.
+
+The generation rows are taken by the commit's one write statement (`_WRITE`) and held
+through the COMMIT; a try that owes held writes a base or a verdict takes them earlier, in a
+statement of its own (`_carry_and_record_held`). A write that misses keeps what it locked: a
+commit of one namespace judges again holding its row and heads, taking no head another
+transaction holds (NOWAIT); otherwise, or when one does, it rolls back to its savepoint,
+letting go of them, before it judges again. The first commit that judges a namespace inserts
+its row one statement earlier (`_NEW_SCOPES`). A redaction and an erasure page lock their
+heads before the generation rows too, and held writes after them. Why each lock is where it
+is: docs/architecture/storage-authority.md.
 """
 
 from __future__ import annotations
@@ -81,7 +91,7 @@ from server.memory.domain.pg_followers import (
     lock_late_sql,
     lock_markers_sql,
 )
-from server.memory.domain.protection import Protection
+from server.memory.domain.protection import Protection, is_protected
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -102,7 +112,7 @@ from server.memory.domain.sealed_memory import (
 )
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
-from server.memory.store import dedup, suite_gate
+from server.memory.store import dedup, pg_held, pg_held_admission, refusals, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     LIVE_HEADS_IDS_MAX,
@@ -429,14 +439,14 @@ def write_recheck(
     read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
 ) -> Callable[[dict[str, Any] | None], None]:
     """The commit's check of a `memory.set` or `memory.bulk_set` row against the head it
-    read, a tombstone included (None: no row). `restates`: the caller found the row's
-    value the same as the one read. A compare-and-set, and a pin that changes the value or
-    adds the pin, need that very head when one was read. So does an edit of a timed capture.
-    A pin restating a pinned row needs
-    its value and protection, so restatements do not refuse each other; any other write
-    needs its protection. A tombstone other than `read` refuses each one, and so does a
-    copy of the live row read, above the row's version, under a write that changes
-    its value (`_copy_above`). Raises HeadMoved."""
+    read, a tombstone included (None: no row). `restates`: the caller found the row's value
+    the same as the one read. `compare`: the write needs that very head when one was read: a
+    compare-and-set, or the replay of a held write, whose kept expiry moves with the head. A
+    pin that changes the value or adds the pin needs it too, and so does an edit of a timed
+    capture. A pin restating a pinned row needs its value and protection, so restatements do
+    not refuse each other; any other write needs its protection. A tombstone other than
+    `read` refuses each one, and so does a copy of the live row read, above the row's
+    version, under a write that changes its value (`_copy_above`). Raises HeadMoved."""
     pins = bool(row["pinned"])
     restates_pin = (
         restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
@@ -526,6 +536,12 @@ class ContendedBeforeCommitError(AdmissionContendedError):
     mark the error retryable."""
 
 
+class AdmissionDeadlineError(ContendedBeforeCommitError):
+    """The 503 a `memory.set` answers when commits in its namespace kept changing its
+    verdict past `pg_admission_deadline_ms`: a contention a write is held on
+    (`held_writes.HOLDABLE`)."""
+
+
 class MemoryErased(NotFoundError):
     """404 — an erasure removed this memory after the write read it: the write is not
     committed, and the memory stays erased."""
@@ -601,6 +617,8 @@ class Committed:
     # began. A writer with follow-ups holds them instead: they come due at `hand_over`,
     # before or after this time.
     due: float = 0.0
+    # Whether the commit recorded the verdict of the held write it admitted.
+    admitted_held: bool = False
 
 
 # The scope names of the policy generations, which no namespace may take.
@@ -1331,8 +1349,6 @@ async def _held_refusal(conn: Any, stored: list[dict[str, Any]]) -> LoomServerEr
     unfinished erasure's 503 or a refused value's 422. The commit raises it once it has
     admitted the rows over their locked heads, so a writer the review rule turns away
     is told that, and nothing of what the namespace refuses."""
-    from server.memory.store import refusals
-
     try:
         await refusals.check_postgres(conn, stored)
     except LoomServerError as refusal:
@@ -1407,6 +1423,18 @@ def _version_delivery_targets(
         target | (DECISION_RECORD if deleted_kind_record(row) else 0)
         for target, row in zip(per_row, rows, strict=True)
     ]
+
+
+def _refusal_scopes(
+    rows: Sequence[Mapping[str, Any]], forget_held: pg_held.HeldForget | None
+) -> list[Mapping[str, Any]]:
+    """The scopes whose refusal locks a commit of `rows` tries: its rows' own and, when it
+    forgets held writes, theirs. Those are named under the target (none is held to a derived
+    shadow), whose lock an erasure page may hold without the shadow's."""
+    if forget_held is None:
+        return list(rows)
+    org, namespace, _, user_id, _, _ = forget_held.head
+    return [*rows, {"org": org, "namespace": namespace, "user_id": user_id}]
 
 
 # A commit's judgement: each judged scope's generation, None for one with no generation row,
@@ -1662,6 +1690,107 @@ async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     await jobs.enqueue_all(caused, conn=conn)
 
 
+# The batch's generation rows, locked in `_WRITE`'s order, with their generations.
+_LOCK_GENERATIONS = """
+SELECT g.org, g.scope, g.generation FROM loom.scope_generations g
+JOIN unnest($1::text[], $2::text[]) AS s(org, scope) ON s.org = g.org AND s.scope = g.scope
+ORDER BY g.org, g.scope
+FOR UPDATE OF g
+"""
+
+
+def _carries(row: Mapping[str, Any], head: Mapping[str, Any] | None) -> bool:
+    """Whether `row`, written over `head` by a commit that does not supersede the key's
+    held writes, carries their base: any tombstone, or a revision of a live head's own
+    memory at its value. Another memory at that value, a copy's, replaces the head
+    (storage-authority.md, Bases)."""
+    if row.get("tombstoned_at") is not None:
+        return True
+    return (
+        head is not None
+        and head.get("tombstoned_at") is None
+        and str(row.get("memory_id")) == str(head.get("memory_id"))
+        and str(row.get("content_sha256") or "") == str(head.get("content_sha256") or "")
+    )
+
+
+def _protected_from(head: Mapping[str, Any] | None, protection: Protection) -> bool:
+    """Whether `head` is a memory the rule keeps from a commit `protection` judges."""
+    return (
+        head is not None
+        and (str(head["org"]), str(head["namespace"])) in protection
+        and is_protected(head)
+    )
+
+
+async def _carry_and_record_held(
+    conn: Any,
+    judged: dict[tuple[str, str], int],
+    stored: Sequence[Mapping[str, Any]],
+    heads: Mapping[IdentityKey, int],
+    current: Mapping[IdentityKey, Mapping[str, Any]],
+    seqs: Sequence[tuple[str, str, int]],
+    *,
+    carry_held: bool,
+    admitting: pg_held_admission.Ticket | None,
+    supersedes: Sequence[IdentityKey],
+    protection: Protection,
+) -> bool:
+    """What a try owes the held writes before its write: the base it carries to its new
+    heads (every head with `carry_held`, else each it does not supersede that `_carries`
+    names), except the admitted write's key, whose newer writes `record_in_commit` carries,
+    and the verdict of the write it admits. A commit `protection` judges carries, rather
+    than supersedes, those held to a protected head, whatever it writes there: only a person
+    changes that memory, and a held write may be a person's, which its own admission judges.
+    Owing either, it takes the batch's generation rows first, as a hold does
+    (storage-authority.md#held-writes). True when it recorded the verdict; False otherwise,
+    with nothing written when a generation moved since `judged`, which the write then
+    misses. A held update whose replay writes its memory under another key raises
+    HeldNotAdmitted("superseded"): the revision of its key's head it was held for can no
+    longer be made."""
+    if admitting is not None and admitting.key not in heads:
+        if admitting.operation == "memory.update_by_id" and any(
+            str(row["memory_id"]) == admitting.memory_id for row in stored
+        ):
+            # An id a restore left under two keys.
+            raise pg_held_admission.HeldNotAdmitted("superseded")
+        admitting = None  # a commit of the replay to other keys records nothing
+    kept = {k for k in supersedes if _protected_from(current.get(k), protection)}
+    superseded = set(supersedes) - kept
+    carried = {
+        k: i
+        for k, i in heads.items()
+        if (admitting is None or k != admitting.key)
+        and (
+            carry_held or k in kept or (k not in superseded and _carries(stored[i], current.get(k)))
+        )
+    }
+    if not carried and admitting is None:
+        return False
+    got = await conn.fetch(_LOCK_GENERATIONS, [s[0] for s in judged], [s[1] for s in judged])
+    if {(g["org"], g["scope"]): int(g["generation"]) for g in got} != judged:
+        return False
+    if carried:
+        await pg_held_admission.carry_base(
+            conn,
+            list(carried),
+            [seqs[i][2] for i in carried.values()],
+            [stored[i] for i in carried.values()],
+        )
+    if admitting is None:
+        return False
+    i = heads[admitting.key]
+    await pg_held_admission.record_in_commit(conn, admitting, stored[i], seqs[i][2])
+    return True
+
+
+def _within_deadline(started: float) -> None:
+    """Raise AdmissionContendedError once LOOM_PG_ADMISSION_DEADLINE_MS has passed since
+    `started` (`time.monotonic()`)."""
+    if time.monotonic() - started >= settings.pg_admission_deadline_ms / 1000:
+        raise AdmissionContendedError("commits to this namespace kept landing during this commit")
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1677,6 +1806,10 @@ async def commit_versions(
     follow_ups: bool = False,
     refuse_values: bool = False,
     caused: Sequence[jobs.Spec] = (),
+    forget_held: pg_held.HeldForget | None = None,
+    carry_held: bool = False,
+    admitting: pg_held_admission.Ticket | None = None,
+    supersedes_held: Sequence[IdentityKey] = (),
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, journal rows with
     `audits[i]` (row i's hash-only loom.audit_log row), the vectors of their writer's
@@ -1697,7 +1830,11 @@ async def commit_versions(
     `protection`: who the request writes as and the rules read for the rows' namespaces
     before this call, which the admission judges under each head's lock
     (`review_policy.enforce_policy`, `protection.enforce_protection`). What the
-    refused-value check answers is raised after the admission (`_held_refusal`)."""
+    refused-value check answers is raised after the admission (`_held_refusal`).
+    `forget_held`: the held writes a memory.delete supersedes (`pg_held.held_to_forget`),
+    after the write, under the user's lock taken exclusively, as a forget takes it. What it
+    owes the held writes before the write: `_carry_and_record_held`, `admitting` the
+    `pg_held_admission.Ticket` of the held write it admits."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -1713,10 +1850,12 @@ async def commit_versions(
     async with pg.transaction() as conn:
         # After the BEGIN returned: no earlier than the `now()` the deliveries count from.
         opened = time.monotonic()
-        from server.memory.store import refusals
-
         # It also bounds this transaction's later lock waits.
-        await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
+        await refusals.lock_postgres(
+            conn,
+            _refusal_scopes(stored, forget_held),
+            forgetting=refuse_values or forget_held is not None,
+        )
         if admission is not None:
             await check_policy(
                 conn, {s: g for s, g in admission.generations.items() if s not in scopes}
@@ -1765,6 +1904,18 @@ async def commit_versions(
             await _judge_gap(conn, scopes, judged, admission)
             seqs = _numbered(stored, judged)
             await _add_scopes(conn, [s for s, generation in read.items() if generation is None])
+            admitted_held = await _carry_and_record_held(
+                conn,
+                judged,
+                stored,
+                heads,
+                current,
+                seqs,
+                carry_held=carry_held,
+                admitting=admitting,
+                supersedes=supersedes_held,
+                protection=protection,
+            )
             # `slim`, after the head locks: Postgres makes each memory's key, and the rows
             # are stored sealed under it. A try rolled back to the savepoint makes them again.
             if await _write(
@@ -1792,10 +1943,7 @@ async def commit_versions(
                 break
             # A commit landed in a namespace since the judgement: judge again, within the
             # admission deadline.
-            if time.monotonic() - started >= settings.pg_admission_deadline_ms / 1000:
-                raise AdmissionContendedError(
-                    "commits to this namespace kept landing during this commit"
-                )
+            _within_deadline(started)
             # A write that missed keeps what it locked, the generation row too when it
             # waited for it, so a commit of one namespace judges again holding them,
             # taking no head another transaction holds: its next write then lands. One
@@ -1805,6 +1953,9 @@ async def commit_versions(
             if not kept:
                 await conn.execute(_RETRY)
         await _commit_followers(conn, caused)
+        # After the write, which holds the generation rows, as a redaction and an erasure
+        # page take held writes after theirs.
+        await pg_held.forget_in_commit(conn, forget_held)
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1812,6 +1963,7 @@ async def commit_versions(
         targets=owed,
         deadline=lease_deadline(settings.pg_publish_lease_seconds, started),
         due=opened + DUE_AFTER_S,
+        admitted_held=admitted_held,
     )
 
 
@@ -5321,10 +5473,11 @@ async def redact(
     `loom.memory_journal`, their staged vectors, and the memory's content in the jobs that
     carry it (`jobs.scrub_memory`), with a `loom.memory_redactions` row for each version it
     scrubs there and for the redacted version and its later copies wherever they are held,
-    in one transaction. `key` is the redacted version's key and `head` the (memory_id,
-    version) of its live head the caller checked, None for none: a head written or restored
-    there since answers 503, and the retry checks it again. `delivered` are the key's
-    versions of the memory from the redacted one on and `profiles` the (session_id,
+    in one transaction, which also refuses the key's held writes of the redacted text unless
+    its live head still holds it. `key` is the redacted version's key and `head` the
+    (memory_id, version) of its live head the caller checked, None for none: a head written
+    or restored there since answers 503, and the retry checks it again. `delivered` are the
+    key's versions of the memory from the redacted one on and `profiles` the (session_id,
     memory_key) of the user's profile keys built from the memory, both as ClickHouse holds
     them: the journal holds only its horizon's. Returns the seconds left on the leases of
     the scrubbed revisions' deliveries and jobs, whose holders may still be sending the old
@@ -5464,26 +5617,32 @@ async def redact(
             f"SELECT memory_id, version FROM loom.memory_journal WHERE {_REDACTED_EVER})",
             *redacted_args,
         )
+        # The redacted version may be past the journal's horizon, in ClickHouse only.
+        redacted_sha = next(
+            (str(v.content_sha256) for v in [*history, *delivered] if v.version == int(version)),
+            "",
+        )
         # The memory's content in the jobs that carry it, a pending shared copy of any of
         # its versions included; their runs may still send the old text until their leases
         # end.
         job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
-        await _redact_shared(conn, key, [*history, *delivered], int(version), live_sha)
+        await _redact_shared(conn, key, redacted_sha, live_sha)
+        # A write of the redacted text to the key, still held for its admission, would bring
+        # it back: refused, and its request cleared, after the shared heads, as an erasure's
+        # page takes them. A live head that still holds the text keeps it live.
+        if redacted_sha and redacted_sha != live_sha:
+            await conn.execute(pg_held.REFUSE_REDACTED_HELD, *key, redacted_sha)
     return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 
-async def _redact_shared(
-    conn: Any, key: IdentityKey, versions: Sequence[Version], version: int, live_sha: str
-) -> None:
-    """The shared heads promoted from the redacted key: those whose row is the redacted
-    version's copy (its text read from `versions`, the journal's and ClickHouse's) are
-    scrubbed, unless the key's live head still holds the text (as ClickHouse's scrub of the
-    copies spares them then), and every head the key's entry names gets a job built from it
-    as it now stands (`pg_shared.redact`)."""
+async def _redact_shared(conn: Any, key: IdentityKey, redacted: str, live_sha: str) -> None:
+    """The shared heads promoted from the redacted key: those whose row is a copy of the
+    redacted text (`redacted`, its hash) are scrubbed, unless the key's live head still
+    holds the text (as ClickHouse's scrub of the copies spares them then), and every head
+    the key's entry names gets a job built from it as it now stands (`pg_shared.redact`)."""
     from server.memory.domain.promotion_source import promotion_source
     from server.memory.store import pg_shared
 
-    redacted = next((str(v.content_sha256) for v in versions if v.version == version), "")
     if redacted == live_sha:
         redacted = ""  # the text is still live: no copy is scrubbed
     await pg_shared.redact(conn, key[0], promotion_source(*key), redacted, REDACTED_VALUE)
@@ -5724,8 +5883,6 @@ async def delete_pg_memory_keys(
     locks: `refusals.RefusalLocked` while an erasure holds the scope. The org is marked owed
     a retirement, and the receipt of erasure `saga` ('' for none) raised to it. Called
     inside the decision purge's fence; takes none of its own. Answers the rows removed."""
-    from server.memory.store import refusals
-
     wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
     if not wanted:
         return 0

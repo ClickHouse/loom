@@ -33,7 +33,7 @@ from server.memory.api.models_lifecycle import (
     MemoryCrossPromoteInput,
     MemoryCrossPromoteOutput,
 )
-from server.memory.app import after_write, labels, pin_guard
+from server.memory.app import after_write, held_writes, labels, pin_guard
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, protection, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
@@ -42,7 +42,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
-from server.memory.store import early_admission, protection_gate
+from server.memory.store import early_admission, pg_held, protection_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 from server.settings import settings
@@ -244,9 +244,10 @@ async def copy_one(
     entries first. The heads at the copy's identity under both names are read with
     sequential consistency and judged again (`destination_outcome`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. The destination's blacklist,
-    a label that cannot be stored, a lock on a row the copy would replace and the fences
-    of the insert funnel refuse by raising."""
+    copy; a live version under the other name is superseded. A write held to the key
+    counts as written, so it refuses the run as a live row there does. The destination's
+    blacklist, a label that cannot be stored, a lock on a row the copy would replace and
+    the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -283,6 +284,10 @@ async def copy_one(
     outcome = destination_outcome(src, at_key)
     if outcome.status != "would_apply":
         return outcome
+    # Under the target, where every write is held, whichever name the copy is stored in.
+    target = (src.org, namespace, "-", "-", "-")
+    if pg.enabled() and await pg_held.held_keys(target, [src.memory_key]):
+        return Outcome("refused", "collision", outcome.target_memory_id)
     value = json.dumps(src.value)
     await enforce_on_insert(org=src.org, namespace=namespace, value=value)
     # A live head the copy replaces, under either name, is this source's undecided or
@@ -290,8 +295,8 @@ async def copy_one(
     # resets the lock columns, so it never lands over a locked row.
     live = [h for h in (head, other) if h is not None and h.tombstoned_at is None]
     replaced = live[0] if live else None
-    for held in live:
-        lock.assert_unlocked(held, "value", op="memory.copy_rule.run")
+    for live_row in live:
+        lock.assert_unlocked(live_row, "value", op="memory.copy_rule.run")
     memory_id = str(replaced.memory_id) if replaced is not None else str(uuid.uuid4())
     if labels.carries_label(label):
         await labels.record_write(src.org, namespace, label, actor=actor)
@@ -313,8 +318,9 @@ async def copy_one(
         label=labels.label_columns(label),
     )
     # `exact`: the key is held to the head read, under the fences every memory insert
-    # takes (a deleted value's refusal, an unfinished erasure, the review fence).
-    await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
+    # takes (a deleted value's refusal, an unfinished erasure, the review fence). A write
+    # held to the key since the check above commits over the copy.
+    await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True, carry_held=True)
     if other is not None and other.tombstoned_at is None:
         await labels.supersede_other_name([other], "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.
@@ -634,10 +640,11 @@ async def _shared_row(
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
     supersedes once the row is in. The versions it replaces or supersedes are judged first
-    (`_refuse_held`, then for a labelled copy the namespace's protection, which judges any
-    other at its commit, then the commit's admission where a version the request is not
-    served has the copy's text), then a labelled label's set and removal entries are written
-    (`labels.record_write`)."""
+    (`_refuse_locked_or_pinned`, then for a labelled copy the namespace's protection, which
+    judges any other at its commit, then the commit's admission where a version the request
+    is not served has the copy's text), then a labelled label's set and removal entries are
+    written (`labels.record_write`). Between the first two checks, a copy stored in the
+    shadow while a write is held to its key in the target is refused."""
     import server.memory.store as memory_repo
 
     stored, columns = namespace, None
@@ -658,7 +665,11 @@ async def _shared_row(
         user_id=user,
         **fields,
     )
-    await _refuse_held(row, pair, op, ch=ch)
+    await _refuse_locked_or_pinned(row, pair, op, ch=ch)
+    if stored != namespace:
+        # In the shadow the copy's commit supersedes no write held to the target's key, so
+        # it answers 409 while one is held, as a labelled memory.set does.
+        await held_writes.refuse_condition_over_held(row)
     if label is not None:
         if carried := labels.carries_label(label):
             await protection_gate.refuse_row(row, pair.live, ch=ch)
@@ -668,24 +679,26 @@ async def _shared_row(
     return row, list(pair.others(stored))
 
 
-async def _refuse_held(row: dict[str, Any], pair: Pair[MemoryRow], op: str, *, ch: Any) -> None:
-    """Refuse the copy `row` where its key is held, as memory.set judges a write: a live
-    version at its identity under either name, which the copy replaces or supersedes,
-    refuses it while locked (423) or pinned (409 PINNED_CONFLICT, with the request that
-    puts the change in front of a person), naming nothing of one the caller is not served;
-    and a pinned row of another identity in the target refuses a new text beside it
-    (`pin_guard.refuse_beside_pin`, over the target as memory.set reads it, whichever name
-    the copy is stored under)."""
+async def _refuse_locked_or_pinned(
+    row: dict[str, Any], pair: Pair[MemoryRow], op: str, *, ch: Any
+) -> None:
+    """Refuse the copy `row` where its key is locked or pinned, as memory.set judges a
+    write: a live version at its identity under either name, which the copy replaces or
+    supersedes, refuses it while locked (423) or pinned (409 PINNED_CONFLICT, with the
+    request that puts the change in front of a person), naming nothing of one the caller is
+    not served; and a pinned row of another identity in the target refuses a new text beside
+    it (`pin_guard.refuse_beside_pin`, over the target as memory.set reads it, whichever
+    name the copy is stored under)."""
     key = str(row["memory_key"])
-    for held in pair.live:
-        hidden = any(held is h for h in pair.hidden)
-        lock.assert_unlocked(held, "value", op=op, hidden=hidden)
-        if held.pinned:
+    for live_row in pair.live:
+        hidden = any(live_row is h for h in pair.hidden)
+        lock.assert_unlocked(live_row, "value", op=op, hidden=hidden)
+        if live_row.pinned:
             blocker, change = "", None
             if not hidden:
                 value = served_row_value(row)
-                blocker = str(held.memory_id)
-                change = protection.change_of(held, "text", value, written=row)
+                blocker = str(live_row.memory_id)
+                change = protection.change_of(live_row, "text", value, written=row)
             raise await pin_guard.offered_refusal(key, blocker, change)
     target = naming.target_of(str(row["namespace"]))
     await pin_guard.refuse_beside_pin({**row, "namespace": target}, ch=ch)

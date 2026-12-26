@@ -591,9 +591,9 @@ _CONVERSATION_TEXT = ("content", "reasoning", "metadata")
 _THREAD_TEXT = ("title", "metadata")
 _MEMORY_SUBJECT = {"memory_key": "memory_key", "memory_id": "memory_id", "version": "version"}
 # The sections whose rows can be high: memories (a person's derived memories, quoting
-# decisions and added rows too) and conversation text. Each maps the fields of a high
-# row's `memory.sensitive_read` subject to the row's fields that hold them: a person's
-# derived rows and quoting decisions hold the memory's key as `key`.
+# decisions and added rows too), conversation text and the writes held for a memory. Each
+# maps the fields of a high row's `memory.sensitive_read` subject to the row's fields that
+# hold them: a person's derived rows and quoting decisions hold the memory's key as `key`.
 _HIGH_SUBJECTS: dict[str, Mapping[str, str]] = {
     "memory": _MEMORY_SUBJECT,
     "derived_rows": _MEMORY_SUBJECT | {"memory_key": "key"},
@@ -601,6 +601,7 @@ _HIGH_SUBJECTS: dict[str, Mapping[str, str]] = {
     "added_rows": _MEMORY_SUBJECT,
     "conversations": {"agent": "agent", "thread_id": "thread_id", "msg_id": "msg_id"},
     "conversation_threads": {"agent": "agent", "thread_id": "thread_id"},
+    export_pages.HELD: {"memory_key": "memory_key", "held_id": "held_id"},
 }
 
 
@@ -649,6 +650,32 @@ def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
     labelled memory row carries it, so the export audits it the same way."""
     for r in rows:
         r["sensitivity"] = "high" if any(reads_high(str(r[f])) for f in fields) else ""
+
+
+def _label_held_high(rows: list[dict[str, object]]) -> None:
+    """`_label_high` for held writes, whose request is an object: its text is its JSON, as
+    a committed row's value is stored, so a secret in an object value reads as high."""
+    for r in rows:
+        text = json.dumps(r.get("request"), default=str, ensure_ascii=False)
+        r["sensitivity"] = "high" if reads_high(text) else ""
+
+
+async def _export_held_writes(
+    export: _Export, scope_type: str, scope_value: str, after: Sequence[Any] | None
+) -> _KeyPage:
+    """A page of the writes the Postgres authority holds or held in scope, oldest first; a
+    section only that authority's export holds (`_sections`)."""
+    rows = await erasure_exports.export_held_writes(
+        export.org,
+        scope_type,
+        scope_value,
+        limit=export.limit + 1,
+        shown=export.shown,
+        after=after,
+    )
+    page, last = _page(rows, export.limit, erasure_exports.HELD_KEY)
+    await asyncio.to_thread(_label_held_high, page)
+    return page, last
 
 
 async def _export_conversations(
@@ -830,6 +857,8 @@ async def _user_rows(
         )
         ledger, _ = await _as_the_caller_reads(org, rows, [])
         return ledger, last
+    if section == export_pages.HELD:
+        return await _export_held_writes(export, scope_type, scope_value, after)
     # A row whose subject names several of a person's user ids (or one id inside
     # another) is served under the first of them alone.
     rows, last = await _export_audit_log(
@@ -853,6 +882,7 @@ _SECTION_KEYS: dict[str, erasure_exports.Key] = {
     "conversation_threads": erasure_exports.THREAD_KEY,
     "agent_events": erasure_exports.LEDGER_KEY,
     "audit_log": erasure_exports.AUDIT_KEY,
+    export_pages.HELD: erasure_exports.HELD_KEY,
 }
 
 
@@ -986,6 +1016,12 @@ async def _export_shown(
     )
 
 
+def _sections(scope_type: str, *, per_user: bool) -> tuple[str, ...]:
+    """The sections an export of `scope_type` holds: `held_writes` only under the Postgres
+    authority, whose table it reads; a ClickHouse export holds no such section."""
+    return export_pages.sections_of(scope_type, per_user=per_user, held=pg.enabled())
+
+
 def _next_call(
     input: ErasureExportInput, scope: Sequence[str], cursor: export_pages.Cursor
 ) -> NextCall:
@@ -1007,10 +1043,11 @@ def _export_sections(
     the cursor's alone. A cursor of a section the export no longer holds is refused: 403
     for a per-user section of a person's export whose requester lost the org-wide role
     since it was issued, else as never issued."""
-    sections = export_pages.sections_of(input.scope_type, per_user=per_user)
+    sections = _sections(input.scope_type, per_user=per_user)
     if cursor is None:
         return sections
-    if person is not None and not person.org_wide and cursor.section in export_pages.USER_SECTIONS:
+    per_user_section = cursor.section in export_pages.PER_USER_SECTIONS
+    if person is not None and not person.org_wide and per_user_section:
         raise AuthInsufficientError(
             authz.unwielded_note(
                 f"erasure.export section {cursor.section!r} of a person needs an org admin "

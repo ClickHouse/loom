@@ -809,10 +809,12 @@ async def test_a_link_writes_no_revocation(
 
 # ---- where the decision is asked --------------------------------------------------
 
-# The functions that ask the decision for a token (`refuses_auth`): authentication, in
-# the token's own org, and the one gate that asks the org a call names.
+# The functions that ask the decision for a token (`refuses_auth`): authentication and a
+# held write's admission, which checks the stored token again, both in the token's own org,
+# and the one gate that asks the org a call names.
 _ASKS_FOR_A_TOKEN = {
     ("server/auth/jwt.py", "authenticate_token"),
+    ("server/memory/app/held_admission.py", "_claims_refusal"),
     ("server/auth/authz.py", "_check_provisioning"),
 }
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
@@ -869,10 +871,10 @@ def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
 
 def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
-    `refuses_auth` outside authentication and the provisioning gate, a call of
-    `refuses_subject` outside the listed own-org callers or one that passes a token's
-    org or issue time, a decision built elsewhere, or `refuses_auth` not passing the
-    token's org and issue time."""
+    `refuses_auth` outside authentication, a held write's admission and the provisioning
+    gate, a call of `refuses_subject` outside the listed own-org callers or one that passes
+    a token's org or issue time, a decision built elsewhere, or `refuses_auth` not passing
+    the token's org and issue time."""
     calls = _calls()
     assert {(f, fn) for f, fn, _ in calls["refuses_auth"]} == _ASKS_FOR_A_TOKEN
     subject_calls = calls["refuses_subject"]

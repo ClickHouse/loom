@@ -30705,6 +30705,12 @@
       "object"
      ]
     },
+    "admission": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "advisories": {
      "required": false,
      "type": [
@@ -30761,6 +30767,12 @@
      ]
     },
     "duplicate_of": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "held_id": {
      "required": false,
      "type": [
       "string"

@@ -1266,6 +1266,15 @@ version it was written over, and the rollback's audit row names who rolled back
   changes one call would, and each call that writes leaves its own audit row. The
   dashboard's rollback sends no `memory_keys`: repeat a rollback refused there through
   the API or with `loom call namespace.rollback`, with the keys named.
+- Under the Postgres authority, a rollback that applies answers 409 `PRECONDITION_FAILED`
+  and writes nothing while writes held in the namespace (to `memory_keys`, when it names
+  any) wait for their admission, since one admitted after it would land over the heads it
+  returns to ([held writes](../../architecture/storage-authority.md#held-writes)). Its
+  `reason` is `"held_writes"`, `held_writes` says how many wait and `held_keys` names up
+  to 20 of their keys. Send it again once they are decided: it undoes those admitted with
+  the other commits since `as_of`. A write held while its embedder is unreachable waits
+  until the embedder answers; to roll back before then, leave its key out of
+  `memory_keys`. The dry run answers.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \

@@ -39,6 +39,8 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
+from pydantic import TypeAdapter
+
 from server.core import label_scope, naming, set_ids
 from server.core.errors import LabelledCopyRefusedError
 from server.core.label_scope import (
@@ -391,6 +393,25 @@ def _normal(entry: str, family: str) -> str:
     _, bot = person_parts(entry)
     plain = _plain(entry)
     return f"{plain}/{bot}" if bot == family else plain
+
+
+_LABEL_JSON = TypeAdapter(LabelSet)
+
+
+def label_json(label: LabelSet) -> dict[str, Any]:
+    """`label` as JSON keeps it, each tuple a list (`label_of_json` reads it back)."""
+    data: dict[str, Any] = _LABEL_JSON.dump_python(label, mode="json")
+    return data
+
+
+def label_of_json(data: Mapping[str, Any]) -> LabelSet:
+    """The label `label_json` wrote; a field it leaves out reads as its default. Raises
+    ValueError for one that does not read back as written: a field this build does not
+    know, or a value of another type."""
+    label = _LABEL_JSON.validate_python(data)  # its ValidationError is a ValueError
+    if {k: v for k, v in label_json(label).items() if k in data} != data:
+        raise ValueError("the label does not read back as written")
+    return label
 
 
 def compute(

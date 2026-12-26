@@ -23,7 +23,8 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core.errors import LoomServerError
+from server.core import naming
+from server.core.errors import LoomServerError, PreconditionFailedError
 from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
@@ -631,6 +632,70 @@ def test_hash_precondition_is_409_on_mismatch_and_passes_on_the_current_hash(
 
     out = _move(_inp(if_match_sha256=sha256_value_json(json.dumps(_OLD_VALUE))))
     assert out.redirected is True and len(h.set_inputs) == 1
+
+
+def test_a_conditional_move_of_a_source_a_write_is_held_to_is_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres a write held to the source could fail the move's condition once
+    committed: the move answers 409 `held_write` and writes nothing."""
+    h = _Harness(monkeypatch, source=_source())
+    asked: list[Any] = []
+
+    async def _held_keys(identity: Any, keys: list[str]) -> set[str]:
+        asked.append((identity, keys))
+        return set(keys)
+
+    monkeypatch.setattr(mv.held_writes, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(mv.held_writes.pg_held, "held_keys", _held_keys)
+    with pytest.raises(PreconditionFailedError) as refused:
+        _move(_inp(if_match_sha256=sha256_value_json(json.dumps(_OLD_VALUE))))
+    assert refused.value.extra["reason"] == "held_write"
+    assert asked == [(("test", "ops-alerts", "sre", "-", "-"), [_FROM])]
+    assert h.set_inputs == [] and h.ch.inserts == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_move_of_a_shadow_source_is_409_while_a_write_is_held_to_its_new_target_key(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """The destination is written in the shadow too, where its commit supersedes no write
+    held to the target's new key, which would commit over it once admitted, though sent
+    before the move: with no condition too, it answers 409 `held_write` and writes nothing.
+    The source's retirement carries a write held to the old key, as in the target, so
+    that key is not read."""
+    h = _Harness(monkeypatch, source=_source(namespace=naming.shadow_of("ops-alerts")))
+    asked: list[Any] = []
+
+    async def _held_keys(identity: Any, keys: list[str]) -> set[str]:
+        asked.append((identity, keys))
+        return set(keys)
+
+    monkeypatch.setattr(mv.held_writes, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(mv.held_writes.pg_held, "held_keys", _held_keys)
+    with pytest.raises(PreconditionFailedError) as refused:
+        _move(_inp(dry_run=dry_run))
+    assert refused.value.extra["reason"] == "held_write"
+    assert asked == [(("test", "ops-alerts", "sre", "-", "-"), [_TO])]
+    assert h.set_inputs == [] and h.ch.inserts == []
+
+
+def test_a_move_in_the_target_reads_no_held_write_without_a_condition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its destination's commit supersedes the writes held to the new key, and its source's
+    retirement carries those held to the old one, so it reads none."""
+    h = _Harness(monkeypatch, source=_source())
+    asked: list[Any] = []
+
+    async def _held_keys(identity: Any, keys: list[str]) -> set[str]:
+        asked.append((identity, keys))
+        return set(keys)
+
+    monkeypatch.setattr(mv.held_writes, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(mv.held_writes.pg_held, "held_keys", _held_keys)
+    assert _move(_inp()).redirected is True
+    assert asked == [] and len(h.set_inputs) == 1
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

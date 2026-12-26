@@ -1665,12 +1665,13 @@ async def _held_keys(
     holds or has held, a deleted one included, each with whether its latest version is a
     namespace definition: the import only adds keys, so it never revises a fact written
     there, nor brings back one its owners deleted, and a key has one current version across
-    both names. Under the Postgres authority its heads count too, and answer last: one
-    committed since its last publication to ClickHouse is there only."""
+    both names. Under the Postgres authority a key a write is held to counts as written, and
+    the heads count too, and answer last: one committed since its last publication to
+    ClickHouse is there only."""
     from server.core import pg
     from server.core.ch_params import chunks
     from server.core.naming import shadow_of
-    from server.memory.store import pg_memory
+    from server.memory.store import pg_held, pg_memory
 
     names = [namespace, shadow_of(namespace)]
     sql = (
@@ -1684,6 +1685,9 @@ async def _held_keys(
         for r in await ch.query_all(sql, params={"org": org, "names": names, "keys": part}):
             held[key_in_namespace(r)] = is_namespace_definition(r)
     if pg.enabled():
+        # Under the target only: no write is held to a derived shadow.
+        for r in await pg_held.writes_held_to(org, namespace, keys):
+            held[key_in_namespace(r)] = is_namespace_definition(r)
         for name in names:
             after = None
             while True:

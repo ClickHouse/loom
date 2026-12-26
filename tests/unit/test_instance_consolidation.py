@@ -1707,10 +1707,13 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     from server.cli import instance_import as imp
     from server.core import pg
     from server.knowledge.store import pg_documents
-    from server.memory.store import pg_memory
+    from server.memory.store import pg_held, pg_memory
 
     heads = [(("-", "-", "-", "k3"), True)]  # a definition, in the authority only
     heads += [(("a", "-", "-", f"k{i}"), False) for i in range(3)]  # in key order
+
+    async def _nothing_held(*_: Any) -> list[dict[str, Any]]:
+        return []
 
     async def held_in(
         org: str, ns: str, *, keys: list[str], after: Any = None, limit: int = 5000
@@ -1742,6 +1745,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "held_in", held_in)
+    monkeypatch.setattr(pg_held, "writes_held_to", _nothing_held)
     monkeypatch.setattr(imp, "PG_PAGE", 2)  # a full page reads on; a short one is the last
     monkeypatch.setattr(pg_documents, "heads", document_heads)
     ch: Any = SimpleNamespace(query_all=query_all)
@@ -1767,11 +1771,11 @@ async def test_the_export_refuses_before_it_writes(
 ) -> None:
     """An erasure of a selected org that has not completed, an org or a namespace that
     selects nothing, under the Postgres authority a namespace whose document publications
-    are owed, and a document it would carry that a held-back erasure still owes each
-    refuse the export before it writes a bundle; an export that fails after its first
-    section, or that refuses at its end for an erasure appearing while it read, however
-    early it was stamped, or for a removal a legal hold deferred meanwhile, leaves `--out`
-    empty. Every read is sequentially consistent."""
+    are owed or whose held writes wait for their verdict, and a document it would carry that
+    a held-back erasure still owes each refuse the export before it writes a bundle; an
+    export that fails after its first section, or that refuses at its end for an erasure
+    appearing while it read, however early it was stamped, or for a removal a legal hold
+    deferred meanwhile, leaves `--out` empty. Every read is sequentially consistent."""
     from server.cli import instance_export as exp
     from server.core import pg, pg_registry
     from server.core.ch import sequential_reads, sequential_reads_active
@@ -1849,6 +1853,22 @@ async def test_the_export_refuses_before_it_writes(
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):
+        await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+    assert not out.exists()
+    # A write the Postgres authority holds is not in the bundle: refused until decided.
+    from server.memory.store import pg_held
+
+    async def published(org: str, ns: str) -> tuple[int, int]:
+        return 0, 0
+
+    async def undecided(org: str, ns: str) -> int:
+        return 3
+
+    monkeypatch.setattr(pg_documents, "unpublished", published)
+    monkeypatch.setattr(pg_held, "undecided", undecided)
+    with pytest.raises(
+        TransferRefused, match=r"held writes wait for their verdict: acme/team \(3\)"
+    ):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -3471,6 +3491,52 @@ def test_a_deletion_refusal_lands_where_the_writes_it_refuses_land() -> None:
         "-",
     )
     assert lands(refusal("notes", "u7", "user_id", "gone")) == "left out of team"
+
+
+async def test_a_key_a_write_is_held_to_is_the_targets_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write held to a key with no head counts as written, so neither a merge nor a
+    created namespace's write takes it; a head of the same identity answers last. The held
+    writes are read once, under the target, where every write is held; the heads under the
+    target and its derived shadow."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.core import naming, pg
+    from server.memory.store import pg_held, pg_memory
+
+    reads: list[tuple[str, str, str]] = []
+
+    def held(agent: str, key: str, kind: str) -> dict[str, Any]:
+        return {"agent": agent, "user_id": "-", "session_id": "-", "memory_key": key} | {
+            "memory_type": kind
+        }
+
+    async def held_writes(org: str, ns: str, keys: list[str]) -> list[dict[str, Any]]:
+        reads.append(("held writes", org, ns))
+        rows = [held("b", "k-held", "semantic"), held("-", "k-def", "definition")]
+        rows.append(held("-", "k-head", "definition"))
+        return [r for r in rows if r["memory_key"] in keys]
+
+    async def heads(org: str, ns: str, *, keys: list[str], **_: Any) -> Any:
+        reads.append(("heads", org, ns))
+        return [(("-", "-", "-", "k-head"), False)] if "k-head" in keys and ns == "n" else []
+
+    async def nothing(sql: str, params: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_held, "writes_held_to", held_writes)
+    monkeypatch.setattr(pg_memory, "held_in", heads)
+    ch: Any = SimpleNamespace(query_all=nothing)
+    assert await imp._held_keys(ch, "o", "n", keys=["k-held", "k-def", "k-head", "k-new"]) == {
+        ("b", "-", "-", "k-held"): False,
+        ("-", "-", "-", "k-def"): True,
+        ("-", "-", "-", "k-head"): False,
+    }
+    shadow = naming.shadow_of("n")
+    assert reads == [("held writes", "o", "n"), ("heads", "o", "n"), ("heads", "o", shadow)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

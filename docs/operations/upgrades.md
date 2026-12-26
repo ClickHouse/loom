@@ -3595,6 +3595,19 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
+Before rolling back to a build that does not admit held writes, set
+`LOOM_PG_HELD_WRITES_PER_NAMESPACE` and `LOOM_PG_HELD_WRITES_PER_ORG` to `0` (live settings:
+`loom settings set`, or the environment and a restart), keep the `held_admission` worker
+running (`LOOM_PG_HELD_ADMISSION_ENABLED`), and wait until its pass's outcome reports `held`
+and `held_inactive_orgs` 0 (`/v1/admin/workers.status`). A write that keeps waiting (its
+embedder still down, a setting that defers it) drains once its embedder answers or the
+setting allows it, or when an erasure of its scope drops it. `held_inactive_orgs` counts the
+writes of a suspended or deleting org, which no pass takes: a suspended org's drain once it
+is active again, or an erasure of its scope drops them, and a deleting org's go with its
+data. A deleted org's writes are not counted. Unset both bounds in the previous build's
+environment: the build that adds the held table refuses to start with either above 0, and an
+older one ignores them (rule 920).
+
 Before rolling back to a build that cannot read a saved local embedder, local LLM or
 embedding-only configuration, reset the model settings to the environment (Admin › Models,
 or `POST /v1/admin/models/reset`), once any model change in progress has finished: a

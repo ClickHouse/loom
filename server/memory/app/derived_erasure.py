@@ -8,7 +8,10 @@ it), then every version of its key up to that tombstone is redacted in place
 (`curation.redact_version`, ungated: the erasure was authorized when it was confirmed).
 A write since the judgement is not the erasure's: the caller judges it again. A kept row
 keeps its head; only the earlier versions the erasure names are redacted. The
-extractor's decisions never come here: `decision_purge` purges them.
+extractor's decisions never come here: `decision_purge` purges them. Under the Postgres
+authority a write held to a judged key (storage-authority.md#held-writes) is judged as
+its next version, and one that quotes the person is deleted: never committed, it would
+otherwise be admitted after the erasure.
 
 An erased key costs one history lookup per version and one redaction per distinct text:
 a redaction also scrubs the later versions that copy its text, whose lookup then finds
@@ -20,16 +23,17 @@ derivative scrubs.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 import server.memory.store as memory_repo
 from server.core import pg
+from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import pg_memory, version_over
+from server.memory.store import pg_held, pg_memory, version_over
 from server.memory.store.rows import Identity, MemoryRow, stored_value_text
 
 log = logging.getLogger(__name__)
@@ -104,12 +108,13 @@ async def _head(org: str, key: MemoryKey) -> MemoryRow | None:
     )
 
 
-async def _end(head: MemoryRow, trace: str) -> int:
+async def _end(head: MemoryRow, trace: str, forget_held: pg_held.HeldForget | None = None) -> int:
     """`head` tombstoned exactly over itself, with what was derived from it retired and
-    the `memory.tombstoned` event; answers the tombstone's version."""
+    the `memory.tombstoned` event, the writes held that `forget_held` names superseded in
+    its commit; answers the tombstone's version."""
     version = version_over(head)
     await handlers._write_tombstone_row(
-        head, version=version, trace=trace, refuse_value=False, exact=True
+        head, version=version, trace=trace, refuse_value=False, exact=True, forget_held=forget_held
     )
     try:
         await handlers._retire_derived(head, version=version, op=_OP)
@@ -131,13 +136,17 @@ async def tombstone(org: str, key: MemoryKey, *, at: int, trace: str) -> int | N
 
 
 async def tombstone_id(org: str, key: MemoryKey, *, memory_id: str, trace: str) -> bool:
-    """The live head at `key` ended while it carries `memory_id` (`_end`); False when no
-    live head is left, or when the head carries another id: the key was deleted and
+    """The live head at `key` ended while it carries `memory_id` (`_end`), with the writes
+    held to its key, named under its target: each would have been a version of that memory,
+    so its commit supersedes them and refuses their text, as `memory.delete`'s does. False
+    when no live head is left, or when the head carries another id: the key was deleted and
     written again since, and holds another memory."""
     head = await _head(org, key)
     if head is None or head.tombstoned_at is not None or head.memory_id != memory_id:
         return False
-    await _end(head, trace)
+    ns, agent, user_id, session_id, memory_key = key
+    held = pg_held.HeldForget(head=(org, target_of(ns), agent, user_id, session_id, memory_key))
+    await _end(head, trace, held)
     return True
 
 
@@ -168,10 +177,54 @@ async def redact(
     return done
 
 
+async def held_writes(org: str, namespace: str, keys: Sequence[str]) -> list[pg_held.HeldValue]:
+    """The writes held to `keys` in `namespace`, under any identity; none under
+    ClickHouse's authority, which holds no write."""
+    if not pg.enabled() or not keys:
+        return []
+    return await pg_held.held_values(org, namespace, keys)
+
+
+async def held_since(org: str, key: MemoryKey, seen: Collection[str]) -> bool:
+    """Whether a write is held to `key`, named under its target, where every write is held,
+    but those of `seen`, the ids its judgement read: one held since, which committed would
+    have superseded the head judged."""
+    ns, agent, user_id, session_id, memory_key = key
+    return any(
+        (h.agent, h.user_id, h.session_id) == (agent, user_id, session_id) and h.held_id not in seen
+        for h in await held_writes(org, target_of(ns), [memory_key])
+    )
+
+
+async def moved_past(org: str, key: MemoryKey, seen: Collection[str], end: int) -> bool:
+    """Whether the memory at `key` moved past `end`, the tombstone that ends its judged
+    head: a write held to its identity since the judgement (`held_since`), or a later
+    version over the tombstone, one its commit carried and admitted since or any other.
+    Read in that order, so a write admitted between the two reads is the head at the
+    second; nothing is read off the Postgres authority."""
+    if await held_since(org, key, seen):
+        return True
+    head = (await authority_heads(org, [key])).get(key)
+    return head is not None and head.version > end
+
+
+async def erase_held(org: str, held_ids: Sequence[str]) -> int:
+    """Delete the writes of `held_ids` that are still held, each judged to quote the
+    person. One admitted since is a row, which the erasure judges as any write since.
+    Answers how many."""
+    if not pg.enabled() or not held_ids:
+        return 0
+    return await pg_held.erase(org, held_ids)
+
+
 __all__ = [
     "HeadNow",
     "authority_heads",
     "authority_left",
+    "erase_held",
+    "held_since",
+    "held_writes",
+    "moved_past",
     "redact",
     "tombstone",
     "tombstone_id",

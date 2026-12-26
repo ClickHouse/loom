@@ -1242,6 +1242,12 @@ class NamespaceRestoreInput(BaseModel):
 
     Idempotent: re-running with the same snapshot_id is a no-op (returns
     `restored=False`). Caller is expected to have ADMIN on the target.
+
+    Under the Postgres authority, a restore that stores a labelled row in the target's
+    derived shadow while a write is held to that row's key in the target, under the row's
+    user, agent and session, answers 409 `PRECONDITION_FAILED` (`reason: "held_write"`)
+    before it writes anything: send it again once `memory.get` of that key as that user
+    answers no `held_version`.
     """
 
     org: str
@@ -1287,6 +1293,14 @@ class NamespaceRollbackInput(BaseModel):
     regenerated from the reinstated heads by the embedding worker. Defaults
     to a dry run that reports the plan; set `dry_run=false` to apply.
     Refuses an `as_of` older than the namespace's history or in the future.
+    Under the Postgres memory authority an apply answers 409
+    PRECONDITION_FAILED (`reason: "held_writes"`) while writes held in the
+    namespace, to `memory_keys` when it names any, wait for their
+    admission: `held_writes` says how many and `held_keys` names up to 20
+    of their keys. Send it again once they are decided, and it undoes
+    those admitted with the other commits since `as_of`. A write held
+    while its embedder is unreachable waits until it answers; to roll back
+    before then, leave its key out of `memory_keys`.
     """
 
     org: str

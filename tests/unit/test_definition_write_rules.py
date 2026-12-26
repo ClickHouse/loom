@@ -180,7 +180,8 @@ async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy
     from server.memory.app import pg_admission, write
     from server.memory.store import pg_memory
 
-    async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
+    async def capture(org: str, namespace: str, *, deadline: float) -> dict[tuple[str, str], int]:
+        assert deadline == 5.0  # the write's admission deadline
         return {("o", "n"): 7}
 
     monkeypatch.setattr(pg_admission, "capture", capture)
@@ -196,8 +197,8 @@ async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy
 
     # A commit to the namespace cannot move the verdict on a row judged alone, so none is
     # watched.
-    assert await write._verdict_generations(w(judged)) == policy
-    assert await write._verdict_generations(w("semantic")) == {("o", "n"): 7, **policy}
+    assert await write._verdict_generations(w(judged), 5.0) == policy
+    assert await write._verdict_generations(w("semantic"), 5.0) == {("o", "n"): 7, **policy}
 
 
 @alone

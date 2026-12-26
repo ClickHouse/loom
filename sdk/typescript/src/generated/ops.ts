@@ -7669,6 +7669,7 @@ export interface ErasureExportOutput {
   conversation_threads?: ErasureExportSection | null;
   agent_events?: ErasureExportSection | null;
   audit_log?: ErasureExportSection | null;
+  held_writes?: ErasureExportSection | null;
   read_receipts?: ErasureExportSection | null;
   items?: ErasureExportSection | null;
   derived_rows?: ErasureExportSection | null;
@@ -19907,6 +19908,7 @@ export interface MemoryGetOutput {
   namespace?: string;
   coverage?: Coverage | null;
   unchanged?: boolean;
+  held_version?: HeldWriteVersion | null;
   memory_id?: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   memory_type?: string | null;
@@ -19982,6 +19984,13 @@ export interface MemoryGetOutput {
   shared?: boolean | null;
   embedding_models?: string[] | null;
   entity_types?: Record<string, string> | null;
+}
+
+export interface HeldWriteVersion {
+  held_id: string;
+  held_at: string; // date-time
+  content_sha256?: string;
+  operation?: string;
 }
 
 export interface EventRef {
@@ -21625,6 +21634,33 @@ export interface MemoryHealthOutput {
   identity?: MemoryHealthIdentity | null;
 }
 
+export interface MemoryHeldStatusInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  held_id: string;
+  user_id?: string | null;
+  session_id?: string | null;
+}
+
+export interface MemoryHeldStatusOutput {
+  found: boolean;
+  held_id?: string;
+  status?: string;
+  namespace?: string;
+  memory_key?: string;
+  operation?: string;
+  content_sha256?: string;
+  reason?: string;
+  held_at?: string | null;
+  decided_at?: string | null;
+  memory_id?: string;
+  version?: number;
+  detail?: string;
+}
+
 export interface MemoryHistoryInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -22621,6 +22657,8 @@ export interface MemorySetOutput {
   private?: boolean;
   private_to?: string;
   recorded_conversation_note?: string;
+  admission?: string;
+  held_id?: string;
 }
 
 export interface MemoryPromoteInput {
@@ -24025,6 +24063,8 @@ export interface MemoryUpdateByIdOutput {
   duplicate_of?: string;
   idempotent_replay?: string;
   ontology_notes?: OntologyNote[];
+  admission?: string;
+  held_id?: string;
 }
 
 export interface MemoryUserCorrectionsAcceptInput {
@@ -31467,6 +31507,7 @@ export type OpName =
   | "memory.get"
   | "memory.get_by_id"
   | "memory.health"
+  | "memory.held_status"
   | "memory.history"
   | "memory.import"
   | "memory.import_curated"
@@ -32096,6 +32137,7 @@ export interface OpMap {
   "memory.get": { input: MemoryGetInput; output: MemoryGetOutput };
   "memory.get_by_id": { input: MemoryGetByIdInput; output: MemoryGetByIdOutput };
   "memory.health": { input: MemoryHealthInput; output: MemoryHealthOutput };
+  "memory.held_status": { input: MemoryHeldStatusInput; output: MemoryHeldStatusOutput };
   "memory.history": { input: MemoryHistoryInput; output: MemoryHistoryOutput };
   "memory.import": { input: MemoryImportInput; output: MemoryImportOutput };
   "memory.import_curated": { input: MemoryImportCuratedInput; output: MemoryImportCuratedOutput };
@@ -32725,6 +32767,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage", appliedFields: {"include_embedding_models": "", "with_entity_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"with_entity_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.held_status", group: "memory", method: "heldStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "entries[].valid_to": "valid_to_written"}, storesContent: true },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -33253,6 +33296,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_get": "memory.get",
   "loom_memory_get_by_id": "memory.get_by_id",
   "loom_memory_health": "memory.health",
+  "loom_memory_held_status": "memory.held_status",
   "loom_memory_history": "memory.history",
   "loom_memory_import": "memory.import",
   "loom_memory_import_curated": "memory.import_curated",

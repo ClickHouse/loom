@@ -17,12 +17,15 @@ matches it, or refuses, naming the tables, once the source wrote since. A run th
 rows of the orgs here with no such row refuses: no absorb copy wrote them. This
 deployment's own workers write the orgs' vector state from the chunks the ClickHouse
 passes landed, before the copy and after it (`WORKER_STATE`): the copy writes the source's
-rows over theirs, and the finding of rows here does not read them. The triggers stay on:
-the task counts are derived from the copied tasks.
+rows over theirs, and the finding of rows here does not read them. The triggers stay on: the
+task counts are derived from the copied tasks, and an ended erasure is stamped with the time
+this Postgres recorded its end (`STAMPED`).
 
 A source that still owes its ClickHouse a revision, a document, an audit row, a task
 event or a record write refuses the copy (`OWED`): the row it would send names the
-source's ClickHouse, whose copy this deployment already holds. The hourly partitions the
+source's ClickHouse, whose copy this deployment already holds. So does a write the source
+holds for its admission, which only the source's workers decide; a decided one is carried
+with its verdict, so `memory.held_status` answers for it here. The hourly partitions the
 rows of the journal and of the published document copies need are added first, under each
 table's partition lock, which the copy's session holds so no drop takes one before the
 copy commits (`HOURLY`)."""
@@ -93,6 +96,7 @@ CARRIED: frozenset[str] = frozenset(
         "legal_holds",
         "machine_identities",
         "memory_current",
+        "memory_held_writes",
         "memory_journal",
         "memory_journal_floor",
         "memory_redactions",
@@ -188,6 +192,9 @@ OWED: Mapping[str, tuple[str, str]] = {
     "mirror_deliveries": ("true", "security mirror rows not yet in its ClickHouse"),
     "knowledge_jobs": ("state IN ('pending', 'processing')", "document ingestions under way"),
     "erasure_ledger": ("completed_at IS NULL AND abandoned_at IS NULL", "erasures under way"),
+    # Only the source's workers decide a held write, and only an undecided one keeps its
+    # writer's claims (`principal`), whose signing key identity is the source's.
+    "memory_held_writes": ("verdict = 'held'", "writes held for their admission"),
     "org_deletions": ("true", "org deletions"),
     "jobs": (
         "kind = 'record.publish' AND state IN ('ready', 'running')",
@@ -213,7 +220,12 @@ KNOWN_TRIGGERS: Mapping[str, str] = {
     "task_counts_insert": "counts the copied tasks into loom.task_counts",
     "task_counts_update": "no copy updates a task",
     "task_counts_delete": "uncounts the rows an earlier run that stopped had committed",
+    "erasure_end_recorded": "stamps an ended erasure with the time this Postgres recorded it",
 }
+# The carried columns a trigger above sets as the copy inserts each row, which the row-hash
+# check skips: the writes held here are compared with an erasure's end on this Postgres's
+# clock, not the source's.
+STAMPED: Mapping[str, frozenset[str]] = {"erasure_ledger": frozenset({"end_recorded_at"})}
 # A sealed column the copy cannot open without the source's sealing root, and what else of
 # its row changes then: an enabled sign-in connection whose secret is gone would close the
 # org's other ways in.
@@ -690,12 +702,7 @@ async def absorb_postgres(
         sealed = sealed_columns()
         bots = await held_bots(dst, orgs)
         rewritten = {
-            name: set(_UNSEALED_ALSO.get(name, {}))
-            | set(sealed.get(name, {}))
-            | set(RESTATED.get(name, {}))
-            | ({"location"} if relocation and name in absorb_objects.PG_TABLES else set())
-            for name in names
-            if name not in WORKER_STATE
+            name: _rewritten(name, sealed, relocation) for name in names if name not in WORKER_STATE
         }
         sides = (src, source), (dst, target)
         if (before := await copied(dst, absorb_id)) is not None:
@@ -807,6 +814,21 @@ async def _preflight(
         assert relocation is not None
         await asyncio.to_thread(relocation.copy, uri, kind)
     return len(located)
+
+
+def _rewritten(
+    name: str, sealed: Mapping[str, Mapping[str, str]], relocation: absorb_objects.Relocation | None
+) -> set[str]:
+    """The columns of carried table `name` whose value here is not the source's, which the
+    row-hash check skips: sealed again (`sealed`), restated, stamped by a trigger here, or
+    naming an original's copy here."""
+    return (
+        set(_UNSEALED_ALSO.get(name, {}))
+        | set(sealed.get(name, {}))
+        | set(RESTATED.get(name, {}))
+        | set(STAMPED.get(name, ()))
+        | ({"location"} if relocation and name in absorb_objects.PG_TABLES else set())
+    )
 
 
 async def _mismatched(

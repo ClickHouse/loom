@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
+from server.core import naming
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, speaker_added, speaker_saga
 from server.erasure.domain import keep_out, scopes
@@ -43,6 +44,7 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store.document_purge import PurgeResult
 from server.memory.app import derived_erasure, handlers
+from server.memory.store import pg_held
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import EMAIL, ERASURE_ID, NS, ORG, PREVIEW_ID, World
 
@@ -490,6 +492,40 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
     monkeypatch.setattr(docs, "version_residue", no_residue)
     monkeypatch.setattr(speaker_added, "_units_left", no_units)
     assert "added:loom.memory" not in await speaker_added.residue(run)
+
+
+@pytest.mark.parametrize("ns", [NS, naming.shadow_of(NS)])
+async def test_a_memory_the_step_tombstones_takes_the_writes_held_to_its_key(
+    monkeypatch: pytest.MonkeyPatch, ns: str
+) -> None:
+    """The tombstone of an added memory supersedes in its commit the writes held to its key
+    under its identity, named under its target, as `memory.delete`'s does: each would have
+    been a version of the memory the step erases. A head that carries another id is left,
+    with the writes held to it."""
+    head = SimpleNamespace(memory_id=MEMORY, tombstoned_at=None, version=3)
+    ended: list[Any] = []
+
+    async def get_by_key(identity: Any, memory_key: str, **kw: Any) -> Any:
+        return head
+
+    async def write_tombstone_row(row: Any, **kw: Any) -> None:
+        ended.append(kw["forget_held"])
+
+    async def nothing(*_args: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(handlers, "_write_tombstone_row", write_tombstone_row)
+    monkeypatch.setattr(handlers, "_retire_derived", nothing)
+    monkeypatch.setattr(derived_erasure.webhooks, "announce", nothing)
+    monkeypatch.setattr(derived_erasure, "memory_change", lambda row, version: None)
+    monkeypatch.setattr(derived_erasure, "version_over", lambda row: row.version + 1)
+    key = (ns, *MKEY)
+    assert await derived_erasure.tombstone_id(ORG, key, memory_id=MEMORY, trace="t")
+    assert ended == [pg_held.HeldForget(head=(ORG, NS, *MKEY))]
+    head.memory_id = REWRITTEN
+    assert not await derived_erasure.tombstone_id(ORG, key, memory_id=MEMORY, trace="t")
+    assert len(ended) == 1
 
 
 async def test_a_memory_with_more_versions_than_a_page_has_every_version_redacted(

@@ -8988,11 +8988,35 @@ class StorageSettings(BaseModel):
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
     # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
-    # Its wait to measure the gap on ClickHouse's copy ends there too (503
+    # Its wait to measure the gap on ClickHouse's copy, and a memory.set's catch-up of a
+    # copy more than LOOM_PG_ADMISSION_GAP_ROWS behind, end there too (503
     # PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin,
     # merge or background writer) also judges and writes again within it while other
     # commits land in its namespaces, then answers 503 ADMISSION_CONTENDED.
     pg_admission_deadline_ms: int = Field(default=3000, ge=100)
+    # Writes a namespace may hold for a later admission at once; 0 holds none.
+    pg_held_writes_per_namespace: Annotated[int, LIVE] = Field(default=1000, ge=0)
+    # Writes an org may hold at once, across its namespaces; 0 holds none.
+    pg_held_writes_per_org: Annotated[int, LIVE] = Field(default=10000, ge=0)
+    # The held_admission worker: on, it admits held writes; off, they wait, and one whose
+    # token expired longer ago than revocations are kept, less a day, is refused once on.
+    pg_held_admission_enabled: bool = True
+    # Seconds between admission passes while writes are held.
+    pg_held_admission_interval_seconds: int = Field(default=2, ge=1)
+    # Seconds between admission passes that found none.
+    pg_held_admission_idle_interval_seconds: int = Field(default=10, ge=1)
+    # Held writes an admission pass leases and admits at a time, all of one namespace.
+    pg_held_admission_batch_rows: int = Field(default=100, ge=1)
+    # Seconds a pass holds its lease, and its deadline: past it another pass may take the
+    # writes. Each admission gets a third of it, or of its pass's time left if shorter.
+    pg_held_admission_lease_seconds: int = Field(default=60, ge=30)
+    # Failed admissions of one held write (not an outage, contention or a setting) before it
+    # is refused with the failure's code.
+    pg_held_admission_max_attempts: int = Field(default=10, ge=1)
+    # Seconds between held_erasure_sweep passes.
+    pg_held_erasure_sweep_interval_seconds: int = Field(default=60, ge=1)
+    # Hours a held write's verdict is kept for `memory.held_status`.
+    pg_held_verdict_retention_hours: int = Field(default=168, ge=1)
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
@@ -9013,7 +9037,8 @@ class StorageSettings(BaseModel):
     # Milliseconds a read or a check waits for earlier commits in its scope to reach
     # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
     # then reads on and names `projection` in `skipped`. A write's wait to measure its
-    # gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead.
+    # gap on ClickHouse's copy, and a memory.set's catch-up of that copy, end at
+    # LOOM_PG_ADMISSION_DEADLINE_MS instead.
     pg_projection_wait_ms: int = Field(default=2000, ge=0)
     # Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe
     # nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a
@@ -9073,8 +9098,9 @@ class StorageSettings(BaseModel):
     pg_delivery_idle_interval_seconds: int = 10
     # Deliveries one publication lane pass or security mirror sender pass claims (a tenth
     # in outage mode), the audit rows one delivery pass publishes, the jobs of each publish
-    # kind one round of its publish loop claims, and the rows one retention sweep batch
-    # deletes.
+    # kind one round of its publish loop claims, the rows one retention sweep batch deletes,
+    # and the held write and erasure pairs one held_erasure_sweep pass reads (and the
+    # verdicts it deletes).
     pg_delivery_batch_rows: int = Field(default=500, ge=1)
     # Rows of a projection that one insert of the delivery worker's publish loop sends at
     # most; a round's rows go in as few inserts as it allows.
@@ -9132,8 +9158,9 @@ class StorageSettings(BaseModel):
     # holds the scope's refusal locks, and a user page those of the namespaces it removes
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
-    # page of its own, and a user page also scans the consolidated heads of those
-    # namespaces. It also bounds a page of a user erasure's principal rewrite
+    # page of its own, and a user page also scans the consolidated heads and every held
+    # write of those namespaces. The last page deletes every held write left in the scope,
+    # however many. The setting also bounds a page of a user erasure's principal rewrite
     # (`pg_memory_principals.scrub`) and of its rewrite of the user's name on documents
     # (`document_people.scrub`): the heads of any writer, and as many commits or owed
     # document rows, that one transaction rewrites while holding those heads' locks, so a
@@ -10714,6 +10741,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
+    "memory.held_status": 50,
     "memory.health": 400,
     "memory.history": 80,
     # Up to 200 items in one embed batch, each conflict-checked, then the insert, as for

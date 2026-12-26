@@ -821,8 +821,12 @@ async def _set_reads(
             stored = {"row": sealed(pg_memory.encode_row(head)), "content_key": CONTENT_KEY}
             return [typed | stored | dict.fromkeys(_FOLDED)]
 
+        async def nothing_held(*_args: Any) -> set[str]:
+            return set()
+
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "fetch", fetch)
+        monkeypatch.setattr("server.memory.store.pg_held.held_keys", nothing_held)
     else:
         ch = RecordingCH().on(
             "FROM loom.memory FINAL",

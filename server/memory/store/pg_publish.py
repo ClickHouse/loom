@@ -18,8 +18,8 @@ import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -37,7 +37,14 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.sensitivity import receipt_hash
-from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
+from server.memory.store import (
+    pg_held,
+    pg_held_admission,
+    pg_memory,
+    pg_records,
+    protection_gate,
+    review_gate,
+)
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -47,7 +54,7 @@ from server.memory.store.pg_memory import (
     AdmissionMoved,
     Committed,
 )
-from server.memory.store.rows import identity_key
+from server.memory.store.rows import IdentityKey, identity_key
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -77,6 +84,36 @@ class WriterNotWired(RuntimeError):
 # Who the request writes as (`server.memory.app.provenance.writer_actor`): the store
 # cannot read the request's token, so `server.wiring.wire` installs it (`use_writer`).
 _writer: Callable[[], str] | None = None
+
+
+@dataclass
+class _Watch:
+    committed: bool = False
+
+
+# Whether a commit landed while an op watches (`watching`): a write that committed is never
+# held, whatever fails after its commit, nor is one no op watches. A shared cell, so a
+# commit made in a task the op started is seen too.
+_watch: contextvars.ContextVar[_Watch | None] = contextvars.ContextVar(
+    "loom_pg_commit_watch", default=None
+)
+
+
+@contextlib.contextmanager
+def watching() -> Iterator[None]:
+    """Note whether a commit is made inside, for `committed_in_watch`."""
+    token = _watch.set(_Watch())
+    try:
+        yield
+    finally:
+        _watch.reset(token)
+
+
+def committed_in_watch() -> bool:
+    """Whether a commit landed inside the innermost `watching`, or may have: outside any,
+    a commit would not be seen, so the answer is yes and nothing is held."""
+    watch = _watch.get()
+    return watch is None or watch.committed
 
 
 def use_writer(writer: Callable[[], str]) -> None:
@@ -129,6 +166,9 @@ async def commit(
     follow_ups: bool = False,
     refuse_values: bool = False,
     caused: Sequence[jobs.Spec] = (),
+    forget_held: pg_held.HeldForget | None = None,
+    carry_held: bool = False,
+    supersedes_held: Sequence[IdentityKey] = (),
 ) -> Committed:
     """The commit; the lanes publish it, and `publish` waits for them. `idempotent`: these
     are the op's own rows, which the request's idempotency key records as committed
@@ -137,12 +177,23 @@ async def commit(
     `follow_ups`: the writer makes ClickHouse writes of its own under the commit's lease,
     and then hands the deliveries over (`hand_over`). `caused`: the jobs the rows cause,
     enqueued in the commit.
+    `forget_held`: the held writes a memory.delete supersedes, kept only when a read made
+    here, before the transaction, finds one held to the key (`pg_held.held_to_forget`).
 
     A batch the namespace's review rule or memory protection judges holds its
     organisation's policy generations from before the read of the rules to the commit. A
     rule turned on in between moves them: generations this function took answer 503
     `ADMISSION_CONTENDED`, and ones the caller captured go to the caller as
-    `AdmissionMoved`."""
+    `AdmissionMoved`.
+
+    A commit to the key of the held write being admitted (`pg_held_admission.admitting`)
+    judges and records it, and the base of that key's newer held writes moves with the
+    record. `supersedes_held`: the keys whose held writes the commit supersedes, as its
+    caller's later write of each, but for a memory the protection rule keeps from the
+    commit, whose held writes it carries. `carry_held`: the commit lets the writes held to
+    its keys land over it, as writes sent after it would: every head it writes carries the
+    held writes' base, whatever the head it replaces held. Without it `pg_memory._carries`
+    decides."""
     from server.core import idempotency
 
     if _writer is None:
@@ -162,6 +213,7 @@ async def commit(
     if added:
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
+    forget_held = await pg_held.held_to_forget(forget_held)
     try:
         async with protection_gate.refusals():
             committed = await pg_memory.commit_versions(
@@ -179,6 +231,10 @@ async def commit(
                 follow_ups=follow_ups,
                 refuse_values=refuse_values,
                 caused=caused,
+                forget_held=forget_held,
+                carry_held=carry_held,
+                admitting=pg_held_admission.unrecorded_ticket(),
+                supersedes_held=supersedes_held,
             )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
@@ -187,6 +243,11 @@ async def commit(
                 "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    if committed.admitted_held:
+        pg_held_admission.mark_recorded()
+    watch = _watch.get()
+    if watch is not None:
+        watch.committed = True
     request_work.note_accepted()
     return committed
 
@@ -538,8 +599,11 @@ async def commit_and_publish(
     *,
     admission: Admission | None = None,
     refuse_values: bool = False,
+    supersedes_held: Sequence[IdentityKey] = (),
 ) -> Committed:
     """`insert_memory_versions` under the Postgres authority, held to its admission."""
-    committed = await commit(rows, admission=admission, refuse_values=refuse_values)
+    committed = await commit(
+        rows, admission=admission, refuse_values=refuse_values, supersedes_held=supersedes_held
+    )
     await publish(committed)
     return committed

@@ -33,7 +33,7 @@ from server.core.hashing import hash_text
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
-from server.memory.app import labels, suite_holds
+from server.memory.app import held_writes, labels, suite_holds
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.labels import LabelSet
@@ -41,7 +41,7 @@ from server.memory.domain.proposal_review import other_name
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
-from server.memory.store import pg_memory, protection_gate, refusals
+from server.memory.store import pg_held, pg_memory, protection_gate, refusals
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
@@ -372,6 +372,28 @@ async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
         raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_value_carried()
 
 
+async def refuse_held_writes(org: str, target: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse a restore that stores a row in `target`'s derived shadow while a write is held
+    to its key in `target` under the row's identity, with the 409 `held_write` a labelled
+    memory.set answers there, before the restore changes anything. A row stored in the
+    target supersedes the writes held to its key; one in the shadow supersedes none, and the
+    held write, sent before the restore, would commit over it once admitted. One read of
+    the writes held to those keys."""
+    if not pg.enabled():
+        return
+    shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
+    if not shadowed:
+        return
+    keys = sorted({str(r["memory_key"]) for r in shadowed})
+    fields = ("agent", "user_id", "session_id", "memory_key")
+    held = {
+        tuple(str(w[f]) for f in fields) for w in await pg_held.writes_held_to(org, target, keys)
+    }
+    for r in shadowed:
+        if tuple(str(r[f]) for f in fields) in held:
+            raise held_writes.held_write_refusal(r)
+
+
 def _batch_rows() -> int:
     """The rows one batch of a restore checks and commits."""
     return settings.pg_restore_batch_rows if pg.enabled() else settings.ch_restore_batch_rows
@@ -420,7 +442,17 @@ async def insert_version_rows(
         nonlocal publish_now
         kept, _ = await without_protected(batch, ch=ch)
         try:
-            await store.insert_memory_versions(kept, ch=ch, publish_now=publish_now, policy=policy)
+            # Each row is the caller's write of its key, as a memory.set is: it supersedes
+            # the writes held to that key. No write is held to the shadow, so a restore
+            # that stores a row there was refused while one is held to the target's key
+            # (`refuse_held_writes`).
+            await store.insert_memory_versions(
+                kept,
+                ch=ch,
+                publish_now=publish_now,
+                policy=policy,
+                supersedes_held=[identity_key(r) for r in kept],
+            )
         except pg_lease.PublicationPending:
             publish_now = False
         except pg_memory.MemoryErased:

@@ -12,10 +12,11 @@ from collections import Counter
 from typing import Any, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -52,7 +53,7 @@ from server.memory.domain.memory_import import (
     repeat_outcome,
     skip_reasons,
 )
-from server.memory.store import categories
+from server.memory.store import categories, pg_held
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -115,6 +116,8 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     sensitivities = {key: input.entries[i].sensitivity for key, i in first.items()}
     valid_tos = {key: input.entries[i].valid_to for key, i in first.items()}
     skip = skip_reasons(heads, content_shas, sensitivities, valid_tos)
+    free = [key for key in first if key not in skip]
+    skip |= await _held_reasons(input, free, content_shas, scope)
     unknown = [key for key, reason in skip.items() if reason == "unknown"]
     if unknown:
         log.warning(
@@ -192,6 +195,25 @@ def _labelled_head(namespace: str, row: dict[str, Any]) -> dict[str, Any]:
         "label_set_id": int(row.get("head_label_set_id") or 0),
         "reach_removed": list(row.get("head_reach_removed") or ()),
     }
+
+
+async def _held_reasons(
+    input: MemoryImportInput, keys: list[str], content_shas: dict[str, str], scope: ReadFilters
+) -> dict[str, Reason]:
+    """Key → why the import leaves `keys`, which hold no version, as they are under
+    Postgres: by the text of the newest write held to the key (`unchanged` when it holds the
+    item's text, else `revised`), of those held under the import's agent and user in the
+    sessions `scope` reads, as the heads are read. Only by its text: what a held write
+    leaves stored is not known before its verdict, and a re-run after it reads the head."""
+    if not pg.enabled() or not keys:
+        return {}
+    out: dict[str, Reason] = {}
+    for w in await pg_held.writes_held_to(input.org, input.namespace, keys):  # oldest first
+        mine = (w["agent"], w["user_id"]) == (input.agent, input.user_id)
+        if mine and row_in_read_scope(scope, w["user_id"], w["session_id"]):
+            key = str(w["memory_key"])
+            out[key] = "unchanged" if w["content_sha256"] == content_shas[key] else "revised"
+    return out
 
 
 async def _write(

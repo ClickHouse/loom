@@ -1,9 +1,9 @@
 """The derived rows of a person erasure in memory, over `speaker_world`: documents built
 from the person's items with their stored revisions, memory and shadow rows with their
 versions (each value stored as `memory.set` stores it, its JSON, a tombstone carrying the
-value it deleted), the preview record's derived rows and runs, and every erase, scrub,
-wait and cache drop a step makes. `DerivedWorld.install` puts it in place of the stores
-`speaker_derived` reads and writes.
+value it deleted), the writes held to their keys, the preview record's derived rows and
+runs, and every erase, scrub, wait and cache drop a step makes. `DerivedWorld.install` puts
+it in place of the stores `speaker_derived` reads and writes.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from server.knowledge.store.document_purge import PurgeResult, RevisionPlan
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import derived_erasure
 from server.memory.domain.lineage import MemoryKey
+from server.memory.store import pg_held
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import ERASURE_ID, NS, ORG, World
 
@@ -78,6 +79,7 @@ class DerivedWorld:
     world: World
     pages: dict[tuple[str, str], Page] = field(default_factory=dict)
     memos: dict[MemoryKey, Memo] = field(default_factory=dict)
+    held: dict[str, tuple[MemoryKey, Any]] = field(default_factory=dict)  # id -> key, value
     calls: list[str] = field(default_factory=list)
     waits: list[dict[str, Any]] = field(default_factory=list)
     wait_rows: list[dict[str, Any]] = field(default_factory=list)
@@ -101,6 +103,10 @@ class DerivedWorld:
         m = Memo((ns, agent, "-", "-", key), list(values), label_set_id=label_set_id)
         self.memos[m.key] = m
         return m
+
+    def hold(self, held_id: str, key: str, value: Any, *, agent: str = "bot") -> None:
+        """A write held to `key` of the wiki under `agent` (the Postgres authority)."""
+        self.held[held_id] = ((WIKI, agent, "-", "-", key), value)
 
     def preview_row(
         self,
@@ -348,6 +354,20 @@ class DerivedWorld:
                         done += 1
             return done
 
+        async def held_writes(
+            org: str, namespace: str, keys: Sequence[str]
+        ) -> list[pg_held.HeldValue]:
+            return [
+                pg_held.HeldValue(i, *k[1:], json.dumps(v))
+                for i, (k, v) in d.held.items()
+                if k[0] == namespace and k[4] in keys
+            ]
+
+        async def erase_held(org: str, held_ids: Sequence[str]) -> int:
+            gone = [i for i in held_ids if d.held.pop(i, None) is not None]
+            d.calls.extend(f"erase_held:{i}" for i in gone)
+            return len(gone)
+
         async def held_documents(
             org: str, ns: str, uris: Sequence[str], *, held: Any = None
         ) -> dict[str, tuple[int, ...]]:
@@ -436,6 +456,8 @@ class DerivedWorld:
         monkeypatch.setattr(speaker_items, "preview_holds_copies", preview_holds_copies)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
+        monkeypatch.setattr(derived_erasure, "held_writes", held_writes)
+        monkeypatch.setattr(derived_erasure, "erase_held", erase_held)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)

@@ -1300,6 +1300,7 @@ class _Run:
 
     async def clear(self, record: Opened) -> RecordOutcome:
         import server.memory.store as memory_repo
+        from server.memory.store import pg_held, protection_gate
 
         body = record.body
         user_id, agent = _axis(body.get("user_id")), _axis(body.get("agent"))
@@ -1311,10 +1312,20 @@ class _Run:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
         try:
             before = datetime.fromisoformat(str(body.get("before")))
+            held = body.get("held_before")
+            held_before = None if held is None else datetime.fromisoformat(str(held))
         except ValueError:
             return "re-issue", "the record holds no time the clear ran at"
         if not self.apply:
             return "would apply", "rows written before the clear"
+        if pg.enabled() and held_before is not None:
+            # The restored copy holds the writes the clear superseded: supersede them and
+            # refuse their text before the tombstones, as the clear did. A record that names
+            # no bound for them cleared none.
+            rule = await protection_gate.of(record.org, record.namespace, ch=self.ch)
+            await pg_held.clear(
+                record.org, record.namespace, user_id, agent, held_before, rule=rule
+            )
         with governance_journal.journalled_by(CLEAR):
             counts = await memory_repo.bulk_tombstone_scope(
                 org=record.org,

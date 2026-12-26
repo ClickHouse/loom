@@ -10,11 +10,12 @@ leaving revokes every token they made before their erasure runs. Under ClickHous
 tokens are read inside the statement from `loom.service_accounts`, which shares the memory's
 store. Under the Postgres authority they are read from it first: the creator is matched on
 the column the server lowers, and a lineage is lowered in Python, each as lowerUTF8 lowers
-it, whatever the database's locale. The heads' writers are matched folded under "C", and a
-writer longer in bytes than in characters, which that fold may leave a capital in, is
-lowered in Python, so a writer is matched as lowerUTF8 matches it there too. Nothing is
-cached and no list is cut. A revoked token whose name a later token took has no row there
-(`ORDER BY (org, name)`), and its writes are not counted.
+it, whatever the database's locale. The writers of the heads and of the writes held for a
+later admission are matched folded under "C", and a writer longer in bytes than in
+characters, which that fold may leave a capital in, is lowered in Python, so a writer is
+matched as lowerUTF8 matches it there too. Nothing is cached and no list is cut. A revoked
+token whose name a later token took has no row there (`ORDER BY (org, name)`), and its
+writes are not counted.
 """
 
 from __future__ import annotations
@@ -61,7 +62,8 @@ async def memories_written_left(
     (`spellings`, lower-cased) or a token they made wrote and filed under another user id,
     deleted ones included, by name, at most `NAMESPACES_MAX`; and whether more namespaces
     hold one. Under the Postgres authority its heads and token rows are read, so a write
-    ClickHouse has not received is counted."""
+    ClickHouse has not received is counted, and so is a write Postgres holds for a later
+    admission, which commits under the writer's account once admitted."""
     if pg.enabled():
         rows = await _pg_counts(org, user_id, spellings, shown)
     else:
@@ -90,36 +92,51 @@ async def memories_written_left(
     return counts[:NAMESPACES_MAX], len(counts) > NAMESPACES_MAX
 
 
-# Whether a head's writer is longer in bytes than in characters: `folded` may leave a
-# capital in it, so the count groups such a head by its writer for Python to match.
-_WIDE = f"octet_length({HEAD_WRITER}) > length({HEAD_WRITER})"
-
-
 async def _pg_counts(
     org: str, user_id: str, spellings: list[str], shown: Shown
 ) -> list[dict[str, Any]]:
     if pg.unstorable((org, user_id)):
         return []
-    held = [w for w in spellings if not pg.unstorable(w)]
-    tokens = await tokens_made(org, held)
+    storable = [w for w in spellings if not pg.unstorable(w)]
+    tokens = await tokens_made(org, storable)
     shown_sql, shown_args = shown.pg_clause(5)
+    heads = _pg_keys_written("loom.memory_current", HEAD_WRITER)
+    held_writes = _pg_keys_written("loom.memory_held_writes", "actor")
+    # A key held beside its head, or held more than once, is one memory: each key's rows
+    # are grouped, whether one of them matched and the wide writers Python matches.
     rows = await pg.fetch(
-        f"SELECT namespace, CASE WHEN {_WIDE} THEN {HEAD_WRITER} END AS wide, count(*) AS n "
-        "FROM loom.memory_current WHERE org = $1 AND user_id <> $2 "
-        f"AND ({pg_names_user(HEAD_WRITER, '$3')} OR {folded(HEAD_WRITER)} = ANY($4::text[]) "
-        f"OR {_WIDE}){shown_sql} GROUP BY namespace, wide",
+        "SELECT namespace, matched, wides, count(*) AS n FROM ("
+        "SELECT namespace, bool_or(wide IS NULL) AS matched, "
+        "array_agg(DISTINCT wide) FILTER (WHERE wide IS NOT NULL) AS wides "
+        f"FROM ({heads}{shown_sql} UNION ALL {held_writes} AND verdict = 'held'{shown_sql}) "
+        "AS w GROUP BY namespace, agent, user_id, session_id, memory_key) AS k "
+        "GROUP BY namespace, matched, wides",
         org,
         user_id,
-        held,
+        storable,
         tokens,
         *shown_args,
     )
-    wanted, made = set(held), set(tokens)
+    wanted, made = set(storable), set(tokens)
     counts: dict[str, int] = {}
     for r in rows:
-        if r["wide"] is None or _wrote(str(r["wide"]), wanted, made):
+        if r["matched"] or any(_wrote(str(w), wanted, made) for w in r["wides"] or ()):
             counts[r["namespace"]] = counts.get(r["namespace"], 0) + int(r["n"])
     return [{"namespace": ns, "n": n} for ns, n in sorted(counts.items())]
+
+
+def _pg_keys_written(table: str, writer: str) -> str:
+    """The keys of `table` filed under another user id whose writer, `writer` folded under
+    "C", is the person or a token they made (`$3`, `$4`), each with the writer (`wide`) when
+    it is longer in bytes than in characters: that fold may leave a capital in it, so such a
+    key is read whatever its writer, for Python to match."""
+    wide = f"octet_length({writer}) > length({writer})"
+    return (
+        "SELECT namespace, agent, user_id, session_id, memory_key, "
+        f"CASE WHEN {wide} THEN {writer} END AS wide FROM {table} "
+        "WHERE org = $1 AND user_id <> $2 "
+        f"AND ({pg_names_user(writer, '$3')} OR {folded(writer)} = ANY($4::text[]) OR {wide})"
+    )
 
 
 def _wrote(actor: str, spellings: set[str], tokens: set[str]) -> bool:

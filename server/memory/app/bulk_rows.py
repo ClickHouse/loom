@@ -203,6 +203,11 @@ class _BulkWriteState:
     # The live row's `_BULK_CARRIED_COLS`, read in the same lookup: its lock gates the
     # per-entry skip, and every written version row carries them forward.
     existing_carried: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Under Postgres, the batch's keys a write is held to (`pg_held.held_keys`). An entry of
+    # one is written even when it restates the stored row: the commit that moves the key's
+    # head supersedes the held write, as a memory.set restatement's does; but not over a
+    # protected memory in a batch the rule judges (`_supersedes_held`).
+    held_write_keys: set[str] = field(default_factory=set)
     # The live rows themselves, from the same read: a revision carries them forward.
     existing_rows: dict[str, MemoryRow] = field(default_factory=dict)
     # The pinned row that holds each key and scope id under another identity, from the same
@@ -581,7 +586,12 @@ def _bulk_skip_gate(
     if restated and state.existing_pinned.get(entry.memory_key) and entry.stage == "undecided":
         _refuse_pinned(state, entry.memory_key, own_id)  # a pin decides (memory.set: 422)
         return True
-    if latest is None and restated and _restates_stored_row(state, entry):
+    if (
+        latest is None
+        and restated
+        and _restates_stored_row(state, entry)
+        and not _supersedes_held(state, entry.memory_key)
+    ):
         state.skipped_unchanged += 1
         state.unchanged[entry.memory_key] = (own_id, entry_sha)
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
@@ -602,6 +612,7 @@ def _bulk_skip_gate(
         # Nor does an entry that says the fact is over: the row it would reinforce still holds.
         and not past_end(None, entry.valid_to)
         and entry.memory_key not in state.existing_sha
+        and entry.memory_key not in state.held_write_keys
         and entry.memory_key not in state.built
         and (keeper is None or keeper.row["memory_id"] != dup.memory_id)
     ):
@@ -641,6 +652,15 @@ def _bulk_skip_gate(
             return True
     # Restated too: the stored hash again over a row its key does not serve is new served text.
     return _refuse_checks_required(state, entry.memory_key, entry_sha)
+
+
+def _supersedes_held(state: _BulkWriteState, key: str) -> bool:
+    """Whether an entry of `key` lands even when it restates the stored row, to supersede a
+    write held to the key: not over a protected memory in a batch the rule judges
+    (`people_only`), whose commit carries that write instead."""
+    return key in state.held_write_keys and not (
+        state.people_only and protection.is_protected(state.existing_rows.get(key))
+    )
 
 
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
@@ -944,9 +964,13 @@ async def _settle_step(
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     pin = bool(row["pinned"]), str(row.get("pinned_by") or "")
+    # Over the key's stored row (`held.step is None`), not one of this batch, the row lands
+    # even unchanged to supersede a write held to the key.
+    supersedes = held.step is None and _supersedes_held(state, str(row["memory_key"]))
     if (
         same_bytes
         and not sets_ttl
+        and not supersedes
         and level == held.level
         and pin == (held.pinned, held.pinned_by)
         and not _says_otherwise(state, step.entry, held, session)

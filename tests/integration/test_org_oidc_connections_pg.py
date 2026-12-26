@@ -199,9 +199,9 @@ async def test_reseal_seals_the_secret_again_under_the_new_root(
     monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
     monkeypatch.setattr(settings, "sealing_secret", "replacement-sealing-root-long-enough-0123")
     key = "loom.org_oidc_connections.client_secret_sealed"
-    # `reseal_postgres` answers a count for each `STORED_PG` column: none of the others
-    # holds a value in this database.
-    others = {f"{c.table}.{c.column}": 0 for c in STORED_PG}
+    # `reseal_postgres` answers a count for each `STORED_PG` column and for the held writes'
+    # signing identities: none of the others holds a value in this database.
+    others = {f"{c.table}.{c.column}": 0 for c in STORED_PG} | {secrets.HELD_WRITES: 0}
     assert key in others
     assert await secrets.reseal_postgres(dry_run=False) == ({**others, key: 1}, {})
     monkeypatch.setattr(settings, "sealing_secret_previous", "")

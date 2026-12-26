@@ -7,7 +7,9 @@ entries a credential lives in (`listed`) and lists each row, never its value, to
 of its owning scope and of the namespaces that use it (docs/features/credentials.md).
 A tracker feed's token is in neither: it is kept in the team's own record database, which
 Loom never reads, and each write of its repository row seals it again
-(`server/tracker/app/github_feed.py`, `_put`).
+(`server/tracker/app/github_feed.py`, `_put`). Nor is a held write's signing key identity
+(`pg_held.SIGNING_COLUMN`): `pg_held.reseal_signing` seals it again one row per statement,
+so the reseal holds one held write's lock at a time.
 """
 
 from __future__ import annotations

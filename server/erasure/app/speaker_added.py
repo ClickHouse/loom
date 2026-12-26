@@ -1423,9 +1423,10 @@ async def _memories(
 ) -> None:
     """Each memory by the id the preview read, with every version, as `speaker.derived`
     erases one: the head at its key tombstoned from the memory authority's read while it
-    carries that id (`derived_erasure.tombstone_id`), then every version of that id
-    redacted. A key deleted and written again since holds another memory, which no
-    preview showed: it is left. One not recorded yet is recorded `erased` before the
+    carries that id, the writes held to its key superseded in the tombstone's commit
+    (`derived_erasure.tombstone_id`), then every version of that id redacted. A key
+    deleted and written again since holds another memory, which no preview showed: it is
+    left. One not recorded yet is recorded `erased` before the
     writes, and again `already_removed` when its id had no live head and no version left
     to redact; a recorded one keeps its outcome. The versions to redact are read for the
     page's memories at once, after the tombstones, and each page of them redacted as it is
