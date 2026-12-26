@@ -436,6 +436,16 @@ the version whose quote it states, to name a decision maker or owner only as a
 and never to infer either. The server builds the line once, so a client shows it and
 never composes one.
 
+Over MCP, the fields a citation copies of the item it matched (`title`, `snippet`,
+`topic`, `tags` and `origin`) and its decision's `source_title`, `speaker`,
+`decision_maker`, `owner` and `line` are fenced as data whatever the class
+([provenance](../features/provenance.md#copied-text-reaching-a-model)): the citation names
+no class of the item or of the row it read the people from, and a decision's title and
+speaker are its source document's words. That covers a document's title taken from its
+live row when the read carried none, and a decision's statement, which is the `snippet`
+when a memory read's row is the item. A decision's `line` is fenced whole, the origin and
+date Loom writes into it included. Over HTTP they are served as built.
+
 ### Citing a document-set statement
 
 An answer cites a SQL result as a fenced `sql` block. A statement that reads document sets
@@ -1160,6 +1170,8 @@ A tool message holds the call's result without the time its read took
   took `LOOM_VECTOR_COLD_READ_MS`);
 - from each `doc_sets` entry: `resolve_ms`;
 - from the `stats` of each call of a live request: `elapsed_ms`;
+- from each part of a composite live call: `elapsed_ms`, and from a live part's result,
+  which is its call's answer, the `elapsed_ms` of its `stats`;
 - nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
   `properties`), whatever its keys are named.
 
@@ -2100,7 +2112,11 @@ cannot be verified gets the 404 of a missing run. So a team's ledger and rules s
 the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
-a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+a newer label replaces the earlier one, and `retracted` takes no note. The operation keeps
+no stored answer for a keyed call (`replays` false): the asker and audience paths admit the
+caller on no namespace a repeat could be checked on, so a repeat runs and the handler
+decides it again; a repeat after a close stores a newer label, which waits again when it
+is a report. The label copies
 the answer's hash and the namespaces it read, and keeps the fingerprint of the online
 judge's definition in force when it was stored, so a label is read against the answer
 and the judge it saw.

@@ -14345,6 +14345,16 @@ fn namespace_list_ontology() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.list_ontology:type_counts"
     );
+    assert_eq!(
+        encoded["files"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.list_ontology:files"
+    );
+    assert_eq!(
+        encoded["files_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.list_ontology:files_truncated"
+    );
 }
 #[test]
 fn namespace_guide_get() {
@@ -14696,6 +14706,90 @@ fn namespace_export_ontology() {
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.export_ontology:audience"
+    );
+}
+#[test]
+fn namespace_plan_ontology() {
+    let value: clickhouse_loom::NamespacePlanOntologyInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"document\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespacePlanOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rows\":[],\"totals\":{},\"plan_sha256\":\"sample\",\"expect\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.plan_ontology:audience"
+    );
+    assert_eq!(
+        encoded["scope_mismatch"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.plan_ontology:scope_mismatch"
+    );
+    assert_eq!(
+        encoded["last_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.plan_ontology:last_applied"
+    );
+    assert_eq!(
+        encoded["first_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.plan_ontology:first_types"
+    );
+    assert_eq!(
+        encoded["types_accepted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.plan_ontology:types_accepted"
+    );
+    assert_eq!(
+        encoded["offered_per_input"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.plan_ontology:offered_per_input"
+    );
+}
+#[test]
+fn namespace_apply_ontology() {
+    let value: clickhouse_loom::NamespaceApplyOntologyInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"document\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceApplyOntologyOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"rows\":[],\"totals\":{},\"plan_sha256\":\"sample\",\"expect\":[],\"applied\":{\"written\":1}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.apply_ontology:audience"
+    );
+    assert_eq!(
+        encoded["scope_mismatch"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.apply_ontology:scope_mismatch"
+    );
+    assert_eq!(
+        encoded["last_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.apply_ontology:last_applied"
+    );
+    assert_eq!(
+        encoded["first_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.apply_ontology:first_types"
+    );
+    assert_eq!(
+        encoded["types_accepted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.apply_ontology:types_accepted"
+    );
+    assert_eq!(
+        encoded["offered_per_input"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.apply_ontology:offered_per_input"
     );
 }
 #[test]

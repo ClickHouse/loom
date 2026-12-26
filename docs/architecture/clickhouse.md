@@ -1530,7 +1530,7 @@ an earlier turn used, or that could not read the budget, leaves the row as it is
 the graphs do not fit, the row says `held`, the staging rows stay and no search reads
 them; once they fit, the build goes on from the phase it was held in. The check counts
 every ready graph of both index tables, one whose turn comes later in the pass among
-them, every graph a build keeps serving, and every index that has been ready and is
+them, every graph a build or a move keeps serving, and every index that has been ready and is
 catching up from a stale stamp: that one keeps its graph and says `ready` again without
 the checks. So of two indexes that fit only apart the first to reach its checks is
 `ready` and the other `held`. A `building` or `held` row, or one failed for the index
@@ -1648,10 +1648,16 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. Once an hour it drops the
-partitions of every namespace that holds index rows and no `method` row, and deletes a
-`build` row that has no `method` row beside it: what a build left that wrote after an
-erasure deleted the namespace's state.
+read the method as `hnsw` may still read the index. A move of a document namespace to
+a scan or to clusters keeps the graph serving until its recall check passes, and its
+partitions are dropped only from that `ready` row
+([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
+checks no move. Once an hour one read of the index table's namespaces finds those that
+hold index rows, each with whether it holds a `method` row. The pass drops the
+partitions of each that holds none, and deletes a `build` row that has no `method` row
+beside it: what a build left that wrote after an erasure deleted the namespace's state.
+It drops too the index partitions of every document namespace among them whose `build`
+row is an `ivf` build's own, 90 s old: no graph a search reads is there.
 
 **Turning the index off for the deployment.**
 `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0` is the switch, a live setting, and it turns
@@ -2569,16 +2575,15 @@ holds one. So no centroid keeps the vector of a row an erasure reaches; a user w
 documents the documents' own retention took as well leaves nothing for an erasure to
 find. The means are read a statement per batch of clusters holding at most 1,000,000
 rows by the generation's counts, whose sort key leads to those clusters' granules alone.
-Each re-centre is counted in
-`loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
-namespace's rows, every generation of its centroids and its `generation` and
-`maintenance` rows under the lease, then the clusters it read from its `recentre` row,
-and `vector_centroids.delete` deletes the centroids again. The clusters an earlier
-release's copy back-fill trained and no read serves, for a namespace whose method is
-not `ivf`, are not re-centred: for each namespace the user step touches, the step
-deletes their centroids, with no hold's filter, as a centroid belongs to no document,
-and then forgets them: the copy's row loses its generation, then a `generation` row is
-emptied but for the ids, so the copy is read as one cluster
+Each re-centre is counted in `loom.vector_ivf.recentres`. A namespace erasure with no
+legal hold deletes the namespace's rows, every generation of its centroids and its
+`generation` and `maintenance` rows under the lease, then the clusters it read from its
+`recentre` row, and `vector_centroids.delete` deletes the centroids again. The clusters
+an earlier release's copy back-fill trained and no read serves, for a namespace whose
+method is not `ivf`, are not re-centred: for each namespace the user step touches, the
+step deletes their centroids, with no hold's filter, as a centroid belongs to no
+document, and then forgets them: the copy's row loses its generation, then a
+`generation` row is emptied but for the ids, so the copy is read as one cluster
 (`vector_copy_state.trained_namespaces`, `forget_clusters`). A saga that stops between
 the two finds the same namespaces again, since their rows still name the generation.
 Under a legal hold, a namespace erasure re-centres every cluster from the rows the hold
@@ -2926,12 +2931,13 @@ copies, by the distance of every pooled hit (`source_ranking.rank`).
   page's keys, as above.
 - The page rule is the one above, with that count in place of the score bits. In
   case 3 one statement keeps the chunks that hold exactly the group's count and orders
-  them by the bare distance, with `LIMIT` the places the group fills. Its short list
-  is 10 rows for each row of the leg's page, whatever part of the page the group
-  fills, at least the codes-first read's own floor and at most 1,000 rows for each
-  place the group fills, which is ClickHouse's largest multiplier: on 5,000 chunks of
-  one key with vectors of 3,072 dimensions around five centres, a multiplier of 3
-  kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
+  them by the bare distance, with `LIMIT` the places the group fills and 10 spare rows
+  for a key whose copy row is stored twice. Its short list is 10 rows for each row of
+  the leg's page, whatever part of the page the group fills, at least the codes-first
+  read's own floor and the statement's `LIMIT`, and at most 1,000 rows for each place
+  the group fills, a cap of Loom's own set at ClickHouse's largest multiplier: on 5,000
+  chunks of one key with vectors of 3,072 dimensions around five centres, a multiplier
+  of 3 kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
   (`tests/integration/test_keys_leg_ch.py`).
 
 A search sends one ranking and at most one group statement for the leg, whatever the
@@ -3672,7 +3678,8 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   a time.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
-  classified there.
+  classified there: by its table, or, when the test cannot read the table (a caller
+  passes it in), by its function with the tables it reaches (`_UNREAD_MUTATIONS`).
 - **Lightweight `UPDATE`s** are listed in the same test, which tells a ClickHouse
   `UPDATE … SET` from a Postgres one by its placeholders and its module. The one there is
   the retention restamp's (`server/erasure/store/retention_restamp.py`), which rewrites
