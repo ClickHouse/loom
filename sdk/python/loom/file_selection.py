@@ -326,13 +326,10 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
-def _python_stub(lines: list[str]) -> bool:
-    """Only a pass or ellipsis alone after an optional docstring marks a stub."""
-    source = "\n".join(lines)
-    if "pass" not in source and "..." not in source:
-        return False
+def _python_stub(lines: list[str], *, complete: bool) -> bool:
+    """Check the function's own statements after an optional docstring."""
     try:
-        nodes = ast.parse(dedent(source)).body
+        nodes = ast.parse(dedent("\n".join(lines))).body
     except (SyntaxError, ValueError, RecursionError):
         # A three-line preview can end inside a signature or expression.
         return False
@@ -340,9 +337,21 @@ def _python_stub(lines: list[str]) -> bool:
         return False
     function = nodes[0]
     body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    if not body:
+        return complete
     if len(body) != 1:
         return False
     stmt = body[0]
+    if isinstance(stmt, ast.Raise):
+        exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+        if isinstance(exc, ast.Name):
+            return exc.id == "NotImplementedError"
+        return (
+            isinstance(exc, ast.Attribute)
+            and exc.attr == "NotImplementedError"
+            and isinstance(exc.value, ast.Name)
+            and exc.value.id == "builtins"
+        )
     return isinstance(stmt, ast.Pass) or (
         isinstance(stmt, ast.Expr)
         and isinstance(stmt.value, ast.Constant)
@@ -385,11 +394,19 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
             not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
         ):
             return None
-        lines = [line.partition("\t")[2] for line in row["body"].split("\n")]
+        lines = [line.partition("\t")[2] for line in row["body"].removesuffix("\n").split("\n")]
+        complete = len(lines) == row["end_line"] - row["start_line"] + 1
         while lines and lines[0].lstrip().startswith("@"):
-            if re.match(r"@(?:\w+\.)*overload\b", lines.pop(0).lstrip()):
+            if re.match(
+                r"@[ \t]*(?:\w+\.)*(?:overload|abstractmethod|abstractproperty)\b",
+                lines.pop(0).lstrip(),
+            ):
                 return None
-        if not lines or not lines[0].rstrip().endswith(":") or _python_stub(lines):
+        if (
+            not lines
+            or not lines[0].rstrip().endswith(":")
+            or _python_stub(lines, complete=complete)
+        ):
             return None
         return _python_names(row)
     if path.endswith(".go"):

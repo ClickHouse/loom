@@ -863,6 +863,11 @@ async def test_a_test_name_cannot_replace_a_function_opening(
     [
         ("pkg/io.py", "pkg.io::read_record", "def read_record(stream):"),
         ("pkg/io.py", "pkg.io::read_record", "def read_record(items: tuple[int, ...]):"),
+        (
+            "pkg/io.py",
+            "pkg.io::read_record",
+            "def read_record(stream):\n    if not stream: raise NotImplementedError()\n    return stream.read()",
+        ),
         ("pkg/io.py", "pkg.io::Reader::record", "    def record(self):"),
         ("pkg/io.py", "pkg.io::Reader::record", "    @property\n    def record(self):"),
         (
@@ -900,6 +905,28 @@ async def test_a_test_name_can_back_a_function_or_method(
         ("pkg.io::read_record", '1\tdef read_record(self):\n2\t    """Read it."""\n3\t    ...'),
         ("pkg.io::read_record", "1\t@overload\n2\tdef read_record(self):"),
         ("pkg.io::read_record", "1\t@typing.overload\n2\tdef read_record(self):"),
+        ("pkg.io::Reader::read_record", "1\t    @abstractmethod\n2\t    def read_record(self):"),
+        (
+            "pkg.io::Reader::read_record",
+            "1\t    @abc.abstractproperty\n2\t    def read_record(self):",
+        ),
+        (
+            "pkg.io::Reader::read_record",
+            "1\t    @abc.abstractmethod\n2\t    def read_record(self):\n3\t        raise NotImplementedError()",
+        ),
+        ("pkg.io::read_record", "1\tdef read_record(stream):\n2\t    raise NotImplementedError"),
+        (
+            "pkg.io::read_record",
+            '1\tdef read_record(stream):\n2\t    raise NotImplementedError("read")',
+        ),
+        (
+            "pkg.io::read_record",
+            "1\tdef read_record(stream):\n2\t    raise builtins.NotImplementedError",
+        ),
+        (
+            "pkg.io::read_record",
+            '1\tdef read_record(stream):\n2\t    """Read it."""\n3\t    raise builtins.NotImplementedError()',
+        ),
         ("pkg.io::read_record", "1\t@cached\n2\tdef read_record(self) {"),
         ("pkg.io::read_record", "1\tfunction read_record(self) {"),
         ("pkg.io::read_record", "1\tdef read_record(self) {"),
@@ -912,6 +939,20 @@ async def test_a_test_cannot_back_an_unverified_python_opening(symbol: str, open
         "Where are partial records skipped?", namespace="code-lib"
     )
     assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize(("end", "expected"), [(2, ()), (4, ("pkg/io.py",))])
+async def test_a_docstring_alone_rules_out_only_a_complete_body(
+    end: int, expected: tuple[str, ...]
+) -> None:
+    preview = _preview_with_tests("pkg/io.py")
+    preview["results"][1].update(
+        end_line=end, body='1\tdef read_record(stream):\n2\t    """Read it."""\n'
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Where are partial records skipped?", namespace="code-lib"
+    )
+    assert result.shortlist == expected
 
 
 async def test_a_mixed_preview_keeps_the_python_suggestion() -> None:
