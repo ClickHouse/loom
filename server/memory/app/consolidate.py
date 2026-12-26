@@ -424,7 +424,9 @@ WHERE m.org = {org:String}
   AND m.user_id = {uid:String}
   AND m.tombstoned_at IS NULL
   AND m.redacted_at IS NULL
-  AND m.status IN ('active', 'duplicate', 'conflicted')
+  -- Exclude conflicted rows until their conflict is resolved so automatic
+  -- consolidation never clears an open conflict or leaves peer pointers dangling.
+  AND m.status IN ('active', 'duplicate')
   AND m.requires_review = 0
   AND m.created_at <= {age_cutoff:DateTime}
   -- an apply reads its cluster's members only; a preview names none and reads them all
@@ -874,6 +876,7 @@ def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
     keeps the hash too)."""
     return (
         hash_text(row.content_sha256) != read_sha
+        or row.status == "conflicted"
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -1147,14 +1150,27 @@ class _Retired(NamedTuple):
     left_live: list[str]
 
 
+class _AllowlistCarry(NamedTuple):
+    """One cluster's post-retirement allowlist carry-forward work."""
+
+    sources: tuple[dict[str, Any], ...]
+    kept: dict[str, Any] | None
+    canonical_key: str
+    canonical_sha256: str
+    now_naive: datetime
+    namespace: str
+
+
 async def _retire_merged(
     ch: Any,
     input: _Identity,
     cluster: list[dict[str, Any]],
     *,
     canonical_key: str,
+    canonical_sha256: str = "",
     now_naive: datetime,
     namespace: str,
+    carry_allowlist: list[_AllowlistCarry] | None = None,
 ) -> _Retired:
     """Tombstone the merged-from rows (except the canonical itself) and answer the ids
     tombstoned, with the keys of those left live beside the summary: held since the
@@ -1285,9 +1301,218 @@ async def _retire_merged(
             ch=ch,
         )
     left = contended | held_ids
+    retired_ids = set(versions)
+    sources = [r for r in cluster if str(r["memory_id"]) in retired_ids]
+    if kept is not None:
+        sources.append(kept)
+    if sources:
+        entry = _AllowlistCarry(
+            sources=tuple(sources),
+            kept=kept,
+            canonical_key=canonical_key,
+            canonical_sha256=canonical_sha256,
+            now_naive=now_naive,
+            namespace=namespace,
+        )
+        if carry_allowlist is not None:
+            carry_allowlist.append(entry)
+        else:
+            await _carry_forward_allowlist_batch(ch, input, [entry])
     return _Retired(
         list(versions), [str(r["memory_key"]) for r in merged_rows if str(r["memory_id"]) in left]
     )
+
+
+async def _carry_forward_allowlist(
+    ch: Any,
+    input: _Identity,
+    cluster: list[dict[str, Any]],
+    *,
+    retired_ids: set[str],
+    kept: dict[str, Any] | None = None,
+    canonical_key: str,
+    canonical_sha256: str,
+    now_naive: datetime,
+    namespace: str,
+) -> None:
+    """Carry forward live conflict-allowlist entries for a single retired cluster."""
+    sources = [r for r in cluster if str(r["memory_id"]) in retired_ids]
+    if kept is not None:
+        sources.append(kept)
+    if not sources:
+        return
+    await _carry_forward_allowlist_batch(
+        ch,
+        input,
+        [
+            _AllowlistCarry(
+                sources=tuple(sources),
+                kept=kept,
+                canonical_key=canonical_key,
+                canonical_sha256=canonical_sha256,
+                now_naive=now_naive,
+                namespace=namespace,
+            )
+        ],
+    )
+
+
+async def _carry_forward_allowlist_batch(
+    ch: Any,
+    input: _Identity,
+    entries: list[_AllowlistCarry],
+) -> None:
+    """Carry forward live conflict-allowlist entries from retired cluster keys (and refresh
+    hash-bound entries on an overwritten `kept` canonical key) onto each cluster's
+    `canonical_key` so earlier human approvals survive consolidation.
+
+    Reconciles both endpoints across all clusters retired in the same pass so concurrent
+    merges of two exempted keys `(old, old2) -> (canon, canon2)` carry `(canon, canon2)`.
+    Reads and writes conflict allowlist rows under each namespace's target name
+    (`target_of(...)`), matching `update.py` for derived shadows. Reads destination
+    exemptions on `canonical_key` even when `kept` is absent so standing key-level
+    exemptions shared across the namespace are never narrowed by hash-bound rows.
+    Fail-open: the canonical writes and retirements already stand."""
+    if not entries:
+        return
+    from server.core.naming import target_of
+    from server.memory.store import conflicts as conflicts_repo
+
+    # Map every key retired or overwritten in this pass (by target namespace) to its
+    # destination summary so both endpoints of an exemption between two concurrently
+    # retiring clusters reconcile to `(canon, canon2)`.
+    retired_to_canon: dict[tuple[str, str], tuple[str, str, str]] = {}
+    for entry in entries:
+        target_ns = target_of(entry.namespace)
+        for r in entry.sources:
+            src_ns = target_of(str(r.get("namespace") or entry.namespace))
+            old_key = str(r["memory_key"])
+            member_sha = hash_text(r.get("content_sha256"))
+            retired_to_canon[(src_ns, old_key)] = (
+                entry.canonical_key,
+                entry.canonical_sha256,
+                member_sha,
+            )
+            if src_ns != target_ns:
+                retired_to_canon[(target_ns, old_key)] = (
+                    entry.canonical_key,
+                    entry.canonical_sha256,
+                    member_sha,
+                )
+
+    peer_cache: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+
+    async def _peers(ns: str, key: str) -> dict[str, tuple[str, str]]:
+        cache_key = (ns, key)
+        if cache_key not in peer_cache:
+            peer_cache[cache_key] = await conflicts_repo.allowlisted_peers(
+                input.org, ns, key, ch=ch
+            )
+        return peer_cache[cache_key]
+
+    existing_key_level: set[tuple[str, tuple[str, str]]] = set()
+    carried_key_level: set[tuple[str, tuple[str, str]]] = set()
+    hash_bound: dict[tuple[str, tuple[str, str]], set[tuple[str, str]]] = {}
+    timestamps: dict[str, datetime] = {}
+
+    try:
+        # Read standing key-level exemptions on each destination key even when `kept` is
+        # absent: conflict allowlists are namespace-wide across users/sessions.
+        for entry in entries:
+            target_ns = target_of(entry.namespace)
+            timestamps.setdefault(target_ns, entry.now_naive)
+            dest_peers = await _peers(target_ns, entry.canonical_key)
+            for peer_key, (canon_sha, peer_sha) in dest_peers.items():
+                if not canon_sha and not peer_sha:
+                    pair = (
+                        (entry.canonical_key, peer_key)
+                        if entry.canonical_key < peer_key
+                        else (peer_key, entry.canonical_key)
+                    )
+                    existing_key_level.add((target_ns, pair))
+
+        for entry in entries:
+            target_ns = target_of(entry.namespace)
+            canonical_key = entry.canonical_key
+            canonical_sha256 = entry.canonical_sha256
+            for r in entry.sources:
+                old_key = str(r["memory_key"])
+                member_sha = hash_text(r.get("content_sha256"))
+                source_ns = target_of(str(r.get("namespace") or entry.namespace))
+                peers = await _peers(source_ns, old_key)
+                for peer_key, (old_sha, peer_sha) in peers.items():
+                    mapped_peer = retired_to_canon.get((target_ns, peer_key))
+                    if mapped_peer is not None:
+                        dst_peer, peer_canon_sha, peer_member_sha = mapped_peer
+                    else:
+                        dst_peer, peer_canon_sha, peer_member_sha = peer_key, "", ""
+                    if dst_peer == canonical_key:
+                        continue
+                    pair = (
+                        (canonical_key, dst_peer)
+                        if canonical_key < dst_peer
+                        else (dst_peer, canonical_key)
+                    )
+                    if conflicts_repo.allowlist_unstorable(input.org, target_ns, *pair):
+                        continue
+                    ns_pair = (target_ns, pair)
+                    if not old_sha and not peer_sha:
+                        carried_key_level.add(ns_pair)
+                    elif not old_sha or not peer_sha:
+                        continue
+                    elif old_sha != member_sha or not canonical_sha256:
+                        continue
+                    elif mapped_peer is not None:
+                        if peer_sha != peer_member_sha or not peer_canon_sha:
+                            continue
+                        hashes = (
+                            (canonical_sha256, peer_canon_sha)
+                            if canonical_key < dst_peer
+                            else (peer_canon_sha, canonical_sha256)
+                        )
+                        hash_bound.setdefault(ns_pair, set()).add(hashes)
+                    else:
+                        hashes = (
+                            (canonical_sha256, peer_sha)
+                            if canonical_key < dst_peer
+                            else (peer_sha, canonical_sha256)
+                        )
+                        hash_bound.setdefault(ns_pair, set()).add(hashes)
+
+        carried: dict[tuple[str, tuple[str, str]], tuple[str, str]] = {}
+        for ns_pair in carried_key_level - existing_key_level:
+            carried[ns_pair] = ("", "")
+        for ns_pair, bindings in hash_bound.items():
+            if ns_pair in existing_key_level or ns_pair in carried:
+                continue
+            if len(bindings) == 1:
+                carried[ns_pair] = next(iter(bindings))
+        if not carried:
+            return
+        actor = writer_actor(fallback="process:consolidation")
+        rows = [
+            {
+                "org": input.org,
+                "namespace": target_ns,
+                "memory_key_a": a,
+                "memory_key_b": b,
+                "allowed_at": timestamps[target_ns],
+                "allowed_by": actor,
+                "reason": "carried forward from memory.consolidate",
+                "tombstoned_at": None,
+                "content_sha256_a": sha_a,
+                "content_sha256_b": sha_b,
+            }
+            for (target_ns, (a, b)), (sha_a, sha_b) in sorted(carried.items())
+        ]
+        await conflicts_repo.allowlist_insert(rows, ch=ch)
+    except Exception as e:  # noqa: BLE001 — fail-open; consolidation already committed
+        log.warning(
+            "memory.consolidate: allowlist carry-forward failed for %s/%s: %s",
+            input.org,
+            input.namespace,
+            error_summary(e),
+        )
 
 
 async def _left_alone(
@@ -1411,6 +1636,7 @@ async def handle_memory_consolidate(
     # updated from coroutines on one event loop, so plain += is safe.
     slots: list[MemoryConsolidateResult | None] = [None] * len(merge_clusters)
     claimed: set[str] = set()  # the summaries' keys, one cluster each
+    carry_entries: list[_AllowlistCarry] = []
     _sem = asyncio.Semaphore(max(1, int(settings.consolidation_merge_concurrency)))
 
     async def _merge_one(slot: int, cluster: list[dict[str, Any]]) -> None:
@@ -1520,8 +1746,10 @@ async def handle_memory_consolidate(
                     input,
                     cluster,
                     canonical_key=canonical_key,
+                    canonical_sha256=str(canonical_row.get("content_sha256") or ""),
                     now_naive=now_naive,
                     namespace=canonical_row["namespace"],
+                    carry_allowlist=carry_entries,
                 )
             await _record_consolidation_run(
                 ch,
@@ -1542,6 +1770,7 @@ async def handle_memory_consolidate(
             )
 
     await asyncio.gather(*[_merge_one(i, c) for i, c in enumerate(merge_clusters)])
+    await _carry_forward_allowlist_batch(ch, input, carry_entries)
     consolidated = [r for r in slots if r is not None]
     out.consolidated = consolidated
     out.tokens_in = tokens_in
