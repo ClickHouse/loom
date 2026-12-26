@@ -1058,6 +1058,40 @@ async def test_a_batch_failed_by_a_provider_outage_is_not_sent_again_a_turn_at_a
 
 
 @pytest.mark.asyncio
+async def test_the_probe_is_never_answered_from_the_embedding_cache(embedder, monkeypatch) -> None:
+    """Fails when the probe reads the process cache: the probe's vector, cached under the org
+    by an earlier probe, would answer for a provider that is down, and the batch would be
+    sent again a turn at a time."""
+    from server.embedding import _cache, _provider
+    from server.knowledge.app import conversations as h
+    from server.observability import genai
+    from server.settings import settings
+
+    probe_key = _cache.batch_key(embedder.model_name, PROBE_TEXT, "dev")
+    calls: list[list[str]] = []
+
+    async def embed_many(texts):
+        cached, misses, _ = _provider.split_cached(embedder.model_name, texts)
+        if not misses:
+            return _provider.filled(cached)
+        calls.append(list(texts))
+        raise _answered(400)
+
+    monkeypatch.setattr(settings, "inference_customer_header", "")
+    monkeypatch.setattr(_cache, "lookup", lambda key: [0.1, 0.2, 0.3] if key == probe_key else None)
+    monkeypatch.setattr(embedder, "embed_many", embed_many)
+    genai.set_identity(org="dev", operation="conversation.append")
+    try:
+        turns = await h._embed_turns(
+            ["a", "b"], org="dev", namespace="x", thread_id="t", msg_ids=["m1", "m2"]
+        )
+    finally:
+        genai._identity.set(None)
+    assert calls == [["a", "b"], [PROBE_TEXT]]
+    assert [t.dim for t in turns] == [0, 0]
+
+
+@pytest.mark.asyncio
 async def test_a_batch_with_one_text_the_provider_never_answers_is_embedded_a_turn_at_a_time(
     embedder, monkeypatch
 ) -> None:

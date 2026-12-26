@@ -156,7 +156,7 @@ def _held_as(run: _Pass, turn: WalkedTurn) -> customer.Attribution:
 
 def _takes(run: _Pass, turn: WalkedTurn) -> bool:
     """Whether the pass takes `turn` at all: its org takes work and its model calls are on.
-    A turn it does not take is stepped past and keeps no vector."""
+    A turn it does not take is passed over."""
     return turn.org not in run.held_orgs and org_registry.takes_work(turn.org, run.refused)
 
 

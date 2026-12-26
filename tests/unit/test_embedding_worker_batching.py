@@ -656,27 +656,6 @@ async def test_texts_never_answered_in_a_row_do_not_stand_for_the_provider() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_probe_inside_a_request_is_never_answered_from_the_embedding_cache(
-    unmetered: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a probe reads the process cache: a request's step after its answer probes
-    under the request's org, where a vector an earlier probe cached would answer for a
-    provider that is down."""
-    from server.embedding import _cache
-
-    class _CachedDown(_Down):
-        async def embed_many(self, texts: list[str]) -> list[list[float]]:
-            results, misses, _ = _provider.split_cached(self.model_name, texts)
-            return _provider.filled(results) if not misses else await super().embed_many(texts)
-
-    monkeypatch.setattr(_cache, "lookup", lambda _key: [1.0, 2.0, 3.0])
-    genai.set_identity(org="acme", namespace="team", operation="conversation.append")
-    e = _CachedDown()
-    assert await Outage().probe(e) is False
-    assert e.calls == [[PROBE_TEXT]]
-
-
-@pytest.mark.asyncio
 async def test_a_text_not_answered_after_an_answered_one_is_probed_again() -> None:
     """The provider answered a text since the last probe, so it may have gone down since."""
     e = _FailsOn("x0", "x1")
