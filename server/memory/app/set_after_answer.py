@@ -73,6 +73,7 @@ from server.memory.app.set_commit import (
 )
 from server.memory.domain import memory_stage
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
@@ -363,11 +364,12 @@ async def _audit_verdict(
     w: _SetWrite, judged: str, *, verdict: str, status: str, peers: list[str]
 ) -> None:
     """The hash-only audit row of a verdict the step landed on the row holding the hash
-    `judged`: the `status` it left and the `peers` it was reached against (the canonical row
-    of a duplicate). The audit row carries the label of each row it names, so a reader the
-    label scope keeps from any of them is not served it, and it leaves out a peer deleted or
-    replaced since the check, whose head the read no longer returns. Never raises: a failed
-    read of the peers drops the audit row, and `audit.emit` counts an insert that fails."""
+    `judged`, which it keeps as the row's receipt does (`receipt_hash`): the `status` it
+    left and the `peers` it was reached against (the canonical row of a duplicate). The
+    audit row carries the label of each row it names, so a reader the label scope keeps from
+    any of them is not served it, and it leaves out a peer deleted or replaced since the
+    check, whose head the read no longer returns. Never raises: a failed read of the peers
+    drops the audit row, and `audit.emit` counts an insert that fails."""
     input = w.input
     try:
         heads = await memory_repo.heads_by_ids_for_write(
@@ -390,7 +392,7 @@ async def _audit_verdict(
         subject={
             "memory_id": w.memory_id,
             "memory_key": input.memory_key,
-            "content_sha256": judged,
+            **receipt_hash({**w.memory_row, "content_sha256": judged}),
             "verdict": verdict,
             "status": status,
             "peers": named,

@@ -296,6 +296,30 @@ async def test_a_duplicate_found_after_the_answer_marks_the_row(
 
 
 @pytest.mark.asyncio
+async def test_a_verdict_row_keeps_no_hash_of_a_row_tagged_high(monkeypatch) -> None:
+    """A row tagged `sensitivity:high` answers before its verdict (its column is not
+    `high`), and its verdict's audit row keeps no content hash, as its receipt keeps none."""
+    ch, calls = _wire(monkeypatch, _duplicate("duplicate"))
+    _heads(monkeypatch, ch, _existing_row())
+    _judged(monkeypatch, landed=True)
+    _reinforced(monkeypatch)
+    out = await write_mod.handle_memory_set(_new(tags=["sensitivity:high"]))
+    assert out.conflict_verdict == "pending"
+    await _steps_ran()
+    [receipt] = [row for row in calls.audit if row["event_type"] == "memory.set"]
+    [row] = _verdict_rows(calls)
+    assert "content_sha256" not in receipt["subject"]
+    assert row["subject"] == {
+        "memory_id": out.memory_id,
+        "memory_key": "release_day",
+        "verdict": "duplicate",
+        "status": "duplicate",
+        "peers": [_PEER_ID],
+        audit_label.FIELD: [],
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outranked", [False, True], ids=["retires", "outranked"])
 async def test_a_refinement_found_after_the_answer_retires_its_peers(
     monkeypatch, outranked: bool

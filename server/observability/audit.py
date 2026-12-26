@@ -67,9 +67,9 @@ def stats() -> dict[str, Any]:
     which writes it), except an op's row a ClickHouse server queued and then failed to
     flush, which only `system.asynchronous_insert_log` records, a `memory.set` receipt that
     was never sent (its row's own insert raised after the row landed, or its write failed or
-    was cancelled before the receipt), a `memory.set.verdict` row whose step was cancelled at
-    shutdown, which its `set.verdict` drop counts, and the record of a `namespace.restore`
-    that raised after its rows were restored, which a retry writes."""
+    was cancelled before the receipt), a `memory.set.verdict` row whose step failed or was
+    cancelled after its verdict landed, which its `set.verdict` drop counts, and the record
+    of a `namespace.restore` that raised after its rows were restored, which a retry writes."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 
