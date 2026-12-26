@@ -560,7 +560,7 @@ def test_the_journal_files() -> None:
         "449_decision_revision_gate.sql",
         "450_memory_vector_key_leg.sql",
         "451_decision_strata.sql",
-        "451_memory_actor_subject_index.sql",
+        "452_memory_actor_subject_index.sql",
     ]
 
 
