@@ -636,8 +636,17 @@ async def test_an_owner_is_not_in_standing_through_a_row_under_it(
     async def reader(org: str, subject: str) -> ReaderIdentity:
         return ReaderIdentity(subject, frozenset(), frozenset())
 
+    async def admitted(subject: str, **_: Any) -> bool:
+        return False
+
+    async def no_cutoffs(spellings: list[str], **_: Any) -> dict[str, int | None]:
+        return {}
+
+    # The account's standing alone decides: nothing else refuses the owner.
     monkeypatch.setattr("server.core.ch.get_client", _Deactivated)
     monkeypatch.setattr(connections, "resolve_reader", reader)
+    monkeypatch.setattr(connections.scim, "refuses_subject", admitted)
+    monkeypatch.setattr(connections.revocation, "cutoffs", no_cutoffs)
     with pytest.raises(connections.OwnerUnavailable):
         await connections._standing("acme", _ADDRESS, 0)
 
