@@ -79,6 +79,7 @@ from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
+from server.memory.store import refusals
 from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
@@ -88,6 +89,7 @@ from server.memory.store.conflict_candidates import (
     pinned_peers_sql,
     written_before,
 )
+from server.memory.store.rows import build_memory_version_row
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -1087,9 +1089,10 @@ async def apply_refines(
     invalid_at now — never deleted; recall drops it, the audit trail and `as_of`
     keep it). Best effort; returns the number of peers superseded. The new row, read
     sequentially, decides: a proposal retires nothing, nor with `expected_sha256` (a verdict
-    reached after the write) a row that is another revision's, and no row retires the peer
-    that retired it since its check. `skip_peer` leaves a peer whose head row it answers True
-    for (the resolver's: revised since it was judged).
+    reached after the write) a row that no longer holds the content judged or was redacted
+    (`takes_verdict`), and no row retires the peer that retired it since its check.
+    `skip_peer` leaves a peer whose head row it answers True for (the resolver's: revised
+    since it was judged).
 
     The peers that did retire are recorded as `memory.auto_supersede`
     (`auto_resolution`): into `record_into` (reason -> entries) when the caller
@@ -1127,7 +1130,7 @@ async def apply_refines(
     # itself would put a lock on every memory.set. One difference: B's own inline check saw
     # a peer active that this then retires, so B's conflict_with can name a superseded row
     # (review queue only).
-    if expected_sha256 and (new_row is None or new_row.content_sha256 != expected_sha256):
+    if expected_sha256 and (new_row is None or not takes_verdict(new_row, expected_sha256)):
         return 0
     # A peer that retired this row since its check stays: two close writes that each refine
     # the other would otherwise leave neither served.
@@ -1434,7 +1437,7 @@ async def mark_judged_write(
 ) -> bool:
     """Land a verdict reached after a write on that row alone, no peer touched:
     `update(row)`'s columns, at its read version + 1, while it is live and still holds
-    `expected_sha256` (`judged_write`). Whether it landed."""
+    the content `expected_sha256` hashes (`judged_write`). Whether it landed."""
     import server.memory.store as memory_repo
 
     judged_skip, version = judged_write(expected_sha256)
@@ -1460,14 +1463,29 @@ def judged_write(
     sha: str,
 ) -> tuple[Callable[[Any], bool] | None, Callable[[Any], dict[str, Any]]]:
     """(skip, version) for `write_versions_by_ids` landing a later verdict on the
-    write it judged: a row of other content is left alone, and the new version is
+    write it judged: a row `takes_verdict` refuses is left alone, and the new version is
     the read's + 1, so a revision committed after the read stays the newest row.
     No-ops without `sha` (an inline verdict, or a row stored without one)."""
     if not sha:
         return None, lambda _row: {}
     return (
-        lambda row: str(getattr(row, "content_sha256", "") or "") != sha,
+        lambda row: not takes_verdict(row, sha),
         lambda row: {"version": int(row.version) + 1},
+    )
+
+
+def takes_verdict(row: Any, sha: str) -> bool:
+    """Whether a verdict on the content `sha` hashes may land on `row`: it holds that
+    content still. A redaction replaces the content and keeps the stored hash."""
+    return row.redacted_at is None and holds_content(row, sha)
+
+
+def holds_content(row: Any, sha: str) -> bool:
+    """Whether `sha` is the row's stored hash, or the hash of its value in its other form:
+    `memory.verify` stores the hash of the value as a read serves it, which differs from
+    the hash of the text where the JSON column renders the object otherwise."""
+    return str(row.content_sha256 or "") == sha or refusals.holds(
+        build_memory_version_row(row), sha
     )
 
 

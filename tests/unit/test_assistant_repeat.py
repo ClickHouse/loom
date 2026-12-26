@@ -284,7 +284,7 @@ def test_the_same_call_twice_in_one_turn_runs_once(monkeypatch: pytest.MonkeyPat
         "How do we roll back?",
         turns=[Turn(calls=[twice, twice]), "Nothing stored in Loom answers this."],
         tools_answer=answer,
-        live=True,
+        progress=True,
     )
     assert [a.get("query") for a in sent].count("rollback") == 1
     assert answer_.state is not None

@@ -20,12 +20,11 @@ from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
 
-from core.turns import QUESTION, TTL, both_passes, in_channel, mention, put, turn
+from core.turns import DM, QUESTION, TTL, both_passes, in_channel, mention, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 THREAD = Target("channel-1", "m1")
-DM = Target.dm("member-1")
 MISCONFIGURED: dict[str, Any] = {
     "code": "AUTH_INSUFFICIENT",
     "message": "the caller cannot read the namespace",
@@ -90,7 +89,8 @@ async def test_a_lost_lease_before_the_answer_posts_nothing_anywhere(
     await backend.lapse_leases()
     assert await store.fence(tid, "replica-b", TTL)  # another replica now holds it
     await runner.run_turn(answering)
-    assert platform.posts == []
+    # Only the progress message the admission pass posted, which the turn's next holder clears.
+    assert [p.payload.entry for p in platform.posts] == ["progress"]
     assert (await turn(store, tid)).lease_holder == "replica-b"
 
 

@@ -1438,6 +1438,7 @@ _SPEAKER_COUNTS = (
     "titles_kept",
     "decisions_purged",
     "decisions_outside_scope",
+    "decisions_person_removed",
     "found_after_preview",
     "name_only_not_erased",
     "deleted_documents_purged",

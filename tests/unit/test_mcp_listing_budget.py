@@ -24,6 +24,7 @@ from server.operations.toolsets import (
     _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
+    SYNTHETIC_TOOL_OPS,
 )
 from server.settings import settings
 from server.transport import mcp_op
@@ -757,11 +758,12 @@ def test_roster_sizes_derive_from_the_registry():
     # `context` lists its ops and `loom_op`, with no code tools and no `loom_activate`:
     # search.query is `loom_search`.
     assert len(_listing("context", True)) == len(_MCP_CONTEXT_OPS) + 1
-    # `all` lists the stable surface plus every curated-tier op.
+    # `all` lists the stable surface plus every curated-tier op; a synthetic tool's op
+    # (`search.query`, `loom_search`) is counted among the synthetic tools.
     visible_all = [
         op
         for op in ALL_OPERATIONS
-        if op.name not in _MCP_HIDDEN_OPS
+        if op.name not in _MCP_HIDDEN_OPS | SYNTHETIC_TOOL_OPS
         and not op.name.startswith("code.")
         and (op.maturity == "stable" or op.name in _MCP_CORE_OPS | _MCP_ATOMIC_OPS)
     ]

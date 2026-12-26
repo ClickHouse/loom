@@ -162,7 +162,7 @@ Replace exact text inside a working-memory block.
 
 Overwrite one working-memory block.
 
-`POST /v1/working_memory.set` · MCP `loom_working_memory_set` · role `writer` · idempotent · stable
+`POST /v1/working_memory.set` · MCP `loom_working_memory_set` · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

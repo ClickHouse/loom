@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -28,7 +28,7 @@ from server.core import (
     request_work,
     tenant_slots,
 )
-from server.core.background import register_deferred_task, retrieve_task
+from server.core.background import gather_or_cancel, register_deferred_task, retrieve_task
 from server.core.ch import (
     BestEffortClaim,
     BestEffortSlots,
@@ -107,12 +107,14 @@ from server.memory.app.get_output import (
 )
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_coverage import id_read_coverage, present_read_coverage
 from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.labels import Pair
@@ -821,6 +823,7 @@ async def handle_memory_get(
             "include_recall_breakdown": input.include_recall_breakdown,
             "include_shared": input.include_shared,
             "include_embedding_models": input.include_embedding_models,
+            "with_entity_types": input.with_entity_types,
         },
     )
 
@@ -848,9 +851,18 @@ async def handle_memory_get(
 
 
 async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
-    """The memory.get op: `handle_memory_get`, and for a key the namespace holds no row of,
-    the caller's own private note under it, else where it looked (`searched`). Only the op
-    answers a note: a handler that reads a team's row in process never gets one."""
+    """The memory.get op: `_memory_get_op`, with what it covered when it read the present
+    (`present_read_coverage`)."""
+    out = await _memory_get_op(input)
+    if out.coverage is None:
+        out.coverage = present_read_coverage(int(out.found))
+    return out
+
+
+async def _memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
+    """`handle_memory_get`, and for a key the namespace holds no row of, the caller's own
+    private note under it, else where it looked (`searched`). Only the op answers a note:
+    a handler that reads a team's row in process never gets one."""
     out = await handle_memory_get(input, fallback_at_once=True)
     if out.found:
         return out
@@ -1159,17 +1171,41 @@ async def _read_flagged_fields(
     input: MemoryGetInput, row: MemoryRow, sha: str, out: MemoryGetOutput
 ) -> None:
     """The fields memory.get answers only when a flag asks, each from one more keyed read
-    about the row it serves."""
-    if input.include_embedding_models and (not input.fields or "embedding_models" in input.fields):
+    about the row it serves; the reads run at once."""
+
+    async def embedding_models() -> None:
         # The vectors of the served row's own key, under the identity the read resolved,
-        # that are of its text; none read for a field list that leaves the field out.
+        # that are of its text.
         out.embedding_models = await vector_models(
             input.org, row.namespace, key_in_namespace(row), sha
         )
-    if input.include_shared:
+
+    async def shared() -> None:
         # Keyed as memory.demote keys the copy it removes: the namespace and the key.
         copy = await fetch_shared(input.org, row.namespace, str(row.memory_key))
         out.shared = copy is not None and copy["tombstoned_at"] is None
+
+    reads: list[Awaitable[None]] = []
+    # None read for a field list that leaves its field out.
+    if input.include_embedding_models and (not input.fields or "embedding_models" in input.fields):
+        reads.append(embedding_models())
+    if input.include_shared:
+        reads.append(shared())
+    if input.with_entity_types and (not input.fields or "entity_types" in input.fields):
+        reads.append(_read_entity_types(out, input.org, row, op="memory.get"))
+    await gather_or_cancel(*reads)
+
+
+async def _read_entity_types(
+    out: MemoryGetOutput | MemoryGetByIdOutput, org: str, row: MemoryRow, *, op: str
+) -> None:
+    """`out.entity_types`: the served type of each entity of `row.entities` that has one,
+    in the namespace that holds the row, from one vote (`facts.memory_entity_types`)."""
+    from server.memory.app.facts import memory_entity_types
+
+    entities = public_entities(row.entities)
+    out.entity_types = await memory_entity_types(org, row.namespace, entities, op=op)
+    out._entity_types_read = True
 
 
 async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
@@ -2868,6 +2904,7 @@ async def handle_memory_get_by_id(
         known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
+        todays={"with_entity_types": input.with_entity_types},
     )
     if instants is not None:
         if in_namespace is not None:
@@ -2954,10 +2991,19 @@ async def handle_memory_get_by_id(
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:
         set_states([out], await read_states("memory.get_by_id", input.org, [row]))
+    if input.with_entity_types and omit_value:
+        # The row's entity names are its content: the answer serves none, so it types none.
+        out.entity_types, out._entity_types_read = {}, True
+    elif input.with_entity_types:
+        await _read_entity_types(out, input.org, row, op="memory.get_by_id")
     return out
 
 
 async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
-    """The memory.get_by_id op: `handle_memory_get_by_id` with what only a reader is served.
-    A correction and a removal request read the row alone."""
-    return await handle_memory_get_by_id(input, to_reader=True)
+    """The memory.get_by_id op: `handle_memory_get_by_id` with what only a reader is served:
+    on a read of the present, what it covered (`id_read_coverage`). A correction and a
+    removal request read the row alone."""
+    out = await handle_memory_get_by_id(input, to_reader=True)
+    if out.coverage is None:
+        out.coverage = id_read_coverage(out.found)
+    return out

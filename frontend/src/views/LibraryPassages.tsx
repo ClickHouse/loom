@@ -25,7 +25,6 @@ import {
   type Coverage,
   type FacetFieldCounts,
   type Identity,
-  type ReadCoverage,
   type ReadCoverageLeg,
   type KnowledgeHit,
   type KnowledgeLive,
@@ -37,7 +36,7 @@ import {
   searchKnowledgeLive,
 } from "../api";
 import { type NewReportSearch, searchReference } from "../api/reports";
-import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
+import { NOT_ANSWERED, pastCoverage, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
 import { AuthorityBadge, CreatedAt, RerankScore } from "../components/ReadEvidence";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -221,11 +220,6 @@ function shortName(uri: string): string {
       .split("/")
       .pop() || uri
   );
-}
-
-/** The block a search at a record time answers; null for any other. */
-function pastCoverage(coverage: Coverage | ReadCoverage | null | undefined): Coverage | null {
-  return coverage && "clock" in coverage ? coverage : null;
 }
 
 /** Where an imported copy is from and how old its text is at most: its source, and

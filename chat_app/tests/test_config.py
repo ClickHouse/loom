@@ -143,6 +143,8 @@ def test_identity_and_limits_load_with_their_defaults(
     per_person = cfg.limits.per_person
     assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
     assert cfg.ui.marks.limited == "hourglass"
+    assert (cfg.threads.history_messages, cfg.threads.dm_message_cap) == (50, 50)
+    assert (cfg.ui.late_reply_after_s, cfg.ui.edit_window_s) == (60, 240)
     # Asking for the unmapped as the app needs no domain list.
     data = {**valid(files), "identity": {"unmapped": "service"}}
     assert load(write(tmp_path, data)).identity.email_domains == []
@@ -163,6 +165,16 @@ def test_identity_and_limits_load_with_their_defaults(
         ),
         ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
         ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+        # Loom takes at most 50 history messages.
+        (
+            {"threads": {"history_messages": 60}},
+            "history_messages_over_cap",
+            "threads.history_messages",
+        ),
+        ({"threads": {"history_messages": 0}}, "out_of_bounds", "threads.history_messages"),
+        ({"threads": {"dm_message_cap": 501}}, "out_of_bounds", "threads.dm_message_cap"),
+        ({"ui": {"late_reply_after_s": 5}}, "out_of_bounds", "ui.late_reply_after_s"),
+        ({"ui": {"edit_window_s": 3601}}, "out_of_bounds", "ui.edit_window_s"),
     ],
 )
 def test_a_limit_out_of_its_bounds_is_refused(
@@ -170,6 +182,21 @@ def test_a_limit_out_of_its_bounds_is_refused(
 ) -> None:
     error = refused(tmp_path, {**valid(files), **change})
     assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    ("marks", "path"),
+    [
+        ({"failed": "eyes"}, "ui.marks.failed"),
+        ({"done": "eyes"}, "ui.marks.done"),
+        ({"done": "x"}, "ui.marks.failed"),
+    ],
+)
+def test_marks_that_replace_one_another_are_refused_when_two_share_a_name(
+    tmp_path: Path, files: dict[str, str], marks: dict[str, str], path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": {"marks": marks}})
+    assert (error.code, error.path) == ("marks_not_distinct", path)
 
 
 def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str]) -> None:
@@ -214,6 +241,36 @@ def test_a_help_pointer_on_one_line_with_no_end_mark_loads(
 ) -> None:
     data = {**valid(files), "ui": {"help_pointer": pointer}}
     assert load(write(tmp_path, data)).ui.help_pointer == pointer
+
+
+@pytest.mark.parametrize("key", ["docs_base_url", "dashboard_url"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "ftp://docs.example.com/loom",
+        "docs.example.com/loom",
+        "https://",
+        "https://reader@docs.example.com/loom",
+        "https://docs.example.com/loom?lang=en",
+        "https://docs.example.com/loom#top",
+        "https://docs.example.com/lo om",
+    ],
+)
+def test_a_link_base_that_is_no_plain_web_url_is_refused(
+    tmp_path: Path, files: dict[str, str], key: str, url: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": {key: url}})
+    assert (error.code, error.path) == ("invalid_value", f"ui.{key}")
+    assert url not in str(error)
+
+
+@pytest.mark.parametrize("key", ["docs_base_url", "dashboard_url"])
+def test_a_link_base_loads_without_its_trailing_slash(
+    tmp_path: Path, files: dict[str, str], key: str
+) -> None:
+    data = {**valid(files), "ui": {key: "https://docs.example.com/loom/"}}
+    assert getattr(load(write(tmp_path, data)).ui, key) == "https://docs.example.com/loom"
 
 
 def test_the_platform_adapter_loads_with_both_credential_files(

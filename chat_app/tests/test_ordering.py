@@ -65,7 +65,7 @@ async def test_a_later_question_waits_for_the_requesters_earlier_one(
     await eventually(lambda: tid(q2) in fake_loom.open_keys())
     assert answered(platform) == [tid(q1)]
     fake_loom.gate.set()
-    await eventually(lambda: len(platform.posts) == 3)
+    await eventually(lambda: len(answered(platform)) == 3)
     order = answered(platform)
     assert order.index(tid(q1)) < order.index(tid(q2))
 
@@ -94,5 +94,5 @@ async def test_the_earlier_question_runs_first(
     await asyncio.sleep(0.6)
     assert tid(later) not in fake_loom.requests
     fake_loom.gate.set()
-    await eventually(lambda: len(platform.posts) == 2)
+    await eventually(lambda: len(answered(platform)) == 2)
     assert answered(platform) == [tid(earlier), tid(later)]

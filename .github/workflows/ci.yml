@@ -126,6 +126,9 @@ jobs:
           python scripts/codegen/sdk_py_gen.py --check
           python scripts/codegen/sdk_py_client_gen.py --check
           python scripts/codegen/sdk_py_admin_gen.py --check
+      # The SDKs that map refusal reasons read these vectors in their tests.
+      - name: generated sdk/testdata/refusal_vectors.json is current
+        run: python scripts/codegen/refusal_vectors.py --check
       # The SDK's copy of the section split, by which `loom docs stale` hashes a
       # checkout's section as the server does, is the server module byte for byte.
       - name: generated loom/_section_split.py is current
@@ -1268,6 +1271,7 @@ jobs:
           pytest -q
           tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
+          tests/integration/test_provider_copy_twin_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
@@ -1525,7 +1529,7 @@ jobs:
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
           # This server's assistant answers with its offline provider (set where it
-          # boots), so the test that asks it a question runs.
+          # boots), so the tests that ask it a question run.
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
@@ -1537,6 +1541,9 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_assistant_answer_set.py
+          tests/integration/test_assistant_live.py
+          tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
@@ -2326,6 +2333,7 @@ jobs:
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
+          tests/integration/test_org_admin_administers_access.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
@@ -2457,6 +2465,7 @@ jobs:
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
           tests/integration/test_chunk_ivf_rows.py
+          tests/integration/test_chunk_vector_writes.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_instance_export_shadows_pg.py

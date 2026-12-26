@@ -71,7 +71,9 @@ class AssistantSettings(BaseModel):
     assistant_enabled: bool = False
     # Model turns, including the final answer; tool calls share a separate total bound.
     assistant_max_steps: int = Field(default=8, ge=1, le=32)
-    # Total host-context and model-selected tool calls allowed in one answer.
+    # Total host-context and model-selected tool calls allowed in one answer: each call
+    # of a live.query request counts as one, and so does a request refused before it is
+    # sent.
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
@@ -99,6 +101,15 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # Charts one answer may declare over its query results; 0 offers no chart tool, and a
+    # declaration past the limit is left out as too_many_charts.
+    assistant_charts_per_answer: Annotated[int, LIVE] = Field(default=2, ge=0, le=8)
+    # Rows one chart may plot: a result with more is refused as too_many_points, which
+    # bounds the answer's payload and the client's drawing.
+    assistant_chart_max_points: Annotated[int, LIVE] = Field(default=1000, ge=10, le=10000)
+    # Series one chart may draw (distinct color values, or an arc's slices); more is refused
+    # as too_many_series.
+    assistant_chart_max_series: Annotated[int, LIVE] = Field(default=5, ge=1, le=20)
     # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes;
     # false sends no marker, and no answer waits on another.
     assistant_prompt_cache: Annotated[bool, LIVE] = True
@@ -143,6 +154,12 @@ class AssistantSettings(BaseModel):
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
         default=32_000, ge=1_000, le=200_000
     )
+    # Characters one answer-feedback note may hold; a longer note is refused (422), never
+    # cut, and 0 refuses every note.
+    answer_feedback_note_chars: Annotated[int, LIVE] = Field(default=2000, ge=0, le=8000)
+    # Days an answer's record and its labels are kept: stamped on each row when written,
+    # and reads also drop rows older than the current value.
+    answer_feedback_retention_days: Annotated[int, LIVE] = Field(default=365, ge=1, le=3650)
 
 
 # ===== Auth ===================================================================
@@ -1952,9 +1969,9 @@ class CodeSettings(BaseModel):
     # Address space (MB) one tree-sitter parse may take; one runs at a time per server process,
     # which holds up to this plus about 170 MB for it. Past it the file is chunks without symbols.
     code_parse_memory_mb: Annotated[int, LIVE] = Field(default=256, ge=128, le=65536)
-    # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+    # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
     # `code_ingest_pass_budget_fraction` keeps a pass under it.
-    code_ingest_max_pass_seconds: int = 900
+    code_ingest_max_pass_seconds: int = Field(default=900, ge=60)
     # Share of the commit phase one oversized commit may take per pass while
     # other entries wait (it is sliced across passes).
     code_ingest_slice_share: float = Field(default=0.5, ge=0.05, le=1.0)
@@ -3483,8 +3500,8 @@ class KnowledgeSettings(BaseModel):
     # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
     # vector_similarity_index_cache_size. 0 turns every index off: no search reads one,
     # no write copies a vector into one and the index workers drop every partition. Set
-    # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
-    # rollback to a build without the indexes.
+    # 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables
+    # to empty before a rollback to a build without the indexes or the staging tables.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.
@@ -3492,7 +3509,6 @@ class KnowledgeSettings(BaseModel):
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
     # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
-    # Each namespace's copy back-fill into the coded copy takes one until it is ready.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3543,9 +3559,8 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
-    # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
-    # most rows of the coded copies one search reads whole.
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
+    # also the most rows of the coded copies one search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
@@ -3729,11 +3744,8 @@ class KnowledgeSettings(BaseModel):
     # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
     # 413 before any of it is stored. A replica holds about five times this in memory at once.
     knowledge_upload_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
-    # Largest original a source worker uploads under its turn's claim (POST
-    # /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with
-    # 413, and a put naming a larger file answers `too_large` before any upload. A replica
-    # holds about five times this in memory while a worker uploads one or a put reads a
-    # transcript original back, apart from the plain uploads: lower it on a small pod.
+    # Largest original a source worker uploads under its turn's claim, in bytes (larger: 413, or
+    # `too_large` to its put); a replica holds five times this while it takes one.
     knowledge_source_worker_max_original_bytes: Annotated[int, LIVE] = Field(
         default=256 * 1024 * 1024, ge=1024 * 1024, le=2 * 1024 * 1024 * 1024
     )
@@ -4118,9 +4130,10 @@ class KnowledgeSettings(BaseModel):
     # The share of the copies of a source assigned to a worker subject that one full turn may
     # retire because its listing no longer names them. A turn that finds more absent retires none
     # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
-    # share of a recording source's copies that its store deletions may remove while it follows
-    # the store: past it, none is removed until following is turned off. A source of fewer than
-    # 20 copies is not held; 1 never holds.
+    # share of a recording source's copies its open store deletions may be while it follows the
+    # store: past it, each governance pass removes none until one finds them within it, and
+    # turning following off cancels them. A source of fewer than 20 copies is not held; 1 never
+    # holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
@@ -4307,7 +4320,9 @@ class KnowledgeSettings(BaseModel):
     # rest are dropped and counted under their rule (`cap`).
     knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
-    # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
+    # 100 past the first 100 costs one more GraphQL query, and the rest count as
+    # `commits_omitted`. A change derives no stored pull request again: each takes the new
+    # bound at its next write.
     knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
     # The boards a github source reads at most, 1 to 500, selected on its repository items;
     # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
@@ -8760,9 +8775,10 @@ class StorageSettings(BaseModel):
     # so one org's backlog delays only itself.
     retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Seconds between the restamp runs of a table restamped by rewriting its parts
-    # (memory_embeddings and chunks, a table without the block-number columns, or every
-    # table where lightweight updates are off); one such run does the daily and the hold
-    # work together.
+    # (memory_embeddings, chunks and chunk_ivf, a table without the block-number
+    # columns, every table where lightweight updates are off, and every table on
+    # ClickHouse 26.12 and later, which refuses a lightweight update of a column a TTL
+    # reads); one such run does the daily and the hold work together.
     retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
     # Seconds between the hold restamps of a table, which restamp the namespaces whose
     # retention was lengthened and empty its hold list. One starts early, never within
@@ -9637,6 +9653,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One agent answer: a model turn per tool call (measured p95 10.7 s, at most 15 s
     # over the deployed qualification).
     "assistant.ask": 30000,
+    # Two reads of one namespace's labels in the window and a cached gate check per
+    # namespace the page names.
+    "assistant.feedback.list": 1000,
+    # A keyed read of the answer row, the labeler's checks and one insert.
+    "assistant.feedback.submit": 400,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.
@@ -11165,6 +11186,20 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "namespaces": precedents of named namespaces too, one more search a namespace, run
     # side by side. Not measured.
     "decision.precedents": {"namespaces": 1200},
+    # "addresses": a decision on two entity addresses, or a revoke of one. In turn: the
+    # fleet and link gates, the namespace's entity kinds, the pair's records and rows, the
+    # aliases two records own, the reader's link scope, up to 1,001 mention rows with their
+    # heads and visibility, then two resolutions of those links side by side (an alias, a
+    # key and a decision read per kind, a context read and a suggestion read); a commit
+    # adds the audit row, the identity key, the decision row, its alias and the suggestion
+    # row. Not measured.
+    "entity.decide": {"addresses": 1000},
+    # "addresses": the history of one entity address: the caller's admin reach, the
+    # namespace's decision window, a page of its decisions beside the suggestions naming
+    # it, the decisions in force on those, and their ends' views (one record read per
+    # kind, the items mentioning a name-only end with their heads and visibility). Not
+    # measured.
+    "entity.history": {"addresses": 600},
     # "anchored": a write whose anchors were resolved on a repository's code index: the
     # parse, the reads of the parse record, the stored anchors and the index, and one
     # insert per table, on top of the write. Not measured.

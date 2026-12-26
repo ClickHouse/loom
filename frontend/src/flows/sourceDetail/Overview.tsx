@@ -389,7 +389,7 @@ export function Overview({
                 : "The documents are not available to you."}
           </p>
         ) : detail.documents.length === 0 ? (
-          <p className="text-sm text-text-muted">No document yet.</p>
+          <p className="text-sm text-text-muted">No document is served now.</p>
         ) : (
           <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
             {detail.documents.map((d) => (

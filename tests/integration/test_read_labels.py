@@ -338,8 +338,9 @@ async def test_a_chat_passage_a_program_wrote_is_machine_authored(
 ) -> None:
     """A thread a monitoring app started and a person answered: its hit cites the app's
     turn and is `machine_authored` on `knowledge.search` and on the `knowledge` section of
-    `search.query`, and a fetch with its turns is too. A fetch of the person's reply alone
-    reads no turn (`chars` takes no `include_turns`) and answers `false`, not known."""
+    `search.query`, and a fetch with its turns is too. A fetch of one turn alone by
+    `chars`, the app's or the person's, reads no turn's author (`chars` takes no
+    `include_turns`) and answers `false`: not known, whatever the range holds."""
     from tests.integration.test_discussion_turns import _write_alert
 
     org, ns = unique_org("read-labels-bot"), f"rl-{uuid.uuid4().hex[:8]}"
@@ -358,12 +359,14 @@ async def test_a_chat_passage_a_program_wrote_is_machine_authored(
     fetch = {**at, "source_uri": uri, "include_turns": True}
     whole = _ok(control_plane_url, viewer, "knowledge.get", fetch)
     assert whole["machine_authored"] is True and whole["_meta"]["ifc"]["machine_authored"] is True
-    (reply,) = [t for t in whole["discussion"]["turns"] if t["author_kind"] == "person"]
-    chars = {"start": reply["char_start"], "end": reply["char_end"]}
-    alone = {**at, "source_uri": uri, "chars": chars}
-    got = _ok(control_plane_url, viewer, "knowledge.get", alone)
-    assert got["machine_authored"] is False, got.get("range")
-    assert got["_meta"]["ifc"]["machine_authored"] is False
+    turns = whole["discussion"]["turns"]
+    assert [t["author_kind"] for t in turns] == ["bot", "person"], turns
+    for turn in turns:
+        chars = {"start": turn["char_start"], "end": turn["char_end"]}
+        alone = {**at, "source_uri": uri, "chars": chars}
+        got = _ok(control_plane_url, viewer, "knowledge.get", alone)
+        assert got["machine_authored"] is False, (turn["author_kind"], got.get("range"))
+        assert got["_meta"]["ifc"]["machine_authored"] is False
 
 
 async def test_a_label_lookup_that_fails_labels_every_item_unknown(

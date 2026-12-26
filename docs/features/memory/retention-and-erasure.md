@@ -392,15 +392,21 @@ directory; the clause then has the same size for any number of namespaces. There
   namespaces at once sets its default instead. Lengthenings made while a table's backfill
   runs are not bounded; if they pass a cap, the table keeps the TTL that names each
   namespace until its restamps empty the list.
-- **A lowering reaches existing rows within about two days.** The `retention_restamp` worker
-  writes a change onto the rows written before it: a lightweight `UPDATE` at most once
-  per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most
-  `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org per run, after a delay
-  that lets every row stamped from the old value land. The recalculation below follows
-  it, and the rows leave at the TTL merge it schedules: about 49 hours at the defaults
-  on `agent_events` and `agent_events_private`, and about 29 on the other tables.
-  `namespace.register` and `org.set_retention` answer the estimate as
-  `retention_applies_by`. Rows written after the change follow it within the cache TTL.
+- **A lowering reaches existing rows within about two days, or about eight on ClickHouse
+  26.12 and later.** The `retention_restamp` worker writes a change onto the rows written
+  before it: a lightweight `UPDATE` at most once per `LOOM_RETENTION_RESTAMP_INTERVAL_S`
+  per table, taking at most `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org
+  per run, after a delay that lets every row stamped from the old value land. ClickHouse
+  26.12 and later refuses a lightweight `UPDATE` of a column a TTL reads, so there the
+  worker rewrites the table's parts instead, one run per
+  `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` per table. The recalculation below follows
+  a lightweight restamp, and the rows leave at the TTL merge it schedules: at the
+  defaults about 49 hours on `agent_events` and `agent_events_private` and about 29 on
+  the other tables. A rewrite records each part's expiry itself, so no recalculation
+  follows it, and the rows leave at the next TTL merge: about 8 days on those two tables
+  and about 7 on the others. `namespace.register` and `org.set_retention` answer the
+  estimate as `retention_applies_by`. Rows written after the change follow it within the
+  cache TTL.
 
 After a namespace's window is shortened and its TTL is on the table, the
 `retention_recalc` worker runs
@@ -1674,7 +1680,16 @@ answers, per namespace:
   retired by the switch and need no action;
 - names the person may appear under, with a count and a sample turn, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
-  quoting them, and how many mentions by other speakers there are;
+  quoting them, and how many mentions by other speakers there are. Each decision is
+  judged over its versions and pending proposals and listed once: among those that quote
+  the person when its current version does, marked `scrub_only` when only an earlier
+  version or a pending proposal does (the erasure keeps it), and among those that name
+  them otherwise, marked `by_field` when a stored record or a pending proposal links the
+  person as owner or decision maker. A decision recorded directly, by another writer than
+  the decision extractor, is marked `kept` in either list: the erasure keeps it whatever
+  it asks, and one whose current version quotes the person keeps that version as
+  written, losing the person's words only from its earlier versions and pending
+  proposals;
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge) that quote the person's words from those items, or only
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
@@ -1749,10 +1764,23 @@ once.
 `erasure.request` with `scope_type` `speaker` erases what a preview answered: the person's
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
-documents, deleted ones for good (they can no longer be restored), and the decisions that
-quote them, in the current text or in an older version. It also erases, with every
-version, the documents, memories and shadow rows built from the person's items whose
-current text quotes the person's words from those items, or, for one its writer deleted,
+documents, deleted ones for good (they can no longer be restored), and the decisions whose
+current version quotes them, in a document's current text or in an older version. A
+decision it keeps (one only an earlier version or a pending proposal quotes, or one that
+only names the person) has those earlier versions' texts and quotes scrubbed and its
+pending proposals that quote or link the person deleted, with its names, status and
+said time kept. Its owner and decision maker name the person too, by their quoted name or
+by the person's keys, so a decision that names them only there is kept unless
+`include_naming_decisions` is set, and the person's keys leave its owner and decision
+maker, so no read resolves it to the person. A decision found only by its owner or
+decision maker in a mirror the erasure includes or, for an org admin, in a namespace its
+preview did not search loses the person's keys and is kept whatever
+`include_naming_decisions` asks: the preview read no owner or decision maker there, so it
+listed none of them
+([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
+It also erases, with every version, the documents, memories and shadow rows built from
+the person's items whose current text quotes the person's words from those items, or,
+for one its writer deleted,
 any version it still stores, and removes from the ones it keeps the earlier versions that
 quote them; `include_naming_decisions` extends both to
 the rows that only name the person. A derived row is judged against the person's words in
@@ -1797,7 +1825,9 @@ again, which keeps your choices. A reply, or a change to
 another author's message, comment or block, never refuses. The erasure also takes the
 accounts its preview found by a participant's stored identity, whatever the request
 names: to spare a Slack member id that is not the person's, preview again with it in
-`left_out_slack_user_ids`. With the ids the request sends it takes at most 20 of each
+`left_out_slack_user_ids`. A GitHub, Linear or Notion user id found that way cannot be left
+out: to spare one, preview again by the person's member ids, user ids or names instead of
+the email. With the ids the request sends it takes at most 20 of each
 kind, and more answer `VALIDATION_FAILED`
 ([speaker erasure](../../architecture/speaker-erasure.md#the-erasure)).
 A request answers 503 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still
@@ -1806,13 +1836,15 @@ runs the release before, and erases nothing: try again in a minute. A request wi
 answers `preview_stale` too: reload the dashboard, or upgrade the CLI or SDK, then preview
 again. A `preview_turns` key is ignored and named in `ignored_args`. The request answers
 `in_progress`; follow it with `erasure.status`, which counts the documents rewritten,
-turns removed, titles rewritten and kept, decisions deleted, documents found after the
+turns removed, titles rewritten and kept, decisions deleted, the kept decisions it
+removed the person from (`decisions_person_removed`), documents found after the
 preview, name-only documents not erased and deleted documents purged, and, once the
 erasure has judged its derived rows, those erased and scrubbed by kind (`derived_erased`,
 `derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
 `erasure.list` answers the same three counts. A row stored in a mirror or whose label
-carries per-item entries is erased the same way but counted only on its mirror line,
-whose `derived` figure a platform admin alone reads in `mirror_lines`. A held derived
+carries per-item entries, and a decision stored in an included mirror, is erased the
+same way but counted only on its mirror line, whose `derived` figure a platform admin
+alone reads in `mirror_lines`. A held derived
 document is erased at its hold's release and counted then, in namespaces you
 administer, where `held_derived` lists those still waiting; one its writer revised
 during the hold loses only the revisions up to the one judged, and is not counted. Its

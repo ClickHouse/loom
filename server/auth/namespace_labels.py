@@ -872,6 +872,75 @@ async def _summary(org: str) -> tuple[Removal, ...] | None:
         raise LabelStateUnavailable() from e
 
 
+async def may_hold_labelled_rows(org: str) -> bool:
+    """Whether a row of `org` may be one that not every reader of its namespace reads: the
+    org holds a removal entry or a label set under a shadow, live or removed, or a set
+    stored in it moved its watermark. Each is stored before the first row that carries it
+    (`labels.record_write`, or in that row's own transaction under Postgres), and an org
+    whose label settings were removed after labelled writes still holds their sets. An
+    erasure of a namespace takes its label state with its rows; a user erasure takes the
+    sets that hold the user's person entry in every shadow of the org and leaves the rows
+    that carry them, so the org's watermark of label sets, which no erasure takes, still
+    answers. The removals are the org's summary as reads keep it (`_removals`), and the
+    sets are kept as `grant_cache.org_value` keeps a value, until a set stored in the org
+    moves its watermark (`_any_set`). True when either cannot be read, or the summary
+    holds more entries than it keeps."""
+    removals = await _removals(org)
+    return removals is None or bool(removals) or await _any_set(org)
+
+
+# The orgs whose label sets this process last failed to read, each with when (monotonic).
+_sets_unread_at: dict[str, float] = {}
+
+
+async def _any_set(org: str) -> bool:
+    """Whether `org` holds a label set (`_load_any_set`), kept per org; True when it cannot
+    be read. A failed read is warned of once until a read succeeds, and is tried again
+    once a watermark poll interval has passed, as `_removals` tries its own."""
+    failed = _sets_unread_at.get(org)
+    if failed is not None and time.monotonic() - failed < settings.acl_watermark_poll_seconds:
+        return True
+    try:
+        held = await grant_cache.org_value(SETS, org, _load_any_set)
+    except Exception as e:  # noqa: BLE001 — label sets that cannot be read count as held
+        if failed is None:
+            log.warning(
+                "label sets of org %s unread: a keyed call's refusal row keeps no argument"
+                " until they are read: %s",
+                log_value(org),
+                error_summary(e),
+            )
+        _sets_unread_at[org] = time.monotonic()
+        return True
+    if _sets_unread_at.pop(org, None) is not None:
+        log.info("label sets of org %s read again", log_value(org))
+    return bool(held)
+
+
+_ANY_SET_SQL: Final = """
+(SELECT 1 AS held FROM loom.label_sets WHERE org = {org:String} LIMIT 1)
+UNION ALL
+(SELECT 1 AS held FROM loom.acl_versions
+ WHERE org = {org:String} AND kind = {kind:String} LIMIT 1)
+"""
+_ANY_SET_PG: Final = (
+    "SELECT EXISTS (SELECT 1 FROM loom.label_sets WHERE org = $1)"
+    " OR EXISTS (SELECT 1 FROM loom.cache_generations WHERE org = $1 AND kind = $2)"
+)
+
+
+async def _load_any_set(org: str) -> bool:
+    """Whether `org` holds a label set under any shadow, removed ones included, as stored
+    now, or a set stored in it moved the org's watermark of `SETS` (`grant_cache.changed`),
+    which outlives a user erasure that takes the org's last sets (from Postgres under its
+    authority)."""
+    if pg.enabled():
+        return bool(await pg.fetchval(_ANY_SET_PG, org, SETS))
+    with ch.query_tag("labels.any_set"), ch.sequential_reads(), ch.decision_reads():
+        rows = await ch.get_client().query_all(_ANY_SET_SQL, {"org": org, "kind": SETS})
+    return bool(rows)
+
+
 # --- The label sets a shadow holds ------------------------------------------------------
 
 

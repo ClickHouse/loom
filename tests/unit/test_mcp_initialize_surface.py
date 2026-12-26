@@ -536,9 +536,14 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     # page of a search ordered by date, `catalog`, sent only when catalogue cards were
     # searched, `namespaces_unread_count`, sent only when the request names namespaces,
     # `audience`, sent only when the read named one, `searched`, sent only when no
-    # section holds a hit, and `facet_counts`, sent only when the request asked for them.
+    # section holds a hit, `facet_counts`, sent only when the request asked for them,
+    # `truncated` and `cut`, sent only on a reply cut to its budget, and `ignored_args`,
+    # sent only when the request named a field this server does not read.
     optional = {
         "applied",
+        "truncated",
+        "cut",
+        "ignored_args",
         "abstain_code",
         "set_changed",
         "catalog",

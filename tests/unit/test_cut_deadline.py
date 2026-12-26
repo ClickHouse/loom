@@ -234,7 +234,7 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     )
     answer = runtime.Answer(ticket.answer_set)
     started = loop.time()
-    chunks = runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS)
+    chunks = runtime._stream(ticket, [], answer, progress=False, options=NO_OPTIONS)
     assert [chunk async for chunk in chunks] == []
     ended = loop.time()
     assert answer.state is not None
@@ -289,7 +289,7 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     answer = runtime.Answer(ticket.answer_set)
     with idle_time(loop, clock):
         with pytest.raises(AssistantUpstreamError) as cut:
-            async for _ in runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS):
+            async for _ in runtime._stream(ticket, [], answer, progress=False, options=NO_OPTIONS):
                 pass
         at = loop.time()
     assert cut.value.extra["reason"] == "deadline"

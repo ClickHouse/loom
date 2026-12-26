@@ -23,7 +23,7 @@ tests:
               job: loom/loom.loom
               table: memory
             exp_annotations:
-              summary: "memory: a retention change is not on the rows written before it after two days"
+              summary: "memory: a retention change is not on the rows written before it after two of the table's restamp intervals"
               description: The oldest retention change memory has not restamped is 2d 1h 59m 59s old, so rows written before it still expire by the old value.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomretentionrestampbehind
   - name: a retention change ten hours old at hour 50
@@ -31,6 +31,15 @@ tests:
     input_series:
       - series: loom_retention_restamp_oldest_change_time_seconds{job="loom/loom.loom",instance="web-1",table="memory"}
         values: 144000x3100
+    alert_rule_test:
+      - eval_time: 50h
+        alertname: LoomRetentionRestampBehind
+        exp_alerts: []
+  - name: a table whose oldest change is inside two of its restamp intervals reports 0
+    interval: 1m
+    input_series:
+      - series: loom_retention_restamp_oldest_change_time_seconds{job="loom/loom.loom",instance="web-1",table="memory"}
+        values: 0x3100
     alert_rule_test:
       - eval_time: 50h
         alertname: LoomRetentionRestampBehind

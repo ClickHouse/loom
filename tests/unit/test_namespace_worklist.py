@@ -2500,6 +2500,51 @@ def test_every_caller_shares_the_read_of_a_kind_that_answers_them_all_the_same(
     assert [_read_number(out) for out in (first, *later)] == [1] + [2] * 39
 
 
+@pytest.mark.parametrize("any_caller", [True, False], ids=["any-caller", "per-caller"])
+def test_calls_under_two_label_scopes_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, any_caller: bool
+) -> None:
+    """Fails when a call is answered by a read made under another label scope: one caller's
+    call for `group:x`, whose scope leaves out rows the caller alone reads, would be served
+    the rows read for the caller alone, whether the kind's read is shared by every caller
+    or by the calls of one."""
+    from server.auth import reach
+    from server.core import label_scope
+
+    _ch([]).install(monkeypatch)
+    entry = "finance#0:default_label"
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        bound = reach.current()
+        hides = bound is not None and bound.audience.kind == "group"
+        return LabelScope(
+            targets=targets, unheld={t: (entry,) for t in targets or ()} if hides else {}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"} if any_caller else ()))
+    alone = reach.Reach(org="o")
+    group = reach.Reach(org="o", audience=reach.Audience("group", "x", "group:x"))
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        with reach.bound(alone):
+            first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        with reach.bound(group):
+            shared = asyncio.create_task(_call())
+        with reach.bound(alone):
+            again = asyncio.create_task(_call())
+        await _asked()
+        # The group's call reads at once; the second call for the caller alone waits for
+        # the read after the first.
+        assert (lister.reads, lister.running) == (2, 1)
+        lister.gate.set()
+        return await asyncio.gather(first, shared, again)
+
+    assert [_read_number(out) for out in asyncio.run(scenario())] == [1, 2, 3]
+
+
 class _Unread:
     """A caller whose role and subject no lister may read."""
 

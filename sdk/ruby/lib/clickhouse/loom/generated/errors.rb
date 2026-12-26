@@ -2006,5 +2006,16 @@ module ClickHouse
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,
     }.freeze
+
+    # Each refusal reason with an error class of its own, by the class's name: an
+    # answer whose code is the class's code and whose reason is listed raises that
+    # class (refusals.rb).
+    REASON_CLASSES = {
+      "delegation_required" => "DelegationRequired",
+      "derivation_required" => "LabelRefused",
+      "derivation_unknown" => "LabelRefused",
+      "derived_from_mirror" => "LabelRefused",
+      "label_too_wide" => "LabelRefused",
+    }.freeze
   end
 end

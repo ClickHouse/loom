@@ -659,7 +659,7 @@ then drop the copy by hand. To keep the change only the copy holds, run
    rebuild --table entity_vectors --columns entity_embedding --chain LZ4
    rebuild --table session_summaries --columns summary_embedding
    rebuild --table conversation_embeddings --columns embedding
-   rebuild --table chunks --columns embedding
+   rebuild --table chunks --columns embedding --plain
    rebuild --table entity_summaries --columns summary_embedding
    rebuild --table code_answers --columns question_embedding
    rebuild --table categories --columns embedding
@@ -669,7 +669,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
    ```
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
-   names every coded table and its vector columns, before you run it. The
+   names every coded table and its vector columns, before you run it. The `chunks` line
+   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
+   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
+   plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
    deployment sets one (its environment, `.env`, the settings file, or a live override),
    pass that value on its line: `LOOM_CODE_SEARCH_CARDS_FETCH_MULTIPLIER` on
@@ -687,7 +691,7 @@ then drop the copy by hand. To keep the change only the copy holds, run
    An empty table is rebuilt too. A table with rows but no real vectors (only the zero
    placeholders of rows without an embedding) fails the recall gate (exit 5) and keeps its
    layout. This query, with the line's first column and the dry run's `dimension <n>`,
-   counts the real vectors the gate can probe (leave out `FINAL` for `chunks`):
+   counts the real vectors the gate can probe:
    `SELECT countIf(length(<column>) = <n> AND arrayExists(x -> x != 0, <column>)) FROM loom.<table> FINAL`.
    Skip this table's line while the query returns 0 on a table with rows. Placeholders
    beside real vectors do not affect the gate. The tool refuses (exit 3), `--dry-run`

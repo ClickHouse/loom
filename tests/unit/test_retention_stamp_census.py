@@ -22,10 +22,6 @@ SERVER = ROOT / "server"
 # INSERT … SELECT into a stamped table, by (file, function): why its rows carry their
 # target's stamps.
 STAMPED_SITES = {
-    ("server/memory/store/vector_index.py", "<module>"): (
-        "the memory index's fill: copies each search document's stamps into the index "
-        "row of the same (org, namespace)"
-    ),
     ("server/knowledge/store/chunks.py", "copy_revision"): (
         "knowledge.move's copy into another namespace: its REPLACE sets the target's stamps"
     ),
@@ -34,8 +30,7 @@ STAMPED_SITES = {
     ),
     ("server/knowledge/store/vector_copy.py", "<module>"): (
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
-        "target's stamps, as the chunk copy sets them; the copy fill copies a namespace's "
-        "own chunks with their stamps"
+        "target's stamps, as the chunk copy sets them"
     ),
 }
 
@@ -83,6 +78,9 @@ COMPUTED_TARGETS = {
         "each rewritten in place"
     ),
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
+    ("server/insights/store/provider_copy_twin.py", "write_copy_page"): (
+        "provider tables: a rebuild's copy twin, from the rows of its chunks twin"
+    ),
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): "provider tables",
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
     ("server/insights/store/provider_staging.py", "create_snapshot"): "copy of source rows",
@@ -134,6 +132,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
     ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
+    ("server/knowledge/store/vector_index.py", "_from_copy"): (
+        "the document index's rows written from the coded copy, into its index table or "
+        "its staging table, neither under namespace retention"
+    ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
     ),
@@ -150,6 +152,10 @@ COMPUTED_TARGETS = {
     ("server/memory/store/restore_backlog.py", "_insert"): (
         "a reconcile's bulk republication: each row of a stamped target joins its "
         "namespace's stamps (`retention_stamps.stamp_rows`), the audit rows carry none"
+    ),
+    ("server/memory/store/vector_index.py", "_fill"): (
+        "the memory index's fill into its index table or its staging table: copies each "
+        "search document's stamps into the row of the same (org, namespace)"
     ),
     ("server/memory/store/webhooks.py", "mark_dead"): "webhook attempts",
     ("server/storage/retention_state.py", "_reset_sql"): (

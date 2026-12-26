@@ -2528,10 +2528,14 @@ class CHClient:
         sized = {c: len(rows[i][c]) for i, c in padded}
         placeholders.unpad(rows, padded)
         await codes_state.refuse_on_fresh_widths(table, rows, since=refused_at)
-        placeholders.pad_rows(table, rows)
+        again = placeholders.pad_rows(table, rows)
         # Compare with the lengths the refused attempt sent, not the reading
-        # before it: a background probe may have published the new width mid-insert.
-        if all(codes_state.stored_width(table, c) == n for c, n in sized.items()):
+        # before it: a background probe may have published the new width mid-insert. A
+        # table padded only once its coded width is read (`placeholders.PAD_WHEN_CODED`)
+        # sent its empty vectors unpadded before that reading.
+        if len(again) <= len(padded) and all(
+            codes_state.stored_width(table, c) == n for c, n in sized.items()
+        ):
             raise refused  # the fresh reading does not explain it
         await self._insert_rows(table, rows, settings, required_columns)
 

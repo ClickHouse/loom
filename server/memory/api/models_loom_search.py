@@ -41,7 +41,9 @@ from server.core.read_envelope import (
     Coverage,
     CoverageView,
     Cut,
+    Envelope,
     NextCall,
+    without_unset_envelope,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_conversations import _ConversationHit
@@ -715,7 +717,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(AudienceEcho, HoldsPrivateNotes):
+class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -753,21 +755,12 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data: dict[str, Any] = handler(self)
-        for key in (
-            "tracker",
-            "live",
-            "catalog",
-            "set_changed",
-            "namespaces_unread_count",
-            "facet_counts",
-        ):
+        # The envelope fields as a `SparseEnvelope` leaves them out: the transport writes
+        # `truncated` and `cut` on a reply it cuts to its budget.
+        data = without_unset_envelope(handler(self))
+        for key in ("tracker", "live", "catalog", "facet_counts", "abstain_code"):
             if data.get(key) is None:
                 data.pop(key, None)
-        if not data.get("applied"):
-            data.pop("applied", None)
-        if data.get("abstain_code") is None:
-            data.pop("abstain_code", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a

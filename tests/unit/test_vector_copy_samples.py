@@ -151,7 +151,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
     )
 
     vectors, cids = await copy_repo.sample_vectors(
-        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, from_copy=True, ch=kept
+        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, ch=kept
     )
 
     assert vectors.dtype == np.float16 and vectors.shape == (4, DIM)
@@ -170,7 +170,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
     assert vectors.shape == (2, DIM) and sorted(cids.tolist()) == [3, 4]
     # a width the rows do not hold samples none
     vectors, cids = await copy_repo.sample_vectors(
-        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, from_copy=True, ch=kept
+        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, ch=kept
     )
     assert vectors.shape == (0, 8) and cids.tolist() == []
 

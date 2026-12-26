@@ -798,19 +798,43 @@ When they cannot be read, the dialog says the change may open imported documents
 offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
-which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out, the labelling of people's writes and the labels; and
-**Vector search**, which holds the **Document vector search** block (a repository's
-namespace has the same tabs, with nothing to set under Governance or Vector search).
-Anyone else reads one pane with no tab bar: General with every field locked and the
-reason, then the vector search method and its state. A field the server does not return,
-as from a server a release behind, is read-only with "This server does not serve this
-setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
-admins and to platform admins (anyone else sees it unavailable with the role it needs), on
-the same four tabs: General and Governance hold the same archive, person grouping, opt-out
-and label fields as a namespace's, saved through `collection.settings_set`, and Answers
-and Vector search have nothing to set yet. A server without `collection.settings_set` is
-said: "This server does not serve collection settings yet."
+which holds the fields below; **Answers**, which holds the default answer set;
+**Governance**, which holds the attribution opt-out, the labelling of people's writes and
+the labels; and **Vector search**, which holds the **Document vector search** block (a
+repository's namespace has the same tabs, with nothing to set under Governance or Vector
+search). Anyone else reads one pane with no tab bar: General with every field locked and
+the reason, then the vector search method and its state. A field the server does not
+return, as from a server a release behind, is read-only with "This server does not serve
+this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
+its admins and to platform admins (anyone else sees it unavailable with the role it
+needs), on the same four tabs: General and Governance hold the same archive, person
+grouping, opt-out and label fields as a namespace's, saved through
+`collection.settings_set`, Answers holds the same default answer set, and Vector search
+has nothing to set yet. A server without `collection.settings_set` is said: "This server
+does not serve collection settings yet."
+
+On both, Answers' **Default answer set** is the namespaces an answer there reads when its
+question names none, each reader seeing only the ones they can read. It lists, as tick
+boxes, the namespaces its admin reads besides the namespace or collection itself: those in
+their namespace list and the collections they read, one shared with them through a parent
+collection, a group or everyone included, read the first time the tab is shown. They are
+grouped as Collections and Personal and working namespaces and named as the Library names
+them, with a filter above a long list. A stored member in neither list stays ticked,
+marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
+belong to or opened, so a namespace they read only through the org is marked too. For an
+admin who reads more than 10,000 collections the tab says only the first 10,000 are
+listed, and a stored collection past them is not marked. Once the set reaches the server's
+limit, the namespace or collection itself counted, every unticked box is unavailable under
+"Up to &lt;limit> namespaces, this namespace included." ("this collection included." on a
+collection's), and a save over the limit says the same. **Save changes** sends the set
+through `namespace.register` or `collection.settings_set`; until every replica runs the
+release that stores it, a save is refused with the upgrade's words, and a server a release
+behind that ignores the field is said, the change kept. Where `namespace.get` served the
+set filtered to the members the caller reads, as it does to the owner completing a
+namespace's registration, who manages it without administering it, and to an admin whose
+admin check it could not read, the set is locked under "Only an admin of the namespace
+changes this set." ("Only an admin of the collection changes this set." on a
+collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -956,7 +980,7 @@ when the server did not take a field of the call. A namespace that follows the c
 default picks the default's own method like any other: no build begins until it is set.
 A method the server refuses now is disabled, and its sentence is under the control.
 Below it the block says the scope's phase with its progress (read again every ten
-seconds while a method the namespace set is being built or its coded copy back-fills)
+seconds while a method the namespace set is being built)
 and the server's sentence, and for a ready graph the recall checked on the namespace's
 own chunks and its size on disk and in memory. Under a ready graph one line adds the
 embedding model and its dimensions, when the index was built and last verified, its
@@ -2887,7 +2911,10 @@ searched ("Searched: Wiki; all sources") and each part it did not search, with i
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
-the sources. While it answers, its working line shows the label of its latest step
+the sources. An answer that charted its query results draws each chart under its text,
+before its sources, with **Show data** to open the chart's values as a table, and a muted
+line for each chart it left out, with why ([charts](../architecture/assistant.md#charts)).
+While it answers, its working line shows the label of its latest step
 ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its
 text starts), or "Answering…" before the first. Under the finished answer the disclosure
 **What it read (n)** opens with a muted line that says what the answer cost and how long it
@@ -3186,6 +3213,34 @@ bar's Ask AI opens the panel, which shows the starters on an empty conversation 
 starts one). An old link to `/memories?section=insights` opens the panel on the audit's
 card, nothing asked.
 
+**Each answer reads a set of namespaces**, and the chip first in the row above the field
+says which: "Reads: &lt;namespace> +2" names the namespace the conversation is about and
+counts the others. It opens a popover, **Namespaces this answer reads**, with that
+namespace ticked and fixed, then a tick box for each other namespace the person reads, as
+the Answers tab lists, groups and names them, with the same filter and limit. It starts
+from the namespace's default answer set within that list, so a default member the list
+does not hold, as a namespace an org admin reads only through the org, is not sent; a
+namespace with no settings stored has no default set, and starts with none. A change goes
+with every later question on that namespace, and is remembered in this browser for that
+person and namespace until **Use default** forgets it; signing out forgets it too, as does
+another person signing in here. Until the namespace's settings, the person's namespaces
+and the collections they read are read, the chip says "Reads: default set" and a question
+sends no set, so the server reads the default one; when one of those reads fails the
+popover says so and offers **Try again**. A question from a person who reads more than
+10,000 collections sends no set either, and the popover says so, since a set picked from
+part of them could leave out a default member. The settings and the collections are read
+again when the panel opens 30 seconds or more after the last read, and after a save of the
+settings in this tab, so a default set, limit or share changed meanwhile is the one the
+next question follows; a read again that fails keeps the last one and the person's choice.
+Against a server a release behind, which reads the namespace alone, the popover offers
+only that namespace. After an answer comes back without the set it read, the popover
+offers only that namespace too, and the answer says so; this lasts until an answer names
+what it read. An answer that left some of its set unread, as namespaces the person cannot
+read or that do not exist, says so under it. A set longer than the server's limit is
+refused with the limit, and a stored default longer than it with Loom's words that an
+admin must shorten it. The chip is absent while the panel cannot ask on the conversation's
+namespace.
+
 **Each question says which page it is asked from**, and shows it: a chip above the field,
 "Includes: Memories", sends one leading line with the question (`Context: Memories page`),
 which the transcript shows as the chip, not as text. The answer reads the line, but the
@@ -3290,13 +3345,15 @@ anywhere. Typing never asks: choosing the option (a click, or Enter while it is 
 asks the question through the assistant as the panel's **Ask** does, in the conversation
 shown when it is about the header's namespace and otherwise in a new one, with the page's
 line (none once the panel's page chip is removed) but without an item **Ask about this** set
-for the panel's field; what is typed in the panel's field stays. A card headed **Ask AI**
+for the panel's field; what is typed in the panel's field stays. It reads the namespace's
+default answer set, never the set the panel's Reads chip picked. A card headed **Ask AI**
 then sits on top of the results, which stay listed under it: the answer's first lines as
 they stream, each citation in them drawn as its number that, once checked, links to its row
 under the card, its working line, and once checked the label and sources the panel shows (on
-a phone, 44 px rows with their text centred); its end is said once in the assistant's live
-region. Its one action, **Continue in chat**, the first option under it, opens the panel on
-that conversation, the question and answer its last turn. A question the card could not ask
+a phone, 44 px rows with their text centred), with the panel's note when some of the set
+went unread; its end is said once in the assistant's live region. Its one action,
+**Continue in chat**, the first option under it, opens the panel on that conversation, the
+question and answer its last turn. A question the card could not ask
 (another answer coming in, or another tab holding the conversation) waits in the panel's
 empty field. Closing the search while it answers leaves it answering: Ask AI shows the
 answer coming in, then ready. Where the chat is not set up, a reason keeps the assistant
@@ -3940,8 +3997,9 @@ conflicted memories, `open_conflicts`, the open conflicts, and `proposals`, the 
 and `memory.proposals` with `count_only` (`total`, the pending proposals). Each counts
 inside the caller's [read scope](../concepts/identities-and-namespaces.md), so a token limited to one user or
 one session counts that user's or session's rows only. A `conflicts.list` count comes from
-the answering replica's cache and is at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S` old (60
-seconds by default) unless the call passes `fresh: true`. HTTP, the SDKs and `loom call`
+the answering replica's cache, kept for each caller and audience apart, and is at most
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S` old (60 seconds by default) unless the call passes
+`fresh: true`. HTTP, the SDKs and `loom call`
 can pass it; the MCP listing does not offer it, so a count read over MCP can be that old.
 `memory.proposals` with `count_only` is not cached.
 `tests/integration/test_review_counts_across_clients.py` reads one scope over HTTP, MCP,
@@ -4686,6 +4744,22 @@ links to the guide for publishing one
 serve the suite operations, as a replica of the
 earlier build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows one
 line saying regression suites are not available, with no action.
+
+## Where to use it
+
+Where a person reaches each operation of this page that is not served the same way
+everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `assistant.feedback.list` ([reference](../reference/operations/assistant.md#assistantfeedbacklist)):
+  the dashboard's client can list a namespace's answer labels, and no page shows them yet;
+  `loom call assistant.feedback.list namespace=<ns> include_notes=true`. Not served over
+  MCP: an admin reads answer labels outside the chat
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
+- `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
+  the dashboard's Ask AI client can send a label, and no control under an answer calls it
+  yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an
+  answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 

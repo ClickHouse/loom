@@ -663,6 +663,10 @@ async def test_the_view_shows_the_last_undo_s_figures_and_who_decided_it(w: Worl
         "expires_at": "",
     }
     assert archive_import.view(w.jobs.of(_done(w).job_id), NOW).undo is None
+    # A user erasure blanks who decided the undo: the view names nobody.
+    key = (ORG, NS, NAME, job.job_id)
+    w.jobs.decisions[key]["undo"] = replace(w.jobs.decisions[key]["undo"], decided_by="")
+    assert archive_import.view(w.jobs.of(job.job_id), NOW).undone_by == ""
 
     # A dry run after the undo counts again; the undo's own count stays with its figures.
     w.jobs.copies[uri].removed_at = NOW

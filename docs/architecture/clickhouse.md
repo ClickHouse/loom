@@ -638,26 +638,27 @@ them, checked and written under one deployment-wide claim; a list that grew past
 the backfill keeps the table on the clause that names each namespace until its restamps
 empty it.
 
-The `retention_restamp` worker writes each change onto the rows written before it, from
-the ledger in `loom.retention_restamps`: a namespace or org default is pending on a table
-while its `retention_changed_at` is later than the change the table last restamped. A run
-starts at most once per `retention_restamp_interval_s` per table (a hold run more often,
+The `retention_restamp` worker writes each change onto the rows written before it, from the
+ledger in `loom.retention_restamps`: a namespace or org default is pending on a table while
+its `retention_changed_at` is later than the change the table last restamped. A run starts
+at most once per `retention_restamp_interval_s` per table (a hold run more often,
 `retention_hold_restamp_interval_s`), waits out the cache cap plus one insert's deadline
 after each change, and takes the orgs in turn. A restamp matches only rows whose stamp
-differs from the new value. On a lightweight-update server it is an `UPDATE … SET` that
-writes a patch part, under a guard of half the table's
+differs from the new value. On a lightweight-update server older than ClickHouse 26.12 it is
+an `UPDATE … SET` that writes a patch part, under a guard of half the table's
 `max_uncompressed_bytes_in_patches`, and the `patch_fold` worker folds the patches into
-their parts within one backup interval; elsewhere,
-on a table without the block-number columns a patch part names its rows by
-([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`,
-`chunks` and `chunk_ivf` where a patch part turns off the codes-first vector read, it is a tagged
-`ALTER … UPDATE` looked for at the next pass. `ch.insert`
-refuses to start an attempt for a batch whose stamps were read longer ago than the
-cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default and run times. The restamp writes no patch part into a
-table while a native backup of its table group runs, nor into a partition with a part that
-an unfinished mutation other than a fold has still to do, which a fold of the patch would
-wait behind. `BACKUP` copies no patch part, so
+their parts within one backup interval. Elsewhere it is a tagged `ALTER … UPDATE` looked for
+at the next pass, one run per `retention_restamp_rewrite_interval_s`: on a server without
+lightweight updates, from 26.12, which refuses a lightweight update of a column a TTL reads
+because a patch part does not recalculate TTL, on a table without the block-number columns a
+patch part names its rows by ([migrations](../development/migrations.md#runner-directives)),
+and on `memory_embeddings`, `chunks` and `chunk_ivf`, where a patch part turns off the
+codes-first vector read. `ch.insert` refuses to start an attempt for a batch whose stamps
+were read longer ago than the cache cap, so the delay covers every stamp of the old value.
+`loom.retention_tables` holds each table's recorded default and run times. The restamp
+writes no patch part into a table while a native backup of its table group runs, nor into a
+partition with a part that an unfinished mutation other than a fold has still to do, which a
+fold of the patch would wait behind. `BACKUP` copies no patch part, so
 [`loom backup run`](../operations/backup-and-recovery.md#patch-parts) folds and probes a
 group's tables before it backs them up.
 
@@ -896,7 +897,11 @@ flush never fails a request; a crash loses the queue.
 - The vector columns of `CODED_TABLES` are `Array(BFloat16)`, coded with `Quantized` or
   plain depending on the install (the Quantized codes bullet below says which).
   Loom's migrations code no other vector column; a table named in `LOOM_CODE_VECTOR_TABLES`
-  keeps the layout and width it was created with. `entity_vectors.entity_embedding` keeps
+  keeps the layout and width it was created with. `chunks.embedding` is created plain:
+  it holds the vectors of access mirrors' and derived shadows' chunks alone, every other
+  document vector being in `chunk_ivf`. An install created before keeps it coded
+  (`CODED_BEFORE`), its writes take the coded width, until
+  `scripts/ops/vector_codec_rebuild.py --plain` rebuilds it plain. `entity_vectors.entity_embedding` keeps
   `LZ4` because its vectors repeat. Coded, it keeps the `LZ4` after `Quantized` only where
   `allow_suspicious_codecs` can be on; where it is held at 0, as on a ClickHouse Cloud
   service by default, the column is stored without it. How to add the chain back is in
@@ -945,7 +950,9 @@ flush never fails a request; a crash loses the queue.
   when each of at least 20 probes keeps at least 0.95 of the exact top hits and their mean
   is at least 0.99 ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
-  `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
+  `embedding_dim = 0` (`server/core/vectors/placeholders.py`). A plain `chunks.embedding`
+  stores an empty array instead, padded only where the column is read as coded
+  (`placeholders.PAD_WHEN_CODED`). Every vector leg filters
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
   scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
@@ -1334,10 +1341,12 @@ publication of an embedding rebuild writes a `reset` for every namespace whose m
 **The index build.** One worker, `knowledge_vector_index`, runs every 60 s
 (`server/knowledge/app/vector_index_build.py`). It is the only writer of the `build`
 slot and the only one that copies a namespace's live chunks into `chunk_vectors`; a move
-and a restore copy the rows of the chunks they make live. On
-that table it issues the fill's `INSERT` and the erasure step's `DROP PARTITION ID`, and
-nothing else: no row delete, no mutation and no `OPTIMIZE`. ClickHouse's own merges
-build the graphs. A pass reads the state table once, one row per
+and a restore copy the rows of the chunks they make live. A build fills and checks a
+staging table of the same columns, keys and index, `chunk_vectors_staging`, which no
+search reads; on the index table, which searches read, it issues the catch-up's and the
+audit's `INSERT`, `REPLACE PARTITION` from the staging table and `DROP PARTITION ID`,
+and nothing else: no row delete, no mutation and no `OPTIMIZE`. A pass reads the state
+table once, one row per
 namespace with every age computed by ClickHouse from its own clock. With no namespace
 whose method is `hnsw` that read is the whole pass, and once an hour a read of the
 table's partition metadata.
@@ -1355,89 +1364,155 @@ and the dead-row bound.
 A `build` row says `queued`, `building`, `held`, `ready`, `failed` or `off`, and its
 `detail` names the `reset`, the model and the width it is of. A namespace whose method
 is `hnsw` is built
-from an empty partition when it has no build, when its build names another reset than
+from an empty staging table when it has no build, when its build names another reset than
 the newest, another model than the serving one or another width than the declared
 index's, when a process below the state table's migration beat since the build was last
 vouched for, when a key is in the partition twice, and when dead rows pass their bound.
 A reset whose drop is still to come belongs to an erasure: the build waits for the
-erasure's second `reset`. The steps, each resumed from the `build` row by whichever
-process runs the next pass:
+erasure's second `reset`. No build moves while a process below the staging tables'
+migration (`IndexSpec.staging_migration`) is live: such a process builds in the index
+table itself. A ready index is still vouched for meanwhile, and its audit begins no
+build: a worn index is built again at its first audit after the gate. A purge request
+waits for the gate unaudited: each pass vouches for the index, finds the request again
+and skips the audit, and the first pass after the gate begins the build. The steps,
+each resumed from the `build` row by whichever process runs the next pass, each logged
+at info when the row first names it:
 
 1. Take a build slot ([the memory budget](#the-vector-index-memory-budget)), then write
    `building`, and nothing more in that turn. Without a free slot the build writes
    `queued` once and waits; the oldest queued build takes the next free slot. Only a
    first build, of an index with no row or one that is `off` or `queued`, takes a slot
    here: a build begun again from a `building`, `held`, `ready` or `failed` row begins
-   at once.
+   at once. A rebuild of a worn index whose stamp is fresh keeps that index serving: the
+   row keeps its graph's figures and its stamp, and each pass vouches for it as for a
+   ready index, reading its parts into those figures, which writers' parts move on,
+   until the build reaches its swap or is an audit period old, whichever comes first.
+   Every other build serves the scan.
 2. Once 31 s have passed since that write and 120 s since the last fill start the row
-   holds, drop every partition of the namespace. The 31 s are the state cache period
-   and a candidate read's time limit: a search that read the `ready` row the write
-   replaced may read the index that long, and a partition dropped sooner would answer
-   it empty or half filled.
-3. Fill: copy the namespace's live chunks of the serving model at the index's width, in
-   batches of about 40,000 chunk rows along `source_uri`, with one
-   `INSERT INTO loom.chunk_vectors SELECT … FROM loom.chunks` each that skips the keys
-   the index holds, at the `background` traffic class's priority. No vector passes
-   through the server and the part is written without its graph. A batch ends on an
-   address, and the statement carries a row limit of one batch, so a document with more
-   chunks than a batch is copied by several statements over the same range before the
-   cursor moves. Before each statement the worker reads the state again, which ends the
-   walk on a newer reset or a changed method, and writes the cursor and the fill start.
-4. Catch up: once the state cache period and a write's time limit (90 s under the
-   defaults) have passed since the later of the method row and the drop, walk the
-   namespace again and copy what a write left out, until one walk copies nothing. The
-   `build` row holds the copied count a walk began with, so whether a walk copied rows
-   is read from the row: a walk that a pass's budget cut, or that a pass ended in the
-   middle of, goes on from its cursor in the next pass, and one whose row counts a
-   copied row is followed by another from the first address. A fill's rows are added
-   to the row at its next write, so the rows of a fill whose pass ended before that
-   write are not counted: a walk whose every fill ended so reads as one that copied
-   nothing. The walk also counts the index: for each batch of addresses the rows, the
-   distinct keys and the dead rows, and after the last address that holds a chunk
-   every row that follows. No statement counts a whole partition.
-5. Wait for ClickHouse's merges to build the graphs. Each pass reads the partition's
-   active parts from `system.parts` and computes the rescoring estimate, the rows a
-   candidate read fetches at full precision: at most 2,560 from a part that holds a
-   graph (sixteen for each of 160 candidates) and every row of a part that holds none.
-   The build goes on when the estimate is under 40,000 rows.
-6. Check, then write `ready`. Every key is in the partition once (the walk's rows equal
-   its distinct keys); otherwise the build starts again. The loaded bytes of every ready
-   graph and this one fit the memory budget, and the org's fit its share; otherwise the
+   holds, drop the namespace's partitions of the staging table, and of the index table
+   all but those of a graph that keeps serving. The 31 s are the state cache period and a
+   candidate read's time limit: a search that read the `ready` row the write replaced
+   may read the index that long, and a partition dropped sooner would answer it empty or
+   half filled.
+3. Fill: copy the namespace's live chunks of the serving model at the index's width
+   into the staging table, in batches of about 40,000 chunk rows along `source_uri`,
+   with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunk_ivf` each,
+   at the `background` traffic class's priority. The statement picks on `loom.chunks`
+   the live chunks whose keys the table lacks and takes each one's vector from its row
+   of the coded copy `loom.chunk_ivf`, joined on the key: a chunk stores no vector of
+   its own once its copy holds it. No vector passes through the server and the part is
+   written without its graph. A batch
+   ends on an address, and the statement carries a row limit of one batch, so a document
+   with more chunks than a batch is copied by several statements over the same range
+   before the cursor moves. Before each statement the worker reads the state again,
+   which ends the walk on a newer reset or a changed method, and writes the cursor and
+   the fill start.
+4. Merge: wait until each partition of the staging table is one part, or its part count
+   has not fallen for 600 s. The table merges a partition that took no insert for a
+   minute into one part (`min_age_to_force_merge_seconds`), and its merges build no
+   graph (`exclude_materialize_skip_indexes_on_merge`), so a graph is built once, on the
+   part a search will read. Then weigh the graphs by the block model of those parts,
+   beside the graph a rebuild keeps serving, against the memory budget and the org's
+   share; past either the build is `held` with the setting it would pass, keeps its
+   staging rows and asks ClickHouse for no graph.
+5. Materialize: send
+   `ALTER TABLE loom.chunk_vectors_staging MATERIALIZE INDEX embedding_hnsw IN PARTITION ID`
+   for each partition, a mutation ClickHouse runs in the background, and read on each
+   pass each partition's mutations created since the build dropped its staging rows (a
+   time read from ClickHouse's clock, which stamps a mutation, whichever store holds the
+   state), then whether every part holds its graph. Both are one statement, so the
+   replica that answers reports its own mutations beside its own parts, and the
+   mutations are a scalar subquery, which ClickHouse runs before the outer query reads
+   the parts: a mutation that ends between the two reads is seen under way, not done
+   beside a part it had not built yet.
+   The row records each partition asked, with the ids of its mutations listed, all done,
+   when it was asked. A mutation that ClickHouse killed, which it flags or, on a
+   MergeTree table, drops from `system.mutations` so that an asked partition lists none
+   but those, or whose attempt still fails an hour after the mutation was created, fails
+   the build with `materialize_failed`; ClickHouse tries an earlier failed attempt
+   again. A partition whose parts lack their graph with none of its mutations under way,
+   never sent or left without a graph by a later merge, is sent again; a partition whose
+   parts all hold theirs is not, and leaves the record: ClickHouse also drops a finished
+   mutation from the list once the table keeps `finished_mutations_to_keep` newer ones,
+   which is no kill.
+6. Verify: the loaded bytes of every ready graph and these, beside the graph a rebuild
+   keeps serving, fit the memory budget, and the org's fit its share; otherwise the
    build is `held` with the setting it would pass, because a graph the cache cannot keep
    is loaded again by every read. Before the first read of the graphs the check measures
    the cache's growth while one candidate read loads them, and keeps it in place of the
-   model when the two agree. Recall holds: 30 stored vectors of the namespace are
-   searched through the candidate statement and by the exact scan of `chunks` without
-   codes, the vector's own chunk left out, and recall@10 reaches 0.97; otherwise the
-   build is `failed` with `recall_check_failed` and the value. The check reads what a
-   search reads: of each vector's 160 candidates it keeps the 20 nearest keys that are
-   not retired. Chunks at one distance from the vector, as the copies of one text under
-   many addresses are, order by key in the candidates and in the exact scan, so a tie is
-   broken the same way in both. Of more such chunks than a read has candidates the graph
-   returns some and the exact scan names others, so the check compares the distances as
-   well: an exact neighbour nearer than the farthest of them is found by its key, and
-   any other kept key that is no farther than the farthest counts for one of the
-   neighbours at that distance. The exact scan names a key once, at its nearest row:
-   `chunks` can hold a key in two live rows, and the index holds it once. A check scores
-   one sample, drawn when it starts. A pass whose budget runs out between two sampled
-   vectors writes the keys still to search and what the others found into the `build`
-   row, and the next pass goes on with those keys while the index holds every one of
-   them; otherwise the check starts again with a new sample. `ready` is written only
-   once every key of one sample was searched.
+   model when the two agree. Recall holds: 30 stored vectors of the staging table are
+   searched through its graphs by the candidate statement and by the exact scan of the
+   coded copy without codes over the keys the staging table holds, the vector's own chunk
+   left out, and recall@10 reaches 0.95; otherwise the build is `failed` with
+   `recall_check_failed` and the value, the audit log records
+   `vector_index.build_failed`, and its staging rows are dropped. A rebuild of a worn
+   index whose stamp was fresh keeps that index's graph serving for an audit period from
+   the build's start; after any other failed build the namespace's searches scan. The
+   check reads what a search reads: of each vector's 160 candidates it keeps the 20
+   nearest keys that are not retired. Chunks at one distance from the vector, as the
+   copies of one text under many addresses are, order by key in the candidates and in
+   the exact scan, so a tie is broken the same way in both. Of more such chunks than a
+   read has candidates the graph returns some and the exact scan names others, so the
+   check compares the distances as well: an exact neighbour nearer than the farthest of
+   them is found by its key, and any other kept key that is no farther than the farthest
+   counts for one of the neighbours at that distance. The exact scan names a key once,
+   at its nearest row: `loom.chunk_ivf` can hold a key in two live rows, and the staging
+   table holds it once. A check scores one sample, drawn when it starts. A pass whose budget
+   runs out between two sampled vectors writes the keys still to search and what the
+   others found into the `build` row, and the next pass goes on with those keys while
+   the staging table holds every one of them; otherwise the check starts again with a
+   new sample.
+7. Replace: a rebuild that kept a graph serving first writes the row with the scan
+   serving and waits 31 s, the state cache period and a candidate read's time limit: a
+   search that read the row before may read that graph that long, and the staging table
+   lacks the rows writers copied into the index table after the fill. Then, with the
+   state still asking for the build, write the row with a fill start, so an erasure's
+   drop waits the swap out; move each partition of the staging table into the index
+   table with
+   `ALTER TABLE loom.chunk_vectors REPLACE PARTITION ID … FROM loom.chunk_vectors_staging`,
+   which swaps a partition's parts at once, graphs and all, drop the index table's
+   partitions of the namespace that the staging table has none for, and drop the
+   staging rows. No search reads the index from the swap to the `ready` row. A pass that
+   finds the `build` row moved on since it read it moves nothing: another pass swapped
+   first. A staging table that no longer holds every partition the check passed, under
+   a row no pass moved on, lost one with no swap, as when the retention TTL of the
+   memory index's staging table expires every row of a partition: the build goes back to
+   the fill, and the graphs a partition lacks and the check run again.
+8. Catch up: once the state cache period and a write's time limit (90 s under the
+   defaults) have passed since the later of the method row and the swap, walk the
+   namespace again and copy into the index table what a write left out, until one walk
+   copies nothing: a write that began before the swap may have put its row in a
+   partition the swap replaced. The `build` row holds the copied count a walk began
+   with, so whether a walk copied rows is read from the row: a walk that a pass's budget
+   cut, or that a pass ended in the middle of, goes on from its cursor in the next pass,
+   and one whose row counts a copied row is followed by another from the first address.
+   A fill's rows are added to the row at its next write, so the rows of a fill whose
+   pass ended before that write are not counted: a walk whose every fill ended so reads
+   as one that copied nothing. The walk also counts the index: for each batch of
+   addresses the rows, the distinct keys and the dead rows, and after the last address
+   that holds a chunk every row that follows. No statement counts a whole partition.
+   Every key is in the partition once (the walk's rows equal its distinct keys);
+   otherwise the build starts again. Then the build writes `ready` with the index
+   serving, and the audit log records `vector_index.method_serving` with the recall.
 
-A build that failed the recall check is left as it is until a newer `reset`: the index
-itself fell short. A held build takes its checks again on every pass that has budget
-left at its turn, because the room the other namespaces' graphs take and the budget
-change with no reset of this namespace. A pass whose budget an earlier turn used, or
-that could not read the budget, leaves the row as it is. While the graphs do not fit,
-the row says `held`, writers keep copying into its partitions and no search reads the
-index; once they fit, the build goes on to the recall check. The check counts every
-ready graph of both index tables, one whose turn comes later in the pass among them,
-and every index that has been ready and is catching up from a stale stamp: that one
-keeps its graph and says `ready` again without the check. So of two indexes that fit
-only apart the first to reach its checks is `ready` and the other `held`. A row that a
-build of the release before this one wrote as `failed` with `cache_too_small` is read
-as `held`.
+A build that failed is left as it is until a newer `reset`: the index itself fell short.
+The graph a rebuild kept serving, under way, held or failed, serves for an audit period
+from the build's start: no pass audits it meanwhile, so its searches then turn to the
+scan, and its build swaps only 31 s after that. A held build takes its checks again on
+every pass that has budget left at its turn, because the room the other namespaces'
+graphs take and the budget change with no reset of this namespace. A pass whose budget
+an earlier turn used, or that could not read the budget, leaves the row as it is. While
+the graphs do not fit, the row says `held`, the staging rows stay and no search reads
+them; once they fit, the build goes on from the phase it was held in. The check counts
+every ready graph of both index tables, one whose turn comes later in the pass among
+them, every graph a build keeps serving, and every index that has been ready and is
+catching up from a stale stamp: that one keeps its graph and says `ready` again without
+the checks. So of two indexes that fit only apart the first to reach its checks is
+`ready` and the other `held`. A `building` or `held` row, or one failed for the index
+cache, that a build of the release before the staging tables wrote begins again in the
+staging table, once no process of that release is live; a row that release failed for
+the recall check stays failed until a newer `reset`. The hourly pass drops the staging
+rows of every namespace whose build is not between its drop and its swap.
 
 A namespace with no live chunk of the serving model builds an empty, `ready` index.
 
@@ -1556,24 +1631,28 @@ while the setting is 0. With the setting above 0 again the build finds `off` bes
 in the statement that inserts the row, and that statement carries over the times of the
 row it replaces, which it reads with sequential consistency. A fill start is therefore
 the time of the replica that ran the insert, and no writer loses a fill start another
-copy of the worker stamped. Two passes that overlap are harmless: the fill copies only
-rows the index lacks, a drop of an empty partition does nothing, and a row two fills
-both inserted fails the uniqueness check.
+copy of the worker stamped. Under the Postgres authority Postgres stamps them from its
+own clock in the statement that writes the row, and the one time a build reads from
+ClickHouse's clock is the bound of its graph mutations (step 5). Two passes that overlap
+are harmless: the fill copies only rows the index lacks, a drop of an empty partition
+does nothing, and a row two fills both inserted fails the uniqueness check.
 
-| Bound                                          | Value                    | Where                                  |
-| ---------------------------------------------- | ------------------------ | -------------------------------------- |
-| the wait from a fill start to a drop           | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
-| the wait from a build's begin to its drop      | 31 s                     | `SEARCH_HOLD_SECONDS`                  |
-| a fill statement's own time limit              | 100 s                    | `FILL_COMMIT_MARGIN_SECONDS`           |
-| rows one fill statement copies                 | at most 40,000           | `FILL_BATCH_ROWS`                      |
-| rescoring estimate under which a build goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
-| recall@10 a build must reach                   | 0.97                     | `RECALL_FLOOR`                         |
-| stamp freshness                                | 10 minutes               | `STAMP_FRESH_SECONDS`                  |
-| audit                                          | hourly                   | `AUDIT_SECONDS`                        |
-| dead rows that start a build                   | 20%, or any after 7 days | `DEAD_ROWS_SHARE`, `DEAD_ROWS_SECONDS` |
-| the budget while its setting is unset          | 80% of the index cache   | `DEFAULT_CACHE_SHARE` (`budget.py`)    |
-| work a pass starts                             | in its first 100 s       | `PASS_BUDGET_SECONDS`                  |
-| pass deadline                                  | 420 s                    | `MAX_PASS_SECONDS`                     |
+| Bound                                         | Value                    | Where                                  |
+| --------------------------------------------- | ------------------------ | -------------------------------------- |
+| the wait from a fill start to a drop          | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
+| the wait from a build's begin to its drop     | 31 s                     | `SEARCH_HOLD_SECONDS`                  |
+| a fill statement's own time limit             | 100 s                    | `FILL_SECONDS`                         |
+| rows one fill statement copies                | at most 40,000           | `FILL_BATCH_ROWS`                      |
+| rescoring estimate under which a read goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
+| recall@10 a build must reach                  | 0.95                     | `RECALL_FLOOR`                         |
+| the wait for the staging table's merges       | 600 s without a fall     | `MERGE_SETTLE_SECONDS`                 |
+| a graphs' mutation attempt that fails a build | an hour after creation   | `MATERIALIZE_FAIL_SECONDS`             |
+| stamp freshness                               | 10 minutes               | `STAMP_FRESH_SECONDS`                  |
+| audit                                         | hourly                   | `AUDIT_SECONDS`                        |
+| dead rows that start a build                  | 20%, or any after 7 days | `DEAD_ROWS_SHARE`, `DEAD_ROWS_SECONDS` |
+| the budget while its setting is unset         | 80% of the index cache   | `DEFAULT_CACHE_SHARE` (`budget.py`)    |
+| work a pass starts                            | in its first 100 s       | `PASS_BUDGET_SECONDS`                  |
+| pass deadline                                 | 420 s                    | `MAX_PASS_SECONDS`                     |
 
 The constants are in `server/core/vectors/index/domain.py` and the build's module; the
 batch size, the spare keys and the dead-row bound are the document index's, in
@@ -1613,8 +1692,10 @@ sends the count back to the model. A held build's row records each new figure, s
 growth refused once is not measured again as nothing after the graph is cached.
 
 The room (`budget.Room`) is the loaded bytes of every graph a search may load, in both
-index tables: each ready index, and each that has been ready and is catching up, as its
-`build` row last recorded them. A build replaces its own figure, never adds it twice.
+index tables: each ready index, each that has been ready and is catching up, and each
+graph a build keeps serving, as its `build` row last recorded them. A build past its
+admission adds its own graphs beside the one it keeps serving, since both stay loaded
+until the swap. A build replaces its own figure, never adds it twice.
 Past the budget the setting it names is `vector_index_memory_budget_bytes`; past
 `vector_index_memory_org_share_max` of it for the build's org, the share's. Only that
 org's builds are held, and its status names only the setting. Each index's pass weighs
@@ -1788,8 +1869,8 @@ among those candidates too, so an index row whose chunk was retired or deleted c
 spare key or a fallback and never a silent miss. A candidate statement that returns
 fewer rows than it was asked for, and fewer than the builds counted when they last
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
-`chunk_vectors` loses rows only by a partition drop, so such an index is empty or being
-filled again. A filtered read whose page is short asks the graph once more at the
+`chunk_vectors` loses rows only by a partition drop or a build's swap, so such an index
+is empty or being built again. A filtered read whose page is short asks the graph once more at the
 ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
 reads every key of that answer the first read did not, so no chunk the first read found
 is served ahead of a nearer one only the refill returned; still short, or with no such
@@ -1992,7 +2073,9 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   `purge_due` rows are Postgres's, which the build's audit reads.
 - The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
-  volume. An index row carries its source row's retention stamps. Under the Postgres
+  volume, and another on `memory_vectors_staging`: a part keeps the TTL facts it was
+  written under when the build moves it into the index table, and a TTL merge selects a
+  part by them. An index row carries its source row's retention stamps. Under the Postgres
   authority neither table has a TTL.
 
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
@@ -2013,13 +2096,14 @@ then drops each partition, as for a document namespace set to `brute_force`.
 `embedding_dim` above 0 and a vector of that length): the chunk's key, its identity
 columns, its label columns, its hidden flag, its retention stamps and its vector, which
 the migrator stores under the `Quantized` codec at the declared width
-([vector storage](#vector-storage)). It is a second column of the `documents` class,
-rebuildable from `chunks`, and a namespace whose method is `ivf` is read through it
+([vector storage](#vector-storage)). It is where the `documents` class's vectors are
+read, and from migration 441 on where they are stored: `chunks` keeps the vectors of an
+access mirror's and a derived shadow's chunks alone. A namespace whose method is `ivf`
+is read through its clusters
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
 of another width (code 190), so a chunk stored without a vector has no copy row. A
-derived shadow's chunks have none either: a search scans a shadow beside whatever reads
-its target ([labels](labels.md#storing-a-labelled-write)), and the back-fill walks no
-shadow.
+derived shadow's chunks have none either: a search scans a shadow's chunks beside
+whatever reads its target ([labels](labels.md#storing-a-labelled-write)).
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -2049,16 +2133,32 @@ stored: the vector copy of its namespace could not be written. Retry the write."
 that went on would leave a live chunk out of the copy. A chunk statement that fails
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
-**The gate.** An erasure of a build without the table has no step for it. A write
-therefore takes copy rows only once every live replica of the deployment runs migration
-361 (`instances.every_live_replica_at`,
-[rolling upgrades rule 694](rolling-upgrades.md#the-rules)). Until then it takes none,
-unless this process has already seen the gate open, or a namespace it writes has a copy
-slot (`copy/documents` in `chunk_vector_state`) or a state that cannot be read: then
-the write refuses with the same 503 and stores nothing. A workers child writes no
-instance row and reads no replica list, so a process with no recent read of the list
-reads it itself, and that read serves its chunk writes for one heartbeat interval and
-opens no other gate of the process.
+**The vector is stored in the copy.** Every chunk write takes its copy rows, with no
+gate: migration 441 applies only once every namespace's copy is complete
+(`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
+during a rolling upgrade, writes and erases the copy too. Once every live replica of
+every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
+`machines.fleet_at_cached` at every write), a chunk row of a
+namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
+an access mirror and a derived shadow) stores an empty `embedding` beside its
+`embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
+the copy rows of the chunks it copies (`vector_copy.keyed_copy_sql`). An access
+mirror's chunks keep their vectors for its per-item read, and a derived shadow's for its
+scans, since it has no copy. A fresh install creates `chunks.embedding` plain; on one
+still coded, the empty array is padded to the coded width once a probe or a refused
+insert read it (`placeholders.PAD_WHEN_CODED`), and
+`scripts/ops/vector_codec_rebuild.py --plain` rebuilds the column plain.
+
+**The clear pass.** The rows written before migration 441 keep their vectors until the
+`chunk_vector_clear` worker empties them, once every live replica runs the migration and
+while `chunks.embedding` is plain: a pass reads the partitions that still hold such a
+vector from the arrays' sizes alone (`chunk_vector_clear.PENDING`), and sends the
+`ALTER TABLE loom.chunks UPDATE embedding = []` of the oldest one, not waited for, only
+while the table has no other unfinished mutation, so an erasure's delete waits behind at
+most one partition, and only once the last clear has been finished for longer than the
+document purge's and the retired-version purge's intervals, so each of them, which ends
+a pass that meets a mutation of the table, runs a pass between two clears. A pass that
+finds none left reads again an hour later.
 
 **Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
 partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's
@@ -2070,25 +2170,28 @@ Retention gives the table the TTL of `chunks` (`LOOM_RETENTION_CHUNKS_DAYS` and 
 namespace's `retention_days`), with no warm tier. A restamp rewrites the stamp columns
 by `ALTER UPDATE` and never writes a patch part, which would turn off a codes-first read
 of the table, and no statement updates the vector.
-At an embedding rebuild's publication the table is published empty at the new width
-(`derive_copy`, [provider reconfiguration](provider-reconfiguration.md#rebuild-staging)),
-`vector_centroids` empty beside it, and the namespaces' `generation`, `copy/documents`,
-`maintenance` and `recentre` state rows are cleared, so each clustered namespace fills
-and trains again and no split plan or recorded cluster names an id of the old copy. The
-`copy/documents` rows are cleared before the tables are swapped too, and the swap waits
-`SEARCH_HOLD_SECONDS` after them, the state cache period and a search's candidate read:
-no search reads a copy as complete once it is empty. Searches read a whole copy only
-once every live replica runs migration 370, whose builds wait so at publication
-([rolling upgrades rule 722](rolling-upgrades.md#the-rules)). A rollback to a build
-without the table empties it and deletes the same four slots' rows
-([rollback](../operations/upgrades.md#rollback)), so the build upgraded to again copies
-and trains every namespace again.
+At an embedding rebuild's publication the table is published at the new width with a
+copy row of every chunk vector the rebuild wrote, each in the fresh tier: each page of
+the `chunks` rebuild writes the copy rows of its new vectors into the copy's twin
+(`provider_copy_twin.write_copy_page`), which the verification counts against them
+([provider reconfiguration](provider-reconfiguration.md#rebuild-staging)).
+`vector_centroids` is published empty beside it, and the namespaces' `generation`,
+`copy/documents`, `maintenance` and `recentre` state rows are cleared, so each clustered
+namespace trains again and no split plan or recorded cluster names an id of the old
+copy. Last, after the views are bound again, the live chunk rows of the new model in the
+namespaces whose vectors are in the copy are counted (`vector_copy_state.recount`), eight
+state writes at a time and for at most `provider_rebuild_backend.RECOUNT_SECONDS`, since
+writers stay drained until the rebuild ends; the daily count writes any row it left. A
+page of the `chunks` rebuild, once every live replica runs migration 441, stages its
+chunks without the vectors its copy rows hold, as a live write stores them, so the
+published `chunks` holds no second copy of them. A rollback to a build without the table empties it and deletes the same
+four slots' rows
+([rollback](../operations/upgrades.md#rollback)).
 
 ### Reads of a chunk's vector
 
-Once a namespace's copy is complete for a query's model, the reads that take a chunk's
-vector take it from the copy: its `copy/documents` row says `ready` and names the model,
-and every live replica runs migration 370 (`vector_copy_fill.read_copies`).
+The reads that take a chunk's vector take it from the copy, for every namespace but a
+derived shadow: from migration 441 on, every namespace's copy is complete.
 
 | Read                                      | From the copy                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2098,7 +2201,7 @@ and every live replica runs migration 370 (`vector_copy_fill.read_copies`).
 | the lexical and exact-key tie groups      | rank the copy rows of the group's chunk keys (`lexical.nearest`)                                                                                                                                                                                                                                                                       |
 | a write's stored-vector lookup            | by the write's addresses and by the namespace-wide probe (`vector_copy.vectors_by_input`)                                                                                                                                                                                                                                              |
 | the near-duplicate check                  | joins the copy rows to the chunks it compares, by key                                                                                                                                                                                                                                                                                  |
-| the `hnsw` build's recall check           | its exact neighbours of a stored vector (`vector_index.EXACT_NEIGHBOURS_IN_COPY`)                                                                                                                                                                                                                                                      |
+| the `hnsw` build's recall check           | its exact neighbours of a stored vector (`vector_index.EXACT_NEIGHBOURS`)                                                                                                                                                                                                                                                              |
 
 A scan applies its scope to the copy rows themselves where they carry every column it
 reads: the label columns, the hidden flag, the user, the session and the address, which
@@ -2148,28 +2251,21 @@ nearest rows are then of chunks the scope no longer holds, such as those of an e
 stopped between its chunk and copy steps, and each deeper ranking would read 16 times as
 many chunk rows.
 
-The copy is ranked codes first where the scan of `chunks` reads codes
-(`lexical.copy_codes`): a `chunks.embedding` created before the server had the codec
-keeps none, and its namespaces' scans stay exact on the coded copy. So the copy ranks or
-measures exactly the rows the chunks' read would, with the same BFloat16 values. A
-namespace has no complete copy while the back-fill walks it or once an embedding rebuild
-emptied it, and a derived shadow never has one. A scan of namespaces whose copies are
-all complete, those whose rows it reads only to count them as withheld from the caller's
-audience included, ranks their copy rows and, beside them, the chunks of their readable
-shadows, merged by distance; a tie group and the near-duplicate check read a readable
-shadow's chunks beside the copy the same way. The lexical leg reads each key's distance
-from its own namespace's copy where that is complete, and with its row elsewhere. A scan
-whose scope names a namespace with no complete copy reads every vector from `chunks`,
-and so does the scan that answers a failed or short read of an index, the clusters or
-the copy, and each scan of that namespace while it is skipped: the copy may be what
-failed. A failed statement of any other read of a complete copy fails that read, as a
-failed statement on `chunks` does
+The copy is ranked codes first where its own column carries the codec, with the same
+BFloat16 values the chunks held. A derived shadow has no copy. A scan, those of the
+namespaces whose rows it reads only to count them as withheld from the caller's audience
+included, ranks the copy rows and, beside them, the chunks of the readable shadows,
+merged by distance; a tie group and the near-duplicate check read a readable shadow's
+chunks beside the copy the same way. The scan that answers a failed or short read of an
+index, the clusters or a whole copy ranks the copy rows too. A failed statement of a
+read of the copy fails that read, as a failed statement on `chunks` does
 ([failure and recovery](failure-and-recovery.md#known-limits)). An access mirror's
-candidate read, the index and copy fills, and the back-fill's count and repair check
-read `chunks.embedding` whatever the copy's state. The fills copy the vectors, and the
-index's take no chunk an erasure stamped, a stamp the copy rows do not carry. The picks,
-counts and checks read only the arrays' sizes (`length(embedding)`, which ClickHouse
-reads from their offsets).
+per-item read ranks its chunks' own vectors. The copies of a revision's vectors into the
+copy or the index read them from the copy rows of the chunk rows they pick
+(`vector_copy.keyed_copy_sql`), joined at the chunk's own width; the index's fill takes
+no chunk an erasure stamped, a stamp the copy rows do not carry. The clear pass's count
+reads only the arrays' sizes (`notEmpty(embedding)`, which ClickHouse reads from their
+offsets).
 `tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one
 composed of fragments included, and each distance from it that a keyed read of the chunk
 rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
@@ -2188,8 +2284,8 @@ cid)`: a unit `Array(Float32)` stored with no codec, the rows the cluster held a
 training, the sample seed and `trained_at`. A generation is written whole by one insert
 and never changed. The namespace's `generation` state row names the one that serves,
 `<generation>:<token>`, with its band, probes, codes multiplier and fresh tier rows in
-its detail, and `trained_at`, when a build or the copy back-fill named it, which a
-re-centre and a split keep. A process loads a generation once per row value and keeps it
+its detail, and `trained_at`, when a build named it, which a re-centre and a split
+keep. A process loads a generation once per row value and keeps it
 (`knowledge.ivf_routers`: 600 s, at most 1 GiB), for its reads' routing and its writes'
 assignment: the reads and writes that miss together share one load, which reads the
 centroids as RowBinary straight into a matrix. The token is drawn by the serve that
@@ -2208,7 +2304,7 @@ waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. Its phases:
 | Phase     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `train`   | Mini-batch spherical k-means, in a thread, on a hash sample of 76 rows a cluster read as RowBinary into float16 rows, for `rows / LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` clusters, at most 32,768 (`router`) and at most what a 1 GiB float16 sample holds (`sample_memory`). It begins with at least 60 s of the pass's budget left. Its k-means++ seeds take at most half the time left, its first step runs whatever the time, and its other steps stop at the pass's deadline; the exact last step runs only when it ends before the deadline. The sample and the seeds are drawn under the generation's number. A first training numbers its clusters above every id the copy holds; a namespace clustered already keeps its ids and moves each centroid to the mean of up to 76 of the rows left in it, sampled by their key's hash at about 152 of each cluster's rows, so a granule with no sampled row is not read for its vectors, and one with no rows left is read as one cluster.                                                                    |
-| `fill`    | Completes the copy for chunk rows written before the copy's gate opened, by address along a cursor, each row with its cluster (`vector_copy_fill.walk`). A batch reads as many rows as a rewrite batch at most, and the cursor stays on its addresses until a read comes back short, so an address of more rows is copied over several batches.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `fill`    | Goes on: the copy holds every row of the namespace. A namespace with no generation is `ready` as one cluster.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rewrite` | Moves the rows of no cluster of the generation (the fresh tier, and the ids of a generation that failed) into their cluster, a batch along a cursor in the table's key order (set, cluster, address, chunk, version), so a batch reads about its own rows of each part: 4,096 rows, fewer past 1,024 dimensions so a batch holds at most 4,194,304 vector values. It inserts each again, then deletes the former rows of consecutive batches together, by literal key and former `cid`, each delete as full as 512 KiB of keys sent as form fields allows, which ClickHouse applies after it answers: each delete is a mutation every part of the table takes. No batch begins while 8 of the namespace's deletes are unapplied: `system.mutations` finds them by a tag term each one carries. Once no row is left, a generation k-means trained is written again under a new number with the same ids, under the clusters lease, each centroid at the mean of up to 76 rows its id holds, which `verify` checks; a retrain's centroids are such means already. |
 | `verify`  | Begins once every delete of the rewrite is applied: until then a moved row is read under both clusters. Then recall@10 of the clustered read, routed and clamped as a search reads it (`ivf.probe_ids`) and asking for the candidates a search of the default page asks for (160), on 30 stored vectors, picked by their key's hash, against an exact scan of the copy. A check the pass's budget cuts keeps its keys and the exact neighbours it scanned in the `build` row and goes on in the next pass. Below 0.95 it doubles the codes multiplier up to 100, then the probes while the fresh tier and the largest clusters of twice the probes stay within the threshold; past both it fails.                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -2234,8 +2330,8 @@ served a generation, which passed its own check, keeps it, and one that served n
 read as one cluster. The failed generation is deleted once no search can still route
 by it, and the serving one never is; a failed build begins again a day after its last
 write, on a new sample. A namespace below the threshold is `ready` with
-`reason: one_cluster` once its copy is complete, and an hourly look begins the build
-again once it has grown past it. No build runs while a process below migration 363 is
+`reason: one_cluster`, and an hourly look begins the build again once it has grown past
+it. No build runs while a process below migration 363 is
 live, nor with the memory budget at `0`.
 
 **Partitions.** A namespace asks for a band at its first training: the lowest of 64, 72,
@@ -2272,10 +2368,9 @@ read in them.
 (`vector_ivf:<org>:<namespace>`, `server/knowledge/app/vector_ivf_maintenance.py`): an
 erasure's re-centre, a split, an assignment, and the build's training, rewrite and
 serve, so none of them writes a row or a centroid back across another's delete. The
-same worker pass, after the builds and the copy back-fill, which leave it the last 20 s
-of the pass's budget, counts each namespace whose clusters are settled (an `ivf` build
-`ready` or `failed`, or an `hnsw` namespace whose copy is `ready`, with a serving
-generation) once an hour into its `maintenance` state row (`fresh_rows`, `oversized`),
+same worker pass, after the builds and the copy count, which leave it the last 20 s of
+the pass's budget, counts each namespace whose clusters are settled (an `ivf` build
+`ready` or `failed`, or an `hnsw` namespace, with a serving generation) once an hour into its `maintenance` state row (`fresh_rows`, `oversized`),
 which the status reads. It reads the namespace's state rows and its build again under
 the lease, so a build begun earlier in the same pass is left alone, and first re-centres
 the clusters a purge recorded (below);
@@ -2320,8 +2415,8 @@ with no band keeps every row in its shared bucket.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
 `build` row and reads the state again, and stops at a newer reset. The
-`chunk_ivf.recentre` step waits out every fill of the index builds and of the copy
-back-fill that began before `chunks.supersede` ended. Then, for each namespace that
+`chunk_ivf.recentre` step waits out every fill of the index builds that began before
+`chunks.supersede` ended. Then, for each namespace that
 holds an erased row, under its clusters lease (60 s at most, or the step fails and runs
 again): each cluster of the serving generation that holds an erased row moves to the
 mean of its rows left, read while the erased rows are still there and leaving them out,
@@ -2335,8 +2430,8 @@ that holds a generation other than the serving one. A step that stops anywhere f
 erased rows again and runs the same sequence, or finds none. Each centroid a generation
 serves with is a mean of rows its id holds: a training's last mean step takes each
 sample row by the centroids before it while a copy row takes its nearest final one, so
-the build and the copy back-fill move a training's centroids to the means of their
-clusters' rows before the generation serves, and a re-centre and a split take their
+the build moves a training's centroids to the means of their clusters' rows before the
+generation serves, and a re-centre and a split take their
 means by id; the `generation` row names such a generation in its `of_members` key. So
 re-centring each cluster an erased row was in leaves no centroid computed from it, and
 the clusters it did not touch keep theirs. A generation the row does not name so, which
@@ -2394,28 +2489,17 @@ key leads to those clusters' granules alone. Each re-centre is counted in
 `loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
 namespace's rows, every generation of its centroids and its `generation` and
 `maintenance` rows under the lease, then the clusters it read from its `recentre` row,
-and `vector_centroids.delete` deletes the centroids again. The clusters the copy
-back-fill trained and no read serves yet, for a namespace whose method is not `ivf`, are
-not re-centred: for each namespace the user step touches and each whose trained walk is
-under way, the step deletes their centroids, with no hold's filter, as a centroid
-belongs to no document, and then forgets them: the copy's row loses its generation, then
-a `generation` row a recall check named meanwhile is emptied but for the ids, so the
-copy is read as one cluster, and a check that names the generation later finds the
-copy's row without it and empties the row again. A saga that stops between the two finds
-the same namespaces again, since their rows still name the generation. A back-fill
-training stamps its start on the `copy/documents` row as a batch does, trains only on a
-sample read within the time a batch has to begin its insert, and trains for a minute at
-most, the minute the step waits out beyond the fill limit; centroids it names after that
-wait are deleted again, since the step may have read the row before. A walk by a
-generation begins no batch once its centroids are deleted; a batch that ran across the
-erasure may write the generation back to the copy's row, and the next walk drops it
-again. Once the copy is `ready`, its check first moves the generation to the means of
-the rows each id holds, under the clusters lease, as a new generation the copy's row
-names (and its `of_members` key names), and names it in the `generation` row under the
-lease too, so a generation an erasure deleted meanwhile is not named. Under a legal
-hold, a namespace erasure re-centres every cluster from the rows the hold keeps, and so
-does the release that later deletes the held documents' rows, so the namespace census
-leaves a held namespace's centroids out.
+and `vector_centroids.delete` deletes the centroids again. The clusters an earlier
+release's copy back-fill trained and no read serves, for a namespace whose method is
+not `ivf`, are not re-centred: for each namespace the user step touches, the step
+deletes their centroids, with no hold's filter, as a centroid belongs to no document,
+and then forgets them: the copy's row loses its generation, then a `generation` row is
+emptied but for the ids, so the copy is read as one cluster
+(`vector_copy_state.trained_namespaces`, `forget_clusters`). A saga that stops between
+the two finds the same namespaces again, since their rows still name the generation.
+Under a legal hold, a namespace erasure re-centres every cluster from the rows the hold
+keeps, and so does the release that later deletes the held documents' rows, so the
+namespace census leaves a held namespace's centroids out.
 
 `loom erasure-re-verify --completed-since … --resume` re-centres, for a saga whose
 copy step a build before this one ran (`chunk_ivf.delete` in its `steps_completed`,
@@ -3148,13 +3232,37 @@ longer ago than `knowledge_entity_catalog_history_days`.
   inserted again for a row a purge took meanwhile is deleted by key the same way, also
   waiting for every replica, before a mean reads it.
 
+- **The clear pass** (`chunk_vector_clear`, `server/knowledge/workers/chunk_vector_clear.py`)
+  empties the `chunks.embedding` of every namespace but an access mirror and a derived
+  shadow, whose vectors the coded copy already holds, with
+  `ALTER TABLE loom.chunks UPDATE embedding = CAST([] AS Array(BFloat16)) IN PARTITION ID`
+  (`server/knowledge/store/chunk_vector_clear.py`). It removes no row and changes no
+  other column: `embedding_dim` keeps the vector's width. It sends nothing until every
+  live replica of every deployment runs the build that writes no such vector, since an
+  older one reads them, nor while the column carries a `Quantized` codec, which refuses
+  an empty array. Every 300 s it sends one partition's statement, oldest first, with
+  `mutations_sync = 0`, and none while the table has an unfinished mutation, so an
+  erasure's delete, which queues, waits behind at most one partition. The document purge
+  and the retired-version purge do not queue: a pass of theirs that meets an unfinished
+  mutation of the table ends, and the next runs a whole interval later. So the next
+  clear waits the longer of those intervals (`chunk_vector_clear.yield_seconds`, an
+  hour) from the first pass that finds the last one finished, and a purge whose pass met
+  a clear runs its next pass before the next clear. Another writer's mutation in that
+  hour does not start the wait again, so a busy purge or erasure does not hold the clear
+  back, and a purge whose pass met that mutation may meet the next clear too. A
+  statement ClickHouse cannot answer is sent again within half the pass deadline; the
+  mutation empties only the vectors left, so a second one changes nothing. The partition
+  id, `toYYYYMM(created_at)`, is checked to be six digits before it is written into the
+  statement. The mutation rewrites only the `embedding` files of the parts it touches:
+  no skip index names the column.
+
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
   and a split delete the generations below the one they serve once no search routes by
   them, the `vector_centroids.delete` step deletes every generation of a namespace, and
   the `chunk_ivf.recentre` step every document generation but the serving one of each
   namespace it re-centres that holds another (only the one it replaced, where it erases
   no row), and every one of the namespaces whose
-  unserved copy back-fill clusters it reaches
+  unserved clusters of an earlier release's copy back-fill it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
@@ -3175,8 +3283,10 @@ longer ago than `knowledge_entity_catalog_history_days`.
   at once, and a method row written for the namespace afterwards is read
   ([the index row is written first](#the-index-row-is-written-first)). Under the Postgres
   authority the next step, `pg_vector_state.delete`, deletes the namespace's rows of
-  Postgres's table in one transaction with the step's mark. The index build drops
-  partitions with the same statement, and deletes a `build` row that has no `method` row
+  Postgres's table in one transaction with the step's mark. Each drop of a namespace's
+  index partitions first drops its partitions of `chunk_vectors_staging` the same way:
+  a build's copies before it moves them in. The index build drops
+  partitions with the same statements, and deletes a `build` row that has no `method` row
   beside it, with a lightweight `DELETE FROM` whose predicate names the slot or, under
   the Postgres authority, a delete of the row (`delete_chunk_vector_build_row`).
 
@@ -3651,10 +3761,19 @@ longer ago than `knowledge_entity_catalog_history_days`.
   serves as its tokens claim, and the rows it wrote in a unit copied again would go: the
   plan of a pass while the source serves says to use none until the last run lands. In
   the last pass the source no longer changes, so a unit is copied again there only when a
-  run ended inside it. The table name is the unit's, so the inventory test
-  (`tests/unit/test_clickhouse_mutation_inventory.py`), which reads `loom.<table>` in a
-  statement, does not list it
+  run ended inside it. The database and table are the unit's, so the inventory test
+  (`tests/unit/test_clickhouse_mutation_inventory.py`) lists the statement under the
+  replacement field that names the table
   ([deployment moves](deployment-moves.md#absorbing-an-installation)).
+- **A deployment move's partition drops** (`loom deployment move`,
+  `server/cli/move_ch.py`): on the target, of a table it copies, the move drops each
+  partition the source no longer holds, one whose every source row a lightweight delete
+  masked, and, for a table copied whole under another partition layout, each partition
+  the staging copy lacks. `DROP PARTITION ID` is metadata only, and each partition is the
+  move's own copy: a move refuses a target that holds another deployment, and a resume
+  copies only while no process beats on the target
+  ([the ClickHouse copy](deployment-moves.md#the-clickhouse-copy)). The inventory test
+  lists them under the replacement field that names the table, as for the absorb's.
 
 **Classification for erasure.** `server/erasure/store/census.py` puts every table in
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`

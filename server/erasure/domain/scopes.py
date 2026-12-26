@@ -86,7 +86,7 @@ SPEAKER_ERASURE_MIGRATION = 261
 # their hashes into the keep-out entry, strips the code plane's change-history rows
 # (`speaker.code_rows`), rewrites the copies a mirror line includes and purges the copies of
 # a passage its source removed since the preview: an older build parses no such scope,
-# refuses such a passage as stale, and has no such step. SCOPE_VERSIONS_MIGRATION, which
+# refuses such a passage as stale, and has no such step. PERSON_DECISION_MIGRATION, which
 # every confirmation waits for, implies it. tests/unit/test_speaker_prepare_refusals.py
 # ties it to the file. Not a setting.
 PERSON_SOURCES_MIGRATION = 327
@@ -103,19 +103,18 @@ MIRROR_VERSIONS_MIGRATION = 371
 # `speaker.decisions` judges a decision by the person's turns in the map of the revision
 # its edge cites, not by the head alone, and past the documents the preview listed the
 # saga reads every document any stored version of which names the person by email, Slack
-# id or upstream id, purging the versions below a head that no longer does. Every
-# confirmation waits until every live replica runs it, and every stored scope holds
-# `scope_versions`, which an older build's parser refuses: such a build would leave those
-# decisions and versions, and its census would count neither.
+# id or upstream id, purging the versions below a head that no longer does. Every stored
+# scope holds `scope_versions`, which an older build's parser refuses: such a build would
+# leave those decisions and versions, and its census would count neither.
+# PERSON_DECISION_MIGRATION, which every confirmation waits for, implies it.
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 SCOPE_VERSIONS_MIGRATION = 380
 
 # The migration whose build lists and selects the person's turns that carry no label, and
 # a participant entry of theirs with no name and no turn, under `(unnamed)`
-# (`speaker_match.UNNAMED`). A confirmation whose preview record selects that label waits
-# until every live replica runs it, in place of SCOPE_VERSIONS_MIGRATION, which it implies:
-# an older build's saga selects no such turn or entry, so it would leave them and its
-# census would not count them.
+# (`speaker_match.UNNAMED`): an older build's saga selects no such turn or entry, so it
+# would leave them and its census would not count them. PERSON_DECISION_MIGRATION, which
+# every confirmation waits for, implies it.
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
 UNNAMED_LABEL_MIGRATION = 392
 
@@ -130,6 +129,15 @@ PERSON_DERIVED_MIGRATION = 399
 # record keeps a row the requester added is accepted only once every live replica runs
 # it. tests/unit/test_speaker_added_prepare.py ties it to the file. Not a setting.
 PERSON_ADDED_MIGRATION = 406
+
+# The comment-only migration of the first build whose person erasure judges a decision
+# version by version and matches its owner and decision maker by the person's keys: an
+# earlier build's saga judges a decision by its active record alone, and its parser
+# refuses the `person_keys` every stored scope holds, so every confirmation waits until
+# every live replica runs it, and a decision's people fields, versions and proposals are
+# written only from then on.
+# tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
+PERSON_DECISION_MIGRATION = 445
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).
@@ -504,6 +512,7 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "added_sha256",
     _MIRROR_VERSIONS,
     _SCOPE_VERSIONS,
+    "person_keys",
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 # The person's upstream ids, `<kind>:<id>` as the source writes the id (a code-host
@@ -561,6 +570,10 @@ class SpeakerScope:
     # stored: the hash of the added rows the erasure changes, as `prepare` checked them,
     # which the saga's copy of the record must match; '' for none
     added_sha256: str = ""
+    # stored: the person keys of the upstream ids the preview matched, which a decision's
+    # owner and decision maker are matched by with the emails' keys; () for none, None for
+    # a scope a build before PERSON_DECISION_MIGRATION stored
+    person_keys: tuple[str, ...] | None = None
 
     @property
     def included_mirrors(self) -> tuple[str, ...]:
@@ -860,6 +873,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         added_left_out=_left_out(parsed.get("added_left_out", [])),
         added_namespaces=tuple(_strings(parsed.get("added_namespaces", []), "added_namespaces")),
         added_sha256=str(added_sha256 or ""),
+        person_keys=(
+            _strings(parsed["person_keys"], "person_keys") if "person_keys" in parsed else None
+        ),
     )
 
 
@@ -900,6 +916,7 @@ def hash_speaker_scope(
     identified: IdentifiedHashes = _NONE_IDENTIFIED,
     added_namespaces: Sequence[str] = (),
     added_sha256: str = "",
+    person_keys: Sequence[str] | None = None,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
@@ -908,7 +925,9 @@ def hash_speaker_scope(
     ledger and every fence reader hold. The upstream ids and the mirror choices are stored
     only when there are any, `mirror_versions` only when a mirror is included, and
     `scope_versions` always. The added rows' leave-outs, namespaces and hash only when
-    there are any, so a scope with none reads as the build before them stored it."""
+    there are any, so a scope with none reads as the build before them stored it.
+    `person_keys`, the upstream ids' person keys the preview recorded, sorted and
+    distinct, whenever given, [] included."""
     identifiers = hashed_identifiers(org, scope)
     for kind, found in (("slack_user_ids", identified.slack_ids), (_UPSTREAM_IDS, identified.uids)):
         identifiers[kind] = sorted({*identifiers[kind], *found})
@@ -947,6 +966,8 @@ def hash_speaker_scope(
         stored["added_namespaces"] = sorted(set(added_namespaces))
     if added_sha256:
         stored["added_sha256"] = added_sha256
+    if person_keys is not None:
+        stored["person_keys"] = sorted(set(person_keys))
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 
@@ -1005,9 +1026,9 @@ class SpeakerFence:
 
     def reaches_entities(self, namespace: str) -> bool:
         """Whether the saga erases the person's entity rows and mention links in
-        `namespace`: every namespace under an org-wide confirmation, its own otherwise
-        (`speaker_saga.entity_reach`)."""
-        return self.decisions_reach == "org" or namespace in self.namespaces
+        `namespace`: every namespace under an org-wide confirmation, those it covers
+        otherwise, its included mirrors among them (`speaker_saga.entity_reach`)."""
+        return self.decisions_reach == "org" or self.covers(namespace)
 
 
 def speaker_fence_of(scope_value: str) -> SpeakerFence:

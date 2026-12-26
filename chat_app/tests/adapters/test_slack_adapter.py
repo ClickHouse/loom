@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -16,16 +16,24 @@ from loom_chat_app.adapters.base import (
     ConversationInfo,
     ConversationRef,
     MessageRef,
+    PlatformRateLimited,
     Posted,
     Target,
+    ThreadRef,
 )
 from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
-from loom_chat_app.renderer import ir
+from loom_chat_app.renderer import ir, markdown
 
 Handler = Callable[[httpx.Request], httpx.Response]
 OWN_BOT = "B-own"
-METADATA = {"type": "loom_answer", "run_id": "run-1", "turn_id": "turn-1", "part": "answer"}
+METADATA = {
+    "type": "loom_answer",
+    "run_id": "run-1",
+    "turn_id": "turn-1",
+    "part": "answer",
+    "seq": "1/1",
+}
 
 
 class Api:
@@ -65,8 +73,9 @@ def adapter(api: Api) -> SlackAdapter:
 
 
 def answer(text: str) -> ir.Rendered:
-    vars = {"answer": text, "omitted": "", "sources": "[1] Deploy handbook (Mar 2026)"}
-    return inventory.render(adapter(Api()), "answer", vars)
+    blocks = tuple(markdown.parse(text, []))
+    [rendered] = inventory.render_parts(adapter(Api()), "answer", [blocks], {"answer": text})
+    return rendered
 
 
 async def test_a_post_carries_the_payload_the_thread_and_the_app_s_metadata() -> None:
@@ -78,13 +87,18 @@ async def test_a_post_carries_the_payload_the_thread_and_the_app_s_metadata() ->
     [body] = api.sent("chat.postMessage")
     assert body["channel"] == "D1" and body["thread_ts"] == "171.1"
     assert (body["unfurl_links"], body["unfurl_media"]) == (False, False)
+    assert (body["parse"], body["link_names"]) == ("none", False)
     assert body["metadata"] == {
         "event_type": "loom_answer",
-        "event_payload": {"run_id": "run-1", "turn_id": "turn-1", "part": "answer"},
+        "event_payload": {"run_id": "run-1", "turn_id": "turn-1", "part": "answer", "seq": "1/1"},
     }
     assert body["blocks"][0] == {
-        "type": "markdown",
-        "text": "Ask &lt;!channel&gt; or &lt;@U123&gt; &amp; co.",
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "Ask &lt;!channel&gt; or &lt;@U123&gt; &amp; co.",
+            "verbatim": True,
+        },
     }
     assert "<" not in json.dumps(body)
     assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
@@ -103,7 +117,7 @@ async def test_a_post_of_anything_but_an_inventory_answer_is_refused() -> None:
     payload = answer("Deploys freeze on Fridays.")
     with pytest.raises(ValueError, match="loom_answer"):
         await platform.post(Target("D1", ""), payload, metadata={**METADATA, "type": "other"})
-    unsealed = blocks.render(inventory.document("answer", inventory.load()["answer"].example))
+    unsealed = blocks.render(ir.Document("answer", "thread", (), {}))
     with pytest.raises(TypeError):
         await platform.post(Target("D1", ""), unsealed, metadata=METADATA)  # type: ignore[arg-type]
     assert api.requests == []
@@ -217,15 +231,18 @@ async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
     reply = {"ts": "171.5", "user": "U2", "text": "When are deploys frozen?"}
     api = Api(
         **{
+            "auth.test": [ok(bot_id=OWN_BOT, user_id="U-app")],
+            "users.info": [ok(user={"id": "U2", "profile": {"display_name": "Grace"}})],
             "conversations.replies": [
                 ok(messages=[root, reply]),
                 httpx.Response(200, json={"ok": False, "error": "thread_not_found"}),
-            ]
+            ],
         }
     )
     platform = adapter(api)
     found = await platform.message(MessageRef("D1", "171.5"))
     assert found is not None and (found.author, found.text) == ("U2", "When are deploys frozen?")
+    assert (found.author_name, found.is_self, found.from_bot) == ("Grace", False, False)
     [sent] = api.sent("conversations.replies")
     assert (sent["ts"], sent["oldest"], sent["latest"], sent["inclusive"]) == (
         "171.5",
@@ -233,6 +250,7 @@ async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
         "171.5",
         "true",
     )
+    assert sent["include_all_metadata"] == "true"
     assert await platform.message(MessageRef("D1", "171.5")) is None
 
 
@@ -371,21 +389,22 @@ async def test_a_directory_past_the_page_bound_fails_its_read(
     assert len(api.sent("users.list")) == 2
 
 
-def test_a_long_answer_is_cut_at_a_line_break_and_counted() -> None:
-    line = "a" * 99 + "\n"
-    doc = inventory.document("answer", {"answer": line * 200, "omitted": "", "sources": ""})
-    payload = blocks.render(doc)
-    [markdown] = payload.body["blocks"]
-    assert len(markdown["text"]) <= blocks.MARKDOWN_MAX
-    assert markdown["text"].endswith("a") and payload.omitted == 20_000 - len(markdown["text"])
+def _paragraph(text: str) -> ir.Document:
+    return ir.Document("answer", "thread", (ir.Paragraph((ir.Text(text),)),), {})
 
 
-def test_an_escaped_answer_is_measured_after_escaping() -> None:
+def test_a_block_over_the_platform_s_limit_is_cut_and_counted() -> None:
+    # The splitter keeps every block within the limit; the renderer still guards it.
+    payload = blocks.render(_paragraph("a" * 3500))
+    [section] = payload.body["blocks"]
+    assert len(section["text"]["text"]) == blocks.TEXT_MAX and payload.omitted == 500
+
+
+def test_an_escaped_block_is_measured_after_escaping() -> None:
     # The cut falls inside an escaped character, which is dropped whole.
-    doc = inventory.document("answer", {"answer": "a" + "<" * 3000, "omitted": "", "sources": ""})
-    payload = blocks.render(doc)
-    text = payload.body["blocks"][0]["text"]
-    assert len(text) <= blocks.MARKDOWN_MAX and text.endswith("&lt;")
+    payload = blocks.render(_paragraph("a" + "<" * 1000))
+    text = payload.body["blocks"][0]["text"]["text"]
+    assert len(text) <= blocks.TEXT_MAX and text.endswith("&lt;")
     assert payload.omitted > 0
 
 
@@ -434,7 +453,8 @@ def test_an_edit_maps_as_an_edit_and_other_events_map_to_nothing() -> None:
         },
     }
     event = events.to_event(edited, "env-3")
-    assert event is not None and (event.kind, event.subtype) == ("edit", "message_changed")
+    assert event is not None and (event.kind, event.subtype) == ("edit", "")
+    assert (event.key, event.requester, event.mention_added) == ("1714813200.000100", "U1", False)
     channel = {**DM, "event": {**DM["event"], "channel_type": "channel"}}
     reaction = {**DM, "event": {"type": "reaction_added", "user": "U1"}}
     assert events.to_event(channel, "env-5") is None
@@ -689,3 +709,183 @@ async def test_the_granted_scopes_are_the_bot_token_s_listed_by_auth_test() -> N
         await platform.granted_scopes()
     assert unread.value.code == "invalid_response"
     assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
+
+
+def progress(label: str, stop: str = "turn-1") -> ir.Rendered:
+    return inventory.render(adapter(Api()), "progress", {"label": label, "stop": stop})
+
+
+STOP_BUTTON = {
+    "type": "button",
+    "action_id": "loom_stop",
+    "value": "turn-1",
+    "text": {"type": "plain_text", "text": "Stop", "emoji": False},
+    "style": "danger",
+}
+
+
+async def test_an_update_shows_a_payload_in_place_and_a_delete_removes_the_post() -> None:
+    api = Api(**{"chat.update": [ok()], "chat.delete": [ok()]})
+    platform = adapter(api)
+    await platform.update(Posted("C1", "171.2"), progress("Searching…"))
+    await platform.delete(Posted("C1", "171.2"))
+    [body] = api.sent("chat.update")
+    assert (body["channel"], body["ts"], body["text"]) == ("C1", "171.2", "Searching…")
+    assert "metadata" not in body  # the post keeps its own
+    assert body["blocks"] == [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "Searching…", "verbatim": True}},
+        {"type": "actions", "elements": [STOP_BUTTON]},
+    ]
+    assert api.sent("chat.delete") == [{"channel": "C1", "ts": "171.2"}]
+
+
+def test_a_progress_message_with_no_stop_value_has_no_button() -> None:
+    payload = progress("Searching…", stop="")
+    assert [b["type"] for b in payload.body["blocks"]] == ["section"]
+    assert payload.text == "Searching…"
+
+
+# Each signal's call, by the platform method it makes.
+SIGNALS: dict[str, Callable[[SlackAdapter], Awaitable[object]]] = {
+    "chat.postMessage": lambda a: a.post(
+        Target("C1", "171.1"), progress("Reading…"), metadata={**METADATA, "part": "progress"}
+    ),
+    "chat.update": lambda a: a.update(Posted("C1", "171.2"), progress("Reading…")),
+    "chat.delete": lambda a: a.delete(Posted("C1", "171.2")),
+    "reactions.add": lambda a: a.mark(MessageRef("C1", "171.1"), "eyes"),
+    "reactions.remove": lambda a: a.unmark(MessageRef("C1", "171.1"), "eyes"),
+    "agents.sessions.setStatus": lambda a: a.set_status(ThreadRef("C1", "171.1"), "idle"),
+}
+
+
+@pytest.mark.parametrize("method", SIGNALS)
+async def test_a_rate_limited_signal_is_never_waited_out(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    async def sleep(seconds: float) -> None:
+        raise AssertionError("a signal's call waits for nothing")
+
+    monkeypatch.setattr(calls.asyncio, "sleep", sleep)
+    limited = httpx.Response(429, headers={"Retry-After": "7"})
+    api = Api(**{method: [limited]})
+    with pytest.raises(PlatformRateLimited) as caught:
+        await SIGNALS[method](adapter(api))
+    assert (caught.value.retry_after_s, caught.value.retryable) == (7.0, True)
+    assert caught.value.code == "ratelimited" and len(api.requests) == 1
+
+
+async def test_the_session_status_names_its_title_and_asker_only_when_set() -> None:
+    api = Api(**{"agents.sessions.setStatus": [ok(), ok()]})
+    platform = adapter(api)
+    thread = ThreadRef("C1", "171.1")
+    await platform.set_status(thread, "processing", title="x" * 250, initiator="U1")
+    await platform.set_status(thread, "idle")
+    assert api.sent("agents.sessions.setStatus") == [
+        {
+            "channel_id": "C1",
+            "thread_ts": "171.1",
+            "status": "processing",
+            "title": "x" * 200,
+            "initiator_user_id": "U1",
+        },
+        {"channel_id": "C1", "thread_ts": "171.1", "status": "active"},
+    ]
+    shown = {kind: platform.status_in(kind) for kind in ("direct", "group_direct", "public")}
+    assert shown == {"direct": True, "group_direct": False, "public": True}
+
+
+async def test_unmark_removes_the_app_s_reaction() -> None:
+    api = Api(**{"reactions.remove": [ok()]})
+    await adapter(api).unmark(MessageRef("C1", "171.1"), "eyes")
+    assert api.sent("reactions.remove") == [{"channel": "C1", "timestamp": "171.1", "name": "eyes"}]
+
+
+@pytest.mark.parametrize(
+    ("code", "settled", "gone"),
+    [
+        ("message_not_found", True, False),
+        ("no_reaction", True, False),
+        ("thread_not_found", True, False),
+        ("channel_not_found", False, True),
+        ("not_in_channel", False, True),
+        ("is_archived", False, True),
+        ("internal_error", False, False),
+    ],
+)
+async def test_a_clearing_call_s_error_says_whether_anything_is_left_to_clear(
+    code: str, settled: bool, gone: bool
+) -> None:
+    api = Api(**{"chat.delete": [httpx.Response(200, json={"ok": False, "error": code})]})
+    with pytest.raises(PlatformError) as caught:
+        await adapter(api).delete(Posted("C1", "171.2"))
+    assert caught.value.code == code
+    assert (code in SlackAdapter.SETTLED, code in SlackAdapter.GONE) == (settled, gone)
+
+
+def test_a_session_stop_maps_to_a_stop_of_its_thread() -> None:
+    stopped = {
+        "type": "agent_session_stopped",
+        "channel": "C1",
+        "thread_ts": "171.1",
+        "user": "U1",
+    }
+    event = events.to_event({"team_id": "T1", "event": stopped}, "env-1")
+    assert event is not None
+    assert (event.kind, event.workspace, event.conversation, event.thread_key) == (
+        "stop",
+        "T1",
+        "C1",
+        "171.1",
+    )
+    assert (event.requester, event.key, event.delivery_tag) == ("U1", "", "env-1")
+
+
+CLICK: dict[str, Any] = {
+    "type": "block_actions",
+    "team": {"id": "T1"},
+    "user": {"id": "U2", "team_id": "T1"},
+    "container": {"channel_id": "C1", "message_ts": "171.2", "thread_ts": "171.1"},
+    "actions": [{"action_id": "loom_stop", "value": "turn-1", "type": "button"}],
+}
+
+
+def test_a_click_on_the_app_s_button_maps_to_its_neutral_action() -> None:
+    event = events.to_action(CLICK, "env-1")
+    assert event is not None
+    assert (event.kind, event.action, event.value, event.requester) == (
+        "action",
+        "stop",
+        "turn-1",
+        "U2",
+    )
+    assert (event.workspace, event.conversation, event.key, event.thread_key) == (
+        "T1",
+        "C1",
+        "171.2",
+        "171.1",
+    )
+    other = {**CLICK, "actions": [{"action_id": "approve", "value": "x"}]}
+    assert events.to_action(other, "env-2") is None
+    assert events.to_action({**CLICK, "type": "view_submission"}, "env-3") is None
+    assert events.to_action({**CLICK, "actions": []}, "env-4") is None
+
+
+async def test_the_connection_yields_the_app_s_button_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    socket = Socket(
+        [
+            {"type": "hello"},
+            {"type": "interactive", "envelope_id": "env-1", "payload": CLICK},
+            {"type": "interactive", "envelope_id": "env-2", "payload": {"type": "shortcut"}},
+        ]
+    )
+    monkeypatch.setattr(events.websockets, "connect", lambda url, **kw: socket)
+    api = Api(**{"apps.connections.open": [ok(url="wss://socket.example.com/1")]})
+    web = WebApi(
+        "bot-token", "app-token", client=httpx.AsyncClient(transport=httpx.MockTransport(api))
+    )
+    connection = events.SocketEvents(web)
+    seen = [event async for event in connection._connection()]
+    assert [(e.kind, e.action, e.delivery_tag) for e in seen] == [("action", "stop", "env-1")]
+    assert socket.sent == [{"envelope_id": "env-2"}]

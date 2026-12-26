@@ -261,8 +261,10 @@ _AUTHORITY_COPY = frozenset(
 
 # What a purge below a floor deletes: every row and original of a document's versions
 # below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts, with the target checks of those links.
+# longer asserts, with the target checks of those links. A version's rows in an index
+# build's staging table leave with the build's drop, as its index rows do.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.chunk_vectors_staging",
     "loom.document_blobs",
     "loom.blob_uploads",
     "loom.discussion_turns",
@@ -561,7 +563,15 @@ _PATHS: dict[str, PathRule] = {
     ),
     "provider.index_reset": PathRule(
         "replace",
-        frozenset({"loom.chunk_vectors", "loom.memory_vectors", "loom.knowledge_catalog_index"}),
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.memory_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
+                "loom.knowledge_catalog_index",
+            }
+        ),
         "worker",
         reason=(
             "clears the old model's indexes at publication. The new indexes are built from "
@@ -796,33 +806,34 @@ _PATHS: dict[str, PathRule] = {
             "and a namespace's own before the worker writes them again after a reset"
         ),
     ),
-    # Every partition drop of a vector index build and its sweep's delete of a build row,
-    # the document index's and the memory index's alike
-    # (`server/core/vectors/index/build.py`).
+    # Every partition drop of a vector index build, of an index table or its staging
+    # table, and its sweep's delete of a build row, the document index's and the memory
+    # index's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
         frozenset(
             {
                 "loom.chunk_vectors",
                 "loom.memory_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
                 "loom.chunk_vector_state",
                 "loom.memory_vector_state",
             }
         ),
         "worker",
         reason=(
-            "drops index partitions no search reads, before the build copies them again, "
-            "once the index is turned off and for a namespace with no method row: their "
-            "rows are copies of vectors their source tables hold, or of rows already "
-            "deleted from those tables on a path of their own; and deletes the build row "
+            "drops index and staging partitions no search reads, before the build copies "
+            "them again, once its staging rows are moved in or no longer needed, once the "
+            "index is turned off and for a namespace with no method row: their rows are "
+            "copies of vectors their source tables hold, or of rows already deleted from "
+            "those tables on a path of their own; and deletes the build row "
             "of a namespace with no method row, which a build wrote behind an erasure "
             "that deleted the namespace's index state"
         ),
     ),
     # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
-    # copy back-fill's of the generations it trains
-    # (`server/knowledge/app/vector_copy_backfill.py`).
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
         frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
@@ -830,10 +841,9 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; and a generation the copy "
-            "back-fill trained that failed its recall check or was named past an erasure's "
-            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
-            "holds, and a removal of chunk rows deletes their copy rows on its own path"
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
+            "path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -899,6 +909,8 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         _MEMORY
         | {
+            # A memory index build's staging copies leave with its index's at the rebuild.
+            "loom.memory_vectors_staging",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",

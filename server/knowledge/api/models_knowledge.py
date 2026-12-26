@@ -1127,9 +1127,8 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified` or `failed`. A namespace scanned in place of its complete
-    # coded copy is named too, `failed` when a read of the copy failed. Empty when there is
-    # none.
+    # `requested`, `unverified` or `failed`. A namespace scanned in place of its copy read
+    # is named too, `failed` when that read failed. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -2442,12 +2441,11 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list, and a held document's
-    # `on_hold` and `hold_ids`. The Documents page names the eleven fields its rows render
-    # and drops the 24 kB of content_preview.
+    # every field. `namespace`, `source_uri` and `source_class` always ride, and so does
+    # each field of `_LIST_WHEN_SET` (`server.knowledge.app.document_reads`) whose value
+    # is neither null nor the value that map gives a document without it, and a held
+    # document's `on_hold` and `hold_ids`. The Documents page names the eleven fields
+    # its rows render and leaves out content_preview, a third of an unprojected page.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.

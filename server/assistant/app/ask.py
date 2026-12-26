@@ -46,10 +46,13 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         wrapped_up=answer.wrapped_up,
         not_checked=answer.not_checked,
         history_used=answer.history_used,
+        charts=answer.charts,
+        charts_dropped=answer.charts_dropped,
         # The model the answer ran on, as its completion names it, not the one the
         # settings name now.
         model=done.model,
         completion=done,
         namespaces_read=list(read.namespaces),
         namespaces_unread_count=read.unread_count,
+        live=answer.live,
     )

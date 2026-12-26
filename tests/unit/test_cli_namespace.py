@@ -969,6 +969,28 @@ def test_set_without_apply_prints_before_and_after_and_sends_nothing(
     assert server.calls == [(GET, SUPPORT)]
 
 
+def test_set_prints_a_default_answer_set_change_and_sends_nothing_without_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.row["assistant_default_namespaces"] = []
+    code, out, err = _run(capsys, "set", "support", "assistant_default_namespaces=docs-public")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register for support:",
+        '  assistant_default_namespaces  [] -> ["docs-public"]',
+        APPLY_HINT,
+        "",
+    ]
+    assert server.calls == [(GET, SUPPORT)]
+    code, _, err = _run(
+        capsys, "set", "support", "assistant_default_namespaces=docs-public", "--apply"
+    )
+    assert (code, err) == (0, "")
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    sent = {**SUPPORT, **owner, "assistant_default_namespaces": ["docs-public"]}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
 def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

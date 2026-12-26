@@ -665,8 +665,9 @@ export interface LinkNode {
   kind: string;
   /** The namespace to read it in; "" for an entity. */
   namespace: string;
-  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
-   *  entity no item stands for. */
+  /** `live` (an entity: one record, or one verified key's records, answers it);
+   *  `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no record answers strongly. */
   state: "live" | "revised" | "gone" | "unresolved";
   /** Hops from the document read: 0 for the document itself. */
   hop: number;
@@ -1448,8 +1449,8 @@ export interface SyncedFrom {
 export type Authority = "primary" | "authoritative" | "corroborating" | "unrated";
 
 /** How a hit matched: the literal string, the query's words, its meaning, an identifier the
- *  query names, the item's title. */
-export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title";
+ *  query names, the item's title, or only the filters of a listing with no query word. */
+export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title" | "filter";
 
 /** What a read of now covers (`coverage` of a read with no time field, and of the reads
  *  behind an assistant's answer): `complete` is false when a source read is not current or
@@ -1902,12 +1903,15 @@ export interface VectorSearchSetAnswer extends VectorSearchStatus {
   ignored_args?: string[];
 }
 
-/** The back-fill of a namespace's coded copy of its document vectors. */
+/** A namespace's coded copy of its document vectors, which its searches read. */
 export interface VectorCopyStatus {
-  /** `waiting` (the upgrade is not on every replica yet), `queued`, `backfilling` or
-   *  `ready`. */
+  /** `ready`: every chunk write stores its vector in the copy first. `waiting`, `queued`
+   *  and `backfilling` are a copy still being filled, which only an older server answers
+   *  during a rolling upgrade. */
   state: "waiting" | "queued" | "backfilling" | "ready";
-  /** Rows copied, and rows to copy. */
+  /** The namespace's live chunk rows of the serving model, which every write copies
+   *  first: both equal once ready. An older server answers fewer `copied` while it fills
+   *  a copy. */
   copied: number;
   total: number;
   /** Whole percent of copied over total, rounded down: the figure the command line
@@ -1915,7 +1919,8 @@ export interface VectorCopyStatus {
   progress: number;
   started_at?: string | null;
   ready_at?: string | null;
-  /** Why a copy that was ready is filled again: `copy_rows_missing`, or "". */
+  /** Why a copy that was ready is filled again: `copy_rows_missing`, which only an older
+   *  server answers; "" otherwise. */
   reason?: string;
 }
 

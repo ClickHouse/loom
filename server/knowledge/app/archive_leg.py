@@ -37,9 +37,14 @@ An import walks the export in the preview's order with counts from zero, so its 
 can be set beside the preview's: the channel-days each day file plans first, then the
 threads rooted on that day. A write the leg made before a stop it did not save is found
 again by the write's own read of the address, which answers this job's copy as written,
-so a resumed import neither writes twice nor counts twice. It ends `done` with the
-channels whose skip reason moved since the preview (`changed_channels`). Every end of a
-job is audited (`knowledge.source.archive_import.ended`) and counted in the job metrics.
+so a resumed import neither writes twice nor counts twice. A walk started over skips
+the resumed channel whose status changed whole, so the documents the import wrote there
+stay, carrying the job, but leave its counts. It ends `done` with the channels whose
+skip reason moved since the preview (`changed_channels`). Every end a leg writes is
+audited (`knowledge.source.archive_import.ended`) and counted in the job metrics. A
+previewed or queued job a cancel ends at once is audited by the cancel alone, an open job
+the source's removal ends by the removal alone (`archive_import`), and neither end is
+counted in the job metrics.
 
 An undo pages the live copies the job wrote that still carry it, under its export's
 address prefix, and retires each at the revision its page read, so a copy live sync
@@ -139,7 +144,7 @@ from server.observability import audit, metrics
 
 log = logging.getLogger(__name__)
 
-CHECKPOINT_S: Final = 10.0  # not a setting: the most preview work a crash repeats
+CHECKPOINT_S: Final = 10.0  # not a setting: the most walk a crash repeats between saves
 CANCEL_CHECK_S: Final = 5.0  # not a setting: how stale a cancel may be when the leg reads it
 # not a setting: what the parsed day files a walk keeps are charged in all (_parse_charged)
 REPLY_CACHE_BYTES: Final = 64 * 2**20
@@ -254,7 +259,8 @@ class _Cancelled(Exception):
 
 
 class _Restart(Exception):
-    """The walk's checkpoint no longer fits what the turn reads: the preview starts over."""
+    """The walk's checkpoint no longer fits what the turn reads: the walk, a preview's or
+    an import's, starts over."""
 
 
 def _now() -> datetime:
@@ -273,7 +279,8 @@ async def leg_open() -> bool:
 
 async def run_leg(turn: ArchiveTurn) -> None:
     """The source's import jobs for this turn: those that ended while no leg ran are
-    settled, then the oldest previewing job is previewed under the process's leg slot."""
+    settled, then the oldest job a leg drives (`_actionable`) is previewed, imported or
+    undone under the process's leg slot."""
     try:
         await _leg(turn)
     except _TURNS:
@@ -382,6 +389,7 @@ async def _restore(job: _Job, how: str, why: str = "stalled") -> None:
     else:  # never taken up: the count it was confirmed with, nothing removed
         figures = UndoCounts(documents=undo_documents(undo) if undo is not None else 0)
     figures.outcome = why
+    cp.pop("failures", None)  # the undo's, which a later undo does not inherit
     await job.write(
         state=state,
         checkpoint=json.dumps(cp, sort_keys=True),
@@ -444,7 +452,7 @@ async def _run_job(turn: ArchiveTurn, view: JobView) -> bool:
     except Exception as e:  # noqa: BLE001 — one failing import must not fail its source's live turn; the job retries next turn, LEG_FAILURES_MAX times
         await job.failed_turn(e)
     log.info(
-        "archive import %s/%s: job %s %s, %d members, %d documents %s",
+        "archive import %s/%s: job %s %s, %d members read this leg, %d documents %s in all",
         view.job.namespace,
         view.job.source_name,
         view.job.job_id,
@@ -503,6 +511,13 @@ def _failures(cp: Mapping[str, Any]) -> int:
     return value if isinstance(value, int) else 0
 
 
+def _without_failures(checkpoint: str) -> str:
+    """`checkpoint` with no count of failed turns, as a run that ended leaves it."""
+    cp = json_object(checkpoint)
+    cp.pop("failures", None)
+    return json.dumps(cp, sort_keys=True)
+
+
 class _Job:
     """One job's row as this leg last wrote it: the leg holds the turn lease, so it is the
     row's one writer."""
@@ -555,6 +570,8 @@ class _Job:
                 error_reason or "-",
             )
         at = _now()
+        # The failed turns in a row are the run's: a later undo of the job counts its own.
+        changes.setdefault("checkpoint", _without_failures(self.row.checkpoint))
         await self.write(
             at=at, state=state, error=error, ended_at=at, counts=final.to_json(), **changes
         )
@@ -678,13 +695,17 @@ class _Figures:
         return _Figures.of(counts)
 
 
-def _parse_charged(raw: bytes) -> tuple[list[dict[str, Any]], int]:
-    """A day file's messages and its charge in the parsed files kept: its parse bound
-    (`archive_parts.parse_bound`), of which `parse_day` keeps a part, and PARSED_FILE_BYTES
-    for its `_DayFile`, their containers, a one-day `flat` table and its entry in the
-    window, which a file of a few bytes holds beyond its values. What a kept file holds
-    stays within its charge (tests/unit/test_archive_import_preview.py)."""
-    return parse_day(raw), archive_parts.parse_bound(raw) + PARSED_FILE_BYTES
+def _parse_charged(raw: bytes) -> tuple[_DayFile, int]:
+    """A day file parsed and grouped, on the archive thread with its read, since a file
+    of up to MEMBER_MAX_BYTES holds a great many messages to sort and group; and its charge
+    in the parsed files kept: its parse bound (`archive_parts.parse_bound`), of which
+    `parse_day` keeps a part, and PARSED_FILE_BYTES for its `_DayFile`, their containers, a
+    one-day `flat` table and its entry in the window, which a file of a few bytes holds
+    beyond its values. What a kept file holds stays within its charge
+    (tests/unit/test_archive_import_preview.py)."""
+    messages = parse_day(raw)
+    parsed = _DayFile(messages, replies_by_thread(messages), flat_by_day(messages))
+    return parsed, archive_parts.parse_bound(raw) + PARSED_FILE_BYTES
 
 
 class _Parsed:
@@ -861,7 +882,8 @@ class _Walk:
         after = (await self._stored_index(cid) if resumed else None) or ""
         for day, name in days[index_after(days, after) :]:
             if (parsed := await self._day(name)) is not None:
-                add_day(self.index, day, parsed.messages)
+                # Off the loop, as the file was grouped: a large file holds many threads.
+                await asyncio.to_thread(add_day, self.index, day, parsed.messages)
                 if others := tuple(d for d in parsed.flat if d != day):
                     self.spread[day] = others
             self.cp = {"channel": cid, "member": name, "phase": "index", "failures": 0}
@@ -992,8 +1014,10 @@ class _Walk:
         if judged.reason:
             self._add(cid, judged.reason, n - sum(judged.dropped.values()) - judged.kept_out)
             return
-        # An import's writes take the rooms as they go; a preview counts its plan.
-        if full := await self.turn.full(self.counts.documents if self.mode == "preview" else 0):
+        # An import's writes take the rooms as they go, and its own copy, written before a
+        # stop it did not save, takes none again; a preview counts its plan.
+        planned = self.counts.documents if self.mode == "preview" else 0
+        if held != "imported" and (full := await self.turn.full(planned)):
             self._add(cid, full, judged.written)
             return
         if self.mode == "write":
@@ -1027,11 +1051,10 @@ class _Walk:
         if member is None:
             return None
         try:
-            messages, weight = await self.reader.read_json(member, _parse_charged)
+            parsed, weight = await self.reader.read_json(member, _parse_charged)
         except MemberTooLarge:
             return None
         self.members += 1
-        parsed = _DayFile(messages, replies_by_thread(messages), flat_by_day(messages))
         self.parsed.put(name, parsed, weight)
         return parsed
 
@@ -1165,16 +1188,14 @@ async def _finish_undo(turn: ArchiveTurn, job: _Job, undo: UndoCounts) -> bool:
     crash kept off the job row still counts: `removed` from the job's tombstones since the
     undo started, `held` from the copies still carrying the job, and the rest of its count
     `rewritten`. Under the Postgres authority it first waits (`publication_pending`) until
-    ClickHouse holds every address of the job at its newest version, leaving work for the
-    next turn as a walk with work left does, so until then the source runs a turn every
-    request gap (`knowledge_source_sync_request_gap_seconds`): the walk's own last
-    removals are usually still owed here, and waiting for the next scheduled turn would
-    hold the end of every such undo for a whole sync interval. Whether a later turn goes
-    on with it."""
+    ClickHouse holds every address of the job at its newest version. A new pause asks for
+    one turn a request gap later (`knowledge_source_sync_request_gap_seconds`), since the
+    walk's own last removals are usually still owed here and the next scheduled turn would
+    hold the end of every such undo for a whole sync interval; one that persists waits for
+    the sync passes, as an import's pause does. Whether a later turn goes on with it."""
     row = job.row
     if not await archive_import.publication_settled(turn.src, row.team_id):
-        await job.pause("publication_pending")
-        return True
+        return await job.pause("publication_pending")
     ns, tag = home(turn.src)
     prefix = job_prefix(row.team_id)
     started = utc_instant(datetime.fromisoformat(json_object(row.checkpoint)["undo_started_at"]))

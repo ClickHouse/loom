@@ -1232,6 +1232,54 @@ def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
 
 
+def test_inspect_lists_no_document_a_read_leaves_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect, which every reader of the namespace calls, names a document of
+    a source withheld past its deletion bound, of any source while the namespace's
+    withhold cards were not read, or one the caller's label condition hides: a served read
+    answers none of them."""
+    from server.knowledge.app import copy_freshness
+    from server.knowledge.store import documents as documents_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    tag = domain.source_tag("design-decks")
+    stored = {"https://x/1": "Deck", "https://x/2": "Plan"}
+    hidden: set[str] = set()
+    held = {"withheld": copy_freshness.Withheld()}
+
+    async def source_documents(org: str, ns: str, tag_: str) -> list[dict[str, Any]]:
+        return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
+
+    async def tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, list[str]]:
+        return {u: [tag] for u in uris if u in stored}
+
+    async def label_hidden(org: str, ns: str, uris: list[str], **_: Any) -> set[str]:
+        return hidden & set(uris)
+
+    async def native(org: str, namespaces: Any, ch: Any) -> copy_freshness.Withheld:
+        return held["withheld"]
+
+    monkeypatch.setattr(fake, "source_documents", source_documents)
+    monkeypatch.setattr(documents_store, "tags_of", tags_of)
+    monkeypatch.setattr(documents_store, "label_hidden", label_hidden)
+    monkeypatch.setattr(copy_freshness, "_native", native)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+    def listed() -> list[tuple[str, str]]:
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+        return [(d.source_uri, d.title) for d in seen.documents]
+
+    assert listed() == list(stored.items())
+    hidden.add("https://x/2")
+    assert listed() == [("https://x/1", "Deck")]
+    hidden.clear()
+    held["withheld"] = copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, tag)}))
+    assert listed() == []
+    held["withheld"] = copy_freshness.Withheld(org=ORG, unread_native=frozenset({NS}))
+    assert listed() == []
+
+
 def _retirement_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[list[tuple[Any, ...]], dict[str, bool]]:

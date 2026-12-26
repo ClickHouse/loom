@@ -33,6 +33,7 @@ from server.knowledge.domain.source_bindings import (
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    NO_ACCESS_KEY,
     PAUSED,
     PAUSED_ONLY,
     READS_AS,
@@ -911,13 +912,13 @@ def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
     heads' status outside `_served`, and the items the turns could not read. `detail` is
     JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
-    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    NO_ACCESS_KEY is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
     item's name holds no bracket."""
     return f"""
 SELECT s.namespace, s.name, c.status,
        coalesce(
            ARRAY(SELECT jsonb_array_elements_text(
-               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+               substring(c.detail FROM '"{NO_ACCESS_KEY}": (\\[[^]]*\\])')::jsonb
            )),
            '{{}}'::text[]
        ) AS no_access,

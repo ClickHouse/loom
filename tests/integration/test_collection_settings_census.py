@@ -6,7 +6,8 @@ for both and the collection's `collection.list` item too. Person grouping starts
 is turned on and off again and read back each time. The attribution opt-out goes
 through its dry run, which writes nothing, and its confirm, which files one audit row of
 counts; the counts name only the people the list gains or loses, so removing someone not
-on the list counts no one.
+on the list counts no one. The default answer set, which the dialogs do not show, is set,
+cleared and read back the same way, and a viewer is served only the members it reads.
 
 Under the Postgres authority a registration the registry refuses for text it cannot store
 leaves `label_person_writes` off.
@@ -261,6 +262,46 @@ def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_coll
         rows = ch_client.query(_CHANGED, parameters=audited).result_rows
         counts = sorted((json.loads(s)["added"], json.loads(s)["removed"]) for (s,) in rows)
         assert counts == [(0, 1), (1, 0)], subject.op
+
+
+def test_a_default_answer_set_is_set_cleared_and_served_within_the_readers_reach(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The set is stored without blank names, repeats or the subject itself, read back
+    whole by its admin, and served to a viewer only as far as the viewer reads it. A null
+    set keeps the stored one: on its own, `collection.settings_set` refuses it as no
+    setting at all."""
+    url = control_plane_url
+    admin, replacement, [ns, col] = _subjects(url, mint_test_token, "settings-answers")
+    reader = "val@example.com"
+    viewer = _person(mint_test_token, col.org, [ns.name, col.name], "viewer", subject=reader)
+    grant = {"org": col.org, "namespace": col.name, "subject": reader, "role": "viewer"}
+    _post(url, admin, "grants.create", grant)
+    for subject in (ns, col):
+        sent = [subject.name, f" {replacement} ", replacement, "  ", ns.name]
+        r = subject.set({"assistant_default_namespaces": sent})
+        assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
+        stored = [replacement] if subject is ns else [replacement, ns.name]
+        for read in subject.reads():
+            assert read["assistant_default_namespaces"] == stored, (subject.op, read)
+        # The viewer reads the namespace and the collection, and neither's replacement.
+        shown = [] if subject is ns else [ns.name]
+        assert subject.got(viewer)["assistant_default_namespaces"] == shown
+        # Null keeps the set; sent alone to a collection, it is no setting at all.
+        kept = subject.set({"assistant_default_namespaces": None})
+        if subject is ns:
+            assert kept.status_code == 200, kept.text[:500]
+        else:
+            assert kept.status_code == 422, kept.text[:500]
+            assert "supply at least one collection setting" in kept.text
+        assert subject.got()["assistant_default_namespaces"] == stored
+    listed = _post(url, viewer, "collection.list", {"org": col.org})["collections"]
+    [row] = [c for c in listed if c["namespace"] == col.name]
+    assert row["assistant_default_namespaces"] == [ns.name]
+    for subject in (ns, col):
+        assert subject.set({"assistant_default_namespaces": []}).status_code == 200
+        for read in subject.reads():
+            assert read["assistant_default_namespaces"] == [], (subject.op, read)
 
 
 def test_a_viewer_reads_no_list_and_a_namespace_write_never_reaches_a_collection(

@@ -5,8 +5,8 @@ only the others reach the embedder, in one call.
 The key is the sha256 of the embedding input (`chunking.embed_input_digest`), the chunk
 row's `embed_input_sha256`, read under the write's own org, namespace, model and width: no
 namespace, org or model reuses another's vector, and a retired, erased or held chunk's
-vector is never read. The vectors are read from the namespace's coded copy once that copy
-is complete for the model (`vector_copy_fill.copies_serve`), and from its chunks before.
+vector is never read. The vectors are read from the namespace's coded copy, and from the
+chunks of a readable shadow, which has none (`vector_copy.holds`).
 The lookup reads first the write's own addresses that hold a document, which answers a
 re-send, a revision, an edit and a re-chunk, then the namespace for the few inputs still
 missing (a text moved to another address), where that read stays under
@@ -27,7 +27,8 @@ from typing import TYPE_CHECKING, Literal
 
 from server.core.error_summary import error_summary
 from server.core.naming import is_mirror_name
-from server.knowledge.app import dependency_holds, vector_copy_fill
+from server.knowledge.app import dependency_holds
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.chunking import embed_input_digest
 from server.knowledge.domain.sources import same_address_copies
 from server.knowledge.store import mirrors as mirrors_repo
@@ -152,7 +153,8 @@ async def _lookup(
     found: dict[str, list[float]] = {}
     failed = False
     try:
-        from_copy = await vector_copy_fill.copies_serve(org, [namespace], model=model)
+        # A readable shadow keeps its chunks' vectors; every other namespace's are its copy's.
+        from_copy = vector_copy.holds(namespace)
         listed = set(source_uris)
         if copies_of and is_mirror_name(namespace):
             # The other sources' copies are read in the statement of the write's own

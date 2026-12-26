@@ -1215,10 +1215,10 @@ add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a 
   missing (a text moved to another address), because past a few digests the bloom filter
   on `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
   with more inputs than that sends no lookup at all.
-- **Where the vectors are read.** In a namespace whose coded copy is complete for the
-  model ([the coded copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the
-  vectors from `loom.chunk_ivf`, which holds the same BFloat16 values as the chunks; in
-  any other namespace, from `loom.chunks`. The copy sorts by its cluster before the
+- **Where the vectors are read.** In every namespace but a derived shadow
+  ([the coded copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the
+  vectors from `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were
+  written with; in a shadow, which has no copy, from `loom.chunks`. The copy sorts by its cluster before the
   address (`set_id`, then `cid`, then `source_uri`), so in a clustered namespace or a
   mirror a write's addresses are no range of its key: there each address costs about a
   granule of 256 rows in each cluster, less those the bloom filter on `source_uri` skips,
@@ -1455,15 +1455,14 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   OOM loses at most one flush interval of it, never audit or memory rows.
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows
   with no vector index.
-- **A failed read of a complete coded copy falls back to `loom.chunks` only through an
-  index, the clusters or the copy page**: a scan of `loom.chunks` answers it, and for the
-  next 30 s the requests that read would serve scan that namespace's chunks. The scan
-  that ranks a complete copy's rows (a filtered, past-time, brute-force or literal
-  search's, among others), the lexical leg's distances and tie groups and the
-  near-duplicate check fail with their copy statement, as they do with a failed
-  statement on `loom.chunks`: the search answers the error, a literal or rewrite leg is
-  dropped and named in `degraded`, and an audience count is left uncounted
-  ([reads of a chunk's vector](clickhouse.md#reads-of-a-chunks-vector)).
+- **A failed read of the coded copy falls back only through an index, the clusters or
+  the copy page**: the scan answers it, and for the next 30 s the requests that read
+  would serve scan that namespace. The scan, which ranks the copy's rows (a filtered,
+  past-time, brute-force or literal search's, among others), the lexical leg's distances
+  and tie groups and the near-duplicate check fail with their copy statement, as they do
+  with a failed statement on `loom.chunks`: the search answers the error, a literal or
+  rewrite leg is dropped and named in `degraded`, and an audience count is left
+  uncounted ([reads of a chunk's vector](clickhouse.md#reads-of-a-chunks-vector)).
 - **Single-node ClickHouse OSS** has no replication and no failover.
 - **A ClickHouse-only deployment** has one ClickHouse service and no cells; the move to the
   Postgres authority, after which cells apply, needs `loom authority migrate --apply`,

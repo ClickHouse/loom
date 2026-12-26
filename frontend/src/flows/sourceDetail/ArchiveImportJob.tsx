@@ -316,7 +316,7 @@ export function ArchiveImportJob({
                 className="space-y-1 py-1.5 text-xs"
               >
                 <div className="flex flex-wrap items-center gap-x-2">
-                  <span>{words("states", job.state)}</span>
+                  <span>{stateLine(job)}</span>
                   <span className="font-mono break-all">{job.job_id}</span>
                   <span className="text-text-muted">{shortDay(job.ended_at || job.created_at)}</span>
                 </div>
@@ -357,8 +357,9 @@ export function ArchiveImportJob({
 /** The undo's last step, one layer over the details: the count the dry run answered, and
  *  the source's name typed to confirm it. Escape closes it alone and gives the focus back
  *  to Undo import; once the undo is sent the focus goes to the job's state (`focusState`),
- *  since the button left with the job's state. A count that expires closes it, and a
- *  confirm sent past its expiry is not sent. */
+ *  since the button left with the job's state. A count that expires closes the step, and
+ *  a confirm asked for past the count's expiry is not sent: the step closes, asking to
+ *  count again. */
 function UndoStep({
   source,
   job,

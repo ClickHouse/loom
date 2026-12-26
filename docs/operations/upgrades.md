@@ -1254,43 +1254,47 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
-## The document vector copy back-fill
+## Document vectors stored in the coded copy
 
-This release copies every document vector stored before the coded copy existed into
-`loom.chunk_ivf`, once every server of every deployment runs it. The
-`knowledge_vector_index` worker runs the back-fill after its index and cluster builds,
-inside the same pass budget:
+From this release `loom.chunks` stores the vector of an access mirror's and a derived
+shadow's chunks alone. Every other document chunk's vector is in its coded copy,
+`loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
+and the index and cluster builds read it.
 
-- The namespaces searched most over the last week go first, then the largest; the
-  order is read once a day.
-- Each namespace's copy takes a build slot (`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`,
-  `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`) from its start until it is ready, and
-  the index and cluster builds count it among theirs; the others wait `queued`.
-- A batch copies at most 1,000 documents' rows inside ClickHouse, at the `background`
-  traffic class of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`, as do the back-fill's reads. A
-  namespace with centroids reads batches of at most 4,096 rows into the process, fewer
-  for vectors wider than 1,024 dimensions (1,365 at 3,072), gives each row its cluster
-  and inserts it.
-- A namespace whose method row says `hnsw`, with at least
-  `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, trains its centroids first, so
-  each of its vectors is written once.
+- **Before the upgrade.** Migration 441 (`441_chunk_vectors_in_copy.sql`) refuses while
+  a namespace that holds chunk vectors has no complete copy, and names the first ones.
+  The previous release's `knowledge_vector_index` worker fills them in the background,
+  the most searched first. Run `loom doctor` on the previous release until its
+  `vector_copy` line passes (`N of N namespaces ready`), then upgrade. A refused
+  migration leaves the previous release serving.
+- **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
+  until every live server process of every deployment runs this release: an older one
+  reads it there.
+- **After the rollout.** The `chunk_vector_clear` worker empties the vectors that older
+  rows still hold, one partition a pass, with an `ALTER TABLE … UPDATE` mutation that it
+  does not wait for. It sends one only while the table has no other unfinished
+  mutation, so an erasure's delete never waits behind more than one partition, and not
+  until an hour after it first finds the last one finished, so a document purge whose
+  pass met a clear runs again before the next one. The freed space is about the size of
+  the copy's vector column.
+- **A coded `chunks.embedding`.** An install whose `chunks.embedding` was created with
+  the Quantized codec cannot store an empty array there: its writes keep a placeholder
+  as wide as a vector, and the worker clears nothing. Rebuild the column plain in a
+  maintenance window
+  ([moving `chunks` off the codec](maintenance.md#moving-chunks-off-the-codec)).
+- **Model changes.** The migrations refuse while a model change is pending: finish or
+  discard it on the previous release first. Then save none until every replica runs
+  this release, since the previous release's embedding rebuild publishes the copy
+  empty, and this release reads every namespace's vectors there. A replica of this
+  release takes no part in a model change while an older one serves: it neither drains
+  for it nor runs its steps, so a change saved during the rollout waits, its model work
+  held, until the last older replica stops. A change the previous release began after
+  `loom migrate` applied the migration, before a replica of this release started, stops
+  at its verification with `the chunk_ivf twin holds N rows for M chunk vectors`:
+  discard it in Admin > Models and save it again.
 
-The copy holds each vector at full precision with its Quantized codes, about 2 bytes per
-dimension a row before compression (6 KiB a row at 3,072 dimensions), so plan for about
-as many bytes as the chunks' own vector column. Until a namespace's copy is ready its
-searches read `loom.chunks`; once it is, a search that ranks it by brute force
-reads its vectors from the copy and only the hits' rows from `loom.chunks`, for as many
-namespaces as hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`.
-
-Watch the back-fill with `loom doctor`'s `vector_copy` line, `N of M namespaces ready
-(backfilling x, queued y)`, which warns until every copy is ready, with the gauge
-`loom.vector_index.copy_namespaces{state}`, or per namespace with
-`loom knowledge vector-search status --namespace <ns>` (its `Vector copy:` line) and the
-dashboard's namespace settings, which print the same progress figure. A ready copy is
-checked hourly for a chunk row written since without its copy row; one found reads
-`backfilling` again with `reason` `copy_rows_missing` and fills what is missing. With
-`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0 the copies still fill, and no centroids are
-trained.
+`loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
+migration.
 
 ## Run reads
 
@@ -3337,15 +3341,19 @@ their tables are empty: an erasure that build runs does not reach the index's ro
 `SELECT count() FROM loom.chunk_vectors` and `SELECT count() FROM loom.memory_vectors`
 until both answer 0; the index builds drop each index about 90 seconds after they read
 the setting, and need the `knowledge_vector_index` and `memory_vector_index` workers
-running. The chosen methods stay stored, and each index is built again once the newer
-build serves alone and the budget is unset
-([rolling upgrades](../architecture/rolling-upgrades.md), rules 141 and 173). A rollback
-to a build that has the indexes but not the memory budget needs no step: that build
-reads its own namespace caps, ignores the budget's settings, and begins every `queued`
-or `held` build again under its cache check (rule 507). A build held under the budget
-may then be built, or fail for the cache, there. Before rolling back to a build without
-`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
-running process and wait until the table carries no TTL (rule 231):
+running. Before rolling back below migration 444, also wait until
+`SELECT count() FROM loom.chunk_vectors_staging` and
+`SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
+know the staging tables, and its erasure does not reach them (rule 886). The chosen
+methods stay stored, and each index is built again once the newer build serves alone
+and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
+rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
+needs no step: that build reads its own namespace caps, ignores the budget's settings,
+and begins every `queued` or `held` build again under its cache check (rule 507). A
+build held under the budget may then be built, or fail for the cache, there. Before
+rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
+above 0, set it to 0 on every running process and wait until the table carries no TTL
+(rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables

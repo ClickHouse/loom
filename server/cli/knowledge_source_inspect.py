@@ -53,7 +53,8 @@ SETTLE_UNMINED = (
 STUCK_STEP = (
     "Loom retries this page every turn. If the code host reports an outage, wait for it to "
     "end, then run: {command}. Raising knowledge_page_retries only gives the page more "
-    "time at the smallest size in each turn."
+    "time at the smallest size in each turn, which is knowledge_page_size_floor: lowering "
+    "that lets a page stuck above size 1 be asked smaller."
 )
 # How the list of a github source's repositories words the status of one whose listing is
 # stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
@@ -119,7 +120,18 @@ INSPECT_SECTIONS = (
     (
         "repositories",
         "sync",
-        ("repository", "status", "reason", "reset_at", "last_synced_at", "stamp", "documents"),
+        (
+            "repository",
+            "status",
+            "reason",
+            "reset_at",
+            "last_synced_at",
+            "stamp",
+            "documents",
+            "pulls_status",
+            "pull_documents",
+            "backfill_stamp",
+        ),
     ),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),

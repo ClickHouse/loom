@@ -247,7 +247,7 @@ that moves it.
 | `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps that committed (`pg_steps`, each in its step's transaction) a user erasure's pinned person hashes (`person_hashes`), and a namespace erasure's request row `detail`, its reach plan, as the saga registered it or the recovery pass copies it from ClickHouse's ledger, written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
+| `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of this deployment, a saga's row written before its first ClickHouse checkpoint, or one only ClickHouse recorded, which the recovery pass copies in, so that a restore of either store runs again what it lost (`loom reconcile`): its scope, purge flag, urgency, request time, completion or abandonment time, the Postgres steps it committed (`pg_steps`, each in its step's transaction), a user erasure's pinned person hashes (`person_hashes`) and a namespace erasure's request row `detail`, its reach plan, with no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.threads_backfill`                 | one row                                                    | when the copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -779,14 +779,39 @@ its scope that Postgres holds no row of. A user's scope locks only the namespace
 Postgres rows in, so it reads which of those sources have such a key first and locks each
 namespace that holds one before it deletes the key.
 
+A purge of a source's older versions that keeps rows of the source rotates its key: a purge
+below a floor (`pg_documents.delete_pg_knowledge_by_uris`), a purge of named revisions
+(`document_purge.purge_revisions`) and, after a Postgres restore, the reconcile's delete
+below a head it keeps (`pg_documents.drop_purged`). In the purge's transaction, under the
+namespace's document lock held alone, the rotation (`pg_documents.rotate_keys`) locks the
+source's deliveries and published copies and reads them under the old key, deletes the key,
+inserts a new one under the same `key_id` as a commit makes one, and seals the rows again
+under it, a page of up to 32 MiB stored at a time; the purge marks the org owed a retirement
+last. The rows the purge deleted, which freed pages, the WAL and base backups keep, are
+sealed under a deleted key: they open under none once that retirement passes and the base
+backups and WAL archived before it have expired, as for any deleted key, while the head and
+the rows the purge kept read as before. A purge that keeps no row of a source deletes its
+key, as above.
+
+Readers and the schema do not change for a rotation: a reader selects the key by its id in
+the statement that reads the row, so it reads the old key with the old row or the new key
+with the new one. A commit waits for the document lock and seals under the new key, and a
+settle, which copies a delivery's row into a published copy, waits for the delivery's row
+lock and copies the row sealed again. A delivery claim is the exception: one whose statement
+began before the rotation committed, and that locks the row after it, returns the row sealed
+again beside the old key, which it reads under its statement's snapshot. Its publish then
+opens the row under the key read again in a statement of its own (`pg_delivery._opened`), so
+the claim costs one more read and counts no attempt. A row that opens under neither key
+fails its own publish, as above.
+
 The key is the source's, whoever wrote each version, so a user's erasure leaves it while
 another user's head or owed delivery of the source holds it, as a memory's leaves the rows
 of the memory's other identities and their key: the versions the erased user wrote stay
 readable in freed pages, the WAL and base backups until the source's last row and its key
-go. An ingestion job (`loom.knowledge_jobs`) keeps the title and description its writer gave
-plain until it expires, 30 days after its last update; an erasure deletes the job, and those
-bytes stay in freed pages, the WAL and base backups as a plain row's do, outside the bound
-above.
+go, where a purge of older versions rotates the key (above). An ingestion job
+(`loom.knowledge_jobs`) keeps the title and description its writer gave plain until it
+expires, 30 days after its last update; an erasure deletes the job, and those bytes stay in
+freed pages, the WAL and base backups as a plain row's do, outside the bound above.
 
 A replay answer (`loom.idempotency`) is stored sealed in `response_body` under an answer key
 of its org, one random 32-byte row of `loom.answer_keys` per org and UTC day of the answers'
@@ -3158,7 +3183,8 @@ erasure step that removes for privacy fails where it called. The hold release le
 with the same 409 before it cancels a record, or marks one removed whose document is not
 live, at such a source, and the governance pass's store leg before it cancels a candidate
 it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
-without a removal, at one: those records and entries stay as they were. A user or
+without a removal, or its owed thread purges before one is settled with nothing purged, at
+one: those records, entries and owed purges stay as they were. A user or
 namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
 while a document it lists has one, and completes once the head is published or, for a
 document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
@@ -3398,7 +3424,8 @@ an erasure's `pg_knowledge.delete` step deletes the scope's copies with its head
 counts them in its residue census; a privacy purge, and the reconcile of a Postgres restore
 for a purged document, delete the copies below their floor; a purge of named revisions
 (`document_purge.purge_revisions`) deletes those revisions' copies and counts them in its
-residue; an org's deletion deletes the org's.
+residue; an org's deletion deletes the org's. A purge that keeps copies of a source seals
+them again under the source's new key ([content keys](#content-keys)).
 
 After a ClickHouse restore (`loom reconcile`,
 [backups](../operations/backup-and-recovery.md)), every head committed after the restore

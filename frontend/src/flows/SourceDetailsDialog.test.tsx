@@ -374,7 +374,7 @@ describe("SourceDetailsDialog", () => {
     expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
     expect(screen.getAllByText("Not available to you")).toHaveLength(3);
     expect(screen.queryByText("Never synced")).toBeNull();
-    expect(screen.queryByText("No document yet.")).toBeNull();
+    expect(screen.queryByText("No document is served now.")).toBeNull();
   });
 
   it("shows a crawl source's withheld details as not available, not as never synced", async () => {
@@ -760,7 +760,7 @@ describe("SourceDetailsDialog", () => {
     const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
     expect(
-      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed up to 2026-03-01 so far)."),
     ).toBeInTheDocument();
   });
 
@@ -1149,7 +1149,7 @@ describe("SourceDetailsDialog", () => {
       sync: { ...OWNED.sync, status: "", last_synced_at: "" },
     });
     collection();
-    await screen.findByText("No document yet.");
+    await screen.findByText("No document is served now.");
     expect(rowLines("Permissions")).toEqual([
       "Not listed yet. Nobody can read the copies until the first sync completes.",
     ]);

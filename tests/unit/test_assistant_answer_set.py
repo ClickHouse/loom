@@ -16,7 +16,6 @@ from server.assistant.domain.answer_set import (
 
 
 def test_no_declared_name_reads_the_home_namespace_alone() -> None:
-    assert candidates(None, home="docs", limit=16) == ("docs",)
     assert candidates([], home="docs", limit=16) == ("docs",)
     assert candidates([""], home="docs", limit=16) == ("docs",)
 

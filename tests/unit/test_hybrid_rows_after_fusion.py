@@ -34,7 +34,9 @@ _HIT_COLUMNS = ("content", "context", "tags", "chunk_metadata")
 
 class _Table(Chunks):
     """`Chunks`, telling apart the three reads at exact keys: `rows` (the hit columns),
-    `distances` (the distance alone) and `keys` (neither). Each is answered with the
+    `distances` (the distance alone) and `keys` (neither). The distance of a chunk the
+    copy holds is read from its copy row beside the read of its chunk row (`copied`),
+    which then names no distance. Each is answered with the
     columns its statement names and no other. A chunk named in `revisions` records
     that revision in its metadata."""
 
@@ -57,7 +59,10 @@ class _Table(Chunks):
         params: dict[str, Any] | None = None,
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        measured, sent = len(self.measured), len(self.calls)
         found = await super().query_all(sql, params, settings)
+        if len(self.measured) > measured or len(self.calls) == sent:
+            return found  # the distances read from the copy rows at the keys
         kind, text, bound = self.calls[-1]
         if kind != "rows":
             return found
@@ -72,6 +77,10 @@ class _Table(Chunks):
         if "cosineDistance(" not in text:
             dropped = (*dropped, "distance")
         return [{k: v for k, v in row.items() if k not in dropped} for row in found]
+
+    def copied(self) -> list[Key]:
+        """The keys whose distance was read from their copy rows, in the order sent."""
+        return [tuple(key) for params in self.measured for key in params["keys"]]
 
     def read(self, kind: str) -> list[Key]:
         """The keys of every statement of `kind`, in the order they were sent."""
@@ -113,11 +122,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, table: _Table, vector: list[Row]) ->
     async def no_postings(ch: Any, **asked: Any) -> frozenset[str]:
         return frozenset()
 
-    async def no_copies(org: str, namespaces: Any, *, model: str) -> dict[str, int]:
-        return {}  # each distance is read with its row
-
     monkeypatch.setattr(search, "hybrid_search", semantic)
-    monkeypatch.setattr(lexical_leg.vector_copy_fill, "read_copies", no_copies)
     monkeypatch.setattr(search, "keys_search", no_hits)
     monkeypatch.setattr(knowledge_bm25, "lexical_stats", stats)
     monkeypatch.setattr(knowledge_bm25, "postings_namespaces", no_postings)
@@ -203,10 +208,11 @@ async def test_rows_are_read_only_for_hits_at_or_above_the_cut(
     lexical, vector = _staggered()
     page, _, table = await _fused(monkeypatch, lexical, vector, top_k=4)
     assert _keys(page) == [_key(0), _key(100), _key(1), _key(101)]
-    assert table.sent() == ["ranking", "distances", "rows"]
-    # The tie at the cut is ordered by a distance read alone; the one row read is the
-    # page's hit that the lexical leg alone returned.
-    assert table.read("distances") == [_key(2)]
+    assert table.sent() == ["ranking", "keys", "rows"]
+    # The tie at the cut is ordered by a distance read alone, from the copy row of the key
+    # its chunk row still holds; the one row read is the page's hit that the lexical leg
+    # alone returned, its distance read from its copy row beside it.
+    assert table.read("keys") == [_key(2)] and table.copied() == [_key(2), _key(1)]
     assert table.read("rows") == [_key(1)]
     assert page[2].content == _key(1)[1] and page[2].distance == 0.5
 
@@ -219,9 +225,9 @@ async def test_a_tie_group_inside_the_list_reads_distances_and_no_text() -> None
     rows = [(_key(0), 9.0, 0.3), *tied, *[(_key(i), 4.0 - i / 10, 0.2) for i in range(4, 9)]]
     table = _Table(rows)
     page = await lexical_leg.rank(_q(top_k=6, rows_after_fusion=True), ch=table)
-    assert table.sent() == ["ranking", "distances"]
-    assert sorted(table.read("distances")) == [_key(1), _key(2), _key(3)]
-    (keyed,) = [sql for kind, sql, _params in table.calls if kind == "distances"]
+    assert table.sent() == ["ranking", "keys"]
+    assert sorted(table.copied()) == table.read("keys") == [_key(1), _key(2), _key(3)]
+    (keyed,) = [sql for kind, sql, _params in table.calls if kind == "keys"]
     assert "content" not in keyed and "context" not in keyed
     assert _keys(page.hits) == [_key(i) for i in (0, 3, 2, 1, 4, 5)]
     assert all(hit.unread and hit.content == "" for hit in page.hits)
@@ -231,7 +237,7 @@ async def test_a_tie_group_inside_the_list_reads_distances_and_no_text() -> None
     # The same group at the cut of a page of three: its two nearest keys take the places.
     table = _Table(rows)
     page = await lexical_leg.rank(_q(top_k=3, rows_after_fusion=True), ch=table)
-    assert table.sent() == ["ranking", "distances"]
+    assert table.sent() == ["ranking", "keys"]
     assert _keys(page.hits) == [_key(0), _key(3), _key(2)]
 
     # A page of two ranks four keys and the group runs past them: the group statement
@@ -271,8 +277,9 @@ async def test_a_key_the_late_read_does_not_return_is_replaced_by_the_next_hit(
     assert _keys(page) == [_key(0), _key(100), _key(101), _key(2)]
     assert table.read("rows") == [_key(1), _key(2)]
     assert not any(hit.unread for hit in page)
-    # The tie at the cut read the replacement's distance: its row read names no vector.
-    assert table.read("distances") == [_key(2)] and page[3].distance == 0.5
+    # The tie at the cut read the replacement's distance: its row read names no vector,
+    # and its copy row is read once.
+    assert table.copied() == [_key(2), _key(1)] and page[3].distance == 0.5
     assert "cosineDistance(" not in table.calls[-1][1]
 
     judged: list[list[Key]] = []
