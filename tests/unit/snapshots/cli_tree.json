@@ -56767,7 +56767,7 @@
                "type": null,
                "required": false,
                "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -56783,7 +56783,7 @@
                "required": false,
                "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
                "metavar": [
-                "ADDRESS",
+                "MAILBOX",
                 "PURPOSE",
                 "OWNER"
                ]
@@ -56801,7 +56801,7 @@
                "type": null,
                "required": false,
                "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -57975,7 +57975,7 @@
                "type": null,
                "required": false,
                "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -57991,7 +57991,7 @@
                "required": false,
                "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
                "metavar": [
-                "ADDRESS",
+                "MAILBOX",
                 "PURPOSE",
                 "OWNER"
                ]
@@ -58009,7 +58009,7 @@
                "type": null,
                "required": false,
                "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [

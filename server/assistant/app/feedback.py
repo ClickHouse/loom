@@ -118,11 +118,7 @@ async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
         try:
             person = await folded_person(org, person)
         except PersonUnresolved as e:
-            if e.tied:
-                raise AuthInsufficientError(
-                    "the directory ties the token to two accounts; a label needs one person"
-                ) from e
-            raise BackendUnavailableError("the directory could not be read; retry") from e
+            raise e.refusal("a label") from e
     if person:
         return Labeler(key=person, kind="person", user_id=person, actor=actor)
     return Labeler(key=actor, kind="automation", user_id="-", actor=actor)
