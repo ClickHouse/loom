@@ -127,12 +127,9 @@ def _row_remote(r: Mapping[str, Any], repo: str) -> str:
 
 
 def row_git_dir(r: Mapping[str, Any]) -> str:
-    """The mirror of a registry row: the directory a platform admin named for it, else
-    `git_dir_for` with the remote its entry is fetched from."""
+    """`git_dir_for` of a registry row, with the remote its entry is fetched from."""
     repo = str(r.get("repo") or "")
-    return str(r.get("git_dir") or "") or git_dir_for(
-        str(r.get("org") or ""), repo, _row_remote(r, repo)
-    )
+    return git_dir_for(str(r.get("org") or ""), repo, _row_remote(r, repo))
 
 
 def checkout_dir_for(org: str, namespace: str) -> str:
@@ -141,58 +138,6 @@ def checkout_dir_for(org: str, namespace: str) -> str:
     without one would fall back to `code_scip_checkout_dir`, the operator entry's
     checkout, and a tier pass would check this repository out over it."""
     return os.path.join(settings.code_repos_root, _named(f"checkout-{namespace}", org, namespace))
-
-
-def row_checkout_dir(r: Mapping[str, Any]) -> str:
-    """The compiler-tier checkout of a registry row: the directory a platform admin named
-    for it, else `checkout_dir_for`."""
-    return str(r.get("scip_checkout_dir") or "") or checkout_dir_for(
-        str(r.get("org") or ""), str(r.get("namespace") or "")
-    )
-
-
-# What a directory a platform admin names must be called, directly in the repositories
-# root: the names the mirror sweep and `retire` already take for a mirror and a checkout.
-# A checkout holds no dot, so neither it nor a tier's sibling of it (`sibling_checkout`)
-# reads as a mirror or as another checkout's sibling. A mirror's name starts with no dot,
-# as the sweep lists none that does. Neither holds an underscore, which every derived
-# directory holds (`_named`), so a named one is never the one an entry derives.
-_DIRECTORY_SHAPES = {
-    "git_dir": "a <name>.git with no leading dot and no underscore",
-    "scip_checkout_dir": "a checkout-<name> with no dot and no underscore",
-}
-
-
-def _has_shape(field: str, name: str) -> bool:
-    if "_" in name:
-        return False
-    if field == "git_dir":
-        return name.endswith(".git") and not name.startswith(".")
-    return name.startswith("checkout-") and len(name) > len("checkout-") and "." not in name
-
-
-def named_directory(field: str, path: str) -> str:
-    """The stored spelling of a directory a platform admin names for `field` (`git_dir`,
-    `scip_checkout_dir`): the path resolved (`os.path.realpath`, so a trailing slash, a
-    `..` and a link fold), which must be a directory of the shape `_DIRECTORY_SHAPES`
-    gives directly in the resolved `code_repos_root`, spelled under `code_repos_root` as
-    the derived directories are, so the sweep and `retire` compare it as they compare
-    theirs. BAD_DIRECTORY with the reason otherwise."""
-    from server.core.errors import ValidationError
-
-    resolved = os.path.realpath(path) if os.path.isabs(path) else ""
-    name = os.path.basename(resolved)
-    if not resolved or os.path.dirname(resolved) != os.path.realpath(settings.code_repos_root):
-        raise ValidationError(
-            f"{field} is a directory directly in the repositories root, given absolute",
-            code="BAD_DIRECTORY",
-        )
-    if not _has_shape(field, name):
-        raise ValidationError(
-            f"{field} is {_DIRECTORY_SHAPES[field]} directly in the repositories root",
-            code="BAD_DIRECTORY",
-        )
-    return os.path.join(settings.code_repos_root, name)
 
 
 def remote_for(repo: str) -> str:
@@ -289,7 +234,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         # A restricted entry is never org-readable, whatever its row says.
         org_readable=bool(r.get("org_readable")) and not restricted,
-        scip_checkout_dir=row_checkout_dir(r),
+        scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
         public=(policy == "open") and not restricted,

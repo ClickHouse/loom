@@ -1679,6 +1679,7 @@ const CODE_REPOS_FIELDS = [
   "org",
   "namespace",
   "repo",
+  "repo_key",
   "branch",
   "git_head",
   "clone_head",

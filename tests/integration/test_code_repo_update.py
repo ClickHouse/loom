@@ -1,7 +1,6 @@
 """Per-repository settings on the live registry of the authority the run is configured for
 (ClickHouse, or the Postgres head under LOOM_STORAGE_AUTHORITY): an add stores the fields
-only the configuration set (the operator entry's directories, further branches, PR-heads
-switch, trunk mark and vector source among them), `code.repo.update` changes them in place
+only the configuration set (further branches, PR-heads switch, trunk mark and vector source among them), `code.repo.update` changes them in place
 and reseals a rotated token, refuses what the compiler tiers index, and a write over a row
 that changed since it was read writes nothing."""
 
@@ -324,29 +323,25 @@ async def test_an_update_refuses_a_namespace_another_repository_took_before_its_
     assert now is not None and (now["repo"], now["forge"]) == ("tools/api", "forgejo")
 
 
-async def test_an_update_refuses_a_replacement_fetched_from_another_remote_into_its_mirror(
-    admin_of: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+async def test_an_update_refuses_a_replacement_fetched_from_another_remote(
+    admin_of: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reviewer's repro: the alias acme/api at main with the named mirror `api.git`,
-    whose remote moves from team-a/api to team-b/api before the account claim is taken.
-    Name, branch and mirror read as before; the remote does not, so the update writes
-    nothing and the replacement stays as it stands."""
+    """The reviewer's repro: the alias acme/api at main, whose remote moves from team-a/api to
+    team-b/api before the account claim is taken. Name and branch read as before; the
+    remote does not, so the update writes nothing and the replacement stays as it stands."""
     from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry as reg
     from server.code.store.index import CodeRepo
     from server.core.errors import ValidationError
-    from server.settings import settings
 
-    org, root = admin_of, str(tmp_path)
-    monkeypatch.setattr(settings, "code_repos_root", root)
+    org = admin_of
     added = await repo_admin.handle_code_repo_add(
         CodeRepoAddInput(
             org=org,
             repo="team-a/api",
             repo_name="acme/api",
             branch="main",
-            git_dir=f"{root}/api.git",
         )
     )
     store = CodeRepo()
@@ -368,11 +363,7 @@ async def test_an_update_refuses_a_replacement_fetched_from_another_remote_into_
     assert refused.value.to_detail()["code"] == "NOT_A_REPO"
     now = await store.code_repo_row(org, added.namespace)
     assert now is not None
-    assert (now["repo"], now["git_dir"], now["git_remote"]) == (
-        "acme/api",
-        f"{root}/api.git",
-        other,
-    )
+    assert (now["repo"], now["git_remote"]) == ("acme/api", other)
     assert (now["forge"] or "") == ""
 
 
@@ -465,8 +456,7 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
     admin_of: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """Fails where `code.repo.add` or `code.repo.add_branch` drops what an operator's entry
-    declares: the mirror and checkout a platform admin names (stored resolved), the further
-    branches, the pull-request heads switch, the trunk mark and the namespace whose vectors
+    declares: the further branches, the pull-request heads switch, the trunk mark and the namespace whose vectors
     the first index copies, each read back from the registry of the run's authority."""
     from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
     from server.code.app import repo_admin
@@ -477,10 +467,8 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
         repository_trunk,
     )
     from server.code.store.index import CodeRepo
-    from server.settings import settings
 
-    org, root = admin_of, str(tmp_path)
-    monkeypatch.setattr(settings, "code_repos_root", root)
+    org = admin_of
     lib = await repo_admin.handle_code_repo_add(
         CodeRepoAddInput(org=org, repo="team-a/lib", branch="main")
     )
@@ -489,8 +477,6 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
             org=org,
             repo="team-a/api",
             branch="develop",
-            git_dir=f"{root}/sub/../api.git/",
-            scip_checkout_dir=f"{root}/checkout-api",
             git_extra_branches=" release/*, hotfix/* ",
             git_fetch_pr_heads=False,
             trunk=True,
@@ -506,23 +492,18 @@ async def test_an_add_and_a_branch_store_what_an_operator_entry_declares(
             org=org,
             namespace=added.namespace,
             branch="main",
-            scip_checkout_dir=f"{root}/checkout-api-main",
             embed_reuse_from="",
         )
     )
     await reg.refresh_db_repos(force=True)  # read back from the registry, as a restart does
     cfg = repo_for_namespace(org, added.namespace)
     assert cfg is not None
-    assert (cfg.git_dir, cfg.scip_checkout_dir) == (f"{root}/api.git", f"{root}/checkout-api")
     assert (cfg.git_extra_branches, cfg.git_fetch_pr_heads) == ("release/*,hotfix/*", False)
     assert (cfg.trunk, cfg.embed_reuse_from) == (True, lib.namespace)
     main = repo_for_namespace(org, branch.namespace)
     assert main is not None
-    # The branch shares the named mirror, keeps its own checkout and takes no trunk mark.
-    assert (main.git_dir, main.scip_checkout_dir) == (
-        f"{root}/api.git",
-        f"{root}/checkout-api-main",
-    )
+    # The branch shares the mirror and takes no trunk mark.
+    assert main.git_dir == cfg.git_dir
     assert (main.git_extra_branches, main.git_fetch_pr_heads) == ("release/*,hotfix/*", False)
     assert (main.trunk, main.embed_reuse_from) == (False, "")
     # The marked entry, registered first, is the trunk, not the later one on `main`.
@@ -616,10 +597,6 @@ async def test_an_add_over_a_removed_entry_keeps_none_of_its_settings(admin_of: 
         )
     )
     store = CodeRepo()
-    assert await store.change_code_repo_fields(
-        await store.code_repo_row(org, added.namespace) or {},
-        {"git_dir": "/x/api.git", "scip_checkout_dir": "/x/checkout-api"},
-    )
     assert await store.deactivate_code_repo(org, added.namespace)
     await reg.insert_entry(
         org=org,
@@ -635,8 +612,8 @@ async def test_an_add_over_a_removed_entry_keeps_none_of_its_settings(admin_of: 
     )
     row = await store.code_repo_row(org, added.namespace)
     assert row is not None and row["active"] and row["repo"] == "team-b/api"
-    assert (row["org_readable"], row["git_dir"], row["scip_checkout_dir"]) == (0, "", "")
-    assert (row["git_extra_branches"], row["git_fetch_pr_heads"], row["trunk"]) == ("", 1, 0)
+    assert (row["org_readable"], row["trunk"]) == (0, 0)
+    assert (row["git_extra_branches"], row["git_fetch_pr_heads"]) == ("", 1)
 
 
 async def test_a_branch_from_another_remote_reads_back_as_an_operator_entry_of_that_remote(

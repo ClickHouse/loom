@@ -256,7 +256,8 @@ async def test_an_add_holds_the_remotes_claim_before_its_branchs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two adds at once that give one remote two names, on two branches: the claim both
-    take first, whatever the branch or the name, lets the second find the first's."""
+    take first, whatever the branch or the name, lets the second find the first's. Each
+    claims its name next, then its branch."""
     from server.core.errors import GrantBusyError
 
     claims: list[str] = []
@@ -273,8 +274,8 @@ async def test_an_add_holds_the_remotes_claim_before_its_branchs(
         with pytest.raises(GrantBusyError):
             async with repo_admin._branch_claimed("dev", name, remote, branch, False, ""):
                 pass
-    first, main, second, dev = claims
-    assert first == second and len({first, main, dev}) == 3
+    first, name, main, second, lite, dev = claims
+    assert first == second and len({first, name, main, lite, dev}) == 5
 
 
 def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -> None:

@@ -431,20 +431,6 @@ branch has from the index it is added from:
   never org-readable, and an entry written restricted (a taken-back name included) stores
   it off. A platform admin alone may name it, whatever
   `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
-
-- `git_dir` and `scip_checkout_dir` name the entry's bare mirror and compiler-tier
-  checkout in place of the ones derived from its org, repository and namespace, from a
-  platform admin only. Each is resolved and must then be a directory directly in
-  `LOOM_CODE_REPOS_ROOT`: a mirror named `<name>.git` not starting with a dot, a checkout
-  named `checkout-<name>` with no dot, the names the mirror sweep and `code.repo.remove`
-  already handle for the derived ones, so a removed entry's directories go as theirs do.
-  Neither holds an underscore, which every derived name holds, so a named directory is
-  never the one another entry derives. Any other path is refused (`BAD_DIRECTORY`), and so
-  is a directory another index here already uses: a mirror of another repository, or
-  another index's checkout, also where a further tier would use it (`checkout-<name>.<tier>`
-  beside the named one). So is a mirror that an operator's entry
-  of the same repository spells another way (with a trailing slash, through a link): spell
-  it in `LOOM_CODE_REPOS_JSON` as it is named here.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
   entry itself. Entries that share a mirror with different globs each fetch their own.
@@ -459,19 +445,17 @@ branch has from the index it is added from:
   defaults to false.
 
 `embed_exclude` is a field of the add as well. The other branches chosen with an add
-share its mirror, its further branches and its `embed_reuse_from`, and derive their own
-checkouts; none is marked the trunk. A branch added with `code.repo.add_branch` takes
-the index's `forge`, `depends_on` and tier fields unless the call names them, and the
-index's `git_extra_branches` and `git_fetch_pr_heads`. It shares the mirror a platform
-admin named for the index unless it names its own `git_dir`, and copies the index's
-vectors unless it names `embed_reuse_from`. It takes no `org_readable`, `trunk` or
-`scip_checkout_dir` from the index. `name` gives its namespace a stem of its own, as for
-an add.
+share its mirror, its further branches and its `embed_reuse_from`; none is marked the
+trunk. A branch added with `code.repo.add_branch` takes the index's `forge`,
+`depends_on` and tier fields unless the call names them, and the index's
+`git_extra_branches` and `git_fetch_pr_heads`. It copies the index's vectors unless it
+names `embed_reuse_from`, and takes no `org_readable` or `trunk` from the index. `name`
+gives its namespace a stem of its own, as for an add.
 
 ### A branch from another remote
 
 An operator's entry can index a branch of a repository fetched from another remote (a
-fork's, a mirror's): the same `repo`, its own `git_remote`, `git_dir` and token.
+fork's, a mirror's): the same `repo`, its own `git_remote` and token.
 `code.repo.add_branch` takes the same with `git_remote` (GitHub `owner/name` or an
 HTTPS/SSH URL, never a path, and not the index's own) and, for a private remote,
 `access_token`. The branch joins the index's repository and is read and fetched from
@@ -555,8 +539,9 @@ remote have apart and in common:
   carry is the remote's: a memory with that tag goes to the trunk of the remote's
   first-configured entry.
 - A repository added by path is named by its path and takes no `repo_name`; a name of
-  the form `local/<10 hex>/<name>` is refused (`BAD_REPO`), and so is one whose last part
-  gives no namespace stem when the call names no `name` (`BAD_NAMESPACE`).
+  the form `local/<10 hex>/<name>` is refused (`BAD_REPO`), and so are a name of one part,
+  which no lookup by name finds (`BAD_REPO`), and one whose last part gives no namespace
+  stem when the call names no `name` (`BAD_NAMESPACE`).
 
 ### Changing a repository's settings
 
@@ -578,10 +563,10 @@ and taken by another repository (or the same one at another branch or remote) si
 call read it, the update is refused (`NOT_A_REPO`) and nothing changes. The answer lists
 the fields written and when each applies.
 
-`org_readable` turned on here, and any of `org_readable`, `git_dir`, `scip_checkout_dir`,
-`git_extra_branches`, `git_fetch_pr_heads` off and `trunk` that an add or a branch add would
-store, wait for an upgrade to end: while a process of a build without these columns is live,
-the call answers 503 `rollout_incomplete` and stores nothing.
+`org_readable` turned on here, and any of `org_readable`, `git_extra_branches`,
+`git_fetch_pr_heads` off and `trunk` that an add or a branch add would store, wait for
+an upgrade to end: while a process of a build without these columns is live, the call
+answers 503 `rollout_incomplete` and stores nothing.
 
 An update does not change the remote, the branch, the paths and excludes, `embed_exclude`,
 the compiler tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`) or the

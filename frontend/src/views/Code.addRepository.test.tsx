@@ -35,6 +35,7 @@ import type { CodeRepoSummary } from "../api/code";
 import { ApiError } from "../lib/errors";
 import { buildCodeFacet } from "../lib/repositoryCard";
 import { axeViolations } from "../test/axe";
+import { stubCodeFetch } from "../test/codeRepos";
 import { AddBranchDialog, AddRepositoryDialog, sandboxProblem } from "./Code";
 
 vi.mock("../api", async (importOriginal) => {
@@ -54,7 +55,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
   toastError: vi.fn(),
 }));
 
-import { addCodeBranch, addCodeRepo, isSingleUser, remoteBranches } from "../api";
+import { addCodeBranch, addCodeRepo, codeRepos, isSingleUser, remoteBranches } from "../api";
 import { toast, toastError } from "../components/Toast";
 
 const added = () => ({
@@ -2070,8 +2071,12 @@ describe("Add branch — a card that holds more than one remote", () => {
     repo_key: "github.com/fork/widgets",
     join_policy: "closed",
   });
-  const show = (rows: CodeRepoSummary[]) =>
-    render(<AddBranchDialog group={buildCodeFacet("acme/widgets", rows)} onOpenChange={vi.fn()} onAdded={vi.fn()} />);
+  // The rows as the page reads them: a key its own read does not name never reaches the dialog.
+  const show = async (listed: CodeRepoSummary[]) => {
+    stubCodeFetch(() => listed);
+    const { repos } = await codeRepos("dev");
+    render(<AddBranchDialog group={buildCodeFacet("acme/widgets", repos)} onOpenChange={vi.fn()} onAdded={vi.fn()} />);
+  };
   const type = (branch: string) => fireEvent.change(screen.getByLabelText("Branch"), { target: { value: branch } });
   const button = () => screen.getByRole("button", { name: "Add branch" });
   const choose = async (remote: string) => {
@@ -2082,11 +2087,14 @@ describe("Add branch — a card that holds more than one remote", () => {
   beforeEach(() => {
     vi.mocked(addCodeBranch).mockReset().mockResolvedValue(added());
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 
   it("adds from the remote the maintainer chose, and from none before", async () => {
     // The fork's `main` is first on the card, so it was the source of every added branch.
-    show([release, fork]);
+    await show([release, fork]);
     type("dev");
     expect(button()).toBeDisabled();
     await choose("github.com/acme/widgets");
@@ -2096,7 +2104,7 @@ describe("Add branch — a card that holds more than one remote", () => {
   });
 
   it("looks for a duplicate among the chosen remote's branches alone", async () => {
-    show([release, fork]);
+    await show([release, fork]);
     await choose("github.com/acme/widgets");
     expect(screen.getByText("Already indexed: release")).toBeInTheDocument();
     type("main"); // the fork's, not this remote's
@@ -2109,7 +2117,7 @@ describe("Add branch — a card that holds more than one remote", () => {
   });
 
   it("names the one remote the caller maintains when the card holds another too", async () => {
-    show([row({ namespace: "code-widgets-release", my_role: "viewer" }), fork]);
+    await show([row({ namespace: "code-widgets-release", my_role: "viewer" }), fork]);
     expect(screen.getByLabelText("Remote")).toHaveTextContent("github.com/fork/widgets");
     type("dev");
     fireEvent.click(button());
@@ -2118,7 +2126,7 @@ describe("Add branch — a card that holds more than one remote", () => {
 
   it("asks nothing on a card of one remote, and blocks no branch for a row the caller may not read", async () => {
     // That row's remote is unknown here and may be a fork's: the server compares it.
-    show([release, row({ namespace: "code-fork-dev", branch: "dev", repo_key: "", my_role: "" })]);
+    await show([release, row({ namespace: "code-fork-dev", branch: "dev", repo_key: "", my_role: "" })]);
     expect(screen.queryByLabelText("Remote")).toBeNull();
     expect(screen.getByText("Already indexed: release")).toBeInTheDocument();
     type("release");

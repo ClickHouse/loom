@@ -31541,18 +31541,6 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub git_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub scip_checkout_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub git_extra_branches: Option<String>,
     #[serde(
         default,
@@ -31617,8 +31605,6 @@ impl CodeRepoAddInput {
             scip_extra_producers: None,
             scip_ts_projects: None,
             org_readable: None,
-            git_dir: None,
-            scip_checkout_dir: None,
             git_extra_branches: None,
             git_fetch_pr_heads: None,
             trunk: None,
@@ -31734,14 +31720,6 @@ impl CodeRepoAddInput {
     }
     pub fn org_readable(mut self, org_readable: bool) -> Self {
         self.org_readable = Some(org_readable);
-        self
-    }
-    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
-        self.git_dir = Some(git_dir.into());
-        self
-    }
-    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
-        self.scip_checkout_dir = Some(scip_checkout_dir.into());
         self
     }
     pub fn git_extra_branches(mut self, git_extra_branches: impl Into<String>) -> Self {
@@ -31864,18 +31842,6 @@ pub struct CodeRepoAddBranchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub git_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub scip_checkout_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub trunk: Option<bool>,
     #[serde(
         default,
@@ -31920,8 +31886,6 @@ impl CodeRepoAddBranchInput {
             scip_extra_producers: None,
             scip_ts_projects: None,
             org_readable: None,
-            git_dir: None,
-            scip_checkout_dir: None,
             trunk: None,
             embed_reuse_from: None,
             confirm: None,
@@ -31982,14 +31946,6 @@ impl CodeRepoAddBranchInput {
     }
     pub fn org_readable(mut self, org_readable: bool) -> Self {
         self.org_readable = Some(org_readable);
-        self
-    }
-    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
-        self.git_dir = Some(git_dir.into());
-        self
-    }
-    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
-        self.scip_checkout_dir = Some(scip_checkout_dir.into());
         self
     }
     pub fn trunk(mut self, trunk: bool) -> Self {

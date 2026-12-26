@@ -21923,38 +21923,34 @@ in ClickHouse as before.
 
 901. **Per-repository settings on the registry row** (`450_code_repo_entry_settings.sql`
      for ClickHouse, `175_code_repo_entry_settings.sql` for the Postgres head; the op
-     `code.repo.update`). The columns `org_readable`, `git_dir`, `scip_checkout_dir`,
-     `git_extra_branches`, `git_fetch_pr_heads` and `trunk` of `loom.code_repos` are
-     additive: N-1 reads the table by column name, ignores them and copies a row whole, so
-     it keeps what N wrote. N-1 reads every entry as not org-readable (narrower, never
-     wider), fetches no further branch and every entry's pull-request heads, and derives
-     every entry's mirror and checkout: until the last N-1 process is gone, an N-1 worker
-     may clone an entry with a named mirror into the derived one, and an N-1 sweep may
-     remove a named mirror or checkout as one no entry names, which an N worker clones or
-     checks out again at its next pass. N-1 does not read a `trunk` mark, so on N-1 a
-     repository added from the page whose marked trunk was registered before its `main` or
-     `master` entry takes that entry as its trunk, and a branch registered after it reads
-     that entry's readers there. The new parameters of `code.repo.add` and
-     `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1 has no
-     `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation. Under the
-     Postgres authority an add on N-1 that takes the namespace of a removed repository
-     writes the columns N-1 names alone and would keep the removed one's values of these
-     six, `org_readable` among them. So N stores a value other than the default in them
-     only once every live process runs the migration (`CODE_REPO_SETTINGS_MIGRATION`): until
-     then an add, a branch add and an update that would are refused, 503
-     `rollout_incomplete`, and nothing is written. An add that names none of them asks
-     nothing of the fleet; a branch add asks where the index it is added from holds
-     `git_extra_branches`, `git_fetch_pr_heads` off or a named mirror. The same gate holds
-     an add or a branch add under a name that is not its remote's own, and one that gives a
-     `repo` name a second remote or a remote a second name, in either order: N-1 keeps a
-     name's documents at the namespace that sorts first, whatever its remote, and takes a
-     collection for any name, so it could retire another repository's documents. An option
-     that names a collection for an entry added from the page under such a name, which N-1
-     stored for a branch of an operator's entry, writes to that collection on N-1 and to the
-     entry's own namespace on N, so while both serve its documents move with the build whose
-     pass ran last. After a rollback the
-     columns and their values stay, so there an add on N-1 over a repository that was
-     removed with such values keeps them. The mixed-version gate does not check this rule.
+     `code.repo.update`). The columns `org_readable`, `git_extra_branches`,
+     `git_fetch_pr_heads` and `trunk` of `loom.code_repos` are additive: N-1 reads the
+     table by column name, ignores them and copies a row whole, so it keeps what N wrote.
+     N-1 reads every entry as not org-readable (narrower, never wider), and fetches no
+     further branch and every entry's pull-request heads. N-1 does not read a `trunk`
+     mark, so on N-1 a repository added from the page whose marked trunk was registered
+     before its `main` or `master` entry takes that entry as its trunk, and a branch
+     registered after it reads that entry's readers there. The new parameters of
+     `code.repo.add` and `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1
+     has no `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation.
+     Under the Postgres authority an add on N-1 that takes the namespace of a removed
+     repository writes the columns N-1 names alone and would keep the removed one's values
+     of these four, `org_readable` among them. So N stores a value other than the default
+     in them only once every live process runs the migration
+     (`CODE_REPO_SETTINGS_MIGRATION`): until then an add, a branch add and an update that
+     would are refused, 503 `rollout_incomplete`, and nothing is written. An add that
+     names none of them asks nothing of the fleet; a branch add asks where the index it is
+     added from holds `git_extra_branches` or `git_fetch_pr_heads` off. The same gate
+     holds an add or a branch add under a name that is not its remote's own, and one that
+     gives a `repo` name a second remote or a remote a second name, in either order: N-1
+     keeps a name's documents at the namespace that sorts first, whatever its remote, and
+     takes a collection for any name, so it could retire another repository's documents.
+     An option that names a collection for an entry added from the page under such a name,
+     which N-1 stored for a branch of an operator's entry, writes to that collection on
+     N-1 and to the entry's own namespace on N, so while both serve its documents move
+     with the build whose pass ran last. After a rollback the columns and their values
+     stay, so there an add on N-1 over a repository that was removed with such values
+     keeps them. The mixed-version gate does not check this rule.
 
 ## What checks them
 

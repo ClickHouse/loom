@@ -7,8 +7,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
-import threading
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -107,28 +105,6 @@ async def test_mirror_outside_the_self_service_root_is_never_deleted(tmp_path, m
     mine.mkdir(parents=True)
     cfg2 = SimpleNamespace(org=ORG, namespace="code-w", git_dir=str(mine), label="w")
     assert await retire.remove_mirror_if_orphaned(cfg2, [cfg2]) is True and not mine.exists()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("spelled", ["m.git/", "x/../m.git", "link/m.git"])
-async def test_a_mirror_the_operator_spells_another_way_outlives_a_registry_entry(
-    tmp_path, monkeypatch, spelled: str
-) -> None:
-    """The operator writes an entry over a registry entry's mirror after it was added, so no
-    add compared the two. Fails when removing the registry entry deletes the mirror the
-    operator's entry reads."""
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
-    mirror = tmp_path / "m.git"
-    mirror.mkdir()
-    (tmp_path / "x").mkdir()
-    (tmp_path / "link").symlink_to(tmp_path)
-    mine = SimpleNamespace(org=ORG, namespace="code-w-dev", git_dir=str(mirror), label="dev")
-    theirs = SimpleNamespace(org=ORG, namespace="code-w", git_dir=f"{tmp_path}/{spelled}")
-    assert await retire.remove_mirror_if_orphaned(mine, [mine, theirs]) is False
-    assert mirror.exists()
-    assert await retire.remove_mirror_if_orphaned(mine, [mine]) is True
 
 
 def test_a_removed_entry_s_mirror_goes_while_another_org_keeps_its_own(
@@ -1599,70 +1575,3 @@ async def test_remove_all_reports_a_branch_that_failed_after_its_registry_row(
     )
     # Erased by hand: the saga covers only what it retired wholly.
     assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]
-
-
-@pytest.mark.asyncio
-async def test_a_mirror_an_entry_claimed_during_the_removal_is_kept(tmp_path, monkeypatch) -> None:
-    """An add registers over the mirror while the removal waits for its claim: the removal
-    reads the registry under the claim and finds it, and a refresh that fails removes
-    nothing."""
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
-    mirror = tmp_path / "shared.git"
-    mirror.mkdir()
-    mine = SimpleNamespace(
-        org=ORG, namespace="code-a", git_dir=str(mirror), label="a", source="registry"
-    )
-    newer = SimpleNamespace(
-        org=ORG, namespace="code-b", git_dir=str(mirror), label="b", source="registry"
-    )
-    listed = [mine]
-    monkeypatch.setattr(repos, "configured_repos", lambda: list(listed))
-
-    async def _the_add_lands() -> bool:
-        listed.append(newer)
-        return True
-
-    monkeypatch.setattr(reg, "read_registry", _the_add_lands)
-    assert await admin._remove_mirror(mine) is False and mirror.exists()
-
-    async def _unread() -> bool:
-        return False
-
-    listed[:] = [mine]
-    monkeypatch.setattr(reg, "read_registry", _unread)
-    assert await admin._remove_mirror(mine) is False and mirror.exists()
-
-
-@pytest.mark.asyncio
-async def test_a_mirror_added_while_the_old_one_is_deleted_is_kept(tmp_path, monkeypatch) -> None:
-    """A removal cut off at its claim's bound leaves its thread running: no thread renames the
-    mirror, so none still holds the path an add takes next, and the delete touches the new
-    name alone."""
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
-    mirror = tmp_path / "shared.git"
-    mirror.mkdir()
-    mine = SimpleNamespace(
-        org=ORG, namespace="code-a", git_dir=str(mirror), label="a", source="registry"
-    )
-    renamed_on: list[threading.Thread] = []
-    rename, rmtree = os.rename, shutil.rmtree
-
-    def _rename(src: str, dst: str) -> None:
-        renamed_on.append(threading.current_thread())
-        rename(src, dst)
-
-    def _the_add_lands(path: str, **kw: Any) -> None:
-        mirror.mkdir()
-        (mirror / "new").touch()
-        rmtree(path, **kw)
-
-    monkeypatch.setattr(retire.os, "rename", _rename)
-    monkeypatch.setattr(retire.shutil, "rmtree", _the_add_lands)
-    assert await retire.remove_mirror_if_orphaned(mine, [mine]) is True
-    assert renamed_on == [threading.current_thread()]
-    assert [p.name for p in tmp_path.iterdir()] == ["shared.git"]
-    assert [p.name for p in mirror.iterdir()] == ["new"]

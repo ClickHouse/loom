@@ -4231,8 +4231,6 @@ type CodeRepoAddBranchInput struct {
 	ScipExtraProducers  Optional[[]string] `json:"scip_extra_producers,omitempty"`
 	ScipTsProjects      Optional[[]string] `json:"scip_ts_projects,omitempty"`
 	OrgReadable         *bool              `json:"org_readable,omitempty"`
-	GitDir              *string            `json:"git_dir,omitempty"`
-	ScipCheckoutDir     *string            `json:"scip_checkout_dir,omitempty"`
 	Trunk               *bool              `json:"trunk,omitempty"`
 	EmbedReuseFrom      Optional[string]   `json:"embed_reuse_from,omitempty"`
 	Confirm             *string            `json:"confirm,omitempty"`
@@ -4269,8 +4267,6 @@ type CodeRepoAddInput struct {
 	ScipExtraProducers  *[]string        `json:"scip_extra_producers,omitempty"`
 	ScipTsProjects      *[]string        `json:"scip_ts_projects,omitempty"`
 	OrgReadable         *bool            `json:"org_readable,omitempty"`
-	GitDir              *string          `json:"git_dir,omitempty"`
-	ScipCheckoutDir     *string          `json:"scip_checkout_dir,omitempty"`
 	GitExtraBranches    *string          `json:"git_extra_branches,omitempty"`
 	GitFetchPrHeads     *bool            `json:"git_fetch_pr_heads,omitempty"`
 	Trunk               *bool            `json:"trunk,omitempty"`

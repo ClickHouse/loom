@@ -1002,8 +1002,6 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_contrib_paths",
         "ignore_file",
         "name_stem",
-        "git_dir",
-        "scip_checkout_dir",
         "git_extra_branches",
         "git_fetch_pr_heads",
     ),

@@ -456,13 +456,6 @@ class CodeRepoAddInput(BaseModel):
     # Every member of the org reads the index, as `org_readable` does for an operator's
     # entry; never a restricted one's. Only a platform admin may set it.
     org_readable: bool = False
-    # The directory of the entry's bare mirror (a `<name>.git` directly in the repositories
-    # root) and of its compiler-tier checkout (a `checkout-<name>` there, with no dot), in
-    # place of the ones derived from the org, repository and namespace. Only a platform
-    # admin may set either; the other branches chosen with the add share the mirror and
-    # derive their own checkouts.
-    git_dir: str = ""
-    scip_checkout_dir: str = ""
     # Globs of the remote's branches the mirror carries besides the indexed one
     # (`release/*`), comma-separated; fetched at each pass, never indexed by this entry.
     git_extra_branches: str = Field("", max_length=1024)
@@ -578,10 +571,6 @@ class CodeRepoAddBranchInput(BaseModel):
     # A branch is org-readable only when told so here, never one of a restricted index.
     # Only a platform admin may set it, as for `code.repo.add`.
     org_readable: bool = False
-    # The branch's own mirror and checkout, as `code.repo.add` takes them (a platform
-    # admin's); '' shares the index's mirror and derives the checkout.
-    git_dir: str = ""
-    scip_checkout_dir: str = ""
     # The branch is its repository's trunk, as for `code.repo.add`.
     trunk: bool = False
     # The namespace whose vectors the branch's first index copies (one the caller reads);

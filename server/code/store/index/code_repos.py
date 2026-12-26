@@ -43,8 +43,7 @@ class CodeReposMixin(CodeRepoBase):
             rows: list[dict[str, Any]] = await self._ch.query_all(
                 """
                 -- A removed row's repository, remote, branch, paths, token, git proxy
-                -- identity, base namespace, name stem, directories and extra branches
-                -- read empty.
+                -- identity, base namespace, name stem and extra branches read empty.
                 SELECT org, namespace, if(active, repo, '') AS repo,
                        if(active, git_remote, '') AS git_remote,
                        if(active, git_branch, '') AS git_branch,
@@ -65,9 +64,7 @@ class CodeReposMixin(CodeRepoBase):
                        include_contrib,
                        if(active, include_contrib_paths, []) AS include_contrib_paths,
                        ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at,
-                       org_readable, if(active, git_dir, '') AS git_dir,
-                       if(active, scip_checkout_dir, '') AS scip_checkout_dir,
-                       if(active, git_extra_branches, '') AS git_extra_branches,
+                       org_readable, if(active, git_extra_branches, '') AS git_extra_branches,
                        git_fetch_pr_heads, trunk
                 FROM loom.code_repos FINAL
                 WHERE active OR row_kind = 'page'

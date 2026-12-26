@@ -240,13 +240,6 @@ def trusts_change() -> AbstractAsyncContextManager[None]:
     return _claimed("trusts", "the workload trusts")
 
 
-def code_directories_change() -> AbstractAsyncContextManager[None]:
-    """Hold the directories repository entries name, deployment-wide (the disk is the
-    host's), from the check that no other entry holds one to the entry's write: two adds
-    checked apart could each find one directory free."""
-    return _claimed("code_directories", "the named repository directories")
-
-
 def _claimed(
     name: str, what: str, *, wait_s: float | None = None, statement_s: float = _STATEMENT_S
 ) -> AbstractAsyncContextManager[None]:

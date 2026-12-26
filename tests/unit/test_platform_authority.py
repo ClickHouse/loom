@@ -700,7 +700,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "git proxy identity": lambda a: repo_admin._require_git_proxy_admin(
         "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY
     ),
-    "org reach and directories": lambda a: repo_admin._require_reach_admin({"git_dir": "/x"}),
+    "org reach": lambda a: repo_admin._require_reach_admin(True),
     "watch of another org": lambda a: watch_routes._resolve_key(OTHER, "", False, "", a),
     "admin route in another org": lambda a: admin_routes.admit_org(a, OTHER, "list bots"),
     "admin route acting in another org": lambda a: admin_routes.refuse_foreign_org(
@@ -985,7 +985,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
-    "server/code/app/repo_admin.py:_require_reach_admin": ("org reach and directories",),
+    "server/code/app/repo_admin.py:_require_reach_admin": ("org reach",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),
     "server/code/app/search_fanout.py:authorize": ("code search fan-out",),
     "server/erasure/app/handlers.py:_export_shown": (

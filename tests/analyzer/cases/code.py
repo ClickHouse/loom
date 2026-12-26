@@ -820,6 +820,19 @@ async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
+async def _change_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # The registry row of the version read, with every column `code.repo.update` writes.
+    await _repo(ch)._change_fields(
+        {"org": ORG, "namespace": NS, "version": 7},
+        {
+            "forge": "forgejo",
+            "depends_on": ["code-zlib"],
+            "org_readable": 1,
+            "github_token_enc": "sealed",
+        },
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -859,6 +872,13 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case(
+            "code_repo.change_fields",
+            MODULE,
+            _change_fields,
+            {},
+            rows=rows_by_substring({"max(version) AS v": [{"v": 7}]}),
+        ),
         Case(
             "code_repo.twin_purge",
             MODULE,

@@ -3964,6 +3964,60 @@ async def test_a_fork_registered_in_the_originals_second_never_takes_its_documen
         assert repo_scope.trunk_namespace_of(ORG, ns) == original
 
 
+@pytest.mark.asyncio
+async def test_of_two_remotes_added_at_once_under_one_name_one_is_first(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's repro: fork/handbook on `release` and acme/handbook on `main` are added
+    at once as acme/handbook, in one second. Fails when each reads the registry before the
+    other is stored, so both get one time and the entry stored later takes the documents.
+    A claim here is a lock per name, and an add that has read the registry goes on once the
+    other has read it too, or cannot."""
+    import datetime as clock
+
+    class _Clock(clock.datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> _Clock:
+            return cls(2026, 12, 24, 0, 42, 30, tzinfo=tz)
+
+    locks: dict[str, asyncio.Lock] = {}
+    both = asyncio.Event()
+    read: list[int] = []
+    registry = reg.read_registry
+
+    @contextlib.asynccontextmanager
+    async def _claim(_org: str, name: str, **_options: Any) -> AsyncIterator[None]:
+        async with locks.setdefault(name, asyncio.Lock()):
+            yield
+
+    async def _read(*a: Any, **k: Any) -> bool:
+        done = await registry(*a, **k)
+        read.append(1)
+        if len(read) == 2:
+            both.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(both.wait(), 0.3)
+        return done
+
+    monkeypatch.setattr(clock, "datetime", _Clock)
+    _probes(monkeypatch)
+    monkeypatch.setattr(admin, "account_change", _claim)
+    monkeypatch.setattr(reg, "read_registry", _read)
+    name = "acme/handbook"
+    await asyncio.gather(
+        admin.handle_code_repo_add(
+            CodeRepoAddInput(
+                org=ORG, repo="fork/handbook", repo_name=name, branch="release", name="a-fork"
+            )
+        ),
+        admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=name, branch="main")),
+    )
+    first, second = _registered(plane)
+    assert first["created_at"] < second["created_at"]
+    await reg.refresh_db_repos(force=True)
+    assert repos.repo_members(ORG, name)[0].namespace == first["namespace"]
+
+
 @pytest.mark.parametrize("identity", ["acme:widgets", "two words", "a/b", "x" * 129, "ok\n"])
 def test_a_git_proxy_identity_outside_its_shape_is_refused_on_the_wire(identity: str) -> None:
     from pydantic import ValidationError as WireError
@@ -5281,9 +5335,13 @@ async def test_an_add_without_a_repo_name_stores_the_remotes_name(plane) -> None
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("repo_name", "code"),
-    [("local/0123456789/widgets", "BAD_REPO"), ("acme/--", "BAD_NAMESPACE")],
+    [
+        ("local/0123456789/widgets", "BAD_REPO"),
+        ("widgets-lite", "BAD_REPO"),  # no lookup by a name finds a name of one part
+        ("acme/--", "BAD_NAMESPACE"),
+    ],
 )
-async def test_a_repo_name_of_the_path_form_or_with_no_stem_is_refused(
+async def test_a_repo_name_of_the_path_form_of_one_part_or_with_no_stem_is_refused(
     plane, repo_name: str, code: str
 ) -> None:
     with pytest.raises(ValidationError) as ei:

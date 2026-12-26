@@ -731,10 +731,6 @@ Raised in `server/memory/app/records.py`.
 
 Raised in `server/memory/app/recall.py`.
 
-#### `BAD_DIRECTORY`
-
-Raised in `server/code/app/index/repo_registry.py`, `server/code/app/repo_admin.py`.
-
 #### `BAD_ENUM_FIELD`
 
 Raised in `server/memory/app/records.py`.

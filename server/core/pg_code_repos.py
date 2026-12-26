@@ -72,8 +72,6 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("name_stem", "LowCardinality(String)"),
     ("inherits_trunk_access", "UInt8"),
     ("org_readable", "UInt8"),
-    ("git_dir", "String"),
-    ("scip_checkout_dir", "String"),
     ("git_extra_branches", "String"),
     ("git_fetch_pr_heads", "UInt8"),
     ("trunk", "UInt8"),
@@ -153,7 +151,7 @@ async def _copied() -> None:
 # -- reads --------------------------------------------------------------------------------
 
 # A removed row's repository, remote, branch, paths, token, git proxy identity, base
-# namespace, name stem, directories and extra branches read empty, as the ClickHouse
+# namespace, name stem and extra branches read empty, as the ClickHouse
 # statement reads them.
 _REGISTRY = """
 SELECT org, namespace,
@@ -177,8 +175,6 @@ SELECT org, namespace,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
        ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at,
        org_readable,
-       CASE WHEN active THEN git_dir ELSE '' END AS git_dir,
-       CASE WHEN active THEN scip_checkout_dir ELSE '' END AS scip_checkout_dir,
        CASE WHEN active THEN git_extra_branches ELSE '' END AS git_extra_branches,
        git_fetch_pr_heads, trunk
 FROM loom.code_repos
