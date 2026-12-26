@@ -1211,7 +1211,7 @@ async def source_extractors(
     return loaded
 
 
-def _facets_compiled(p: SourceProfile) -> tuple[dict[str, Any], list[str]]:
+def _compile_facets(p: SourceProfile) -> tuple[dict[str, Any], list[str]]:
     """Each facet rule's map lookup built (`facets.lookup`) and pattern compiled, by rule
     id, and the ids of the stored patterns this build cannot compile, left out."""
     out: dict[str, Any] = {}
@@ -1228,10 +1228,10 @@ def _facets_compiled(p: SourceProfile) -> tuple[dict[str, Any], list[str]]:
 
 
 async def compiled_facets(
-    stored: StoredProfile, *, org: str = "", namespace: str = "", name: str = ""
+    stored: StoredProfile, *, org: str, namespace: str, name: str
 ) -> Mapping[str, Any]:
     """Each facet rule's pattern compiled and each map rule's lookup built
-    (`_facets_compiled`), by rule id, for the derive or preview of source `name`,
+    (`_compile_facets`), by rule id, for the derive or preview of source `name`,
     registered in `namespace` (`DeriveInput.facet_compiled`). Cached by the digest of the
     facet rules (`facets_digest`), read and filled on the event loop, since the cache is
     not thread-safe; a miss compiles in a worker thread, as `compiled_extractors` does,
@@ -1244,7 +1244,7 @@ async def compiled_facets(
         return {}
     if (hit := _FACET_COMPILED.get(digest)) is not None:
         return hit
-    out, skipped = await asyncio.to_thread(_facets_compiled, p)
+    out, skipped = await asyncio.to_thread(_compile_facets, p)
     if skipped and _FACETS_UNLOADABLE_LOGGED.first(digest):
         log.warning(
             "source profile facet patterns not loaded: org=%s source=%s/%s digest=%s rules=%s",

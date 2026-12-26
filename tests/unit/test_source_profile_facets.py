@@ -13,6 +13,7 @@ import dataclasses
 import json
 import threading
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -236,26 +237,28 @@ def test_a_duration_of_two_datetime_fields_and_a_valid_pattern_pass() -> None:
 # ---- the compiled patterns ----
 
 
+async def _compiled(stored: StoredProfile) -> Mapping[str, Any]:
+    """The facet rules of `stored` compiled for a derive of the source `docs`."""
+    return await source_profile.compiled_facets(stored, org=ORG, namespace=NS, name="docs")
+
+
 async def test_compiled_patterns_are_cached_by_the_class_digest_and_a_bad_one_is_left_out(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source_profile._FACET_COMPILED.clear()
     monkeypatch.setattr(source_profile, "_FACETS_UNLOADABLE_LOGGED", LogOnce())
     good = StoredProfile(_profile(facets=[SEV, TEAM]), 1)
-    first = await source_profile.compiled_facets(good)
+    first = await _compiled(good)
     assert list(first) == ["sev"]
-    assert await source_profile.compiled_facets(StoredProfile(good.profile, 2)) is first
-    assert await source_profile.compiled_facets(StoredProfile(_profile(facets=[TEAM]), 1)) == {}
+    assert await _compiled(StoredProfile(good.profile, 2)) is first
+    assert await _compiled(StoredProfile(_profile(facets=[TEAM]), 1)) == {}
     # a stored pattern this build cannot load (a later build's syntax) is skipped, logged
     # once per digest by the org and source that met it, as the extractors are
     bad = {**SEV, "id": "later", "rule": {"kind": "capture", "pattern": "(?=x)"}}
     stored_bad = StoredProfile(_profile(facets=[bad]), 1)
     for _ in range(2):  # the second past the cache's entry
         source_profile._FACET_COMPILED.clear()
-        assert (
-            await source_profile.compiled_facets(stored_bad, org=ORG, namespace=NS, name="docs")
-            == {}
-        )
+        assert await _compiled(stored_bad) == {}
     logged = [
         r.getMessage() for r in caplog.records if "facet patterns not loaded" in r.getMessage()
     ]
@@ -277,7 +280,7 @@ async def test_facet_patterns_compile_off_the_loop(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(source_profile, "compile_caller_regex", counted)
     source_profile._FACET_COMPILED.clear()
     stored_profile = StoredProfile(_profile(facets=[SEV, TEAM]), 1)
-    assert list(await source_profile.compiled_facets(stored_profile)) == ["sev"]
+    assert list(await _compiled(stored_profile)) == ["sev"]
     assert compiled_on and loop_thread not in compiled_on
     compiled_on.clear()
     await source_profile.validate_all(ORG, NS, stored_profile.profile, kind="web")
@@ -338,7 +341,7 @@ async def test_a_wave_compiles_each_pattern_and_map_once(monkeypatch: pytest.Mon
             item,
             stored_profile.profile.facets,
             limit=64,
-            compiled=await source_profile.compiled_facets(stored_profile),
+            compiled=await _compiled(stored_profile),
         )
         assert [(v.field, v.value) for v in got.values] == [
             ("component", "billing"),
@@ -370,7 +373,7 @@ async def test_the_contributor_scans_the_text_for_code_once_and_skips_it(
         metadata={"team": "billing"},
         profile=stored_profile,
         writer_is_sync=True,
-        facet_compiled=await source_profile.compiled_facets(stored_profile),
+        facet_compiled=await _compiled(stored_profile),
         facet_limit=64,
     )
     got = facet_rules.facets_contributor(inp).facets
@@ -383,7 +386,7 @@ async def test_the_contributor_scans_the_text_for_code_once_and_skips_it(
     ]
     scans.clear()
     no_capture = StoredProfile(_profile(facets=[TEAM]), 1)
-    compiled = await source_profile.compiled_facets(no_capture)
+    compiled = await _compiled(no_capture)
     facet_rules.facets_contributor(
         dataclasses.replace(inp, profile=no_capture, facet_compiled=compiled)
     )
@@ -441,7 +444,7 @@ def _contributed(rules: list[dict[str, Any]], text: str, **over: Any) -> Any:
         metadata={},
         profile=stored_profile,
         writer_is_sync=True,
-        facet_compiled=source_profile._facets_compiled(stored_profile.profile)[0],
+        facet_compiled=source_profile._compile_facets(stored_profile.profile)[0],
         **{"facet_limit": 64, **over},
     )
     return facet_rules.facets_contributor(inp)
