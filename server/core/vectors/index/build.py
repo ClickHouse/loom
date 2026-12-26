@@ -467,10 +467,8 @@ class Pass:
     # writes carries no time its source row gave it.
     unstamped_live: bool = False
     # How long a row of the index table may stay past its expiry for the TTL merge that
-    # removes it: `merge_with_ttl_timeout` until ClickHouse picks the merge, and as long
-    # again for the merge to run, which builds the merged part's graph. A row a walk
-    # counts this long past its expiry is one a TTL merge left. Read only when a
-    # namespace's rows expire.
+    # removes it (`read_ttl_grace_s`): a row a walk counts this long past its expiry is
+    # one a TTL merge left. Read only when a namespace's rows expire.
     ttl_grace_s: int = 0
     # The days after `created_at` the index rows of each indexed namespace expire, by
     # (org, namespace) (`BuildHooks.expiry_days`); 0 or none: never.
@@ -545,6 +543,13 @@ async def graph_bytes_by_namespace(
     return graphs
 
 
+async def read_ttl_grace_s(table: str) -> int:
+    """How long a row of the index table `table` may stay past its expiry for the TTL
+    merge that removes it: the table's `merge_with_ttl_timeout` until ClickHouse picks the
+    merge, and as long again for the merge to run, which builds the merged part's graph."""
+    return 2 * await table_setting(get_client(), table, "merge_with_ttl_timeout")
+
+
 async def read_pass(
     plane: Plane,
     states: Sequence[IndexState],
@@ -578,10 +583,7 @@ async def read_pass(
     expiry_days = await plane.hooks.expiry_days(
         spec.index_table, {(s.org, s.namespace) for s in indexed}
     )
-    ttl_grace_s = 0
-    if any(expiry_days.values()):
-        merge_s = await table_setting(get_client(), spec.index_table, "merge_with_ttl_timeout")
-        ttl_grace_s = 2 * merge_s
+    ttl_grace_s = await read_ttl_grace_s(spec.index_table) if any(expiry_days.values()) else 0
     return Pass(
         plane=plane,
         model=plane.hooks.model(),

@@ -252,9 +252,10 @@ expiry, and the hourly audit builds the index again when it finds rows more than
 `merge_with_ttl_timeout` past their expiry; the index serves until the new one moves in.
 Rows that expired while a build ran wait for the TTL merge of the parts it moved in: the
 audit builds again for them no sooner than twice that period and an hour after the build
-ends. Under the Postgres authority a namespace's `retention_days` leaves its chunks and
-their index rows alone, as it leaves the documents; `LOOM_RETENTION_CHUNKS_DAYS` still
-applies to both.
+ends. A dry run of `hnsw` in such a namespace warns `index_rows_expire` with the window,
+twice `merge_with_ttl_timeout` and the audit period. Under the Postgres authority a
+namespace's `retention_days` leaves its chunks and their index rows alone, as it leaves
+the documents; `LOOM_RETENTION_CHUNKS_DAYS` still applies to both.
 
 A build that began while a server that writes index rows without their chunk's time was
 live is built again once none is, in a namespace whose chunks expire: until then its
@@ -377,10 +378,10 @@ the scan, and so is each search of that namespace in the next 30 seconds; each n
 in `vector_index_skipped` with `failed`.
 
 The documents class's `vector_copy` block holds the copy's `state`, `ready`, the
-namespace's live chunk rows of the serving model as `copied` and `total`, `progress`
-100, and `started_at` and `ready_at` from the namespace's copy row. A derived shadow and
-a namespace with no live chunk have no block. The command and the dashboard print it as
-`Vector copy: ready`.
+namespace's live chunk rows of the serving model as `copied` and `total` (a chunk past
+its expiry among them until its TTL merge), `progress` 100, and `started_at` and
+`ready_at` from the namespace's copy row. A derived shadow and a namespace with no live
+chunk have no block. The command and the dashboard print it as `Vector copy: ready`.
 
 ## Namespaces read through clusters
 

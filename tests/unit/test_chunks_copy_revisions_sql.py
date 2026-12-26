@@ -7,8 +7,8 @@ parameter arrays in its outer `REPLACE`; a count after each statement says wheth
 chunk landed. On clickhouse-local against the real tables, the copy writes each move's
 chunks at its new version with its new tags, and the index copy writes one
 `loom.chunk_vectors` row per copied chunk at that version, its vector read from the
-chunk's copy row: the chunks store none. Each index row takes the time and the retention
-stamps its chunk takes.
+chunk's copy row: the chunks store none. Each copy row and index row takes the time and
+the retention stamps its chunk takes.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import pytest
 
 from server.knowledge.domain import vector_copy
 from server.knowledge.store import chunks
+from server.knowledge.store import vector_copy as vector_copy_repo
 from server.knowledge.store import vector_index as vector_index_repo
 from server.knowledge.store.chunks import MOVED_SQL, RevisionMove
 from tests.unit.ch_fake import RecordingCH
@@ -144,7 +145,16 @@ async def test_a_batch_copy_writes_each_moves_chunks_and_index_rows_at_its_new_v
     await ch.insert("loom.chunk_ivf", vector_copy.copy_rows(stored))
     await ch.insert("loom.chunks", [{**r, "embedding": []} for r in stored])
 
-    # The index rows go first, as `chunk_writes.copy_revisions` writes them.
+    # The copy rows go first, then the index rows, as `chunk_writes.copy_revisions` writes
+    # them.
+    await vector_copy_repo.copy_revisions_rows(
+        "o",
+        "ns",
+        MOVES,
+        stamp=(30, 90, 7),
+        created_at=AT,
+        ch=ch,  # type: ignore[arg-type]
+    )
     await vector_index_repo.copy_revisions_rows(
         "o",
         "ns",
@@ -185,8 +195,17 @@ async def test_a_batch_copy_writes_each_moves_chunks_and_index_rows_at_its_new_v
         ("doc://b", 0, 4),
     ]
     assert {r["width"] for r in indexed} == {WIDTH}
-    # The chunk and its index row take one time and the namespace's stamps: they expire
-    # together.
+    coded = await ch.query_all(
+        "SELECT source_uri, chunk_idx, created_at, retention_days, org_retention_days,"
+        " warm_days FROM loom.chunk_ivf"
+        " WHERE (source_uri, doc_version) IN [('doc://a', 6), ('doc://b', 4)]"
+        " ORDER BY source_uri, chunk_idx"
+    )
+    assert [(r["source_uri"], r["chunk_idx"]) for r in coded] == [
+        (r["source_uri"], r["chunk_idx"]) for r in copied
+    ]
+    # The chunk, its copy row and its index row take one time and the namespace's stamps:
+    # they expire together.
     expiry = ("created_at", "retention_days", "org_retention_days", "warm_days")
-    taken = {tuple(str(r[c]) for c in expiry) for r in [*copied, *indexed]}
+    taken = {tuple(str(r[c]) for c in expiry) for r in [*copied, *coded, *indexed]}
     assert taken == {(str(AT), "30", "90", "7")}

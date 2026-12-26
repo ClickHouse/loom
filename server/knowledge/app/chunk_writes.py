@@ -40,7 +40,7 @@ statement (`copy_revisions`), and their copy and index rows in one more each. Re
 and deleting chunks write nothing to the index table.
 
 An index row carries its chunk's `created_at` and retention stamps, so the two expire
-together: a copy gives both statements one time and the target's stamps.
+together: a copy gives its three statements one time and the target's stamps.
 """
 
 from __future__ import annotations
@@ -213,6 +213,7 @@ async def copy_revision(
                 to_namespace=to_namespace,
                 to_version=to_version,
                 stamp=stamp,
+                created_at=created_at,
                 flags=flags,
                 labels=labels,
             )
@@ -267,7 +268,9 @@ async def copy_revisions(
     stamp, created_at = await _copy_stamp(org, namespace)
     if vector_copy.holds(namespace):
         async with _copy_write([namespace]):
-            await vector_copy_repo.copy_revisions_rows(org, namespace, moves, stamp=stamp)
+            await vector_copy_repo.copy_revisions_rows(
+                org, namespace, moves, stamp=stamp, created_at=created_at
+            )
     width = await _width_of_index(org, namespace)
     if width:
         async with _index_write(namespace):
@@ -321,10 +324,9 @@ async def unretire(
 
 
 async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], datetime]:
-    """What a copy into `namespace` gives the rows it writes: the namespace's retention
-    stamps (`retention_days`, `org_retention_days`, `warm_days`), which its copy rows,
-    index rows and chunks take, and one time, to the second, which the chunks and their
-    index rows take, so the two cross their expiry together."""
+    """What a copy into `namespace` gives every row it writes, its copy rows, index rows
+    and chunks: the namespace's retention stamps (`retention_days`, `org_retention_days`,
+    `warm_days`) and one time, to the second, so the three cross their expiry together."""
     found = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
     stamp = (found.retention_days, found.org_retention_days, found.warm_days)
     return stamp, naive_utc_now_seconds()

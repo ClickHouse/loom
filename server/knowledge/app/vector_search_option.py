@@ -78,6 +78,7 @@ from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, classes, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.build import read_ttl_grace_s
 from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
 from server.embedding import get_embedder
 from server.identity.app import retention_stamp
@@ -186,28 +187,32 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 @dataclass(frozen=True)
 class _Documents:
     """What the documents class reads beyond its state rows: the namespace's state, the
-    serving model and its query width, the width the graph table declares, and the live
-    chunk rows, not past their expiry under a retention."""
+    serving model and its query width, the width the graph table declares, the live
+    chunk rows an index holds (`rows`: under a retention, those not past their expiry,
+    `days` after their time) and those the coded copy holds (`live`: every one until a
+    TTL merge removes it)."""
 
     index: vi.IndexState
     model: str
     width: int
     dims: int
     rows: int
+    live: int
+    days: int
 
 
 async def _documents(org: str, namespace: str) -> _Documents:
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    # A build copies no chunk past its expiry: an index holds the live chunks not past
-    # it (`server/knowledge/store/vector_index.py`).
+    # A build copies no chunk past its expiry (`server/knowledge/store/vector_index.py`).
     scope = (org, namespace)
     days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
-    rows = await repo.live_chunks(org, namespace, model=model, days=days)
+    live = await repo.live_chunks(org, namespace, model=model)
+    rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
     with own_write_reads():
         index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows)
+    return _Documents(index, model, embedder.dim, dims, rows, live, days)
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -582,7 +587,7 @@ async def _class(
         out.embedding_dim = (
             int(docs.index.detail.get("width") or docs.dims) if indexed else docs.dims
         )
-        out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.rows)
+        out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
     if not (listed or held):
         return out
     refused: dict[str, str] = {}
@@ -723,23 +728,26 @@ async def _dry_run(
     docs: _Documents | None,
 ) -> reference.DryRun:
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
-    graph, its rows written in the last 7 days, and its own graph's parts when the
-    graph is built again in their place; a class that serves no graph or clusters here
-    reads none, as its scan costs nothing more. A cleared override whose class default
-    is a graph or clusters costs the class's scan: no build reads the word `default`
-    as either yet (`reference.unbuilt_default`)."""
+    graph, its rows written in the last 7 days, its own graph's parts when the graph is
+    built again in their place, and the graph table's TTL merge grace when its rows
+    expire; a class that serves no graph or clusters here reads none, as its scan costs
+    nothing more. A cleared override whose class default is a graph or clusters costs
+    the class's scan: no build reads the word `default` as either yet
+    (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
     unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
         method = methods.class_scan(cls)
     dims = docs.dims if docs is not None else get_embedder().dim
-    written = own_parts = table_parts = 0
+    written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
         if docs is not None:
             written = await repo.written_7d(org, namespace, model=docs.model)
             if change.current.configured == vi.HNSW:
                 own_parts = int((await repo.parts(org, namespace, model=docs.model))["parts"])
+            if docs.days:
+                grace_s = await read_ttl_grace_s(DOCUMENT_INDEX.index_table)
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         table_parts = await budget.parts_used(copy.removeprefix("loom."))
     memory = cls == "memory"
@@ -755,6 +763,8 @@ async def _dry_run(
         table_parts=table_parts,
         dead_rows_share=memory_index.DEAD_ROWS_SHARE if memory else document_index.DEAD_ROWS_SHARE,
         dead_rows_seconds=None if memory else document_index.DEAD_ROWS_SECONDS,
+        expiry_days=docs.days if docs is not None else 0,
+        ttl_grace_s=grace_s,
     )
     held = None
     if weight is not None:

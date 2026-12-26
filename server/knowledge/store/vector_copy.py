@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
@@ -75,11 +76,12 @@ from server.knowledge.store.source_candidates import (
 COPY_TABLE: Final = "loom.chunk_ivf"
 
 
-# Every row it writes carries the stamps of its target, which the caller reads. The table
-# is spelled out: tests/unit/test_retention_stamp_census.py reads an INSERT's target from
-# its text, and a computed one escapes its check of the stamps.
+# Every row it writes carries the time and the stamps of its target's chunk copies, which
+# the caller gives, so the copy row expires with its chunk. The table is spelled out:
+# tests/unit/test_retention_stamp_census.py reads an INSERT's target from its text, and a
+# computed one escapes its check of the stamps.
 _INSERT = f"INSERT INTO loom.chunk_ivf ({', '.join((*COPY_COLUMNS, *STAMP_COLUMNS))}) "
-_STAMPS = "now(), {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
+_STAMPS = "{created_at:DateTime}, {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
 # The chunk columns the pick of a revision copy reads; `flag` is the copied row's hidden
 # flag, named apart from the stored one its condition may read.
 _PICKED = (
@@ -154,13 +156,15 @@ async def copy_revision_rows(
     to_namespace: str,
     to_version: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None = None,
     labels: tuple[int, Sequence[str]] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The copy rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
-    `to_version`, with the target's retention `stamp`: re-flagged with `flags`, or
-    relabelled with `labels` (a label set id and removal entries), as the chunks are."""
+    `to_version`, with the target's retention `stamp` and the copies' `created_at`:
+    re-flagged with `flags`, or relabelled with `labels` (a label set id and removal
+    entries), as the chunks are."""
     if flags is not None and labels is not None:
         raise ValueError("a revision copy re-flags or relabels, not both")
     params = revision_params(
@@ -172,6 +176,7 @@ async def copy_revision_rows(
         to_namespace=to_namespace,
         to_version=to_version,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
     )
     statement = COPY_REVISION if flags is None else COPY_REVISION_FLAGGED
@@ -189,15 +194,16 @@ async def copy_revisions_rows(
     moves: Sequence[RevisionMove],
     *,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     ch: _CHClient | None = None,
 ) -> None:
-    """The copy rows of the chunks `chunks.copy_revisions` copies: one statement for
-    every list of moves one set of parameters carries."""
+    """The copy rows of the chunks `chunks.copy_revisions` copies, with its `stamp` and
+    `created_at`: one statement for every list of moves one set of parameters carries."""
     client = ch or _default_client()
     for part in moves_parts(moves):
         await client.execute(
             COPY_REVISIONS,
-            params=moves_revision_params(org, namespace, part, stamp),
+            params=moves_revision_params(org, namespace, part, stamp, created_at),
             settings=committed_insert_settings(),
         )
 

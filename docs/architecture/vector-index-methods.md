@@ -161,6 +161,9 @@ benchmark row where one is published, the org's share of its allowance and, for 
 platform admin alone, the deployment's share of the budget, the clusters of an `ivf`
 build, and `warnings`, each with the setting that bounds it. A share past 80% of its
 bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not refused.
+A graph of a namespace whose chunks expire warns `index_rows_expire`: its rows expire
+with their chunks, and a row still there twice `merge_with_ttl_timeout` past its expiry
+starts a rebuild at the next hourly audit.
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then

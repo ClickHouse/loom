@@ -442,7 +442,7 @@ async def test_a_graph_past_the_budget_names_the_setting_and_its_own_need(world:
     )
     need = reference.dry_run(
         "hnsw",
-        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None),
+        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None, 0, 0),
         budget=None,
         platform_admin=False,
         part_budget=2500,
@@ -496,15 +496,43 @@ async def test_refused_holds_the_deployment_states_of_each_method(world: World) 
 
 async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: World) -> None:
     """Index rows expire with their chunks: a chunk retention refuses nothing, and the
-    status counts the chunks not past their expiry, the ones an index holds."""
-    world.ttl_days, world.chunks = 30, 250_000
+    status counts the chunks not past their expiry, the ones an index holds, while the
+    coded copy counts every live chunk, which it holds until a TTL merge removes it."""
+    world.ttl_days, world.chunks, world.expired = 30, 250_000, 1_000
     world.row.update(method="codes_first", build=vi.OFF, build_detail="{}")
 
     assert _scope(await _status()).refused == {}
     answer = await _set()
 
     assert answer.changed and world.wrote()[-1] == (NS, vi.METHOD, vi.HNSW)
-    assert _scope(answer).rows == 250_000
+    assert _scope(answer).rows == 249_000
+    copy = answer.classes[0].vector_copy
+    assert copy is not None and (copy.copied, copy.total) == (250_000, 250_000)
+
+
+async def test_a_dry_run_says_when_the_graphs_rows_expire(world: World) -> None:
+    """A graph of a namespace whose chunks expire warns that its rows expire with them,
+    the window, the TTL merge grace and the audit period each in one unit; without a
+    window no warning, and no grace is read."""
+    world.ttl_days = 30
+    answer = await _set(dry_run=True)
+
+    assert answer.dry_run is not None
+    [warning] = [w for w in answer.dry_run.warnings if w.code == "index_rows_expire"]
+    assert warning.setting is None
+    assert warning.text == reference.INDEX_ROWS_EXPIRE.format(
+        window="30 days", grace="8 h", audit="1 h"
+    )
+    assert world.written == []
+
+    world.ttl_days = 0
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    assert "index_rows_expire" not in {w.code for w in answer.dry_run.warnings}
+    world.ttl_days = 30
+    answer = await _set("codes_first", dry_run=True)
+    assert answer.dry_run is not None
+    assert "index_rows_expire" not in {w.code for w in answer.dry_run.warnings}
 
 
 def test_the_methods_and_scopes_are_closed() -> None:
@@ -1336,6 +1364,7 @@ _TEMPLATES = [
     reference.ONE_CLUSTER,
     reference.SCOPED_GRAPH,
     reference.DEFAULT_NOT_BUILT,
+    reference.INDEX_ROWS_EXPIRE,
 ]
 _METHOD_ID = re.compile(r"codes_first|\bhnsw\b|\bivf\b")
 

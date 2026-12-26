@@ -12,8 +12,8 @@ Postgres authority that differs from its chunk's, a graph moved to the warm volu
 window the build reads that differs from the TTL, a namespace read as having no window
 when its org has one, an expiry term that wraps at DateTime's ceiling or at a
 parameter's, a fill that copies a row due to expire on arrival, a `MATERIALIZE TTL` that
-rewrites a part and its graph, and a staging table whose TTL merges rewrite a part its
-build gave a graph.
+rewrites a part and its graph, a staging table whose TTL merges rewrite a part its build
+gave a graph, and a part the swap moves in with no expiry for the index table's TTL merge.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.vectors.index import staging
 from server.core.vectors.index.domain import UNEXPIRED_SQL
 from server.erasure.store import retention_recalc
 from server.identity.app import retention_stamp
@@ -402,6 +403,61 @@ def test_a_staging_tables_ttl_merge_leaves_a_built_part_that_holds_a_row_to_keep
     )
     assert (int(chosen[1]["rows"]), int(chosen[1]["graph"])) == (1, 0)
     assert chosen[0] == built[0]
+
+
+@needs_clickhouse
+def test_a_part_the_swap_moves_in_keeps_its_expiry_for_the_index_tables_ttl_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build's swap (`staging.replace_sql`) moves a staged part in with the expiry
+    its staging table's TTL recorded as it was written: the index table's merge choice
+    picks a TTL merge of the part, which removes the row past its expiry and builds the
+    merged part's graph. A part moved from a table with no TTL records no expiry, so no
+    TTL merge is picked for it and its expired row stays."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    index, staged = (t.removeprefix("loom.") for t in TWINS)
+    bare, control = "chunk_vectors_bare", "chunk_vectors_control"
+    override = {"org": "o", "namespace": "docs", "retention_days": 7, "warm_days": 0}
+    named = _alters(_FakeSettings(), namespace_overrides=[override])
+    clauses = [retention_overrides.alter_statement(named[t]) for t in TWINS]
+    # No TTL merge runs until both parts are moved in and read.
+    held = "max_number_of_merges_with_ttl_in_pool"
+    setup = [
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl(index),
+        ddl(staged),
+        # Copies taken before the clauses: a staging table with no TTL, and an index
+        # table that takes the clause too.
+        f"CREATE TABLE loom.{bare} AS loom.{staged}",
+        f"CREATE TABLE loom.{control} AS loom.{index}",
+        *(f"ALTER TABLE loom.{t} MODIFY SETTING {held} = 0" for t in (index, control)),
+        *clauses,
+        clauses[0].replace(f"loom.{index} ", f"loom.{control} ", 1),
+    ]
+    run(setup, "SELECT 1", path=tmp_path)
+    for uri, age in (("doc://fresh", 1), ("doc://old", 10)):
+        run(["USE loom"], _CHUNK, {"uri": uri, "age": age}, path=tmp_path)
+    (built,) = run(["USE loom", _graphed(staged), _graphed(bare)], _part(staged), path=tmp_path)
+    swaps = [
+        staging.replace_sql(DOCUMENT_INDEX),
+        f"ALTER TABLE loom.{control} REPLACE PARTITION ID {{pid:String}} FROM loom.{bare}",
+    ]
+    moved = run(["USE loom", *swaps], _part(index), {"pid": built["partition_id"]}, path=tmp_path)
+    assert [(int(p["rows"]), int(p["graph"]) > 0) for p in moved] == [(2, True)]
+
+    # An OPTIMIZE without FINAL runs the merge choice the background runs, TTL merges
+    # included once the pool takes them, and the merge it picks before it returns.
+    merges = [
+        *(f"ALTER TABLE loom.{t} RESET SETTING {held}" for t in (index, control)),
+        *(f"OPTIMIZE TABLE loom.{t}" for t in (index, control)),
+    ]
+    (merged,) = run(["USE loom", *merges], _part(index), path=tmp_path)
+    assert int(merged["rows"]) == 1 and int(merged["graph"]) > 0
+    left = "SELECT arraySort(groupArray(source_uri)) AS uris FROM loom.{}"
+    assert run([], left.format(index), path=tmp_path) == [{"uris": ["doc://fresh"]}]
+    kept = [{"uris": ["doc://fresh", "doc://old"]}]
+    assert run([], left.format(control), path=tmp_path) == kept
 
 
 @needs_clickhouse

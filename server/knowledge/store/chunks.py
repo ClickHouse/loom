@@ -659,12 +659,14 @@ def revision_params(
     to_namespace: str,
     to_version: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None,
 ) -> dict[str, Any]:
     """The parameters `copy_revision` and the copy of its vectors
     (`vector_copy.copy_revision_rows`) both bind: those of `REVISION_PICK` and its
     `source_uri`, the target `to_namespace` and `to_version`, the target's retention
-    `stamp` and, for a re-flag, the flags `FLAGGED_HIDDEN` reads."""
+    `stamp`, the copies' `created_at` and, for a re-flag, the flags `FLAGGED_HIDDEN`
+    reads."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -673,6 +675,7 @@ def revision_params(
         "v": upto_version,
         "to_ns": to_namespace,
         "to_v": to_version,
+        "created_at": created_at,
         "rd": stamp[0],
         "ord": stamp[1],
         "wd": stamp[2],
@@ -728,8 +731,8 @@ async def copy_revision(
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
     chunks re-flagged in place with `flags`. `labels` (a label set id and removal
     entries) replaces the chunks' label columns: a declassified document's.
-    `created_at` is the copies' time, which their index rows take too. With
-    `drop_vector` the copies store no vector (`_no_vector_sql`): their copy rows,
+    `created_at` is the copies' time, which their copy rows and index rows take too.
+    With `drop_vector` the copies store no vector (`_no_vector_sql`): their copy rows,
     written first, hold it. Whether every one landed."""
     ch = ch or _default_client()
     params = revision_params(
@@ -741,8 +744,9 @@ async def copy_revision(
         to_namespace=to_namespace,
         to_version=to_version,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
-    ) | {"to_rev": to_revision, "created_at": created_at}
+    ) | {"to_rev": to_revision}
     if flags is not None:
         params |= {"f_reason": list(flags.reason), "f_passage": list(flags.passage)}
     relabelled = ""
@@ -752,8 +756,8 @@ async def copy_revision(
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them, and what their TTL and the TTL of their index
-    # rows read.
+    # against for a later move of them, and what their TTL and the TTL of their copy
+    # and index rows read.
     # `stamp` is the target's retention stamps (`retention_days`, `org_retention_days`,
     # `warm_days`), never the source's.
     # The copies' postings are written by the view (`mirrored_insert_settings`).
@@ -819,14 +823,19 @@ def moves_params(moves: Sequence[RevisionMove]) -> dict[str, Any]:
 
 
 def moves_revision_params(
-    org: str, namespace: str, moves: Sequence[RevisionMove], stamp: tuple[int, int, int]
+    org: str,
+    namespace: str,
+    moves: Sequence[RevisionMove],
+    stamp: tuple[int, int, int],
+    created_at: datetime,
 ) -> dict[str, Any]:
     """The parameters `copy_revisions` and the copy of its vectors
     (`vector_copy.copy_revisions_rows`) both bind for one list of `moves`: those of
-    `MOVED_SQL`, the namespace and its retention `stamp`."""
+    `MOVED_SQL`, the namespace, its retention `stamp` and the copies' `created_at`."""
     return moves_params(moves) | {
         "org": org,
         "ns": namespace,
+        "created_at": created_at,
         "rd": stamp[0],
         "ord": stamp[1],
         "wd": stamp[2],
@@ -866,9 +875,8 @@ async def copy_revisions(
     ch = ch or _default_client()
     landed = True
     for part in moves_parts(moves):
-        params = moves_revision_params(org, namespace, part, stamp) | {
-            "tags": [m.tags for m in part],
-            "created_at": created_at,
+        params = moves_revision_params(org, namespace, part, stamp, created_at) | {
+            "tags": [m.tags for m in part]
         }
         # Picked in an inner query, as `copy_revision` picks one document's: an outer
         # WHERE would read the replaced columns.

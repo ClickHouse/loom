@@ -969,11 +969,12 @@ async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
             to_namespace="n2" if f is None else NS,
             to_version=7,
             stamp=stamp,
+            created_at=_DT,
             flags=f,
             ch=ch,
         )
     move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
-    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, ch=ch)
+    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, created_at=_DT, ch=ch)
 
 
 async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -47,6 +47,7 @@ WarningCode = Literal[
     "no_reference",
     "one_cluster",
     "default_not_built",
+    "index_rows_expire",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
