@@ -2850,7 +2850,8 @@ worker subject to qualify the source's spec at its next claim
 reads `knowledge.source.inspect` every 10 seconds, up to `--wait` seconds (600 by
 default, at most 3600), and once the report lands it prints each declared capability
 word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
-`declared, not proven yet`, then the link pattern's fixture check:
+`declared, not proven yet`, then the link pattern's fixture check. A proven
+`person_listing` adds `· enumeration complete` or `· enumeration incomplete`:
 
 ```bash
 loom knowledge source sync-now --namespace docs --name decks --qualify
@@ -2911,8 +2912,9 @@ wiki: contract: proven listing (2026-12-01), list_changes (2026-12-01); failed r
 wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued
 ```
 
-The contract line adds the link pattern's check, `requalify` when a run lost a word an
-earlier run proved, and whether a pending revision is approvable. The success age runs
+The contract line adds `enumeration complete` or `enumeration incomplete` beside the day
+of a proven `person_listing`, the link pattern's check, `requalify` when a run lost a word
+an earlier run proved, and whether a pending revision is approvable. The success age runs
 from the source's registration when no turn has succeeded yet. The health line adds
 `paused until <time>` while the upstream budget holds the source back, and the failures
 when the entry counts them.

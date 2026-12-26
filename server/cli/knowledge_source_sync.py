@@ -371,8 +371,9 @@ def _word_lines(words: Mapping[str, Any]) -> list[str]:
         view = words[word]
         state, day, note = _word_state(view)
         if state == "proven":
-            proven = " ".join(filter(None, ("proven", day)))
-            said = " · ".join(filter(None, (proven, _enumeration(word, view)))) + (f" ({note})" if note else "")
+            said = " ".join(filter(None, ("proven", day)))
+            said = " · ".join(filter(None, (said, _enumeration(word, view))))
+            said += f" ({note})" if note else ""
         elif state == "failed":
             said = f"failed: {note}"
         else:

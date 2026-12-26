@@ -44,7 +44,7 @@ CONTRACT_V2: Final = "contract_v2"
 # that word only then, once every live process runs this migration: an older build's
 # report parser reads a report that names the word as unreadable, and its commit model
 # refuses the word.
-PERSON_LISTING_MIGRATION: Final = 411
+PERSON_LISTING_MIGRATION: Final = 457
 REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
 # {digest, at, timed_out}: the last report a turn sent, and with `timed_out` how many of
 # the digest's stored reports in a row ran out of time.

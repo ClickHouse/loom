@@ -13044,7 +13044,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
 
-823. **A worker turn's `person_listing` result** (`411_person_listing_gate.sql`, no
+917. **A worker turn's `person_listing` result** (`457_person_listing_gate.sql`, no
      statement; `person_listing` in the `server_features` of a
      `knowledge.source.worker.claim` answer; `enumeration_complete` on a result of a
      `knowledge.source.worker.commit` report, in the stored report and on each word of a
@@ -13052,14 +13052,14 @@ in ClickHouse as before.
      word it does not know as unreadable, which would leave every word of the source
      unproven on N-1, and its commit model refuses the word with 422
      `VALIDATION_FAILED`. So a claim lists `person_listing` only once every live process
-     runs migration 411, as one read of the heartbeats kept 30 seconds says
+     runs migration 457, as one read of the heartbeats kept 30 seconds says
      (`instances.fleet_at_cached` of `conformance.PERSON_LISTING_MIGRATION`), on `none`
      answers too; an unread fleet lists nothing. A worker of N sends the word's result
      only to a server whose claim lists it, so a turn N-1 answers carries none, and a
      worker of N-1 knows no such word and never sends it. A report stored without the
      result leaves the word undeclared, the closed side, and N asks for no new report of
      the same digest on that account: a source qualified before every live process ran
-     migration 411 shows the word once it is qualified again (`sync-now --qualify` or
+     migration 457 shows the word once it is qualified again (`sync-now --qualify` or
      Qualify). N reads a stored result with or without `enumeration_complete`, one
      without it as incomplete, and N-1's card answers no flag, which the dashboard and
      the CLI read as none. A rollback leaves a stored report that names the word, which
