@@ -304,10 +304,11 @@ as `unavailable`, goes the same way. The pointer, and the withheld note beside a
 answer, follow a post that landed: one the platform refuses, as when the asker left the
 conversation meanwhile, is logged (`pointer_failed`, `withheld_note_failed`), and the
 turn settles from what landed. The answer starts with `dm_header`: the question on one
-line, cut to 300 characters, and a link to it (`Adapter.permalink`). A reply under that
-answer in the direct conversation is a follow-up: `Store.turn_by_dm` finds the turn it
-answered, and the follow-up's history starts with that turn's question, read again where
-it was asked, and the answer (see [Questions and history](#questions-and-history)).
+line, cut to 300 characters, and a link to it labelled `dm_header_link`
+(`Adapter.permalink`). A reply under that answer in the direct conversation is a
+follow-up: `Store.turn_by_dm` finds the turn it answered, and the follow-up's history
+starts with that turn's question, read again where it was asked, and the answer (see
+[Questions and history](#questions-and-history)).
 
 **What Loom echoes.** The question carries `loom.namespaces` when `loom.namespaces` is
 set. The answer's last event echoes the audience it was read for and the namespaces it
@@ -640,8 +641,9 @@ posted from a text event: the only input of an answer post is `Final`, which hol
 corrected text, the citations Loom verified and the completion. A stream that fails
 after its text posts Loom's next step and none of the text.
 
-An answer with no text posts the `empty_answer` entry and settles `failed` with the
-outcome `error` and the reason `empty_answer`.
+An answer with nothing to show, such as no text or only markers Loom did not verify,
+posts the `empty_answer` entry and settles `failed` with the outcome `error` and the
+reason `empty_answer`.
 
 ## Rendering
 
@@ -670,9 +672,10 @@ part of the `answer` entry (`inventory.render_parts`).
    lines, each part a whole code block in the same language, and a line longer than a
    block in parts of its own; a table past the platform's table limits, or on a platform
    that shows none, becomes code. It then packs the blocks into messages, never one
-   block across two. Sizes are measured conservatively: the plain
-   text, plus what the adapter's markup can add, with every escapable character counted
-   as its longest escape.
+   block across two and never more tables in one than the platform shows in a message.
+   Sizes are measured conservatively: the plain text, plus what the adapter's markup can
+   add, with every escapable character counted as its longest escape; a block inside a
+   quote or a list is fitted once, with what its containers add to each of its lines.
 6. An answer keeps to four messages (`MESSAGES_PER_ANSWER`, not a setting). Past that,
    the end of its body is left out, and the `omitted` line takes its place before the
    tail, which is never left out: "This answer is longer than chat allows; the last
@@ -682,9 +685,12 @@ part of the `answer` entry (`inventory.render_parts`).
 
 Each message posts under the fence, in order: a lease lost part-way posts nothing
 further, and the turn that takes it over finds some messages without the rest (see
-[Resume and the turn key](#resume-and-the-turn-key)). The adapter still cuts a block over
-the platform's limit and counts it in `Payload.omitted` (`kind` `block_cut`), a guard
-that never fires for a split answer.
+[Resume and the turn key](#resume-and-the-turn-key)). A refusal the platform would
+repeat, after a message landed, posts `lost_answer` in place of the rest and settles
+`failed` with the reason `lost_answer`, logging `answer_part_refused`; when the platform
+refuses that note too, the turn settles with the refusal's code. The adapter still cuts
+a block over the platform's limit and counts it in `Payload.omitted` (`kind`
+`block_cut`), a guard that never fires for a split answer.
 
 ## Sources and support lines
 
@@ -706,17 +712,18 @@ the post never shows a statement that did not run as its evidence.
 Under the `Sources` heading, each numbered source has one line in the form of its kind,
 dates in English month names in UTC:
 
-| Kind                         | Line                                                                                     | Link                                                                                              |
-| ---------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| document                     | `[1] Deploy handbook (Mar 2026)`                                                         | its own link, else its page in the dashboard's library under `ui.dashboard_url`, else `(no link)` |
-| chat discussion              | `[1] #deploys, 14 Mar 2026 — "the start of its text"`                                    | the discussion                                                                                    |
-| documentation page           | `[1] Loom docs: docs/guide.md`                                                           | its page under `ui.docs_base_url`                                                                 |
-| memory                       | `[1] Memory deploy-freeze, version 3`                                                    | none                                                                                              |
-| code                         | `[1] src/deploy.py:42`                                                                   | none                                                                                              |
-| live call                    | `[1] List tickets on tickets, fetched 09:30 UTC 14 Mar 2026`                             | none                                                                                              |
-| statement over document sets | one line per set: `[1] Query over documents mentioning "freeze" (12 matched; run <run>)` | none                                                                                              |
-| statement over no set        | `[1] Query over the indexed documents' metadata (run <run>)`                             | none                                                                                              |
-| any other kind               | `[1] <its marker>`                                                                       | none                                                                                              |
+| Kind                               | Line                                                                                     | Link                                                                                              |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| document                           | `[1] Deploy handbook (Mar 2026)`                                                         | its own link, else its page in the dashboard's library under `ui.dashboard_url`, else `(no link)` |
+| chat discussion                    | `[1] #deploys, 14 Mar 2026 — "the start of its text"`                                    | the discussion                                                                                    |
+| documentation page                 | `[1] Loom docs: docs/guide.md`                                                           | its page under `ui.docs_base_url`                                                                 |
+| memory                             | `[1] Memory deploy-freeze, version 3`                                                    | none                                                                                              |
+| code                               | `[1] src/deploy.py:42`                                                                   | none                                                                                              |
+| live call                          | `[1] List tickets on tickets, fetched 09:30 UTC 14 Mar 2026`                             | none                                                                                              |
+| statement over document sets       | one line per set: `[1] Query over documents mentioning "freeze" (12 matched; run <run>)` | none                                                                                              |
+| statement over a set no text picks | `[1] Query over the documents of the set incidents (4 matched; run <run>)`               | none                                                                                              |
+| statement over no set              | `[1] Query over the indexed documents' metadata (run <run>)`                             | none                                                                                              |
+| any other kind                     | `[1] <its marker>`                                                                       | none                                                                                              |
 
 A chat discussion is a `doc` citation whose `discussion` is `chat`, named by its `topic`
 (the server's display fields, [assistant](assistant.md)).
@@ -947,13 +954,14 @@ The first chat platform's adapter, `slack`:
   whose payload names the turn and the part `answer`. A chat source in Loom leaves posts
   so marked out of its copies.
 - **Rendering** (`blocks.render`, within `blocks.LIMITS`: 50 blocks and 3,000
-  characters a block, 12,000 characters of text and 10,000 of table cells a message, 20
-  rows and 20 columns a table): a paragraph, heading, list, quote or code block is a
-  `section` of `mrkdwn` text, with `verbatim` set; a table is a `table` block of
-  `raw_text` cells; a rule a `divider`; small print a `context` block; buttons one
-  `actions` block, each with the action id `loom_` and its action. Every text node is
+  characters a block, 12,000 characters of text, one table and 10,000 characters of table
+  cells a message, 20 rows and 20 columns a table): a paragraph, heading, list, quote or
+  code block is a `section` of `mrkdwn` text, with `verbatim` set; a table is a `table`
+  block of `raw_text` cells; a rule a `divider`; small print a `context` block; buttons
+  one `actions` block, each with the action id `loom_` and its action. Every text node is
   escaped (`&`, `<`, `>`), so no answer, title or name can write a broadcast, group or
-  user mention or a link; a link is only a vetted `ir.Link`, written `<url|label>` with
+  user mention or a link, though the platform still reads style marks such as `*` and
+  `_` in `mrkdwn` text; a link is only a vetted `ir.Link`, written `<url|label>` with
   `|`, `<` and `>` in the URL percent-encoded. A block of a section takes the section's
   id and its number from 0, such as `loom_sources_1`, so the history reading of an
   answer leaves its header out and finds its sources. The plain-text fallback is the
@@ -964,16 +972,16 @@ The first chat platform's adapter, `slack`:
 Every message the app posts is an entry of the message inventory,
 `chat_app/loom_chat_app/messages.yaml`, a list of entries:
 
-| Key          | What it holds                                                                                                                         |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                    |
-| `trigger`    | when the app posts it                                                                                                                 |
-| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner` |
-| `template`   | one node per item: `text` (plain, never parsed as markup) or `context` (small print); none on a `composed` entry                      |
-| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts     |
-| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`           |
-| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                   |
-| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                      |
+| Key          | What it holds                                                                                                                           |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                      |
+| `trigger`    | when the app posts it                                                                                                                   |
+| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner`   |
+| `template`   | one node per item: `text` (a paragraph) or `context` (small print), escaped so it writes no mention or link; none on a `composed` entry |
+| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts       |
+| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`             |
+| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                     |
+| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                        |
 
 The file is refused when an id repeats, a key, node kind, button style or visibility is
 unknown, a var is not a plain `{name}`, a word fills a var, or the example's keys differ
@@ -1008,10 +1016,10 @@ or nothing.
 | Entry                             | Visibility | Posted when                                                                                                                 |
 | --------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources, in one to four messages                                |
-| `empty_answer`                    | `thread`   | Loom completed the answer with no text                                                                                      |
+| `empty_answer`                    | `thread`   | Loom completed the answer with nothing to show                                                                              |
 | `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                                                          |
 | `unavailable`                     | `thread`   | the replica is not ready; Loom failed with no next step, refused the app's setup or broke the echo; or the audience changed |
-| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists, or a resumed turn found only part of its answer        |
+| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists, or only part of the answer posted                      |
 | `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains                                                    |
 | `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                                                           |
 | `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                                                        |
@@ -1034,13 +1042,14 @@ or nothing.
 | `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                                                          |
 | `queued_note`                     | `thread`   | a question waits for the asker's earlier one in the thread; private under `asker`                                           |
 | `dm_cap`                          | `thread`   | a thread of a direct conversation is past `threads.dm_message_cap` human messages                                           |
-| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question, quoted, and a link to it                                       |
+| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question, quoted                                                         |
+| `dm_header_link`                  | `dm`       | the label of the link to the question, after `dm_header`                                                                    |
 | `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question                                                |
 | `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question                                                       |
 | `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question                                           |
 
 The parts of an answer are entries of their own, each posted only inside an `answer`
-message: `omitted`, `sources_heading`, the `source_*` lines, the `statement_*` sentences
+message: `omitted`, `omitted_link`, `sources_heading`, the `source_*` lines, the `statement_*` sentences
 and comment lines, `support_uncited`, `support_unsupported`, `support_unchecked`,
 `wrapped_up`, `wrapped_up_bare`, `searched`, `not_searched`, `owner`, `owner_none`,
 `help_pointer`, `attachments`, `attachments_more`, `cost_footer` and

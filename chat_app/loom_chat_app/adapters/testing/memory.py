@@ -57,7 +57,7 @@ LIMITS: Final = Limits(
     table_rows=20,
     table_cols=20,
     table_chars_per_message=10000,
-    tables_as_blocks=False,
+    tables_per_message=0,
 )
 
 

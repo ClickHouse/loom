@@ -3,7 +3,8 @@
 #   id          ^[a-z][a-z0-9_]{0,47}$, unique
 #   trigger     when the app posts it
 #   visibility  thread | private | dm | owner
-#   template    one node per item: text (plain, never parsed) or context (small print);
+#   template    one node per item: text (a paragraph) or context (small print), escaped so
+#               it writes no mention or link, though the platform may read style marks in it;
 #               a node whose text fills in empty is left out
 #   buttons     optional, after the nodes: each names its text, the action a click asks for,
 #               the value the click carries and optionally its style (danger); a button
@@ -25,18 +26,22 @@
     link: "https://wiki.example.com/release-calendar"
     date: "2026-03-02T09:30:00+00:00"
 - id: empty_answer
-  trigger: Loom completed the answer with no text
+  trigger: Loom completed the answer with nothing to show, such as no text or only markers it did not verify
   visibility: thread
   template:
     - text: "The assistant returned no answer; try again in a minute. Request {request_id}."
   example: { request_id: "chat-0123456789abcdef01234567" }
 - id: omitted
-  trigger: "Part of an answer: in place of the end of an answer longer than four messages, before its sources; the link to its run shows when ui.dashboard_url is set"
+  trigger: "Part of an answer: in place of the end of an answer longer than four messages, before its sources"
   visibility: thread
   template:
     - text: "This answer is longer than chat allows; the last {chars} characters were left out."
-    - text: "Its sources and steps"
   example: { chars: "4,210" }
+- id: omitted_link
+  trigger: "Part of an answer: after the omitted line, the label of the link to the answer's run, when ui.dashboard_url is set"
+  visibility: thread
+  template:
+    - text: "Its sources and steps"
 - id: sources_heading
   trigger: "Part of an answer: the heading of its numbered sources"
   visibility: thread
@@ -90,6 +95,12 @@
   template:
     - context: '[{n}] Query over documents mentioning "{predicate}" ({documents} matched; run {run_id})'
   example: { n: "7", predicate: "out of memory", documents: "12", run_id: "run-0123" }
+- id: source_query_set_named
+  trigger: "Part of an answer: a statement the answer ran, one line per document set it read that no text picks"
+  visibility: thread
+  template:
+    - context: "[{n}] Query over the documents of the set {name} ({documents} matched; run {run_id})"
+  example: { n: "7", name: "incidents", documents: "12", run_id: "run-0123" }
 - id: source_query_meta
   trigger: "Part of an answer: a statement the answer ran over no document set"
   visibility: thread
@@ -243,7 +254,7 @@
     - context: "Request {request_id}"
   example: { request_id: "chat-0123456789abcdef01234567" }
 - id: lost_answer
-  trigger: Loom answered 409 completed for a turn with no answer post, so the replica that ran the answer stopped before it posted
+  trigger: Loom answered 409 completed for a turn with no answer post, so the replica that ran the answer stopped before it posted; or only part of an answer posted, as a lease lost or a refusal the platform would repeat stopped the rest
   visibility: thread
   template:
     - text: "I lost this answer while posting it; please ask again. Request {request_id}."
@@ -382,13 +393,17 @@
   template:
     - text: "This chat is long; start a new chat to ask more."
 - id: dm_header
-  trigger: An answer delivered to the asker's direct conversation starts with the question it answers, quoted, and a link to it under the second text
+  trigger: An answer delivered to the asker's direct conversation starts with the question it answers, quoted
   visibility: dm
   template:
     - text: "{question}"
-    - text: "Original message"
   example:
     question: "When are deploys frozen?"
+- id: dm_header_link
+  trigger: An answer delivered to the asker's direct conversation follows the question it answers with a link to it under this label
+  visibility: dm
+  template:
+    - text: "Original message"
 - id: late_reply
   trigger: An answer posted past ui.late_reply_after_s starts with this line when 2 to 100 messages were posted since its question
   visibility: thread

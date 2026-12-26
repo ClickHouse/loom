@@ -174,6 +174,18 @@ def test_a_document_with_no_link_links_to_the_library_or_says_it_has_none() -> N
             "[1] Loom docs: docs/index.md",
         ),
         (
+            AssistantCitation(
+                "help", "[help:docs/ops/reindex.md]", True, ref="docs/ops/reindex.md"
+            ),
+            DASHBOARD,
+            "[1] Loom docs: docs/ops/reindex.md (https://docs.example.com/loom/ops/reindex/)",
+        ),
+        (
+            AssistantCitation("help", "[help:docs/ops/index.md]", True, ref="docs/ops/index.md"),
+            DASHBOARD,
+            "[1] Loom docs: docs/ops/index.md (https://docs.example.com/loom/ops/)",
+        ),
+        (
             AssistantCitation("memory", "[memory:freeze@alice@v3]", True, ref="freeze@alice"),
             UI,
             "[1] Memory freeze@alice, version 3",
@@ -252,6 +264,19 @@ def test_a_statement_over_no_set_reads_as_a_count_of_metadata() -> None:
     )
     assert texts(line(numbered[0])) == [
         "[1] Query over the indexed documents' metadata (run run-1)"
+    ]
+
+
+def test_a_set_no_text_picks_reads_by_its_name() -> None:
+    tagged = AssistantCitation(
+        "sql", STATEMENT, True, doc_sets=({"name": "incidents", "documents": 4},)
+    )
+    text, numbered = sources.number(STATEMENT, [tagged])
+    assert ir.plain_blocks(tuple(parse(sources.statements(text, numbered, show=False)))) == (
+        "Counted documents of the set incidents [1]"
+    )
+    assert texts(line(numbered[0])) == [
+        "[1] Query over the documents of the set incidents (4 matched; run run-1)"
     ]
 
 
@@ -375,6 +400,10 @@ async def test_with_no_document_steward_the_owner_line_reads_the_namespace_s(
         "namespace",
         "",
     )
+    # A document with no steward of its own falls back to the namespace's.
+    fake_loom.stewardship_asked.clear()
+    assert await owner(loom_client, [DOC]) == "group ops"
+    assert [b["target_kind"] for b, _ in fake_loom.stewardship_asked] == ["document", "namespace"]
     blocked = {"found": True, "item": {"steward": "ada@example.com", "problem": "inactive"}}
     fake_loom.stewards["document"] = fake_loom.stewards["namespace"] = blocked
     assert await owner(loom_client, [DOC]) == ""
@@ -420,11 +449,13 @@ def test_the_tail_runs_support_sources_attachments_trailer_cost_and_buttons() ->
     text, numbered = sources.number("Freezes start Friday [doc:deploys.md].", [FREEZE])
     trailer = ir.Context((ir.Text("A chart was left out."),))
     actions = ir.Actions((ir.Button("feedback", "Helpful", "up"),))
+    unchecked = answer(text=text, citations=(FREEZE,), support="unchecked", completion=done)
+    ui = UiConfig(cost_footer=True)
     body, tail = compose.answer_document(
-        answer(text=text, citations=(FREEZE,), support="unchecked", completion=done),
-        text,
+        unchecked,
+        compose.parse(unchecked, text, ui),
         numbered,
-        ui=UiConfig(cost_footer=True),
+        ui=ui,
         home="handbook",
         header=(ir.Paragraph((ir.Text("Asked earlier"),)),),
         files=["notes.pdf"],

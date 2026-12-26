@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
@@ -197,6 +198,8 @@ def test_render_parts_seals_each_message_of_the_composed_answer_with_its_place()
 def test_a_composed_entry_and_a_template_entry_each_refuse_the_other_s_path() -> None:
     with pytest.raises(InventoryError, match="entry lost_answer is not composed"):
         inventory.render_parts(MemoryPlatform(), "lost_answer", PARTS, {})
+    with pytest.raises(InventoryError, match="entry answer has no message to post"):
+        inventory.render_parts(MemoryPlatform(), "answer", [], {})
     with pytest.raises(InventoryError, match="entry answer is composed"):
         inventory.render(MemoryPlatform(), "answer", {})
     with pytest.raises(InventoryError, match="entry answer is composed"):
@@ -260,7 +263,8 @@ async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
         ("late_reply", {"n": "3"}, "3 messages were posted since you asked."),
         ("late_reply_one", {}, "1 message was posted since you asked."),
         ("late_reply_many", {}, "More than 100 messages were posted since you asked."),
-        ("dm_header", {"question": "When?"}, "When?\nOriginal message"),
+        ("dm_header", {"question": "When?"}, "When?"),
+        ("dm_header_link", {}, "Original message"),
     ],
 )
 def test_the_lines_a_question_and_its_thread_add_read_as_written(
@@ -270,11 +274,7 @@ def test_the_lines_a_question_and_its_thread_add_read_as_written(
 
 
 @pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
-def test_the_composed_answer_previews_as_its_example_answer_posts(platform: Any) -> None:
-    from loom_chat_app.renderer import compose
-
-    example = inventory.load()["answer"].example
-    parts = compose.example_parts(example, platform.limits)
-    live = inventory.render_parts(platform, "answer", parts, {})
-    assert inventory.preview(platform.name, "answer") == {"parts": [dict(r.body) for r in live]}
-    assert "Release calendar" in live[-1].text
+def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: Any) -> None:
+    # test_renderer holds the preview to the messages a live answer posts.
+    [part] = inventory.preview(platform.name, "answer")["parts"]
+    assert "Release calendar" in json.dumps(part)

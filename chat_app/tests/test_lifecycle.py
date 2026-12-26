@@ -156,8 +156,10 @@ async def test_an_answer_that_wrapped_up_is_posted_and_settles_as_ok_partial(
     [post] = platform.posts
     assert (post.payload.entry, post.payload.place) == ("answer", "thread")
     assert post.payload.vars == {"answer": "Deploys freeze from Friday noon [1].", "part": "1/1"}
-    # The answer stopped early, and says so under its sources.
-    assert "I stopped early; not checked: Searching memories." in post.text.split("\n")
+    # The answer stopped early, and says so above its sources.
+    lines = post.text.split("\n")
+    stopped = lines.index("I stopped early; not checked: Searching memories.")
+    assert stopped < lines.index("Sources")
     assert post.metadata == {
         "type": "loom_answer",
         "run_id": "run-1",

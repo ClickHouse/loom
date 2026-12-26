@@ -11,7 +11,7 @@ from adapters.test_slack_text import INSTALL
 from loom_chat_app import inventory
 from loom_chat_app.config import UiConfig
 from loom_chat_app.loom_client import AnswerResult
-from loom_chat_app.renderer import compose, ir, split
+from loom_chat_app.renderer import compose
 
 SAID = (
     "Ask <!channel>, <!here>, <!subteam^S1|@ops>, <@U2>, <@U3|ada> and @everyone in <#C1|deploys>."
@@ -32,12 +32,21 @@ async def test_each_mention_reads_as_a_plain_name() -> None:
     )
 
 
+async def test_markup_that_is_no_mention_keeps_its_text() -> None:
+    sample = "<!DOCTYPE html> <!-- note --> <![CDATA[x]]> <!date^1714813200^{date}|3 May>"
+    assert await adapter(_api()).plain_mentions(sample) == (
+        "<!DOCTYPE html> <!-- note --> <![CDATA[x]]> 3 May"
+    )
+
+
 async def test_an_answer_with_mentions_posts_none() -> None:
     platform = adapter(_api())
     answer = AnswerResult(SAID, "run-1", "ok", (), support="supported")
     text, numbered = await compose.answer_text(platform, answer, show_statements=False)
-    body, tail = compose.answer_document(answer, text, numbered, ui=UiConfig(), home="handbook")
-    [part] = split.parts(body, tail, platform.limits, omission=lambda chars: ir.Rule())
+    blocks = compose.parse(answer, text, UiConfig())
+    [part], _ = compose.answer_parts(
+        answer, blocks, numbered, platform.limits, ui=UiConfig(), home="handbook"
+    )
     [rendered] = inventory.render_parts(platform, "answer", [part], {})
     dumped = json.dumps(rendered.body)
     assert not any(token in dumped for token in ("<!", "<@", "<#"))

@@ -280,6 +280,18 @@ def test_a_live_row_names_its_discussion_from_its_metadata_and_no_topic(reads: R
     assert (cited.discussion, cited.topic) == ("chat", "")
 
 
+def test_a_mirrored_chat_line_in_an_answer_that_is_not_mirrored_cites_no_discussion(
+    reads: Reads,
+) -> None:
+    # A mirror's namespace is never in the set of an answer that is not mirrored, so the
+    # row that would name the discussion is never read.
+    mirror, uri = "acme-mirror", "chat/ops/2026-03-03"
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row(uri, namespace=mirror, metadata=json.dumps(metadata))]
+    (cited,), _ = _checked(f"[doc:{uri}]", [_grep((mirror, uri))])
+    assert (cited.discussion, cited.topic) == ("", "") and reads.row_reads == []
+
+
 def test_tags_and_the_snippet_are_cut_to_their_bounds(reads: Reads) -> None:
     hit = {**HIT, "tags": [f"tag-{i}" for i in range(25)], "content": "x" * 5000}
     (cited,), _ = _checked(CITED, [_search(hit)])

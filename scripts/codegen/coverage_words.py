@@ -5,8 +5,8 @@ and its reason as the summary sentence does, and the fixture
 tests/fixtures/coverage_phrases.json, the server's `leg_phrase` over every leg, state and
 reason, that each port's phrase is tested against.
 
-    python scripts/codegen/coverage_words.py          # rewrite both files
-    python scripts/codegen/coverage_words.py --check  # exit 1 when one is stale
+    python scripts/codegen/coverage_words.py          # rewrite every target
+    python scripts/codegen/coverage_words.py --check  # exit 1 when any is stale
 """
 
 from __future__ import annotations

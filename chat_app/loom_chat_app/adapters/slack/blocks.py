@@ -29,7 +29,7 @@ LIMITS: Final = Limits(
     table_rows=20,
     table_cols=20,
     table_chars_per_message=10000,
-    tables_as_blocks=True,
+    tables_per_message=1,
 )
 # A button's action id is the neutral action under this prefix.
 ACTION_PREFIX: Final = "loom_"
@@ -82,11 +82,6 @@ def mrkdwn(inlines: Sequence[ir.Inline], *, plain_style: bool = False) -> str:
     return "".join(out)
 
 
-def _indented(text: str, first: str, rest: str) -> str:
-    lines = text.split("\n")
-    return "\n".join([first + lines[0], *(rest + line if line else line for line in lines[1:])])
-
-
 def _text(block: ir.Block) -> str:
     """A block as the platform's markup, for a section's text or a list item's line."""
     match block:
@@ -102,12 +97,12 @@ def _text(block: ir.Block) -> str:
             for n, item in enumerate(items, start):
                 marker = f"{n}. " if ordered else "• "
                 body = "\n\n".join(t for b in item if (t := _text(b)))
-                lines.append(_indented(body, marker, "    "))
+                lines.append(ir.indented(body, marker, "    "))
             return "\n".join(lines)
         case ir.Quote(blocks):
             body = "\n\n".join(t for b in blocks if (t := _text(b)))
-            return _indented(body, "> ", "> ")
-        case ir.CodeBlock(text, _, _):
+            return ir.indented(body, "> ", "> ")
+        case ir.CodeBlock(text, _):
             return f"```\n{escape(text)}\n```"
         case ir.Table(header, rows):
             return f"```\n{escape(ir.table_text(header, rows))}\n```"

@@ -265,10 +265,33 @@ async def test_a_cut_stream_is_asked_again_until_the_turn_is_dead(
     assert len(fake_loom.requests) == 2 and platform.posts == []
 
 
-async def test_an_empty_answer_posts_the_fixed_sentence(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+# The fixture's one citation, which a case may leave unverified.
+MARKER = "[doc:handbook/deploys.md § Deploys > Freeze]"
+
+
+@pytest.mark.parametrize(
+    ("text", "verified"),
+    [
+        (" ", True),
+        # A link reference definition alone shows nothing.
+        ("[freeze]: https://wiki.example.com/handbook/deploys", True),
+        # So does a marker Loom could not verify, which is removed.
+        (MARKER, False),
+    ],
+    ids=["blank", "link_definition", "unverified_marker"],
+)
+async def test_an_answer_with_nothing_to_show_posts_the_fixed_sentence(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    text: str,
+    verified: bool,
 ) -> None:
-    fake_loom.answers[QUESTION] = " "
+    fake_loom.answers[QUESTION] = text
+    for event in fake_loom.events:
+        if isinstance(event, dict) and event.get("object") == "loom.citations":
+            event["citations"] = [{**c, "verified": verified} for c in event["citations"]]
     tid = await put(store, platform)
     await both_passes(store, make_runner())
     failed = await turn(store, tid)

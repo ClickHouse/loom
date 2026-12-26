@@ -212,6 +212,6 @@ def delivery_header(question: str, link: str) -> tuple[ir.Block, ...]:
     quoted = _one_line(question)
     if len(quoted) > limits.DM_HEADER_CHARS:
         quoted = quoted[: limits.DM_HEADER_CHARS] + "…"
-    # Its two lines: the question, and the link's label.
-    asked, label = inventory.text("dm_header", {"question": quoted}).rsplit("\n", 1)
+    asked = inventory.text("dm_header", {"question": quoted})
+    label = inventory.text("dm_header_link", {})
     return ir.Quote((ir.Paragraph((ir.Text(asked),)),)), ir.Paragraph((ir.Link(label, link),))

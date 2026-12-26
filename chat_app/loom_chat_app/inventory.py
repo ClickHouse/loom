@@ -232,6 +232,8 @@ def _parts(
     entry = _entry(entry_id)
     if not entry.composed:
         raise InventoryError(f"entry {entry_id} is not composed: post it with render")
+    if not parts:
+        raise InventoryError(f"entry {entry_id} has no message to post")
     sealed = []
     for k, blocks in enumerate(parts, 1):
         doc_vars = {**vars, "part": f"{k}/{len(parts)}"}
@@ -250,7 +252,7 @@ def render_parts(
     place: ir.Place | None = None,
 ) -> list[ir.Rendered]:
     """Each message of a composed entry as `adapter` posts it, sealed, with `vars` and
-    its place in the set as `part`, `k/n`."""
+    its place in the set as `part`, `k/n`; at least one."""
     return _parts(adapter.render, entry_id, parts, vars, place)
 
 

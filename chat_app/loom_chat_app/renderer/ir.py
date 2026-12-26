@@ -22,8 +22,9 @@ Place = Literal["thread", "private", "dm", "owner"]
 
 @dataclass(frozen=True)
 class Text:
-    """Text shown as written, in the styles its flags name: the adapter escapes it, so
-    the platform never parses it."""
+    """Text in the styles its flags name. The adapter escapes it, so it never writes a
+    mention or a link; a platform that reads style marks, such as `*` or `_`, may still
+    read them in it."""
 
     text: str
     bold: bool = False
@@ -70,11 +71,10 @@ class Quote:
 
 @dataclass(frozen=True)
 class CodeBlock:
-    """Code, shown whole: `part` is (k, of) once a long one was split between lines."""
+    """Code, shown whole: a long one is split between lines into code blocks of its own."""
 
     text: str
     lang: str = ""
-    part: tuple[int, int] = (1, 1)
 
 
 @dataclass(frozen=True)
@@ -186,7 +186,9 @@ def table_text(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     )
 
 
-def _indented(text: str, first: str, rest: str) -> str:
+def indented(text: str, first: str, rest: str) -> str:
+    """`text` with `first` before its first line and `rest` before each other line that
+    is not empty."""
     lines = text.split("\n")
     return "\n".join([first + lines[0], *(rest + line if line else line for line in lines[1:])])
 
@@ -201,11 +203,11 @@ def _plain(block: Block) -> Iterator[str]:
             lines = []
             for n, item in enumerate(items, start):
                 marker = f"{n}. " if ordered else "- "
-                lines.append(_indented(plain_blocks(item), marker, " " * len(marker)))
+                lines.append(indented(plain_blocks(item), marker, " " * len(marker)))
             yield "\n".join(lines)
         case Quote(blocks):
-            yield _indented(plain_blocks(blocks), "> ", "> ")
-        case CodeBlock(text, lang, _):
+            yield indented(plain_blocks(blocks), "> ", "> ")
+        case CodeBlock(text, lang):
             yield f"```{lang}\n{text}\n```"
         case Table(header, rows):
             yield table_text(header, rows)

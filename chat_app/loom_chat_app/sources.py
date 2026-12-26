@@ -9,7 +9,7 @@ statement becomes the sentence of what it counted, or stays as written with a co
 line per document set under `ui.show_statements`. Loom leaves a statement unverified when
 the answer never ran it, so an unverified one is replaced by `UNCHECKED`.
 
-Each numbered source gets one line in the form of its kind (`source_line`). The support
+Each numbered source gets one line in the form of its kind (`source_lines`). The support
 lines say what the answer could not back, where it stopped early and, for an answer that
 found nothing, what it searched and what it did not. The leg, state and reason words are
 the coverage vocabulary's (`coverage_words`, generated from the server's), so this module
@@ -118,17 +118,20 @@ def _sets(c: AssistantCitation) -> list[Mapping[str, Any]]:
     return [s for s in c.doc_sets if isinstance(s, Mapping)]
 
 
+def _predicate(s: Mapping[str, Any]) -> str:
+    """The text a document set's documents hold; "" for a set picked by tags or filters."""
+    return str(s.get("predicate") or s.get("query") or "")
+
+
 def _set_part(s: Mapping[str, Any]) -> str:
-    predicate = str(s.get("predicate") or s.get("query") or "")
-    if predicate:
+    if predicate := _predicate(s):
         return inventory.text("statement_set_part", {"predicate": predicate})
     return inventory.text("statement_set_part_named", {"name": str(s.get("name") or "")})
 
 
 def _comment(n: int, s: Mapping[str, Any]) -> str:
-    predicate = str(s.get("predicate") or s.get("query") or "")
     vars = {"n": str(n), "name": str(s.get("name") or ""), "documents": str(s.get("documents"))}
-    if predicate:
+    if predicate := _predicate(s):
         return inventory.text("statement_comment", {**vars, "predicate": predicate})
     return inventory.text("statement_comment_named", vars)
 
@@ -206,14 +209,15 @@ def help_link(docs_base_url: str, ref: str, anchor: str) -> str:
     if not docs_base_url:
         return ""
     path = ref.removeprefix("docs/").removesuffix(".md")
-    path = path.removesuffix("index").rstrip("/")
-    link = f"{docs_base_url.rstrip('/')}/{path}/" if path else f"{docs_base_url.rstrip('/')}/"
+    if path == "index" or path.endswith("/index"):
+        path = path.removesuffix("index").rstrip("/")
+    link = f"{docs_base_url}/{path}/" if path else f"{docs_base_url}/"
     return f"{link}#{anchor}" if anchor else link
 
 
 def library_link(dashboard_url: str, namespace: str, ref: str) -> str:
     query = urlencode({"namespace": namespace, "doc": ref})
-    return f"{dashboard_url.rstrip('/')}/library?{query}"
+    return f"{dashboard_url}/library?{query}"
 
 
 def _line(entry: str, vars: Mapping[str, str], link: str = "") -> ir.Context:
@@ -223,6 +227,14 @@ def _line(entry: str, vars: Mapping[str, str], link: str = "") -> ir.Context:
         return ir.Context((ir.Text(text),))
     prefix = f"[{vars['n']}] "
     return ir.Context((ir.Text(prefix), ir.Link(text.removeprefix(prefix), link)))
+
+
+def _query_line(num: str, s: Mapping[str, Any], run_id: str) -> ir.Context:
+    """The line of one document set a statement read: by its text, else by its name."""
+    vars = {"n": num, "documents": str(s.get("documents")), "run_id": run_id}
+    if predicate := _predicate(s):
+        return _line("source_query_set", {**vars, "predicate": predicate})
+    return _line("source_query_set_named", {**vars, "name": str(s.get("name") or "")})
 
 
 def source_lines(n: Numbered, *, ui: UiConfig, run_id: str, home: str) -> list[ir.Context]:
@@ -271,18 +283,7 @@ def source_lines(n: Numbered, *, ui: UiConfig, run_id: str, home: str) -> list[i
         return [_line("source_live", vars)]
     if c.kind == "sql":
         if sets := _sets(c):
-            return [
-                _line(
-                    "source_query_set",
-                    {
-                        "n": num,
-                        "predicate": str(s.get("predicate") or s.get("query") or s.get("name")),
-                        "documents": str(s.get("documents")),
-                        "run_id": run_id,
-                    },
-                )
-                for s in sets
-            ]
+            return [_query_line(num, s, run_id) for s in sets]
         return [_line("source_query_meta", {"n": num, "run_id": run_id})]
     return [_line("source_other", {"n": num, "text": c.text})]
 
@@ -390,8 +391,8 @@ async def owner_line(
         async with asyncio.timeout(timeout_s):
             if doc is not None:
                 item = await get(doc.namespace or home, "document", doc.ref)
-                problem = item.get("problem")
-                who = str(item.get("responsible") or (item.get("steward") if not problem else ""))
+                steward = "" if item.get("problem") else item.get("steward")
+                who = str(item.get("responsible") or steward or "")
             if not who:
                 item = await get(home, "namespace")
                 who = str(item.get("steward") or "") if not item.get("problem") else ""

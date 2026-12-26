@@ -7,8 +7,9 @@ link only to a host one of its verified citations names, or the configured docs 
 dashboard host. The body is the header (under delivery to the asker, the question and a
 link to it; when it comes late, the late-reply line) and the answer. The tail is the
 support lines, the numbered sources under one section, the attachments note, the
-caller's trailer, the cost footer and the buttons. The splitter (`split.parts`) never
-leaves out any of the tail.
+caller's trailer, the cost footer and the buttons. `answer_parts` splits them into
+messages (`split.parts`), never leaving out any of the tail; the runner and the preview
+of the `answer` entry both compose through it.
 """
 
 from __future__ import annotations
@@ -26,12 +27,19 @@ from loom_chat_app.renderer import ir, markdown, split
 from loom_chat_app.sources import Numbered
 
 
+def marked(answer: AnswerResult, *, show_statements: bool) -> tuple[str, list[Numbered]]:
+    """The answer's text with its markers numbered and its statements written out, and
+    the sources it cites in number order."""
+    text, numbered = sources.number(answer.text, answer.citations)
+    return sources.statements(text, numbered, show=show_statements), numbered
+
+
 async def answer_text(
     adapter: Adapter, answer: AnswerResult, *, show_statements: bool
 ) -> tuple[str, list[Numbered]]:
-    """The answer's text as it is parsed, and the sources it cites in number order."""
-    text, numbered = sources.number(answer.text, answer.citations)
-    text = sources.statements(text, numbered, show=show_statements)
+    """The answer's text as it is parsed, its platform mentions as plain names, and the
+    sources it cites in number order."""
+    text, numbered = marked(answer, show_statements=show_statements)
     return await adapter.plain_mentions(text), numbered
 
 
@@ -41,9 +49,15 @@ def cited(answer: AnswerResult, ui: UiConfig) -> list[str]:
     return [*links, *(u for u in (ui.docs_base_url, ui.dashboard_url) if u)]
 
 
+def parse(answer: AnswerResult, text: str, ui: UiConfig) -> list[ir.Block]:
+    """The answer's blocks from its text as it is parsed (`answer_text`), its links vetted
+    against what it cites; none for an answer with nothing to show."""
+    return markdown.parse(text, cited(answer, ui))
+
+
 def answer_document(
     answer: AnswerResult,
-    text: str,
+    blocks: Sequence[ir.Block],
     numbered: Sequence[Numbered],
     *,
     ui: UiConfig,
@@ -54,11 +68,11 @@ def answer_document(
     trailer: Sequence[ir.Block] = (),
     actions: ir.Actions | None = None,
 ) -> tuple[list[ir.Block], list[ir.Block]]:
-    """The body and the tail of the answer whose parsed text is `text` (`answer_text`).
+    """The body and the tail of the answer whose parsed blocks are `blocks` (`parse`).
     `owner` is who maintains its sources, for an answer that found nothing ("" for none,
     None when not read); `files` are the question's attachments."""
     body: list[ir.Block] = [ir.Section(ir.HEADER_BLOCK, tuple(header))] if header else []
-    body += markdown.parse(text, cited(answer, ui))
+    body += blocks
     tail = sources.support_blocks(answer, numbered, ui=ui, owner=owner)
     lines = [
         line
@@ -81,16 +95,44 @@ def answer_document(
 def omission(chars: int, *, ui: UiConfig, home: str, run_id: str) -> ir.Block:
     """The line in place of the end of an answer longer than chat allows: how many
     characters were left out, and with `dashboard_url` a link to the answer's run."""
-    said, label = inventory.text("omitted", {"chars": f"{chars:,}"}).rsplit("\n", 1)
+    said = inventory.text("omitted", {"chars": f"{chars:,}"})
     if not ui.dashboard_url:
         return ir.Paragraph((ir.Text(said),))
     run = f"{ui.dashboard_url}/runs?{urlencode({'namespace': home, 'run': run_id})}"
-    return ir.Paragraph((ir.Text(said + " "), ir.Link(label, run)))
+    return ir.Paragraph((ir.Text(said + " "), ir.Link(inventory.text("omitted_link", {}), run)))
+
+
+def answer_parts(
+    answer: AnswerResult,
+    blocks: Sequence[ir.Block],
+    numbered: Sequence[Numbered],
+    limits: split.Limits,
+    *,
+    ui: UiConfig,
+    home: str,
+    header: Sequence[ir.Block] = (),
+    owner: str | None = None,
+    files: Sequence[str] = (),
+) -> tuple[list[tuple[ir.Block, ...]], bool]:
+    """The answer's messages within `limits` (`answer_document`, `split.parts`), and
+    whether the end of its body was left out to fit."""
+    body, tail = answer_document(
+        answer, blocks, numbered, ui=ui, home=home, header=header, owner=owner, files=files
+    )
+    cut = False
+
+    def omitted(chars: int) -> ir.Block:
+        nonlocal cut
+        cut = True
+        return omission(chars, ui=ui, home=home, run_id=answer.run_id)
+
+    return split.parts(body, tail, limits, omission=omitted), cut
 
 
 def example_parts(example: Mapping[str, str], limits: split.Limits) -> list[tuple[ir.Block, ...]]:
-    """The messages of a composed entry's example answer, composed and split as a live
-    answer is, under the default `ui` settings."""
+    """The messages of a composed entry's example answer, the one verified document its
+    marker cites, composed as a live answer is (`answer_parts`) under the default `ui`
+    settings, with no header and no owner line."""
     citation = AssistantCitation(
         "doc",
         example["marker"],
@@ -101,10 +143,7 @@ def example_parts(example: Mapping[str, str], limits: split.Limits) -> list[tupl
         date=example["date"],
     )
     answer = AnswerResult(example["answer"], "run-example", "ok", (citation,), support="supported")
-    ui, home = UiConfig(), "example"
-    text, numbered = sources.number(answer.text, answer.citations)
-    text = sources.statements(text, numbered, show=ui.show_statements)
-    body, tail = answer_document(answer, text, numbered, ui=ui, home=home)
-    return split.parts(
-        body, tail, limits, omission=lambda chars: omission(chars, ui=ui, home=home, run_id="")
-    )
+    ui = UiConfig()
+    text, numbered = marked(answer, show_statements=ui.show_statements)
+    blocks = parse(answer, text, ui)
+    return answer_parts(answer, blocks, numbered, limits, ui=ui, home="example")[0]

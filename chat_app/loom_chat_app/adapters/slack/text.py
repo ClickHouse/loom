@@ -92,13 +92,18 @@ async def _mention(body: str, names: Names) -> str:
         return label if label.startswith("@") else f"@{label or 'group'}"
     if target[1:] in _BROADCASTS:
         return f"@{target[1:]}"
-    return label
+    if target.startswith("!date^"):
+        return label
+    # Not the platform's, such as HTML's <!DOCTYPE html>: the renderer's escaping keeps
+    # it inert.
+    return f"<{body}>"
 
 
 async def mentions(text: str, names: Names) -> str:
     """Answer text with each mention as a plain name: a person as `@` and their display
     name, a broadcast as `@here`, `@channel` or `@everyone`, a group as its handle, a
-    conversation as `#` and its name. Any other token keeps its text."""
+    conversation as `#` and its name, a date as its label. Any other token keeps its
+    text."""
     out: list[str] = []
     last = 0
     for token in _MENTION.finditer(text):

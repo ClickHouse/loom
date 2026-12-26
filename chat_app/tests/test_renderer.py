@@ -14,7 +14,7 @@ from conftest import Backend
 from core.turns import QUESTION, TTL, both_passes, in_channel, put, turn
 from fake_loom import FakeLoom
 from loom_chat_app import inventory
-from loom_chat_app.adapters.base import Posted
+from loom_chat_app.adapters.base import PlatformError, Posted
 from loom_chat_app.adapters.slack import blocks
 from loom_chat_app.adapters.testing import LIMITS, MemoryPlatform, dm_conversation
 from loom_chat_app.adapters.testing import render as render_plain
@@ -49,7 +49,9 @@ def within(payload: ir.Payload, limits: split.Limits = blocks.LIMITS) -> None:
     ]
     assert all(len(t) <= limits.chars_per_block for t in texts)
     assert sum(len(t) for t in texts) <= limits.chars_per_message
-    cells = [c["text"] for b in shown if b["type"] == "table" for r in b["rows"] for c in r]
+    tables = [b for b in shown if b["type"] == "table"]
+    assert len(tables) <= limits.tables_per_message
+    cells = [c["text"] for b in tables for r in b["rows"] for c in r]
     assert sum(len(c) for c in cells) <= limits.table_chars_per_message
     assert len(payload.text) <= blocks.FALLBACK_MAX and payload.omitted == 0
 
@@ -69,14 +71,14 @@ def test_a_long_code_block_splits_between_lines_into_whole_code_blocks() -> None
     assert sections[0] == "Run this:" and sections[-1] == "Then check."
 
 
-def test_tables_show_as_table_blocks_and_one_past_the_row_limit_as_code() -> None:
+def test_tables_show_as_table_blocks_one_a_message_and_one_past_the_row_limit_as_code() -> None:
     small = "| a | b |\n|---|---|\n| 1 | 2 |\n"
     large = "| n | v |\n|---|---|\n" + "".join(f"| {i} | x |\n" for i in range(25))
-    [payload] = slack_parts(f"{small}\n{large}\n{small}")
-    kinds = [b["type"] for b in payload.body["blocks"]]
-    assert kinds == ["table", "section", "table"]
-    assert payload.body["blocks"][1]["text"]["text"].startswith("```\nn  | v\n")
-    assert payload.body["blocks"][0]["rows"][0] == [
+    first, second = slack_parts(f"{small}\n{large}\n{small}")
+    kinds = [[b["type"] for b in p.body["blocks"]] for p in (first, second)]
+    assert kinds == [["table", "section"], ["table"]]
+    assert first.body["blocks"][1]["text"]["text"].startswith("```\nn  | v\n")
+    assert first.body["blocks"][0]["rows"][0] == [
         {"type": "raw_text", "text": "a"},
         {"type": "raw_text", "text": "b"},
     ]
@@ -93,6 +95,13 @@ def test_a_fenced_block_across_a_natural_boundary_is_split_outside_it() -> None:
         within(p)
     fenced = [b["text"]["text"] for p in payloads for b in p.body["blocks"] if "```" in str(b)]
     assert fenced == [f"```\n{code}\n```"] * 2
+
+
+def test_a_paragraph_deep_in_quotes_is_fitted_once_and_keeps_every_word() -> None:
+    payloads = slack_parts("> " * 15 + "freeze " * 2000)
+    for p in payloads:
+        within(p)
+    assert sum(p.text.count("freeze") for p in payloads) == 2000
 
 
 async def test_the_plain_text_holds_every_word_of_the_answer() -> None:
@@ -201,6 +210,40 @@ async def test_a_lease_lost_after_the_first_part_leaves_the_rest_to_the_lost_ans
 
 
 @embedded
+@pytest.mark.parametrize("note_refused", [False, True])
+async def test_a_part_the_platform_refuses_leaves_the_rest_to_the_lost_answer_note(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    note_refused: bool,
+) -> None:
+    fake_loom.answers[QUESTION] = SENTENCE * 450  # three messages
+    tid = await put(store, platform)
+    post = platform.post
+
+    async def posting(*args: Any, **kwargs: Any) -> Posted:
+        meta = kwargs["metadata"]
+        if meta.get("seq") == "2/3" or (note_refused and meta.get("part") == "note"):
+            raise PlatformError("invalid_blocks", retryable=False)
+        return await post(*args, **kwargs)
+
+    monkeypatch.setattr(platform, "post", posting)
+    await both_passes(store, make_runner())
+    done = await turn(store, tid)
+    [answer] = answers(platform)
+    assert answer.metadata["seq"] == "1/3"
+    notes = [p for p in platform.posts if p.payload.entry == "lost_answer"]
+    if note_refused:
+        # The platform takes nothing more: the turn settles with its refusal.
+        assert (done.state, done.reason, notes) == ("failed", "invalid_blocks", [])
+    else:
+        assert (done.state, done.outcome, done.reason) == ("failed", "error", "lost_answer")
+        assert [n.target for n in notes] == [answer.target]
+
+
+@embedded
 async def test_a_resumed_turn_that_finds_every_part_settles_as_posted(
     store: Store,
     backend: Backend,
@@ -229,6 +272,27 @@ async def test_a_resumed_turn_that_finds_every_part_settles_as_posted(
     done = await turn(store, tid)
     assert (done.state, done.reason) == ("posted", "found_post")
     assert len(answers(platform)) == 3 and fake_loom.requests == []
+
+
+@embedded
+async def test_the_answer_previews_as_its_example_answer_posts(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    example = inventory.load()["answer"].example
+    fake_loom.answers[QUESTION] = example["answer"]
+    for event in fake_loom.events:
+        if isinstance(event, dict) and event.get("object") == "loom.citations":
+            [cited] = event["citations"]
+            event["citations"] = [
+                cited
+                | {"text": example["marker"], "ref": example["marker"]}
+                | {k: example[k] for k in ("title", "link", "date")}
+            ]
+    await put(store, platform)
+    await both_passes(store, make_runner())
+    shown = inventory.preview(platform.name, "answer")
+    assert shown == {"parts": [dict(p.payload.body) for p in answers(platform)]}
+    assert "Release calendar" in str(shown)
 
 
 def test_every_adapter_renders_a_payload_and_only_the_inventory_seals_it() -> None:
