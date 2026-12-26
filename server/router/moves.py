@@ -17,9 +17,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import cell as cell_state
+from server.core import org_names
 from server.core.listed_names import quoted_name
 from server.router import directory
 from server.router.directory import ACTIVE
+from server.settings import settings
 
 OPEN, FLIPPING, FLIPPED, DONE, ABORTED, REVERSED = (
     "open",
@@ -311,16 +314,144 @@ async def waited(move_id: str, owner: str, handled: list[str]) -> Move:
         return _move(changed)
 
 
+async def _org_row(conn: Any, org: str) -> dict[str, Any]:
+    """The org's directory row as the org routes answer it."""
+    from server.router import orgs
+
+    return orgs.answer(await conn.fetchrow(f"{orgs.ROWS} WHERE d.org = $1", org))
+
+
+async def _peer_host(conn: Any, org: str, cell: str) -> str:
+    """The host the org is called at once `cell` serves it: its org host
+    `<org>.<suffix>` where the cell serves the router's org hosts, else the cell's host."""
+    row = await conn.fetchrow(
+        "SELECT host, current_fp->'fields'->>'org_host_suffix' AS suffix "
+        "FROM loom_router.cells WHERE cell = $1",
+        cell,
+    )
+    suffix = cell_state.normalise_host(settings.org_host_suffix)
+    theirs = cell_state.normalise_host(str(row["suffix"] or ""))
+    if suffix and theirs == suffix and not org_names.label_refusal(org):
+        return f"{org}.{suffix}"
+    return str(row["host"])
+
+
+async def org_of(move_id: str) -> dict[str, Any]:
+    """The move's org as the directory holds it (its row as the org routes answer it), and
+    the host the org is called at once the move's target serves it."""
+    async with directory.session() as conn:
+        row = await conn.fetchrow(f"{_MOVE} WHERE move_id = $1", move_id)
+        if row is None:
+            raise NoSuchMove(f"the directory holds no move {move_id!r}")
+        return {
+            "org_row": await _org_row(conn, row["org"]),
+            "peer_host": await _peer_host(conn, row["org"], row["to_cell"]),
+        }
+
+
+async def flipping(move_id: str, owner: str) -> dict[str, Any]:
+    """The flip's first step: an `open` move becomes `flipping` under its run's `owner`,
+    only while the org's directory row is `active`, read under the row lock `org.update`
+    takes, so a suspension that commits first refuses the flip and one after it waits for
+    the placement change (`orgs.update`). Answers the move, the org's directory row, which
+    the mover writes into the target's `loom.orgs`, and the org's host at the target. A
+    move already `flipping` answers the same."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        if row["state"] == OPEN:
+            if _move(row).owners.get(owner, {}).get("kind") != "run":
+                raise MoveRefused(f"move {move_id} is flipped by a run's owner alone")
+            state = await conn.fetchval(
+                "SELECT state FROM loom_router.org_directory WHERE org = $1 FOR UPDATE",
+                row["org"],
+            )
+            if state != ACTIVE:
+                raise MoveRefused(
+                    f"org {quoted_name(row['org'])} is {state}: only an active org flips"
+                )
+            row = await conn.fetchrow(
+                "UPDATE loom_router.moves SET state = 'flipping', state_at = now() "
+                f"WHERE move_id = $1 RETURNING {_COLUMNS}",
+                move_id,
+            )
+            await _audit(conn, "move_flipping", {"move_id": move_id, "org": row["org"]})
+        elif row["state"] != FLIPPING:
+            raise MoveRefused(f"move {move_id} is {row['state']}: only an open move flips")
+        return {
+            "move": _move(row).answer(),
+            "org_row": await _org_row(conn, row["org"]),
+            "peer_host": await _peer_host(conn, row["org"], row["to_cell"]),
+        }
+
+
+async def flipped(move_id: str, owner: str) -> Move:
+    """The flip's last step, once the target serves the org: the org's placement moves to
+    the target (appending it to the cells' feed), `placement_moves` records it, the source
+    counts the org no more, and the move becomes `flipped`. A move already `flipped`
+    answers its row."""
+    async with directory.session() as conn, conn.transaction():
+        row = await _for_change(conn, move_id, owner)
+        if row["state"] == FLIPPED:
+            return _move(row)
+        if row["state"] != FLIPPING:
+            raise MoveRefused(f"move {move_id} is {row['state']}: only a flipping move flips")
+        await directory.lock_names(conn, [row["org"]])
+        await _locked_cells(conn, [row["from_cell"], row["to_cell"]])
+        await conn.execute("SELECT set_config('loom_router.move_owner', $1, true)", owner)
+        moved = await conn.execute(
+            "UPDATE loom_router.placements SET cell = $3 WHERE org = $1 AND cell = $2",
+            row["org"],
+            row["from_cell"],
+            row["to_cell"],
+        )
+        if moved != "UPDATE 1":
+            raise MoveRefused(
+                f"org {quoted_name(row['org'])} is not placed on {row['from_cell']!r}"
+            )
+        await conn.execute(
+            "INSERT INTO loom_router.placement_moves (move_id, org, from_cell, to_cell) "
+            "VALUES ($1, $2, $3, $4)",
+            move_id,
+            row["org"],
+            row["from_cell"],
+            row["to_cell"],
+        )
+        await conn.execute(
+            "UPDATE loom_router.cells SET placed = placed - 1, updated_at = now() WHERE cell = $1",
+            row["from_cell"],
+        )
+        changed = await conn.fetchrow(
+            "UPDATE loom_router.moves SET state = 'flipped', state_at = now() "
+            f"WHERE move_id = $1 RETURNING {_COLUMNS}",
+            move_id,
+        )
+        await _audit(
+            conn,
+            "move_flipped",
+            {
+                "move_id": move_id,
+                "org": row["org"],
+                "from": row["from_cell"],
+                "to": row["to_cell"],
+            },
+        )
+        return _move(changed)
+
+
 async def abort(move_id: str, owner: str) -> Move:
-    """An `open` move becomes `aborted` under its abort's `owner`, and its target counts
-    the org no more; a move already aborted answers its row. The cells stay taken until
-    `release` frees them, once the abort has emptied the target."""
+    """An `open` or `flipping` move becomes `aborted` under its abort's `owner`, and its
+    target counts the org no more; a move already aborted answers its row. The abort
+    takes the target's tenancy row before this (`loom cell move abort`), so a flip that
+    has not committed there never will. The cells stay taken until `release` frees them,
+    once the abort has emptied the target."""
     async with directory.session() as conn, conn.transaction():
         row = await _for_change(conn, move_id, owner)
         if row["state"] == ABORTED:
             return _move(row)
-        if row["state"] != OPEN:
-            raise MoveRefused(f"move {move_id} is {row['state']}: an abort ends only an open move")
+        if row["state"] not in (OPEN, FLIPPING):
+            raise MoveRefused(
+                f"move {move_id} is {row['state']}: an abort ends only an open or flipping move"
+            )
         if _move(row).owners.get(owner, {}).get("kind") != "abort":
             raise MoveRefused(f"move {move_id} is aborted by an abort's owner alone")
         await _locked_cells(conn, [row["from_cell"], row["to_cell"]])

@@ -48,7 +48,7 @@ _FIELDS = (
 )
 # A row answers the host of the cell its org is placed on, where the org's owner claims it
 # and signs in.
-_ROWS = (
+ROWS = (
     f"SELECT {_FIELDS} FROM loom_router.org_directory d JOIN loom_router.placements p USING (org) "
     "JOIN loom_router.cells c ON c.cell = p.cell"
 )
@@ -214,7 +214,7 @@ async def create(
         await directory.lock_names(conn, [name])
         await directory.lock_placement(conn, name)
         caller = await calling_cell(conn, cell_name, presented, first=True, lock=True)
-        existing = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)
+        existing = await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name)
         if existing is not None:
             if existing["state"] in org_names.RETIRED:
                 raise _retired(name)
@@ -246,7 +246,7 @@ async def create(
             claim_ttl_s,
         )
         await _audit(conn, actor, "org_create", {"org": name, "cell": placed_on, "origin": origin})
-        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+        return answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name))
 
 
 # The first key of the per-email lock a personal org's create takes, keyed by the email's
@@ -288,7 +288,7 @@ async def create_personal(
             write_key[1],
         )
         owned = await conn.fetchrow(
-            f"{_ROWS} JOIN loom_router.identity_orgs i ON i.org = d.org "
+            f"{ROWS} JOIN loom_router.identity_orgs i ON i.org = d.org "
             "WHERE i.email_key = ANY($1::bytea[]) AND i.role = 'owner' AND d.origin = 'jit' "
             "AND d.state <> 'deleted' ORDER BY d.created_at, d.org LIMIT 1",
             keys,
@@ -327,7 +327,7 @@ async def create_personal(
             name,
         )
         await _audit(conn, "jit", "org_create", {"org": name, "cell": placed_on, "origin": "jit"})
-        return {**answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)), "created": True}
+        return {**answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name)), "created": True}
 
 
 def _cell_full(reason: str) -> OrgRefused:
@@ -381,7 +381,7 @@ async def get(cell_name: str, presented: str, name: str) -> dict[str, Any]:
     `remove_org_admin` for it. Another cell reads an org placed elsewhere as missing."""
     async with directory.session() as conn:
         caller = await calling_cell(conn, cell_name, presented)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)
+        row = await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name)
     if row is None or (not caller["is_first"] and row["cell"] != cell_name):
         raise _not_found(name)
     return answer(row)
@@ -404,7 +404,7 @@ async def list_orgs(
     async with directory.session() as conn:
         await calling_cell(conn, cell_name, presented, first=True)
         rows = await conn.fetch(
-            f"{_ROWS} WHERE d.org > $1 AND ($2::text IS NULL OR d.state = $2) "
+            f"{ROWS} WHERE d.org > $1 AND ($2::text IS NULL OR d.state = $2) "
             "AND ($3::text IS NULL OR p.cell = $3) AND ($4::text IS NULL OR d.origin = $4) "
             "AND ($6::timestamptz IS NULL OR (d.origin IN ('admin', 'self_service') "
             "AND d.claimed_at IS NULL AND d.owner_claim_expires_at < $6)) "
@@ -457,7 +457,7 @@ async def update(
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, first=True)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        row = await conn.fetchrow(f"{ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
         if row is None:
             raise _not_found(name)
         if row["version"] != version:
@@ -516,7 +516,7 @@ async def update(
         if state is not None:
             detail["state"] = state
         await _audit(conn, actor, "org_update", detail)
-        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+        return answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name))
 
 
 async def delete(
@@ -538,7 +538,7 @@ async def delete(
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, first=True)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        row = await conn.fetchrow(f"{ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
         if row is None:
             raise _not_found(name)
         if row["state"] in org_names.RETIRED:
@@ -582,7 +582,7 @@ async def delete(
         )
         detail = {"org": name, "immediate": immediate, "reason": reason}
         await _audit(conn, actor, "org_delete", detail)
-        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+        return answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name))
 
 
 async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
@@ -596,7 +596,7 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, lock=True)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        row = await conn.fetchrow(f"{ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
         if row is None or row["cell"] != cell_name:
             raise _not_found(name)
         if row["state"] == DELETED:
@@ -623,7 +623,7 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
         await conn.execute("DELETE FROM loom_router.identity_orgs WHERE org = $1", name)
         await conn.execute("DELETE FROM loom_router.org_domains WHERE org = $1", name)
         await _audit(conn, f"cell:{cell_name}", "org_deleted", {"org": name})
-        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+        return answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name))
 
 
 async def claimed(
@@ -636,7 +636,7 @@ async def claimed(
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented)
-        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        row = await conn.fetchrow(f"{ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
         if row is None or row["cell"] != cell_name:
             raise _not_found(name)
         if refused := _reconciling(await conn.fetchrow(_CALLER, cell_name)):
@@ -653,7 +653,7 @@ async def claimed(
         if spent is None:
             raise _spent(name)
         await _audit(conn, f"cell:{cell_name}", "org_claimed", {"org": name})
-        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+        return answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", name))
 
 
 async def changes(cell_name: str, presented: str, after: int) -> dict[str, Any]:
@@ -833,4 +833,4 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
             "org_carry",
             {"org": org, "cell": cell_name, **({"state": state} if state else {})},
         )
-        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", org))
+        return answer(await conn.fetchrow(f"{ROWS} WHERE d.org = $1", org))

@@ -415,6 +415,46 @@ def skip_window() -> float:
     return settings.tenancy_mode_cache_s + settings.pg_statement_timeout_ms / 1000
 
 
+@dataclasses.dataclass(frozen=True)
+class Unacknowledged:
+    """A reader row a writer's fence still waits on: it acknowledges a seq below the
+    writer's, and it is younger than its own window (None: a build that writes none)."""
+
+    participant: str
+    orgs_seq: int
+    age_s: float
+    window_s: float | None
+
+
+# The rows below $1 younger than their writer's window, on this Postgres's clock; a row
+# with no window (an earlier build's) counts while it is younger than a day.
+_UNACKNOWLEDGED = (
+    "SELECT participant, orgs_seq, window_s, "
+    "extract(epoch FROM now() - read_at)::float8 AS age_s FROM loom.cell_readers "
+    "WHERE orgs_seq < $1 AND read_at > now() - make_interval(secs => "
+    f"coalesce(window_s, {READER_ROW_DAYS * 86400})) ORDER BY participant"
+)
+
+
+async def unacknowledged(conn: Any, seq: int) -> list[Unacknowledged]:
+    """The registry's fence, read on `conn`, in its transaction when it has one: every
+    process of the cell that may still act on a read from before the change at `seq`.
+    Each process acknowledges the seq it applied (`acknowledge`), below a change that
+    fenced an org it may still be mutating; one that stopped acknowledging counts until its
+    row is older than the window it wrote (`window_s`), by when its gate has closed and
+    whatever it sent has ended."""
+    rows = await conn.fetch(_UNACKNOWLEDGED, seq)
+    return [
+        Unacknowledged(
+            str(r["participant"]),
+            int(r["orgs_seq"]),
+            float(r["age_s"]),
+            None if r["window_s"] is None else float(r["window_s"]),
+        )
+        for r in rows
+    ]
+
+
 def fence_window() -> float:
     """How old a reader row acknowledged below a writer's seq may be before the writer's
     fence passes it: the stale bound plus `skip_window`, so a read that skipped enrolling

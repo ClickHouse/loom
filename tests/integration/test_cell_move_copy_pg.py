@@ -219,29 +219,36 @@ async def test_the_first_pass_clear_deletes_the_orgs_rows_in_batches() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_tenancy_marks_take_a_fresh_change_seq_and_refuse_another_move() -> None:
+async def test_the_tenancy_rows_take_a_runs_owner_and_refuse_an_aborts_or_another_moves() -> None:
+    from types import SimpleNamespace
+
     from server.cli import cell_move
 
+    later = copy.Move(MOVE.move_id, "e" * 32, "x")
+    record = {"owners": {MOVE.owner: {"kind": "run"}, later.owner: {"kind": "run"}}}
     async with _cells() as (source, target):
+        cells = cell_move.Cells(SimpleNamespace(cell="eu-1"), source, target, None, None)
         await source.execute("INSERT INTO loom.tenancy (org) VALUES ('x')")
-        await cell_move.mark_source(source, "x", MOVE.move_id, MOVE.owner)
+        await target.execute("DELETE FROM loom.tenancy WHERE org = 'x'")
+        await cell_move.own_rows(cells, MOVE, record)
         row = await source.fetchrow("SELECT * FROM loom.tenancy WHERE org = 'x'")
         assert (row["state"], row["move_id"], row["owner"]) == ("held", MOVE.move_id, MOVE.owner)
         assert row["change_seq"] > 0
-        with pytest.raises(cell_move.Refused):
-            await cell_move.mark_source(source, "x", "f" * 32, MOVE.owner)
-
-        await target.execute("DELETE FROM loom.tenancy WHERE org = 'x'")
-        await cell_move.mark_target(target, "x", MOVE.move_id, MOVE.owner, "eu-1")
-        await cell_move.mark_target(target, "x", MOVE.move_id, "e" * 32, "eu-1")
+        # A later run of the move takes both rows over from the earlier one.
+        await cell_move.own_rows(cells, later, record)
         row = await target.fetchrow("SELECT * FROM loom.tenancy WHERE org = 'x'")
         assert (row["state"], row["move_id"], row["owner"], row["peer_cell"]) == (
             "incoming",
             MOVE.move_id,
-            "e" * 32,
+            later.owner,
             "eu-1",
         )
+        assert (
+            await source.fetchval("SELECT owner FROM loom.tenancy WHERE org = 'x'") == later.owner
+        )
         with pytest.raises(cell_move.Refused):
-            await cell_move.mark_target(target, "x", "f" * 32, MOVE.owner, "eu-1")
-        with pytest.raises(cell_move.Refused):
-            await cell_move.mark_target(target, "y", MOVE.move_id, MOVE.owner, "eu-1")
+            await cell_move.own_rows(cells, copy.Move("f" * 32, MOVE.owner, "x"), record)
+        # An owner the record lists as no run's is an abort's: a run never takes it back.
+        await source.execute("UPDATE loom.tenancy SET owner = $1 WHERE org = 'x'", "a" * 32)
+        with pytest.raises(cell_move.Refused, match="abort"):
+            await cell_move.own_rows(cells, MOVE, record)

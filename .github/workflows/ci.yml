@@ -2301,6 +2301,9 @@ jobs:
           tests/integration/test_tenancy_fence_pg.py
           tests/integration/test_cell_move_copy_pg.py
           tests/integration/test_cell_move_copy_ch.py
+          tests/integration/test_cell_move_fence_ch.py
+          tests/integration/test_cell_move_apply_pg.py
+          tests/integration/test_cell_move_apply_cells.py
           tests/integration/test_router_moves_pg.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py

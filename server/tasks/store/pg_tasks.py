@@ -931,8 +931,8 @@ _INSERT_COPIED = (
     "FROM tasks_copy ON CONFLICT (org, task_id) DO NOTHING"
 )
 # Never back: above the floor, above the database clock in microseconds, and above
-# whatever the sequence already gave.
-_RAISE_SEQ = (
+# whatever the sequence already gave. A cell move's flip raises the target's the same way.
+RAISE_SEQ = (
     "SELECT setval('loom.task_seq', greatest((SELECT last_value FROM loom.task_seq), "
     "$1::bigint, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint))"
 )
@@ -959,7 +959,7 @@ async def raise_seq(floor: int) -> None:
     """Move task_seq above `floor` (the highest version and event seq ClickHouse holds)
     and the database clock, never back: the copy's finish, so every stamp after it is
     above every row it copied and every event ClickHouse holds."""
-    await pg.fetchval(_RAISE_SEQ, int(floor))
+    await pg.fetchval(RAISE_SEQ, int(floor))
 
 
 # ------------------------------------------------------------------ questions
