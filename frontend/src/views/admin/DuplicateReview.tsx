@@ -106,7 +106,7 @@ export function DuplicateReview({
         if (keep.memory_id !== group.canonical_id) {
           if (!mounted.current) return false;
           const result = await resolveMemoryDuplicate(scope, group, keep.memory_id, "keep_duplicate");
-          // One that changed meanwhile stays, and its pair has left the queue.
+          // It changed or was deleted meanwhile, and its pair has left the queue.
           if (!result.canonical_tombstoned) kept++;
           else if (mounted.current) setProgress(++done);
         }
@@ -120,7 +120,7 @@ export function DuplicateReview({
     const failed = results.filter((r) => !r).length;
     if (firstError) toastError("Couldn't resolve a duplicate", firstError);
     toast(
-      `${done} ${done === 1 ? "copy" : "copies"} deleted${failed ? ` · ${failed} ${failed === 1 ? "group" : "groups"} left for review` : ""}${kept ? ` · ${kept} changed meanwhile and not deleted` : ""}`,
+      `${done} ${done === 1 ? "copy" : "copies"} deleted${failed ? ` · ${failed} ${failed === 1 ? "group" : "groups"} left for review` : ""}${kept ? ` · ${kept} changed or gone meanwhile` : ""}`,
       failed || kept ? "error" : "ok",
     );
     setProgress(null);

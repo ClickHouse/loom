@@ -492,11 +492,13 @@ source; a row a step emits after the answer (`memory.ask.consistency`) carries t
 own wait. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
-policy's reads and, for a call that sends an idempotency key, the claim, the replay read and
-the checks a stored answer records: each role its handler was admitted at on a namespace
-and, for a call by a row's id, the namespace that held the row. A `budget.violated` row
-carries the request's end-to-end `elapsed_ms`, its Loom time `loom_ms`, the `budget_ms` its
-Loom time was judged by (its gates' waits added) and `overage_ratio`, `loom_ms / budget_ms`.
+policy's reads, the take of a namespace's vocabulary claim, which waits while another save
+of the vocabulary holds it, and, for a call that sends an idempotency key, the claim, the
+replay read and the checks a stored answer records: each role its handler was admitted at
+on a namespace and, for a call by a row's id, the namespace that held the row. A
+`budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
+`loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
+`overage_ratio`, `loom_ms / budget_ms`.
 In an MCP batch the first `tools/call` or `prompts/get` entry carries the time before the
 batch, and each later one is timed from the end of the one before it. A refusal before the
 handler is recorded at 0 ms. The wait before the outermost layer, while the event loop is

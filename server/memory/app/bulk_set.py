@@ -1652,8 +1652,9 @@ def _mark_stated_facts(input: MemoryBulkSetInput, state: _BulkWriteState) -> Non
     answers its notes and `_write_types` types its row. That is a row whose triples the
     batch writes (`_projected`; a proposal's, which count once it is accepted), or the
     stored row an entry that sent `entity_types` restated unchanged, as memory.set types the
-    live row it restates. `state.types_resolved` counts their resolved pairs before any insert, so a
-    failed insert keeps the count and is noted instead."""
+    live row it restates. Called once the memory rows are inserted, it counts their
+    resolved pairs in `state.types_resolved` before `_write_types` inserts their type rows,
+    so a failed type insert keeps the count and is noted instead."""
     _, projected = _projected(input, state)
     for result in projected:
         result._states_facts = True
