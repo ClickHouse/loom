@@ -1708,7 +1708,9 @@ async def _listed(
     redactions to run again and how many document vector indexes to build again, printed
     with the sources to ingest again. After a Postgres restore it also prints each erasure
     abandoned since the point, which the operator runs again; after a ClickHouse restore
-    the open ones hold those, counted on their line."""
+    the open ones hold those requested within the days the recovery worker resumes,
+    counted on their line, and it prints each older one, which the operator requests
+    again."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -1747,7 +1749,12 @@ async def _listed(
             f"  erasures abandoned since: {len(abandoned)}, each to run again with "
             "`loom erasure-re-verify --id <id> --resume` once the deployment runs"
         )
-        named(abandoned)
+    else:
+        print(
+            "  erasures abandoned since, requested before the days the recovery worker "
+            f"resumes: {len(abandoned)}, each to request again"
+        )
+    named(abandoned)
     print(f"  redactions to run again: {len(redactions)}")
     print(
         f"  document vector indexes to build again: {indexes}, searches scanning until each "

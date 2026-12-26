@@ -1041,6 +1041,10 @@ says; then:
    reconcile listed under "erasures abandoned since", with
    `loom erasure-re-verify --id <id> --resume`: the run writes the erasure's record, then
    runs every Postgres step the restored ledger row does not record.
+8. After a ClickHouse restore, once the deployment runs, send `erasure.request` again, with
+   the same scope, for each erasure the reconcile listed under "erasures abandoned since,
+   requested before the days the recovery worker resumes": neither the recovery worker nor
+   `loom erasure-re-verify --resume` reads a request that old.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns the holds of every org to the backup's time: a hold placed since is absent, one
@@ -1242,16 +1246,22 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   reopened; after a ClickHouse restore, one whose restored row shows it completed or
   abandoned has its Postgres ledger row marked so instead. After a ClickHouse restore
   the open ones include each erasure the Postgres ledger records as abandoned since
-  the point, counted on the "erasures still open" line: its checkpoint is written again
-  as theirs is, with its attempts counted from one, and its Postgres ledger row reads
-  open again. The resumed saga runs as any
+  the point and requested in the last 88 days, the last five for a session erasure: a
+  day inside the 89 and six days the recovery worker resumes, so its first pass after
+  the reconcile still reads the request. Each is counted on the "erasures still open"
+  line: its checkpoint is written again as theirs is, with its attempts counted from
+  one, and its Postgres ledger row reads open again. One requested before those days
+  is printed under "erasures abandoned since, requested before the days the recovery
+  worker resumes", to request again once the deployment runs (`erasure.request` with
+  the same scope): neither the recovery worker nor `loom erasure-re-verify --resume`
+  reads a request that old. The resumed saga runs as any
   does, its census included, which counts what the user wrote in its scope since; so
   does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
   by the reconcile's erasure steps: `loom erasure-re-verify` owns it, except one
   abandoned since the point of a ClickHouse restore, which the recovery worker runs
-  as above. A governance
+  or the operator requests again, as above. A governance
   journal the reconcile replays (after a Postgres restore, one held in a bucket) makes
   again the `erasure.request` record of one requested since its replay start
   ([replaying the governance journal](#replaying-the-governance-journal)). After a
