@@ -2472,10 +2472,87 @@ async def test_a_change_to_one_service_leaves_another_alone(
 
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit changed from 12 to 40 attempts per batch.",
+        ),
+        ("The retry limit is 12 on Monday.", "The retry limit changed from 12 to 40 on Monday."),
+        ("The retry limit is 12 per user per day.", "The retry limit is 40 per user per day."),
+        ("The retry policy is enabled.", "The retry policy is disabled."),
+        ("The retry limit is 12. It was 20.", "The retry limit is 40. It was 12."),
+    ],
+)
+async def test_an_explicit_service_survives_the_measurement(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, first: str, second: str
+) -> None:
+    a = first + " This applies to billing."
+    b = second + " It applies to shipping."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if linked and verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+@pytest.mark.parametrize(
+    ("one", "two", "reason"),
+    [
+        (
+            "The minimum order size is 12 items.",
+            "The maximum order size is 10 items.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum order size is 10 items.",
+            "The maximum order size is 12 items.",
+            "compatible_bounds",
+        ),
+        (
+            "The maximum retry count is 12 attempts.",
+            "The maximum retry delay is 30 seconds.",
+            "different_measures",
+        ),
+    ],
+)
+async def test_the_same_service_preserves_bounds_and_measures(
+    row_env: NS, reverse: bool, verdict: str, one: str, two: str, reason: str
+) -> None:
+    a = one + " This applies to billing."
+    b = two + " This applies to billing."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if reason != "inverted_bounds" and verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert row_env.audits[0][0]["reason"] == reason
+        flag = verdict == "update" and reason == "inverted_bounds"
+        assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if flag else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
 @pytest.mark.parametrize("service", ["billing", "shipping"])
 @pytest.mark.parametrize(
     ("previous", "change"),
     [
+        ("The retry limit is 12.", "The retry limit is 40. It was 12."),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit changed from 12 to 40 attempts per batch.",
+        ),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40."),
         ("The retry limit is 12.", "The retry limit was 12, now 40."),
         ("The retry limit is 12.", "The retry limit is 40, up from 12."),

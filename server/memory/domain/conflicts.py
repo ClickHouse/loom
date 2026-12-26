@@ -679,7 +679,7 @@ def compatible_bounds(a: str, b: str) -> bool | None:
     opposite bounds only when the property and unit match exactly."""
     if not (_BOUND_WORD.search(a) and _BOUND_WORD.search(b)):
         return None
-    a, b = current_claims(plain_claim(a), plain_claim(b))
+    a, b = _without_shared_target(*current_claims(plain_claim(a), plain_claim(b)))
     left = _BOUND.fullmatch(a.strip())
     if not left:
         return None
@@ -734,10 +734,34 @@ def _locations(text: str) -> dict[str, set[Decimal]]:
 _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 
+def _split_target(text: str) -> tuple[str, str]:
+    """A separate “This applies to …” names a target whatever precedes it.
+    Keep other sentences, including an account of the previous value."""
+    match = _APPLIES.search(text)
+    if not match:
+        return text, ""
+    target = first_statement(match["scope"])
+    body = text[: match.start()] + text[match.start("scope") + len(target) :]
+    return body, " ".join(target.rstrip(".!?").casefold().split())
+
+
+def _without_shared_target(a: str, b: str) -> tuple[str, str]:
+    """Compare the claims alone only when their explicit targets agree."""
+    left, old = _split_target(a)
+    right, new = _split_target(b)
+    return (left, right) if old and old == new else (a, b)
+
+
 def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
-    left, right = _value_context(a), _value_context(b)
-    return left.startswith("for ") and right.startswith("for ") and left != right
+    left, old = _split_target(a)
+    right, new = _split_target(b)
+    if old and new and old != new:
+        return True
+    # When both say which service, keep any narrower inline context too.
+    x = "for " + old if old and not new else _value_context(left)
+    y = "for " + new if new and not old else _value_context(right)
+    return x.startswith("for ") and y.startswith("for ") and x != y
 
 
 def separate_facts_reason(a: str, b: str) -> str:
@@ -745,7 +769,7 @@ def separate_facts_reason(a: str, b: str) -> str:
     Use the current statements even when one quotes a previous reading."""
     if not (_CONTEXT.search(a) or _CONTEXT.search(b)):
         return ""
-    left, right = current_claims(plain_claim(a), plain_claim(b))
+    left, right = _without_shared_target(*current_claims(plain_claim(a), plain_claim(b)))
     if different_measures(left, right):
         return "different_measures"
     if _PLACE_NUMBER.search(left) and _PLACE_NUMBER.search(right):
@@ -836,6 +860,8 @@ def explicit_replacement(
 
     if different_targets(a, b):
         return False
+    a, b = _without_shared_target(a, b)
+    left, right = _without_shared_target(left, right)
     # Match a quoted change against its own sentence. A value repeated for
     # another subject says nothing about which value this change replaced.
     # Preserve a second sentence when it supplies the history ("It was 12").
@@ -1199,6 +1225,9 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
     left, right = current_claims(plain_claim(old), plain_claim(new))
     if left == right or separate_facts_reason(old, new) or compatible_bounds(old, new) is not None:
         return False
+    if different_targets(left, right):
+        return False
+    left, right = _without_shared_target(left, right)
     a, b = _value_context(left), _value_context(right)
     return not (a and b and a != b)
 
