@@ -9,8 +9,9 @@ value it does not know, served as itself instead of as the class's scan; a store
 is ready, or the scan served while a build keeps the graph it replaces serving; a move
 to a scan or to clusters served before its check passed, by a graph its row keeps no
 figures of, or a move checked for a scope no build checks; a class default of `ivf`
-served by clusters its searches do not read, or a set of it that moves from them; a build
-the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
+served by clusters its searches do not read, or a set of it that moves from them; a
+build the release before failed for the index cache read as failed rather than held; an
+unreadable state that serves anything but the scan; a scope that ignores the
 namespace-wide row; a class default setting that admits a method the build cannot serve,
 or one read once and kept; and a migration constant that names no file.
 """

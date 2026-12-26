@@ -3538,24 +3538,27 @@ async def test_a_set_made_while_a_pass_ends_a_move_stands(
         target, serving = vi.CODES_FIRST, vi.EXACT
     else:
         _moved(ch, vi.CODES_FIRST, vi.FAILED, age_s=vi.AUDIT_SECONDS + 3600)
-        unserved = {**json.loads(ch._row(SCOPE)["build_detail"]), "recall": 0.5}
-        unserved = {k: v for k, v in unserved.items() if k not in (vi.GRAPH, vi.WARM)}
-        ch._row(SCOPE)["build_detail"] = json.dumps({**unserved, vi.SERVING: vi.BRUTE_FORCE})
+        moved = json.loads(ch._row(SCOPE)["build_detail"])
+        failed = {k: v for k, v in moved.items() if k not in (vi.GRAPH, vi.WARM)}
+        failed.update({"recall": 0.5, vi.SERVING: vi.BRUTE_FORCE})
+        ch._row(SCOPE)["build_detail"] = json.dumps(failed)
         ch.times[SCOPE][vi.GRAPH_UNSERVED_AT] = 3_600_000
         target, serving = vi.CODES_FIRST, vi.BRUTE_FORCE
-    wait, due = index_state.fill_wait_seconds, [lambda: _queued_move(ch, target, serving)]
+    wait = index_state.fill_wait_seconds
+    landed = False
 
     async def fill_wait_seconds(*args: Any, **kw: Any) -> float:
         """The drop's wait, read just before the set lands."""
+        nonlocal landed
         found = await wait(*args, **kw)
-        if due:
-            due.pop()()
+        if not landed:
+            _queued_move(ch, target, serving)
+            landed = True
         return found
 
     monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
 
-    await build.run_once()
-
+    assert (await build.run_once())[engine.DROPPED] == 1
     assert _drops(ch) == 1 and ch.written() == []
     assert (ch.state().build, ch.state().move()) == (vi.QUEUED, vi.Move(target, serving))
 

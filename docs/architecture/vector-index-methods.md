@@ -285,7 +285,12 @@ of those writes reads the row again first and leaves a row written since the pas
 it: a set made meanwhile, a retry of a failed move included, stands and is checked in a
 later pass. Setting `hnsw` again during a move queues a graph build with a reset, as
 any set of `hnsw` does: the build begins from an empty partition and the scan serves
-until it is ready, the graph the move kept serving read no more.
+until it is ready, the graph the move kept serving read no more. A set that reverts a
+move so costs a full graph build on scan latency. That is the reset's price: the move's
+graph turn writes its row without reading it again, up to a pass's budget after it read
+the state, and a row it writes over the set's names an older reset, so no search reads
+the graph through it and the build begins over it. Keeping the graph would mean telling
+that row apart from the set's own in the build, the move's check and `end_move`.
 
 While a move away from `ivf` keeps the clusters serving, until its check passes or, once
 it failed, until the next set, the writers keep filing rows into them

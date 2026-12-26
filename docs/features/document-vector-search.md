@@ -192,15 +192,18 @@ is `failed` with `recall_check_failed` and the recall it measured, and its graph
 until an hour after the move began, the time between two audits, and the scan after
 that, when its storage is dropped. Setting `hnsw` again during a move, a failed one
 included, builds the graph again from an empty partition with the scan serving until it
-is ready, as a set of `hnsw` over a scan does. A set to `default` while the documents
-default is `ivf` is a move to `ivf`. A namespace that follows the class default reads no
-clusters, so the move is checked as its searches read: through the class's scan of the
-coded copy. That scan serves such a namespace, so a set from it moves from the scan:
-`codes_first` serves at once, and the scan serves until a move to `exact` or `ivf`
-passes its check. A set to `default` while the documents default is `hnsw` is checked by
-nothing: searches stop reading the index within about 30 seconds and the build drops its
-storage about 90 seconds later, since no graph is built yet for a namespace that follows
-the class default, and its dry run and its status say so (`default_not_built`).
+is ready, as a set of `hnsw` over a scan does
+([why](../architecture/vector-index-methods.md#moves-to-a-scan-or-to-clusters)). A set
+to `default` while the documents default is `ivf` is a move to `ivf`. A namespace that
+follows the class default reads no clusters, so the move is checked as its searches
+read: through the class's scan of the coded copy. That scan serves such a namespace, so
+a set from it moves from the scan: `codes_first` serves at once, and so does `exact`
+where the scan is `exact`; the scan serves until a move to `ivf`, or to `exact` from a
+`codes_first` scan, passes its check. A set to `default` while the documents default is
+`hnsw` is checked by nothing: searches stop reading the index within about 30 seconds
+and the build drops its storage about 90 seconds later, since no graph is built yet for
+a namespace that follows the class default, and its dry run and its status say so
+(`default_not_built`).
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 

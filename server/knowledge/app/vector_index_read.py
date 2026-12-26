@@ -76,7 +76,8 @@ Each graph candidate statement has `vector_index_read_timeout_ms`. A read past i
 answered by the scan in the same request, with no second wait, and names its namespaces
 `cold`: a graph that slow is being loaded.
 
-**A namespace is read through its clusters** when its `method` row says `ivf` and the
+**A namespace is read through its clusters** when `methods.method_from` serves it `ivf`:
+its `method` row says `ivf`, or a move away from `ivf` has not passed its check, and the
 request carries no filter, asks for no brute force, hidden chunks or past record time,
 and needs no more candidates than the ceiling. One candidate statement per namespace
 reads the copy, codes first, NAMESPACES_AT_ONCE of them at once: the clusters nearest

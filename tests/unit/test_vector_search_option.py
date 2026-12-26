@@ -2,25 +2,26 @@
 (`server/knowledge/app/vector_search_option.py`): what `knowledge.vector_search_set`
 writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
-A defect these fail on: a refusal with another status, reason or sentence, or one that an
-unreadable fact lets through; a refused or dry-run call that writes a row; a `method` row
-written before the build row that keeps the old method serving, or a graph queued with no
-reset before it; a set that plans from, or answers with, state rows read without
+A defect these fail on: a refusal with another status, reason or sentence, or one that
+an unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read without
 sequential consistency, or plans from a state that could not be read; a method set again
 that writes, or a failed build set again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
 memory set that writes the documents row; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; a move from a graph to
-a scan or to clusters that does not keep the graph serving until its check passes, or a
+answered as a deployment state, or one of a router of no bytes; a move from a graph to a
+scan or to clusters that does not keep the graph serving until its check passes, or a
 failed one that does not name its recall; a set of a scope that follows a class default
-of `ivf` that moves from clusters its searches do not read; a dry run that prices a build no change starts, or another table's
-parts; a set that reads the budget again for its answer, or a failed write that leaves the
-cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a reason without its sentence, or a sentence that names a
-method by its id; a status whose `serving` disagrees with what a search does; and a copy
-whose progress is another figure than the one the CLI and the dashboard print.
+of `ivf` that moves from clusters its searches do not read; a dry run that prices a
+build no change starts, or another table's parts; a set that reads the budget again for
+its answer, or a failed write that leaves the cached state; a graph that follows the
+class default reported as coming; a status field left outside its one home; a reason
+without its sentence, or a sentence that names a method by its id; a status whose
+`serving` disagrees with what a search does; and a copy whose progress is another figure
+than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
