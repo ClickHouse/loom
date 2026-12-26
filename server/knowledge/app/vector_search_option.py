@@ -97,6 +97,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusOutput,
 )
 from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
@@ -402,11 +403,13 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     served = row["detail"] if generation else {}
     upkeep = rows.get(methods.MAINTENANCE_SLOT) or {}
     counted = (upkeep.get("detail") or {}) if generation else {}
+    # The rows of no cluster, under one key on two rows: the `generation` row's count
+    # from its build, or the `maintenance` row's once it counted since that training.
     fresh = served.get("fresh_rows")
-    if "fresh_rows" in counted and (vi.stamp_ms(counted.get("counted_at")) or 0) >= (
+    if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
         vi.stamp_ms(served.get("trained_at")) or 0
     ):
-        fresh = counted["fresh_rows"]
+        fresh = counted[FRESH_ROWS]
     oldest = (
         (await vector_centroids.generation_span(org, namespace, "documents", ""))[0]
         if generation
@@ -436,7 +439,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
         "generation": generation,
         "fresh_rows": int(fresh or 0),
         "recentre_due": bool(upkeep.get("value"))
-        or int(counted.get("oversized") or 0) > 0
+        or int(counted.get(OVERSIZED) or 0) > 0
         or bool(generation and (rows.get(methods.RECENTRE_SLOT) or {}).get("value"))
         or 0 < oldest < generation,
         "partitions": ivf.BAND_PARTITIONS if int(band.get("band") or 0) else None,
