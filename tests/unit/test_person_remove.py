@@ -1,8 +1,8 @@
 """`person.remove`: an org admin removes a person from its own org in one call.
 
 The directory and the rows are faked at the store reads the real resolution makes
-(`aliases._rows`, `namespaces.account_handle`, `grants.granted_spelling`, `owned_by`,
-`grant_spellings_in_org`), so the tests read which spellings and rows a removal reaches, the
+(`aliases._rows`, `alias_rows.admitted`, `namespaces.account_handle`,
+`grants.granted_spelling`, `owned_by`, `grant_spellings_in_org`), so the tests read which spellings and rows a removal reaches, the
 order the steps run in, what is refused before any of them, and what the answer and the
 audit row carry. Each step's own writes are faked at the helper it calls; their stores are
 their own tests' (`test_admin_revoke_subject.py`, `test_scim.py`, the erasure suites), and
@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, subject_revocation
+from server.auth import alias_rows, aliases, subject_revocation
 from server.auth.context import set_current_auth
 from server.auth.jwt import mint_token, verify_token
 from server.core import org_admins
@@ -30,7 +30,7 @@ from server.core.errors import (
 )
 from server.erasure.api.erasure import MemoriesWrittenLeft
 from server.erasure.app import handlers as erasure
-from server.erasure.app import namespace_purge
+from server.erasure.app import namespace_purge, saga_steps
 from server.identity.api.models_person import PersonRemoveInput
 from server.identity.app import grants, org_admin_changes, person_remove
 from server.identity.store import grants as grants_repo
@@ -64,6 +64,7 @@ class _Steps:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[Any, ...]] = []
         self.accounts = list(_ACCOUNTS)
+        self.aliases: list[tuple[str, str]] = []  # verified (person, address) pairs
         self.owned = list(_OWNED)
         self.admins = {"kim", "boss"}  # the org's live org admin rows
         # Live grant subjects.
@@ -78,12 +79,24 @@ class _Steps:
 
         async def rows(org: str, subject: str, ch: Any = None, **kw: Any) -> list[Any]:
             wanted = subject.lower()
-            return [
+            found = [
                 {"owner_email": a["owner_email"], "contact_email": a["contact_email"]}
                 for a in steps.accounts
                 if (a["verified"] or not kw.get("verified", True))
                 and wanted in (a["owner_email"], a["contact_email"])
             ]
+            if not kw.get("with_aliases"):
+                return found
+            # The aliases at the subject's address, of it, or of the accounts it ties.
+            persons = {wanted, *(r["owner_email"] for r in found)}
+            return found + [
+                {"owner_email": p, "contact_email": a, "alias": True}
+                for p, a in steps.aliases
+                if a == wanted or p in persons
+            ]
+
+        async def admitted(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+            return {pair: pair[0] for pair in pairs}
 
         async def account_handle(org: str, subject: str, **_: Any) -> str | None:
             owners = sorted({o for _, o in steps.owned if o.lower() == subject.lower()})
@@ -142,8 +155,8 @@ class _Steps:
                 requested_at="2026-01-01T00:00Z",
             )
 
-        async def written_left(op: str, org: str, user_id: str) -> Any:
-            steps.calls.append(("written_left", op, user_id))
+        async def written_left(op: str, org: str, user_id: str, *, spellings: Any) -> Any:
+            steps.calls.append(("written_left", op, user_id, tuple(spellings)))
             return list(steps.left), False
 
         async def release_claim(*, org: str, namespace: str, **_: Any) -> Any:
@@ -152,6 +165,7 @@ class _Steps:
 
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
         monkeypatch.setattr(aliases, "_rows", rows)
+        monkeypatch.setattr(alias_rows, "admitted", admitted)
         monkeypatch.setattr(namespaces_repo, "account_handle", account_handle)
         monkeypatch.setattr(grants_repo, "granted_spelling", granted_spelling)
         monkeypatch.setattr(namespaces_repo, "owned_by", owned_by)
@@ -201,9 +215,9 @@ def _remove(subject: str = "kim", **kw: Any) -> Any:
 
 def test_each_step_runs_in_order(steps: _Steps) -> None:
     """The org admin row, the revocation, the grants under each spelling in any case, the
-    erasure of the person's own namespaces, what they left in shared ones, then the
-    release. Fails when a step is missing, runs out of order, or the release comes before
-    the erasure, whose namespaces it would no longer find on a retry."""
+    erasure of the person's own namespaces, the release, then what they left in shared ones.
+    Fails when a step is missing, runs out of order, or the release comes before the
+    erasure, whose namespaces it would no longer find on a retry."""
     _remove()
     assert steps.calls == [
         ("owned_by", tuple(_KIM)),
@@ -213,21 +227,33 @@ def test_each_step_runs_in_order(steps: _Steps) -> None:
         ("grants.revoke", "Kim"),
         ("grants.revoke", "kim"),
         ("erase_namespaces", tuple(_OWN)),
-        ("written_left", "person.remove", "kim"),
         *[("release", ns) for ns in _OWN],
+        ("written_left", "person.remove", "kim", tuple(_KIM)),
     ]
 
 
 def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) -> None:
     """Bob's self-signup typed alice's address. Removing bob reaches bob alone: alice's
-    provisioned namespace, her grant and her tokens stay hers. Fails when any step reads
-    the tie an unverified email makes, which anyone may type."""
+    provisioned namespace, her grant, her tokens and the memories she wrote stay hers, and
+    `erase_rows`, whose `user_id` saga reads the unverified tie too, is refused before any
+    step. Fails when any step reads the tie an unverified email makes, which anyone may
+    type."""
+    assert asyncio.run(saga_steps.folded_spellings("acme", "bob")) == [
+        "alice@acme.example",
+        "bob",
+    ]
+    for dry_run in (False, True):
+        with pytest.raises(PreconditionFailedError, match="alice@acme.example") as e:
+            _remove("bob", erase_rows=True, dry_run=dry_run)
+        assert e.value.extra.get("reason") == "unverified_email"
+    assert steps.calls == []
     out = _remove("bob")
     assert out.subject == "bob" and out.subjects == ["bob"]
     assert out.erased_namespaces == out.released == ["bob"]
     assert ("owned_by", ("bob",)) in steps.calls
     assert ("revoke", ("bob",), "human:boss") in steps.calls
     assert [c for c in steps.calls if c[0] == "grants.revoke"] == [("grants.revoke", "bob")]
+    assert ("written_left", "person.remove", "bob", ("bob",)) in steps.calls
 
 
 def test_an_email_nothing_verifies_names_what_is_stored_under_it(steps: _Steps) -> None:
@@ -239,6 +265,38 @@ def test_an_email_nothing_verifies_names_what_is_stored_under_it(steps: _Steps) 
     assert [c for c in steps.calls if c[0] == "grants.revoke"] == [
         ("grants.revoke", "alice@acme.example")
     ]
+
+
+def test_a_verified_alias_names_the_person_who_holds_it(steps: _Steps) -> None:
+    """kim proved kim@old.example as an alias, and a grant was written under the address
+    before the proof. The address names kim, so her account, her provisioned namespace, her
+    verified email's grants and her org admin row are all reached. Fails when the address is
+    taken as a person of its own, whose removal would leave kim's namespaces, tokens and
+    grants under kim@acme.example live."""
+    steps.aliases = [("kim", "kim@old.example")]
+    steps.grants.append("kim@old.example")
+    out = _remove("kim@old.example", erase_rows=True)
+    assert out.subject == "kim" and out.org_admin_revoked
+    assert out.subjects == [*_KIM, "kim@old.example"]
+    assert out.erased_namespaces == out.released == _OWN
+    assert ("erase_user", "kim") in steps.calls
+    revoked = {c[1] for c in steps.calls if c[0] == "grants.revoke"}
+    assert revoked == {"kim", "Kim", "KIM@acme.example", "kim@old.example"}
+
+
+def test_an_email_verified_for_two_accounts_is_refused(steps: _Steps) -> None:
+    """A single sign-on account and kim's password account both verified kim@acme.example.
+    Either may be the person, so the address is refused before any step, and kim's handle
+    still removes her. Fails when the address picks one account and leaves the other's
+    tokens, grants and namespaces live."""
+    steps.accounts.append(
+        {"owner_email": "u-kim-3f2a9c1d", "contact_email": "kim@acme.example", "verified": True}
+    )
+    with pytest.raises(PreconditionFailedError, match="2 accounts") as e:
+        _remove("kim@acme.example")
+    assert e.value.extra.get("reason") == "ambiguous_email"
+    assert steps.calls == []
+    assert _remove("kim").subject == "kim"
 
 
 def test_the_last_org_admin_is_refused_before_any_step(steps: _Steps) -> None:
@@ -306,6 +364,9 @@ def test_the_answer_and_the_audit_row_carry_each_steps_counts(steps, erase_rows)
     assert ("erase_user" in steps.names()) is erase_rows
     if erase_rows:
         assert ("erase_user", "kim") in steps.calls
+        # The saga reaches kim under her verified spellings alone.
+        spelled = asyncio.run(saga_steps.folded_spellings("acme", "kim"))
+        assert spelled == sorted(s.lower() for s in out.subjects)
     row = person_remove.audit_subject(
         PersonRemoveInput(org="acme", subject="kim", erase_rows=erase_rows),
         out.model_dump(mode="json"),
@@ -356,14 +417,17 @@ def test_a_dry_run_answers_what_it_would_do_and_changes_nothing(steps: _Steps) -
 
 @pytest.mark.parametrize("erase_rows", [False, True])
 def test_memories_written_left_names_the_shared_namespaces(steps, erase_rows) -> None:
-    """Read whatever `erase_rows` says, after the erasures: the shared namespaces where rows
-    the person filed under another user id remain, never one of their own just erased."""
+    """Read whatever `erase_rows` says, after the erasures, under the person's verified
+    spellings: the shared namespaces where rows the person filed under another user id
+    remain, never one of their own just erased."""
     out = _remove(erase_rows=erase_rows)
     assert out.memories_written_left == [MemoriesWrittenLeft(namespace="team-docs", memories=3)]
     assert not out.memories_written_left_truncated
     names = steps.names()
     assert names.index("written_left") > names.index("erase_namespaces")
-    assert names.index("written_left") < names.index("release")
+    if erase_rows:
+        assert names.index("written_left") > names.index("erase_user")
+    assert ("written_left", "person.remove", "kim", tuple(_KIM)) in steps.calls
 
 
 def test_a_person_with_no_own_namespace_starts_no_namespace_erasure(steps, monkeypatch) -> None:

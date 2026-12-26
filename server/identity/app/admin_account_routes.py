@@ -16,6 +16,7 @@ from pydantic import Field
 
 from server.auth import (
     agents,
+    aliases,
     authz,
     bot_flags,
     machines,
@@ -788,12 +789,9 @@ async def revoke_subject(input: RevokeSubjectInput, info: OrgAdmin) -> dict[str,
         problem = f"an end user's revocation is their org's: send org {quoted_name(end_user_org)}"
     if problem:
         raise _invalid(ValueError(problem))
-    names = None
     if not end_user_org:
         if platform:
             await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
-        else:
-            names = await _member_spellings(org, subject)
         if problem := await subject_revocation.unknown_org_refusal(org, subject):
             raise _invalid(ValueError(problem))
     # Taken once: an instant ahead of the server is clamped to its clock.
@@ -806,13 +804,13 @@ async def revoke_subject(input: RevokeSubjectInput, info: OrgAdmin) -> dict[str,
             subject, by=by, org=org, reason=input.reason, at=at
         )
         done = [(subject, revoked)]
-    elif names is not None:
+    else:
+        if platform:
+            names = await aliases.spellings(org, subject)
+        else:
+            names = await _member_spellings(org, subject)
         done = await subject_revocation.revoke_spellings(
             org, names, by=by, reason=input.reason, at=at
-        )
-    else:
-        done = await subject_revocation.revoke_in_org(
-            org, subject, by=by, reason=input.reason, at=at
         )
     return {
         "subjects": [s for s, _ in done],
@@ -854,8 +852,9 @@ async def _member_spellings(org: str, subject: str) -> list[str]:
     """The spellings an org admin's revocation of `subject` reaches: the person of `org` it
     names (`person_remove.person_of`) and each spelling a verified email or alias ties to
     them, never one an unverified email alone ties, which anyone may type at sign-up. A name
-    no person of the org holds answers 404 and a trusted caller 403: a revocation in one org
-    also refuses the name's tokens of no one org, in every org."""
+    no person of the org holds answers 404, an email verified for two accounts 409, and a
+    trusted caller 403: a revocation in one org also refuses the name's tokens of no one
+    org, in every org."""
     from server.identity.app import person_remove
 
     person = await person_remove.person_of(org, subject)

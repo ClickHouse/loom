@@ -1054,6 +1054,11 @@ class PreconditionFailedError(LoomServerError):
     "profile_unreadable"` and the `row` of the source's stored link profile that this
     server cannot read (a later release wrote it): nothing was written; preview and change
     the profile from a server of that release.
+    `person.remove` answers it with `reason: "ambiguous_email"` for an email verified for
+    two accounts: send the login handle of the one to remove; and with `reason:
+    "unverified_email"` to `erase_rows` while an email nobody verified ties the person to
+    an address, whose rows the `user_id` erasure would reach: remove them without it.
+    Nothing changed.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

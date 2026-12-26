@@ -1231,9 +1231,10 @@ removing the person. It revokes the person the subject names under each spelling
 email or alias ties to them, never an address only a self-signup typed, and is recorded as
 the org admin's (`human:<you>` on a sign-in). It answers 403 for another org, for an `sa:`
 subject and for a trusted caller, whose revocations hold in every org and so are a platform
-admin's alone, and 404 for a name nobody in the org holds; a member's service accounts end
-with the member's revocation. To take a person out of the org, their grants, own namespaces
-and account included, the org admin sends `person.remove`
+admin's alone, 404 for a name nobody in the org holds, and 409 for an email verified for two
+accounts, where the login handle names the one; a member's service accounts end with the
+member's revocation. To take a person out of the org, their grants, own namespaces and
+account included, the org admin sends `person.remove`
 ([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was

@@ -975,26 +975,30 @@ case, then their own namespaces erased in one `namespace_list` erasure (and, wit
 `erase_rows`, a `user_id` erasure), then those namespaces released. The caller is an org
 admin of the org on a token its principal uses itself (`authz.org_reach`), as for the
 org-wide view; a platform admin, another org's admin and a scoped or delegated token answer
-403, and MCP does not serve the op. The person is the login handle of the account an email
-is verified for, or a name that holds an active row or a live grant in the org; a service
-account, an end user, a group, an operator, `everyone` and `public` are refused, since none
-is a person whose place the steps end, and so is a trusted caller, whose token acts in every
-org. The org's last org admin is refused before any step, as `org.admin.remove` refuses it,
-so a removal never leaves an org without one. A person's own namespace that an org-wide read
-hides from the caller, a restricted one without its grant, is refused before any step too:
-the erasure would cover a namespace the org admin may not read, and its receipt would answer
-the org admin as for an unknown id. The org admin grants itself access in the open, then
-removes the person.
+403, and MCP does not serve the op. The person is the login handle of the person an email
+names, as the holder of a verified alias or the account it is verified for, or a name that
+holds an active row or a live grant in the org; an email verified for two accounts answers
+409, since either may be the person. A service account, an end user, a group, an operator,
+`everyone` and `public` are refused, since none is a person whose place the steps end, and
+so is a trusted caller, whose token acts in every org. The org's last org admin is refused
+before any step, as `org.admin.remove` refuses it, so a removal never leaves an org without
+one. A person's own namespace that an org-wide read hides from the caller, a restricted one
+without its grant, is refused before any step too: the erasure would cover a namespace the
+org admin may not read, and its receipt would answer the org admin as for an unknown id. The
+org admin grants itself access in the open, then removes the person.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
 operator reaches those too, where reaching further fails closed, but a removal also erases
 and releases, and any member may type any address as a self-signup email: through such a tie
 a removal of that member would erase and release the namespace Loom provisioned for the
-address's owner, and revoke their tokens and grants. An erasure that did not complete
-(`failed`, or `in_progress` when it handed what was left to recovery near its deadline)
-answers 503 before the release: the release clears the owner and the address its resumed
-steps read.
+address's owner, and revoke their tokens and grants. The `user_id` erasure of `erase_rows`
+reaches every spelling the directory ties to the user, as `erasure.request` does, so
+`erase_rows` is refused (409, `reason: "unverified_email"`) before any step while an
+unverified email ties the person to an address, and `memories_written_left` is read under
+the verified spellings. An erasure that did not complete (`failed`, or `in_progress` when it
+handed what was left to recovery near its deadline) answers 503 before the release: the
+release clears the owner and the address its resumed steps read.
 
 **Why.** Ending a member's place took five to eight calls split across the org admin, the
 platform admin and the identity provider, and only the erasure had a receipt. One call with
@@ -2594,11 +2598,12 @@ key, `<org>/user:<id>`, names its org, so it is decided in that org alone and re
 alone, with no spelling of the directory. An org admin of the org writes a revocation there
 too, on a token its principal uses itself (`authz.org_reach`), whatever platform role the
 token also wields, for a person of its org alone: the account or live grant in the org the
-subject names, or the account of an email verified for it (`person_remove.person_of`), under
-the spellings a verified email or alias ties to them, never one only an unverified email
-ties, and never an `sa:` subject or a trusted caller (`LOOM_TRUSTED_CALLERS`), whose
-revocation would refuse a token that acts in every org. Any other org admin answers 403 and
-a name nobody in the org holds 404, with nothing written. The revocation's author is the
+subject names, or the person an email names as their verified alias or verified email
+(`person_remove.person_of`), under the spellings a verified email or alias ties to them,
+never one only an unverified email ties, and never an `sa:` subject or a trusted caller
+(`LOOM_TRUSTED_CALLERS`), whose revocation would refuse a token that acts in every org. Any
+other org admin answers 403, a name nobody in the org holds 404 and an email verified for
+two accounts 409, with nothing written in any of these cases. The revocation's author is the
 actor the org admin writes as in its org (`human:<subject>` on a sign-in). A token of no one
 org whose holder it names is refused too: a trusted caller's is out of its reach as above,
 and any other is one minted before `--org '*'` took only platform-admin service accounts,

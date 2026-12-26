@@ -19,6 +19,10 @@ this order, and a retry repeats each one harmlessly:
    that did not complete answers 503 and nothing is released;
 5. their own namespaces are released (`claim_release.release_claim`).
 
+The `user_id` saga reaches every spelling the directory ties to the user, an unverified
+email too (`saga_steps.folded_spellings`), so `erase_rows` is refused before any step while
+an unverified email ties the person to an address: those rows may be another person's.
+
 The erasures run before the release: the release blanks the owner that finds the person's
 own namespaces and the email that ties their spellings, which a retry and a resumed saga
 read. What the person wrote into shared namespaces stays the org's content, and so do the
@@ -40,12 +44,14 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     NotFoundError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name
 from server.core.principals import SERVICE_ACCOUNT, USER, has_aliases, subject_refusal
 from server.erasure.app import handlers as erasure
 from server.erasure.app import namespace_purge
+from server.erasure.app.saga_steps import folded_spellings
 from server.identity.api.models_person import PersonRemoveInput, PersonRemoveOutput
 from server.identity.app import grants, org_admin_changes
 from server.identity.app.claim_release import release_claim
@@ -60,12 +66,23 @@ _REASON = "person removed"
 
 
 async def person_of(org: str, subject: str) -> str | None:
-    """The person `subject` names in `org`, as the org stores their subject, as
-    namespace.register names an owner: the login handle of the account an email is verified
-    for, else the owner of an active row or the subject of a live grant that is `subject` in
-    any case (`grants.listed_subject`); None when nobody is."""
-    held = await aliases.verified_owner(org, subject) if "@" in subject else None
-    return held or await grants.listed_subject(org, subject)
+    """The person `subject` names in `org`, as the org stores their subject: for an email,
+    the login handle of the person holding it as a verified alias or of the account it is
+    verified for (`aliases.verified_handles`), else the owner of an active row or the
+    subject of a live grant that is `subject` in any case (`grants.listed_subject`); None
+    when nobody is. An email verified for two accounts is refused (409): either may be the
+    person."""
+    if "@" in subject:
+        handles = await aliases.verified_handles(org, subject)
+        if len(handles) > 1:
+            raise PreconditionFailedError(
+                f"{quoted_name(subject)} is verified for {len(handles)} accounts: send the "
+                "login handle of the one to remove, as admin.users lists it",
+                reason="ambiguous_email",
+            )
+        if handles:
+            return handles[0]
+    return await grants.listed_subject(org, subject)
 
 
 async def spellings(org: str, person: str) -> list[str]:
@@ -115,59 +132,47 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     person = await _person(org, input.subject)
     names = await spellings(org, person)
     refuse_deployment_names(names)
+    if input.erase_rows:
+        await _refuse_unverified_ties(org, person, names)
     # Read before anything changes: the release blanks the owner that finds them.
     own, shared = await owned(org, names)
     await _refuse_unread(org, own)
     admin_rows = await _org_admin_rows(org, person, names)
-    if input.dry_run:
-        left, truncated = await _written_left(org, person, own)
-        return PersonRemoveOutput(
-            org=org,
-            subject=person,
-            org_admin_revoked=bool(admin_rows),
-            subjects=names,
-            sessions=0,
-            tokens=0,
-            grants_revoked=0,
-            released=[],
-            erased_namespaces=own,
-            shared_owned=shared,
-            erasure_ids=[],
-            memories_written_left=left,
-            memories_written_left_truncated=truncated,
-        )
-    org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
-    done = await subject_revocation.revoke_spellings(org, names, by=actor, reason=_REASON)
-    grants_revoked = await _revoke_grants(org, names, actor)
-    erasure_ids = []
-    if own:
-        erased = await namespace_purge.erase_namespaces(org, own, requester=actor, external=True)
-        erasure_ids.append(_completed(erased))
-    if input.erase_rows:
-        erasure_ids.append(
-            _completed(await namespace_purge.erase_user(org, person, requester=actor))
-        )
-    left, truncated = await _written_left(org, person, own)
-    released = [
-        ns
-        for ns in own
-        if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor)
-    ]
-    return PersonRemoveOutput(
+    out = PersonRemoveOutput(
         org=org,
         subject=person,
-        org_admin_revoked=org_admin_revoked,
-        subjects=[s for s, _ in done],
-        sessions=sum(d.sessions for _, d in done),
-        tokens=sum(d.tokens for _, d in done),
-        grants_revoked=grants_revoked,
-        released=released,
+        org_admin_revoked=bool(admin_rows),
+        subjects=names,
+        sessions=0,
+        tokens=0,
+        grants_revoked=0,
+        released=[],
         erased_namespaces=own,
         shared_owned=shared,
-        erasure_ids=erasure_ids,
-        memories_written_left=left,
-        memories_written_left_truncated=truncated,
+        erasure_ids=[],
     )
+    if not input.dry_run:
+        out.org_admin_revoked = await _revoke_org_admin(org, admin_rows, actor)
+        done = await subject_revocation.revoke_spellings(org, names, by=actor, reason=_REASON)
+        out.sessions = sum(d.sessions for _, d in done)
+        out.tokens = sum(d.tokens for _, d in done)
+        out.grants_revoked = await _revoke_grants(org, names, actor)
+        if own:
+            erased = await namespace_purge.erase_namespaces(
+                org, own, requester=actor, external=True
+            )
+            out.erasure_ids.append(_completed(erased))
+        if input.erase_rows:
+            erased = await namespace_purge.erase_user(org, person, requester=actor)
+            out.erasure_ids.append(_completed(erased))
+        out.released = [
+            ns
+            for ns in own
+            if await release_claim(org=org, namespace=ns, reason=_REASON, actor_subject=actor)
+        ]
+    left = await _written_left(org, person, names, own)
+    out.memories_written_left, out.memories_written_left_truncated = left
+    return out
 
 
 def _remover(org: str) -> str:
@@ -191,26 +196,42 @@ async def _person(org: str, subject: str) -> str:
     """The person `subject` names in `org` (`person_of`): a subject no person spells is
     refused (422), and one nobody in the org holds answers 404."""
     if subject.startswith(SERVICE_ACCOUNT):
-        refused = (
+        raise ValidationError(
             "a service account is no person: its tokens end with the removal of the person "
-            "who made it, or a platform admin revokes it by its name"
+            "who made it, or a platform admin revokes it by its name",
+            field="subject",
         )
-    elif subject.lower().startswith(USER):
-        refused = (
+    if subject.lower().startswith(USER):
+        raise ValidationError(
             "an end user is no member of the org: erase their rows with erasure.request, "
-            "scope_type user_id"
+            "scope_type user_id",
+            field="subject",
         )
-    elif subject_refusal(subject) or not has_aliases(subject):
-        refused = (
+    if subject_refusal(subject) or not has_aliases(subject):
+        raise ValidationError(
             f"{quoted_name(subject)} names no person: send their subject, or an email "
-            "verified for their account"
+            "verified for their account",
+            field="subject",
         )
-    else:
-        person = await person_of(org, subject)
-        if person is None:
-            raise NotFoundError(f"{quoted_name(subject)} holds nothing in org {quoted_name(org)}")
-        return person
-    raise ValidationError(refused, field="subject")
+    person = await person_of(org, subject)
+    if person is None:
+        raise NotFoundError(f"{quoted_name(subject)} holds nothing in org {quoted_name(org)}")
+    return person
+
+
+async def _refuse_unverified_ties(org: str, person: str, names: list[str]) -> None:
+    """Refuse `erase_rows` (409) while the directory ties `person` to a spelling outside
+    `names` by an unverified email: the `user_id` saga reaches each spelling the directory
+    ties (`saga_steps.folded_spellings`), and anyone may type an address at sign-up."""
+    verified = {n.lower() for n in names}
+    unverified = [s for s in await folded_spellings(org, person) if s not in verified]
+    if unverified:
+        raise PreconditionFailedError(
+            f"{quoted_name(unverified[0])} is tied to {quoted_name(person)} only by an email "
+            "nobody verified, and erasing the rows filed under their user id would erase "
+            "those filed under it too: remove them without erase_rows",
+            reason="unverified_email",
+        )
 
 
 async def owned(org: str, names: list[str]) -> tuple[list[str], list[str]]:
@@ -298,10 +319,13 @@ def _completed(out: Any) -> str:
     return str(out.erasure_id)
 
 
-async def _written_left(org: str, person: str, own: list[str]) -> tuple[list[Any] | None, bool]:
-    """The shared namespaces that hold memories the person wrote (`erasure.written_left`),
-    without their own namespaces."""
-    left, truncated = await erasure.written_left("person.remove", org, person)
+async def _written_left(
+    org: str, person: str, names: list[str], own: list[str]
+) -> tuple[list[Any] | None, bool]:
+    """The shared namespaces that hold memories the person wrote under one of `names`
+    (`erasure.written_left`), without their own namespaces."""
+    spelled = sorted({n.lower() for n in names})
+    left, truncated = await erasure.written_left("person.remove", org, person, spellings=spelled)
     if left is not None:
         left = [w for w in left if w.namespace not in own]
     return left, truncated

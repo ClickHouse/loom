@@ -455,9 +455,16 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     for typed in ("Hana.Home@X.Example", "hana@corp.example"):
         assert await aliases.verified_owner(ORG, typed) == "Hana@Corp.Example"
+        assert await aliases.verified_handles(ORG, typed) == ["Hana@Corp.Example"]
     # A handle that is no email first, as canonical_subject picks.
     assert await aliases.verified_owner(ORG, "carol@corp.example") == "u-carol"
     assert await aliases.verified_owner(ORG, "bob@corp.example") is None  # unverified
+    # Both accounts that verified carol's address, which person.remove refuses.
+    assert await aliases.verified_handles(ORG, "carol@corp.example") == [
+        "a.carol@corp.example",
+        "u-carol",
+    ]
+    assert await aliases.verified_handles(ORG, "bob@corp.example") == []
 
 
 @pytest.mark.asyncio
@@ -990,9 +997,12 @@ async def test_only_a_verified_alias_is_a_spelling_of_its_person(
     reader = await reader_identity.resolve_reader(ORG, "dave", ch=client)
     assert reader is not None
     assert reader.emails == {"dave@corp.example", "dave@acme.example"}
+    # The proved alias's address names its person, as person.remove resolves it.
+    assert await aliases.verified_handles(ORG, "Dave@Acme.example", ch=client) == ["dave"]
     for address in ("d@acme.example", "old@acme.example"):
         assert await _named(client, address) == [address]
         assert await aliases.canonical_subject(ORG, address, ch=client) == address
+        assert await aliases.verified_handles(ORG, address, ch=client) == []
     # A grant is matched under the accounts' spellings alone, as the grant map reads them.
     assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
     assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]

@@ -580,7 +580,9 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 with its own token, never a delegated or scoped one, from **Remove person** on the person's
 row of the dashboard's Users page, with `loom call person.remove` or with an SDK; MCP does
 not serve it. `subject` is the person's subject, or an email verified for their account by
-single sign-on or a link, which names the account's login handle. It takes a person only: a
+single sign-on or a link, or proved as their alias, which names the person's login handle.
+An email verified for two accounts answers 409 `PRECONDITION_FAILED` (`reason:
+"ambiguous_email"`): send the login handle of the one to remove. It takes a person only: a
 service account (`sa:`), an end user (`user:`), a group, an operator (`platform:`),
 `everyone` or `public` answers 422 `VALIDATION_FAILED`, a name that holds no account or
 grant in the org answers 404, and a trusted caller (`LOOM_TRUSTED_CALLERS`) answers 403,
@@ -602,9 +604,12 @@ order:
    included: the account namespace named after them, the `personal-…` namespace Loom made
    for them and a single sign-on account's `u-…`. With `erase_rows: true` a `user_id`
    erasure of the person follows, which deletes what an app or agent filed under them as an
-   end user across the org. An erasure that does not complete, one that failed or handed
-   what was left to recovery, answers 503 `BACKEND_UNAVAILABLE` (`reason:
-"erasure_unfinished"`) naming it, and nothing is released.
+   end user across the org. That erasure reaches every address the directory ties to the
+   person, a self-signup's unverified one too, so while one ties them `erase_rows` answers
+   409 `PRECONDITION_FAILED` (`reason: "unverified_email"`) naming it, before anything
+   changes: remove the person without it. An erasure that does not complete, one that failed
+   or handed what was left to recovery, answers 503 `BACKEND_UNAVAILABLE` naming it, with
+   `reason: "erasure_unfinished"`, and nothing is released.
 5. Their own namespaces are released, as `loom claim-release` releases one: no sign-in
    reaches the account again.
 
@@ -628,9 +633,10 @@ completed: one for the namespace erasure, a second with `erase_rows`, none when 
 owns no namespace. `erasure.status` reads the receipt of each. `memories_written_left` and
 its `_truncated` flag are read at the call whatever `erase_rows` says, as a `user_id`
 erasure reads them
-([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)),
-without the person's own namespaces: what the person wrote into shared namespaces stays the
-org's. The audit row `person.remove` records the person, the counts and the erasure ids.
+([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account))
+but under the person's verified spellings alone, without the person's own namespaces: what
+the person wrote into shared namespaces stays the org's. The audit row `person.remove`
+records the person, the counts and the erasure ids.
 
 A SCIM `DELETE` ends access only: it revokes the person's tokens and grants in the orgs its
 token serves, erases none of their namespaces and releases no account
