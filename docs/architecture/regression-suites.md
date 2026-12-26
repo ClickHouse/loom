@@ -558,7 +558,7 @@ refusal.
   A labelled write, stored in the namespace's derived shadow, answers to the suites of the
   namespace it is written to: a shadow has none of its own. Its row is compared with what
   its key serves in the target too, so a labelled pin or restatement of that text is no
-  candidate. A keyed write or a copy that repeats a version its writer is not served is
+  candidate. A write, an update or a copy that repeats a version its writer is not served is
   refused as any other text is (`early_admission.refuse_hidden_text`, asked before the
   commit). The state of a text's results is told for every text a writer sends, whether or
   not a version holds it.

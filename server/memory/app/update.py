@@ -30,7 +30,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
-from server.core.naming import named, target_of
+from server.core.naming import is_shadow, named, target_of
 from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -49,6 +49,7 @@ from server.memory.app import (
     after_write,
     graph_holders,
     graph_write_marks,
+    labels,
     pin_guard,
     restates,
     webhooks,
@@ -84,16 +85,18 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.proposal_review import served_sha256
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import key_write_lock, pg_memory, protection_gate
+from server.memory.store import early_admission, key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import (
+    Identity,
     identity_key,
     row_field,
     serves_unread_text,
@@ -1126,6 +1129,28 @@ async def _replayed_revision(
     )
 
 
+async def _refuse_hidden_text(existing: MemoryRow, memory_row: dict[str, Any], *, ch: Any) -> None:
+    """Refuse a revision to the text of a version its caller is not served as its commit
+    refuses any other text. Only the commit of a row of the derived shadow compares a new
+    text with a version the caller did not name, the target's, so only such a row's new text
+    costs the read."""
+    if not is_shadow(existing.namespace) or served_sha256(memory_row) == served_sha256(existing):
+        return
+    pair = await labels.key_pair(
+        Identity(
+            org=existing.org,
+            namespace=existing.namespace,
+            agent=existing.agent,
+            user_id=existing.user_id,
+            session_id=existing.session_id,
+        ),
+        existing.memory_key,
+        scope=WHOLE_NAMESPACE,
+        own_actor=app_provenance.writer_actor() or "",
+    )
+    await early_admission.refuse_hidden_text(memory_row, pair, ch=ch)
+
+
 # Its own function: _write_revision is at the function-length gate's 50 statements.
 async def _record_revision(
     memory_row: dict[str, Any], *, op: str, conflict_result: Any, duplicate_of_id: str
@@ -1594,6 +1619,8 @@ async def _write_revision(
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
+    if not pipeline:
+        await _refuse_hidden_text(existing, memory_row, ch=ch)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,
