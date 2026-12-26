@@ -10618,19 +10618,21 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of a code branch's chunks and file cards: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`."
         },
         "vector_method_default_conversations": {
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of conversation turns and session summaries: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is."
         },
         "vector_method_default_documents": {
           "default": "hnsw",
@@ -10647,10 +10649,11 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of entity vectors: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is; entity summaries are always scanned."
         },
         "vector_method_default_memory": {
           "default": "codes_first",
@@ -10666,19 +10669,21 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of categories and query nodes: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is; query nodes are always scanned."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of tracker items: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is."
         },
         "vector_method_threshold_code": {
           "default": 1070000,
