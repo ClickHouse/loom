@@ -86,17 +86,22 @@ def gold_files(patch: str) -> list[str]:
 
 
 def answer_files(text: str) -> list[str]:
-    for line in reversed(text.strip().splitlines()):
-        m = re.search(r"\[.*\]", line)
-        if not m:
+    """The first three paths in the reply's last JSON string list, in rank order."""
+    decoder = json.JSONDecoder()
+    files: list[str] = []
+    end = 0
+    for match in re.finditer(r"[\[{]", text):
+        # Consume whole values so brackets in a path and lists nested in
+        # an evidence object cannot start a separate answer.
+        if match.start() < end:
             continue
         try:
-            got = json.loads(m.group(0))
+            got, end = decoder.raw_decode(text, match.start())
         except ValueError:
             continue
-        if isinstance(got, list):
-            return [str(p).lstrip("./") for p in got][:3]
-    return []
+        if isinstance(got, list) and all(isinstance(p, str) for p in got):
+            files = [p.lstrip("./") for p in got[:3]]
+    return files
 
 
 def answer_callers(text: str) -> list[str]:
