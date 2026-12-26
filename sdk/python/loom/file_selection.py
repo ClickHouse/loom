@@ -5,10 +5,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from keyword import iskeyword
 from pathlib import PurePosixPath
 from typing import Any
 
-from loom.pointers import _DEFINITION_SOURCE, _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
+from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
 
 @dataclass(frozen=True)
@@ -309,7 +310,22 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
         return None
     parts = row["symbol"].split("::")
     leaf = parts[-1]
-    if not leaf.isascii() or not leaf.isidentifier():
+    if (
+        len(parts) < 2
+        or parts[0] != row["path"][:-3].replace("/", ".")
+        or not leaf.isascii()
+        or any(
+            not name.isidentifier() or iskeyword(name) for name in parts[0].split(".") + parts[1:]
+        )
+        or not row["body"].startswith(f"{row['start_line']}\t")
+    ):
+        return None
+    # An ellipsis in a type annotation is not an empty function body.
+    if row["kind"] in ("function", "method") and re.search(
+        r"^\d+\t[ \t]*@(?:\w+\.)*overload\b|(?:^\d+\t|:)[ \t]*(?:\.\.\.|pass\b)",
+        row["body"],
+        re.MULTILINE,
+    ):
         return None
     lines = (line.partition("\t")[2] for line in row["body"].split("\n"))
     source = next((line for line in lines if not line.lstrip().startswith("@")), "")
@@ -347,12 +363,12 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     if row.get("kind") not in ("function", "method"):
         return None
     path = row["path"]
-    if path.endswith(".py"):
-        return _python_names(row)
     scope, _, leaf = row["symbol"].partition("::")
     number, _, source = row["body"].partition("\n")[0].partition("\t")
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
+    if path.endswith(".py"):
+        return _python_names(row) if source.rstrip().endswith(":") else None
     if path.endswith(".go"):
         directory, _, package = scope.rpartition(".")
         if (
@@ -480,16 +496,22 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
         return ()
     if re.search(
         r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?"
-        r"|examples?|specs?|(?:re)?test(?:s|ed|ing)?)\b",
+        r"|examples?|specs?|(?:re|unit|doc)?test\w*|document\w*|docstring\w*)\b",
         query,
         re.I,
     ):
         return ()
     path = next(iter(files))
     tests = [row for row in rows if row["path"] != path]
-    if any(
-        not _DEFINITION_SOURCE.search(r["path"]) or len(r["symbol"]) > 2048 for r in rows
-    ) or any(not _TEST_PATH.search(r["path"]) for r in tests):
+    suffix = PurePosixPath(path).suffix
+    extensions = (
+        (suffix,)
+        if suffix in (".py", ".go")
+        else (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+    )
+    if any(len(r["symbol"]) > 2048 for r in rows) or any(
+        not r["path"].endswith(extensions) or not _TEST_PATH.search(r["path"]) for r in tests
+    ):
         return ()
     source = next(row for row in rows if row["path"] == path)
     names = _function_names(source)
@@ -498,10 +520,9 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     terms = _parts(query) & _parts(" ".join(names)) & _parts(source["body"])
     topics = {t for t in terms if len(t) >= 4 and t not in ("from", "with", "into")}
     for test in tests:
-        name = test["symbol"].split("::")[-1]
-        if test.get("via") == "both" and topics & _parts(
-            PurePosixPath(test["path"]).stem + " " + name
-        ):
+        caption = _parts(test["symbol"].split("::")[-1]) & _parts(test["body"])
+        filename = _parts(PurePosixPath(test["path"]).stem)
+        if test.get("via") == "both" and topics & (filename | caption):
             return (path,)
     return ()
 
