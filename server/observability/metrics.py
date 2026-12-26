@@ -2156,8 +2156,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         name="loom.assistant.charts_dropped",
         description=(
             "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
-            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
-            " or rows_cut)"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts,"
+            " rows_cut or screened)"
         ),
         unit="1",
     )

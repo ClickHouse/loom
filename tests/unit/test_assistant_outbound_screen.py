@@ -6,9 +6,10 @@ sent, what a destination shows of a citation, the searches the answer lists and 
 its coverage shows are screened with it, a citation whose address holds a term or an
 email address is left out with its marker while a long id in its link is no phone number,
 a coverage link or ref is read as an address and masked in place, a chart whose title,
-columns or values hold a term, or whose numbers hold a card number, is left out whole
-while the titles of the charts the answer left out are masked, and a screen that cannot
-run withholds. The same answer to its asker alone streams as before."""
+columns or values hold a term, or whose numbers hold a card number, is left out whole and
+listed as screened while the titles of the charts the answer left out are masked, a chart
+of long counts is no phone number, and a screen that cannot run withholds. The same answer
+to its asker alone streams as before."""
 
 from __future__ import annotations
 
@@ -312,36 +313,70 @@ def test_a_chart_holding_a_term_is_left_out_and_a_dropped_charts_title_is_masked
     else:
         assert [c.title for c in answer.charts] == [c["title"] for c in charts] == ["Hawk"]
         assert checked["charts_dropped"] == [
-            {"title": "[removed: term] backlog", "reason": "too_many_charts"}
+            {"title": "[removed: term] backlog", "reason": "too_many_charts"},
+            {"title": "Values", "reason": "screened"},
         ]
     assert "falcon" not in json.dumps(events).lower()
 
 
 # A live call whose one value is a card number that passes the Luhn check, held as a number.
 CARD_ROWS = _live_call("c3", "T-3", [{"label": "hawk", "value": 4111111111111111}])
+# A live call of counts a phone number's digits would match as text: a timestamp in
+# seconds, a byte count and a timestamp in milliseconds.
+COUNT_ROWS = _live_call(
+    "c4",
+    "T-4",
+    [
+        {"label": "since", "value": 1767225600},
+        {"label": "bytes", "value": 54975581388},
+        {"label": "at", "value": 1767225600123},
+    ],
+)
 
 
-def test_a_chart_whose_numbers_hold_a_card_number_is_left_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _charted(
+    monkeypatch: pytest.MonkeyPatch, by_ticket: dict[str, dict[str, Any]]
+) -> tuple[runtime.Answer, runtime.Answer, list[Any]]:
+    """An answer charting the live call of each ticket of `by_ticket`, titled by the
+    ticket, for the asker alone and for the group."""
+
     def live(name: str, arguments: dict[str, Any]) -> Any:
         if name == LIVE:
-            return {"request_id": "r", "calls": [CARD_ROWS, OTHER_ROWS], "audience": GROUP}
+            return {"request_id": "r", "calls": list(by_ticket.values()), "audience": GROUP}
         return _search(GROUP)(name, arguments)
 
     calls = [
-        (LIVE, {"calls": [{"op": STATUS, "params": {"ticket": t}} for t in ("T-3", "T-2")]}),
-        (CHART_TOOL, {**BAR, "receipt": CARD_ROWS["receipt"]["digest"], "title": "Totals"}),
-        (CHART_TOOL, {**BAR, "receipt": OTHER_ROWS["receipt"]["digest"], "title": "Hawk"}),
+        (LIVE, {"calls": [{"op": STATUS, "params": {"ticket": t}} for t in by_ticket]}),
+        *(
+            (CHART_TOOL, {**BAR, "receipt": r["receipt"]["digest"], "title": t})
+            for t, r in by_ticket.items()
+        ),
     ]
     _terms(monkeypatch, "redact", "falcon")
     alone, _ = _answer(monkeypatch, tools_answer=live, calls=calls, enabled=False, reads=OFFERED)
-    assert [c.title for c in alone.charts] == ["Totals", "Hawk"]
+    assert [c.title for c in alone.charts] == list(by_ticket)
     answer, events = _answer(monkeypatch, tools_answer=live, calls=calls, reads=OFFERED)
+    return alone, answer, events
+
+
+def test_a_chart_whose_numbers_hold_a_card_number_is_left_out_and_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alone, answer, events = _charted(monkeypatch, {"T-3": CARD_ROWS, "T-2": OTHER_ROWS})
     charts = [e["chart"] for e in events if isinstance(e, dict) and e.get("object") == "loom.chart"]
     # The other chart's numbers are unchanged by the screen, so it stays as it was.
-    assert [c.title for c in answer.charts] == [c["title"] for c in charts] == ["Hawk"]
+    assert [c.title for c in answer.charts] == [c["title"] for c in charts] == ["T-2"]
     assert answer.charts[0] == alone.charts[1]
+    (checked,) = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"]
+    assert checked["charts_dropped"] == [{"title": "T-3", "reason": "screened"}]
+
+
+def test_a_chart_of_long_counts_is_kept_in_a_shared_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alone, answer, events = _charted(monkeypatch, {"T-4": COUNT_ROWS})
+    assert answer.charts == alone.charts and answer.charts_dropped == []
+    assert "[removed:" not in json.dumps(events)
 
 
 def test_a_withheld_answers_ledger_row_keeps_what_it_searched(

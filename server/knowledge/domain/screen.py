@@ -34,7 +34,8 @@ an audience wider than its asker may carry. The email, phone and card detectors 
 org's admin terms (literal, case-insensitive, word-bounded) each find spans whose action
 is `redact` or `block`; overlapping spans join, `block` wins, and a blocked text has no
 redacted form at all, so nothing of it leaves. An address a destination links by is read
-by the terms and the email detector alone (`ADDRESS_DETECTORS`).
+by the terms and the email detector alone (`ADDRESS_DETECTORS`), and a number a chart
+plots by the terms and the card detector alone (`NUMBER_DETECTORS`).
 """
 
 from __future__ import annotations
@@ -724,6 +725,9 @@ DETECTOR_KINDS: Final[tuple[DetectorKind, ...]] = ("email", "phone", "card")
 # namespace): the phone and card detectors match a long run of digits, which in an
 # address is most often an id.
 ADDRESS_DETECTORS: Final[tuple[DetectorKind, ...]] = ("email",)
+# The detectors that read a number a chart plots: the phone detector matches any run of 10
+# to 13 digits, which a byte count, a row count or a timestamp often is.
+NUMBER_DETECTORS: Final[tuple[DetectorKind, ...]] = ("card",)
 _DETECTOR_SPANS: Final[Mapping[DetectorKind, Callable[[str], Iterable[tuple[int, int]]]]] = {
     "email": sensitivity.email_spans,
     "phone": sensitivity.phone_spans,
@@ -838,12 +842,13 @@ def screen_outbound(
     text: str, terms: TermList, *, detectors: Collection[DetectorKind] = DETECTOR_KINDS
 ) -> OutboundVerdict:
     """What `text` may not carry to an audience wider than its asker: the spans of
-    `detectors` (`ADDRESS_DETECTORS` for an address), then at each word one span over the
-    longest of `terms` that starts there, which blocks when any term matched there
-    blocks. A term matches literally after case folding and ends at a word boundary, so
-    `secret` does not match `secretary`. Linear in the text: a word looks up one slice
-    per length of the terms that start with it (`TermList.index`). A term whose folding
-    changes its length (`ß`) matches only text of the same length."""
+    `detectors` (`ADDRESS_DETECTORS` for an address, `NUMBER_DETECTORS` for a number),
+    then at each word one span over the longest of `terms` that starts there, which
+    blocks when any term matched there blocks. A term matches literally after case
+    folding and ends at a word boundary, so `secret` does not match `secretary`. Linear
+    in the text: a word looks up one slice per length of the terms that start with it
+    (`TermList.index`). A term whose folding changes its length (`ß`) matches only text
+    of the same length."""
     spans: list[tuple[int, int, SpanKind, Action]] = [
         (s, e, kind, terms.detectors[kind])
         for kind in detectors
@@ -914,6 +919,7 @@ __all__ = [
     "HELD_UNEMBEDDED",
     "MASK_TEMPLATE",
     "NO_TERMS",
+    "NUMBER_DETECTORS",
     "OUTBOUND_MASK",
     "POLICIES",
     "REF_CHARS",

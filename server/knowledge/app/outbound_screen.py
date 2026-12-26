@@ -2,9 +2,10 @@
 answer with what its citations show, or a host's text through `content.screen`.
 
 `screen` runs the detectors and the org's terms (`screen.screen_outbound`) over every
-part, the email detector alone of them over an address a destination links by, then,
-with `outbound_screen_classifier_model` set and nothing blocked, asks that model whether
-the answer may go, which can only block. A screen that cannot load the terms, holds more
+part, the email detector alone of them over an address a destination links by and the
+card detector alone over a number a chart plots, then, with
+`outbound_screen_classifier_model` set and nothing blocked, asks that model whether the
+answer may go, which can only block. A screen that cannot load the terms, holds more
 terms than `outbound_screen_terms_max`, reads more than `outbound_screen_max_chars`,
 outlasts `outbound_screen_timeout_ms` or gets no clear verdict from the classifier
 answers `unavailable`: the caller withholds the text, never sends it unscreened. With the
@@ -15,10 +16,11 @@ classifier, and the org's own switch is no fault of the screen's.
 The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
 them), checked against the store on every screen by one cheap read of the rows' newest
 version and count (`store.probe`), so a change made through any replica, this one
-included, applies to the next screen; concurrent screens of one org whose list changed
-share one read of it. Nothing screened is stored, cached, traced or logged: the
-classifier's call skips the response cache and the tracer, and a log line names the org
-and a reason.
+included, applies to the next screen. Concurrent screens of one org whose list changed
+share one read of it, a task of its own: a screen that outlasts its timeout leaves the
+read running, so the list it reads still serves the next screen. Nothing screened is
+stored, cached, traced or logged: the classifier's call skips the response cache and the
+tracer, and a log line names the org and a reason.
 """
 
 from __future__ import annotations
@@ -26,9 +28,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import weakref
 from collections import Counter, OrderedDict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal
@@ -41,6 +42,8 @@ from server.knowledge.domain.screen import (
     ADDRESS_DETECTORS,
     DETECTOR_KINDS,
     NO_TERMS,
+    NUMBER_DETECTORS,
+    DetectorKind,
     OutboundVerdict,
     SpanKind,
     TermList,
@@ -103,10 +106,11 @@ class ScreenOutcome:
     reason: Reason = ""
 
 
-# org -> (the store's (newest version, row count) when the list was read, the list)
-_terms: OrderedDict[str, tuple[tuple[int, int], TermList]] = OrderedDict()
-# org -> the lock its reads of the store take, while any screen holds it.
-_reading: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+Stamp = tuple[int, int]  # the store's (newest version, row count) of an org's rows
+# org -> (the stamp its list was read under, the list)
+_terms: OrderedDict[str, tuple[Stamp, TermList]] = OrderedDict()
+# org -> the read of its list under way (`_read`), until it ends.
+_reading: dict[str, asyncio.Task[tuple[Stamp, TermList]]] = {}
 # When this process last could not screen, and why; None when it always could.
 _last_unavailable: tuple[datetime, Reason] | None = None
 
@@ -114,28 +118,41 @@ _last_unavailable: tuple[datetime, Reason] | None = None
 async def held(org: str) -> TermList:
     """`org`'s whole term list, read again whenever the store's rows changed since this
     process read them, at most the setting's ceiling of terms (and one more, so a list
-    past it still reads as past it). A screen that finds the list changed while another
-    reads it waits for that read. Raises what the store raises."""
+    past it still reads as past it). A screen that finds a read of the list under way
+    waits for it, and reads again when that read was under another stamp. A caller that
+    is cancelled (a screen past its timeout) leaves the read running, so the list it
+    reads is kept for the next caller. Raises what the store raises."""
     stamp = await store.probe(org)
     if (terms := _kept(org, stamp)) is not None:
         return terms
-    lock = _reading.setdefault(org, asyncio.Lock())
-    async with lock:
-        if (terms := _kept(org, stamp)) is not None:
-            return terms
+    while True:
+        read = _reading.get(org)
+        if read is None:
+            read = _reading[org] = asyncio.create_task(_read(org, stamp))
+        read_under, read_terms = await asyncio.shield(read)
+        if read_under == stamp:
+            return read_terms
+
+
+async def _read(org: str, stamp: Stamp) -> tuple[Stamp, TermList]:
+    """`org`'s list, read under `stamp` and kept, the least recently screened orgs' lists
+    let go past `_ORGS_MAX` orgs or `_TERMS_KEPT_MAX` terms."""
+    try:
         rows = await store.load(org, _LOAD_MAX) if stamp[1] else []
         # Off the loop: indexing a list near the ceiling would stall every request here.
         terms = await asyncio.to_thread(build_terms, rows) if rows else NO_TERMS
-        _terms.pop(org, None)
-        _terms[org] = (stamp, terms)
-        held_terms = sum(len(t.terms) for _, t in _terms.values())
-        while len(_terms) > 1 and (len(_terms) > _ORGS_MAX or held_terms > _TERMS_KEPT_MAX):
-            _, (_, gone) = _terms.popitem(last=False)
-            held_terms -= len(gone.terms)
-        return terms
+    finally:
+        _reading.pop(org, None)
+    _terms.pop(org, None)
+    _terms[org] = (stamp, terms)
+    held_terms = sum(len(t.terms) for _, t in _terms.values())
+    while len(_terms) > 1 and (len(_terms) > _ORGS_MAX or held_terms > _TERMS_KEPT_MAX):
+        _, (_, gone) = _terms.popitem(last=False)
+        held_terms -= len(gone.terms)
+    return stamp, terms
 
 
-def _kept(org: str, stamp: tuple[int, int]) -> TermList | None:
+def _kept(org: str, stamp: Stamp) -> TermList | None:
     """`org`'s kept list when it was read under `stamp`, else None."""
     kept = _terms.get(org)
     if kept is None or kept[0] != stamp:
@@ -158,15 +175,20 @@ async def terms_for(org: str) -> TermList:
     return terms
 
 
-async def screen(org: str, parts: Sequence[str], addresses: Sequence[str] = ()) -> ScreenOutcome:
-    """The outbound screen of `parts`, one answer's texts, and of `addresses`, what a
-    destination links its citations by, under `org`'s terms; counted in
-    `loom.outbound_screen.*` and noted on the request's ledger row, never its text. An
-    address is read by the terms and `ADDRESS_DETECTORS` alone. The outcome numbers
-    `parts`, then `addresses`. Texts longer than `outbound_screen_max_chars` in all are
-    not screened in part: they are `unavailable` (`too_long`). Raises `ModelCallsDisabled`
-    when the classifier is set and `org`'s model calls are switched off."""
-    texts = (*parts, *addresses)
+async def screen(
+    org: str, parts: Sequence[str], addresses: Sequence[str] = (), numbers: Sequence[str] = ()
+) -> ScreenOutcome:
+    """The outbound screen of `parts`, one answer's texts, of `addresses`, what a
+    destination links its citations by, and of `numbers`, the numbers its charts plot as
+    text, under `org`'s terms; counted in `loom.outbound_screen.*` and noted on the
+    request's ledger row, never its text. An address is read by the terms and
+    `ADDRESS_DETECTORS` alone, a number by the terms and `NUMBER_DETECTORS` alone. The
+    outcome numbers `parts`, then `addresses`, then `numbers`. Texts longer than
+    `outbound_screen_max_chars` in all are not screened in part: they are `unavailable`
+    (`too_long`). Raises `ModelCallsDisabled` when the classifier is set and `org`'s model
+    calls are switched off."""
+    groups = ((parts, DETECTOR_KINDS), (addresses, ADDRESS_DETECTORS), (numbers, NUMBER_DETECTORS))
+    texts = (*parts, *addresses, *numbers)
     if sum(map(len, texts)) > settings.outbound_screen_max_chars:
         return _unavailable(org, "too_long")
     revision = ""
@@ -174,7 +196,7 @@ async def screen(org: str, parts: Sequence[str], addresses: Sequence[str] = ()) 
         async with asyncio.timeout(settings.outbound_screen_timeout_ms / 1000):
             terms = await terms_for(org)
             revision = terms.revision
-            verdicts = await asyncio.to_thread(_screened, parts, addresses, terms)
+            verdicts = await asyncio.to_thread(_screened, groups, terms)
             if settings.outbound_screen_classifier_model and all(
                 v.verdict != "block" for v in verdicts
             ):
@@ -209,11 +231,10 @@ def recent_unavailable() -> Reason:
 
 
 def _screened(
-    parts: Sequence[str], addresses: Sequence[str], terms: TermList
+    groups: Sequence[tuple[Sequence[str], Collection[DetectorKind]]], terms: TermList
 ) -> list[OutboundVerdict]:
-    return [screen_outbound(p, terms) for p in parts] + [
-        screen_outbound(a, terms, detectors=ADDRESS_DETECTORS) for a in addresses
-    ]
+    """Each text of `groups` screened under `terms` and its group's detectors, in order."""
+    return [screen_outbound(t, terms, detectors=d) for texts, d in groups for t in texts]
 
 
 def _unavailable(org: str, reason: Reason, revision: str = "") -> ScreenOutcome:

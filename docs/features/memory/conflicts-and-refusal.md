@@ -1368,14 +1368,15 @@ that reaches more people than the one who asked. With `outbound_screen_enabled`,
 group, a channel, `everyone`) is screened before its first byte leaves: the answer's text
 is held back, screened with the searches and names it lists, with every field of text or
 names its citations show (a title, a passage, a key, a link, tags, a source), with the
-names its coverage shows and with its charts' titles, columns and values, a number read as
-its digits, and only then sent. A citation's key, link and namespace, and the links and
-refs its coverage shows, are read by the terms and the email detector only, since an id in
-a link is often a long run of digits. A citation whose key, link or namespace held a
-redacted span is left out, with its marker, and so is a chart that held one; a coverage
-link or ref stays masked in place. A host compares `namespaces_read` and `audience` with
-what it asked for and does not show them, so they are not screened. An answer for the
-asker alone streams as before.
+names its coverage shows and with its charts' titles, columns and values, and only then
+sent. A citation's key, link and namespace, and the links and refs its coverage shows, are
+read by the terms and the email detector only, since an id in a link is often a long run
+of digits. A chart's numbers are read by the terms and the card detector only, since a
+count or a timestamp is too. A citation whose key, link or namespace held a redacted span
+is left out, with its marker; a chart that held one is left out and listed in
+`charts_dropped` with the reason `screened`; a coverage link or ref stays masked in place.
+A host compares `namespaces_read` and `audience` with what it asked for and does not show
+them, so they are not screened. An answer for the asker alone streams as before.
 
 The screen finds spans with three detectors (email addresses, phone numbers, and payment
 card numbers that pass the Luhn check) and with the org's own terms. A term matches

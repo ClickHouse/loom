@@ -2,10 +2,11 @@
 
 `content.screen` runs the outbound screen (`outbound_screen.screen`) over a host's text
 for a destination wider than the caller, under the caller's org's terms; for the caller
-alone it screens nothing. An org admin keeps the terms with the two term ops: a set is
-refused until every live replica runs the terms table's migration, and refused whole when
-a term is invalid or it grows the list past `outbound_screen_terms_max`; one that shrinks
-a list the limit was lowered under passes. No answer, refusal or log line quotes a term:
+alone it screens nothing. An org admin keeps the terms with the two term ops, which refuse
+an org argument that names no one org (`org_admin.one_org`): a set is refused until every
+live replica runs the terms table's migration, and refused whole when a term is invalid or
+it grows the list past `outbound_screen_terms_max`; one that shrinks a list the limit was
+lowered under passes. No answer, refusal or log line quotes a term:
 a refused term is named by its index.
 """
 
@@ -18,6 +19,7 @@ from server.auth import machines, reach
 from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.identity.app.org_admin import one_org
 from server.knowledge.api.models_content_screen import (
     ContentScreenInput,
     ContentScreenOutput,
@@ -86,6 +88,7 @@ async def handle_content_screen(inp: ContentScreenInput) -> ContentScreenOutput:
 async def handle_content_screen_terms_set(
     inp: ContentScreenTermsSetInput,
 ) -> ContentScreenTermsSetOutput:
+    one_org(inp.org)
     await machines.require_fleet(get_client(), SCREEN_TERMS_MIGRATION)
     for i, t in enumerate(inp.add):
         if problem := term_problem(t.term):
@@ -129,6 +132,7 @@ async def handle_content_screen_terms_set(
 async def handle_content_screen_terms_list(
     inp: ContentScreenTermsListInput,
 ) -> ContentScreenTermsListOutput:
+    one_org(inp.org)
     live = await outbound_screen.held(inp.org)
     rows = await store.page(inp.org, after=inp.after, limit=inp.limit + 1, contains=inp.contains)
     more = len(rows) > inp.limit

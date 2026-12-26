@@ -10736,6 +10736,7 @@ class ChartDropped(TypedDict, total=False):
             "too_many_series",
             "too_many_charts",
             "rows_cut",
+            "screened",
         ]
     ]
 

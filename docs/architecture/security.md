@@ -5264,10 +5264,12 @@ held.
   them, but the phone and card detectors do not, since an id in a link is often a long
   run of digits. A citation whose address the screen masked is left out with its marker;
   a masked coverage address stays masked in place.
-- **Charts.** A chart's numbers are screened as their digits, as text is. A chart the
-  screen masked anything in is left out whole, since a partly masked chart would plot
-  values its result does not hold. The titles of the charts the answer left out are
-  screened as text.
+- **Charts.** A chart's numbers are read as their digits by the terms and the card
+  detector, but not the phone detector, since a byte count, a row count or a timestamp
+  is often a run of 10 to 13 digits. A chart the screen masked anything in is left out
+  whole, since a partly masked chart would plot values its result does not hold, and
+  `charts_dropped` lists it with the reason `screened` and its title as screened. The
+  titles of the charts the answer left out for other reasons are screened as text.
 - **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
   with what it asked for and does not show them, and a masked name would fail that
   check.
@@ -5299,12 +5301,15 @@ held.
 
 The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
 it on every screen with one read of the rows' newest version and their count, so a set
-through any replica applies to the next screen; concurrent screens of an org whose list
-changed share one read of it. A replica keeps the lists of the orgs it screened most
+through any replica applies to the next screen. Concurrent screens of an org whose list
+changed share one read of it, which runs apart from their timeouts: a read that outlasts
+`outbound_screen_timeout_ms` withholds the screens waiting on it, and the list it reads
+serves the next screen. A replica keeps the lists of the orgs it screened most
 recently, at most 200,000 terms across them. A set is refused 503 `rollout_incomplete`
 until every live replica runs the table's migration, and refused 422
 `screen_terms_over_limit` only when it grows the list past `outbound_screen_terms_max`.
-The security canary's `outbound_screen` check sends a synthetic address for `everyone`
+Both term ops refuse 422 an org argument that names no one org (`-`, `*` or a name with
+surrounding space), as the other org-wide admin ops do. The security canary's `outbound_screen` check sends a synthetic address for `everyone`
 and expects a span.
 
 ## Outbound hosts

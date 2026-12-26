@@ -645,6 +645,7 @@
     too_many_series: "it had more series than one chart may draw"
     too_many_charts: "the answer already had its most charts"
     rows_cut: "the query's rows were cut, so it would have missed some"
+    screened: "it showed something your organization keeps out of shared conversations"
     other: "it could not be drawn"
   example: { reason: "it had more points than one chart may plot" }
 - id: answer_actions

@@ -16251,6 +16251,8 @@ pub enum ChartDroppedReason {
     TooManyCharts,
     #[serde(rename = "rows_cut")]
     RowsCut,
+    #[serde(rename = "screened")]
+    Screened,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

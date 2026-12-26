@@ -501,7 +501,8 @@ CHART_RECEIPT_MAX: Final = 100
 LOWER_BOUND_NOTE: Final = " (lower bound)"
 
 ChartMark = Literal["bar", "line", "point", "arc"]
-# Why a chart an answer declared was left out.
+# Why a chart an answer declared was left out: a refusal of its declaration, or
+# `screened`, for a chart the outbound screen masked anything in.
 DropReason = Literal[
     "unknown_receipt",
     "missing_column",
@@ -510,6 +511,7 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "screened",
 ]
 
 
@@ -564,7 +566,8 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts or rows_cut."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
+            "outbound screen masked something in it, for an audience wider than the asker)."
         )
     )
 

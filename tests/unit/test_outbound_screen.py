@@ -272,6 +272,22 @@ async def test_an_address_is_read_by_the_terms_and_the_email_detector_alone(
     assert [(p, k) for p, _, _, k in out.spans] == [(0, "phone"), (2, "email"), (3, "term")]
 
 
+async def test_a_number_is_read_by_the_terms_and_the_card_detector_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, [*ROWS, {"term_id": term_id("2048"), "term": "2048", "action": "redact"}])
+    # A timestamp in seconds and one in milliseconds, a byte count, a card number, a term.
+    numbers = ["1767225600", "1767225600123", "54975581388", "4111111111111111", "2048"]
+    out = await outbound_screen.screen("acme", ["Call 415-555-0123 today."], (), numbers)
+    assert out.parts == (
+        "Call [removed: phone] today.",
+        *numbers[:3],
+        "[removed: card]",
+        "[removed: term]",
+    )
+    assert [(p, k) for p, _, _, k in out.spans] == [(0, "phone"), (4, "card"), (5, "term")]
+
+
 async def test_a_store_that_cannot_be_read_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
     async def probe(org: str) -> tuple[int, int]:
         raise ConnectionError("down")
@@ -386,6 +402,60 @@ async def test_screens_of_a_changed_list_share_one_read(monkeypatch: pytest.Monk
     monkeypatch.setattr(store, "load", load)
     held = await asyncio.gather(*(outbound_screen.held("acme") for _ in range(5)))
     assert loads == 1 and all(h is held[0] for h in held)
+
+
+async def test_a_read_that_outlasts_its_screens_is_kept_for_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loads, release = 0, asyncio.Event()
+
+    async def probe(org: str) -> tuple[int, int]:
+        return (1, len(ROWS))
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        nonlocal loads
+        loads += 1
+        await release.wait()
+        return list(ROWS)
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+    monkeypatch.setattr(settings, "outbound_screen_timeout_ms", 100)
+    for _ in range(2):
+        out = await outbound_screen.screen("acme", ["Project Falcon ships."])
+        assert (out.verdict, out.reason) == ("unavailable", "timeout")
+    release.set()
+    (read,) = outbound_screen._reading.values()
+    await read
+    out = await outbound_screen.screen("acme", ["Project Falcon ships."])
+    assert out.parts == ("[removed: term] ships.",) and loads == 1
+
+
+async def test_a_screen_that_finds_a_read_under_another_stamp_reads_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows, stamp = list(ROWS), [1]
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def probe(org: str) -> tuple[int, int]:
+        return (stamp[0], len(rows))
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        read = list(rows)
+        started.set()
+        await release.wait()
+        return read
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+    before = asyncio.create_task(outbound_screen.held("acme"))
+    await started.wait()
+    rows[0], stamp[0] = {**ROWS[0], "action": "block"}, 2
+    after = asyncio.create_task(outbound_screen.held("acme"))
+    await asyncio.sleep(0)
+    release.set()
+    assert [t.action for t in (await before).terms] == ["redact"]
+    assert [t.action for t in (await after).terms] == ["block"]
 
 
 async def test_the_kept_lists_are_bounded_by_their_terms(monkeypatch: pytest.MonkeyPatch) -> None:

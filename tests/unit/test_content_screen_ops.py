@@ -243,6 +243,18 @@ async def test_a_set_waits_for_every_replica_to_run_the_migration(
     assert terms.written == []
 
 
+@pytest.mark.parametrize("org", ["-", "*", f" {ORG} "])
+async def test_the_term_ops_refuse_an_org_that_names_no_one_org(terms: _Store, org: str) -> None:
+    with pytest.raises(ValidationError) as set_refused:
+        await content_screen.handle_content_screen_terms_set(
+            ContentScreenTermsSetInput(org=org, add=[ScreenTermIn(term="a")])
+        )
+    with pytest.raises(ValidationError) as list_refused:
+        await content_screen.handle_content_screen_terms_list(ContentScreenTermsListInput(org=org))
+    assert set_refused.value.status_code == list_refused.value.status_code == 422
+    assert terms.written == []
+
+
 # ---- content.screen_terms.list ----
 
 
