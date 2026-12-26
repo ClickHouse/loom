@@ -147,6 +147,20 @@ An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
 change or explanation.
 
+Loom Lite can keep chunk text, descriptions, locations, search terms and
+symbol names in memory for repeated preview searches. The first lexical
+or hybrid search builds this index. With the default local model, a
+repository with at most 4,096 chunks can qualify. The process keeps up
+to three such indexes by default, each for two minutes. Size limits can
+rule out a smaller repository too.
+
+Loom checks the underlying tables and the erasure ledger before reuse.
+A changed table invalidates the prepared data even when the commit stays
+the same. Searches with path or language filters, requests with a deadline
+and reads that cannot confirm freshness use regular database queries.
+Loom computes vector scores when requested and verifies excerpts against
+the indexed source.
+
 ## Read bounded results
 
 The returned JSON contains `op`, `request_id`, `scope` and the server's `data`. Request IDs
