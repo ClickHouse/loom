@@ -32,12 +32,14 @@ from typing import Any, NamedTuple
 from pydantic import ValidationError
 
 from server.code.api.models_common import _safe_path
+from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_read import (
     CODE_READ_MAX_RANGES,
     CODE_READ_RANGE_TEXT_MAX_CHARS,
     CodeReadRangeInput,
 )
 from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES, CodeEditContextInput
+from server.code.app.grep_source import match_revisions
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
@@ -290,6 +292,12 @@ def _share_grep_match_text(out: dict[str, Any]) -> None:
             if source.setdefault(key, source_line) != source_line:
                 source[key] = None
 
+    out.update(_shared_grep_matches(matches, source, "match_text_in_context"))
+
+
+def _shared_grep_matches(
+    matches: list[Any], source: dict[tuple[str, int], str | None], flag: str
+) -> dict[str, Any]:
     shared = []
     for match in matches:
         if isinstance(match, dict):
@@ -299,9 +307,10 @@ def _share_grep_match_text(out: dict[str, Any]) -> None:
                 if raw is not None and raw.strip() == text:
                     match = {key: value for key, value in match.items() if key != "text"}
         shared.append(match)
-    compact = {"matches": shared, "match_text_in_context": True}
+    compact = {"matches": shared, flag: True}
     if shared != matches and _structured_chars(compact) < _structured_chars({"matches": matches}):
-        out.update(compact)
+        return compact
+    return {}
 
 
 _PYTHON_DECLARATION = re.compile(r"^(?:async\s+)?def\s+([^\W\d]\w*)\s*[\[(]")
@@ -494,6 +503,44 @@ def _grep_body(definition: dict[str, Any]) -> _GrepBody | None:
         return None
     lines = list(StringIO(body, newline="\n"))
     return _GrepBody(definition, start, end, lines) if len(lines) == end - start + 1 else None
+
+
+def grep_definition_lines(out: dict[str, Any], answer: CodeGrepOutput) -> dict[str, Any]:
+    """Use only lines the fitted reply still carries in a single complete definition."""
+    matches, definitions = out.get("matches"), out.get("definitions")
+    if not matches or not definitions or out.get("contexts") or not answer._match_commits:
+        return out
+    if any(
+        not isinstance(hit.get("path"), str) or type(hit.get("line")) is not int
+        for hit in answer.matches
+    ):
+        return out
+    # definitions_for reads each body at the revision shared by the path's hits.
+    # The index head can differ from that revision, even when the index is fresh.
+    revisions = match_revisions(answer.matches, answer._match_commits)
+    source: dict[tuple[str, int], str | None] = {}
+    for row in definitions:
+        path, lines = row.get("path"), row.get("lines")
+        if (
+            not isinstance(path, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", revisions.get(path, ""))
+            or not isinstance(lines, list)
+        ):
+            continue
+        body = _grep_body(row)
+        for line in lines:
+            if type(line) is not int:
+                continue
+            key = (path, line)
+            if key in source or not body or not body.start <= line <= body.end:
+                source[key] = None
+            else:
+                source[key] = body.lines[line - body.start]
+    compact = _shared_grep_matches(matches, source, "match_text_in_definitions")
+    # An astral character takes two UTF-16 units but only one in the text block.
+    if compact and _text_chars(compact) < _text_chars({"matches": matches}):
+        return {**out, **compact}
+    return out
 
 
 def _share_grep_bodies(definitions: list[dict[str, Any]]) -> None:
