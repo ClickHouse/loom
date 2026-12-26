@@ -103,22 +103,21 @@ async def put_records(
     `held`, `rows` is the origin's whole snapshot: the rows of a held partition are not
     written and its records are left as they are, and each live record of the origin
     stored in any other partition whose key no row holds, or only a refused one, is
-    retired (`PutResult.retired`), a partition no row names included. Without, nothing is
-    retired. A record
-    the kind's stored spec does not take is refused, whatever spec built it, and so is one
-    holding a contact in clear or a match or person key that is no keyed hash, and one
-    holding a contact of a person an erasure keeps out of the namespace; a key another
-    origin owns live is refused and named; a retired one is taken over and keeps its first
-    sighting. Raises OverloadedError (`rollout_incomplete`) until every live replica
-    stores entity records and links, and for a person kind until every one erases them,
-    while another write of the kind in the namespace keeps its lease, and while the
-    namespace's keep-out entries cannot be read or when they change during the write;
-    ValidationError for a mirror's or a code store's namespace, a kind with no spec, an
-    origin of another form, an actor that is no pipeline's own
-    (`provenance.is_pipeline_actor`: an erasure finds a record by its person keys, never by
-    its actor, so a principal stored on one would outlive its person's erasure) or more
-    than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot
-    load."""
+    retired (`PutResult.retired`), a partition no row names included. Without, nothing
+    is retired. A record the kind's stored spec does not take is refused, whatever spec
+    built it, and so is one holding a contact in clear or a match or person key that is
+    no keyed hash, and one holding a contact of a person an erasure keeps out of the
+    namespace; a key another origin owns live is refused and named; a retired one is
+    taken over and keeps its first sighting. Raises OverloadedError
+    (`rollout_incomplete`) until every live replica stores entity records and links, and
+    for a person kind until every one erases them, while another write of the kind in
+    the namespace keeps its lease, and while the namespace's keep-out entries cannot be
+    read or when they change during the write; ValidationError for a mirror's or a code
+    store's namespace, a kind with no spec, an origin of another form, an actor that is
+    no pipeline's own (`provenance.is_pipeline_actor`: an erasure finds a record by its
+    person keys, never by its actor, so a principal stored on one would outlive its
+    person's erasure) or more than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the
+    entity hash key cannot load."""
     if not (
         await instances.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
         and await item_links_write.links_open()

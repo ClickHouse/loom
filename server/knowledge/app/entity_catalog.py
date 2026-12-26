@@ -8,8 +8,8 @@ partitions through `put_records`, which retires the records the snapshot no long
 outside the held partitions, and writes the state row. `put_records` stores the records
 in chunks, so a commit that fails part way may leave some of them written and the state
 row as it was; the next accepted run writes the rest and retires those it no longer
-returns, in a partition the state row never counted too. A held partition's records stay
-current until a namespace admin confirms it (`confirm`) or enough agreeing runs do.
+returns, even in a partition the state row never counted. A held partition's records
+stay current until a namespace admin confirms it (`confirm`) or enough agreeing runs do.
 `record_failure` writes a failed run's state under the same lease, or nothing while
 another holder keeps it: a write without the lease could put back an older copy.
 
@@ -110,8 +110,8 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
     the state row would hold more than PARTITIONS_MAX partitions, the run's with those the
     guard holds, each before any write; whatever `put_records` raises, after which part of
     the records may be written."""
-    async with _state_lease(ref.org, ref.namespace, ref.key) as held:
-        if not held:
+    async with _state_lease(ref.org, ref.namespace, ref.key) as leased:
+        if not leased:
             raise OverloadedError("the catalogue's state is busy", retry_after_s=int(STATE_WAIT_S))
         with sequential_reads():
             state = await store.read_state(ref.org, ref.namespace, ref.key) or CatalogState()
@@ -261,8 +261,8 @@ async def _rewrite(
     """The state `change` makes of one state row, or of `first` when there is none,
     written under its state lease; None, writing nothing, when the lease stays busy, there
     is neither or nothing changes."""
-    async with _state_lease(org, namespace, key) as held:
-        if not held:
+    async with _state_lease(org, namespace, key) as leased:
+        if not leased:
             return None
         with sequential_reads():
             state = await store.read_state(org, namespace, key) or first
@@ -355,8 +355,8 @@ async def _missed(org: str, ns: str, key: str, now: datetime, refresh_s: int) ->
     removes it, retire every live record of its origin as of its removal time before the
     state says so, so a failed retirement is tried again by the next pass and no record's
     window ends after the catalogue's. 1 when it was marked removed."""
-    async with _state_lease(org, ns, key) as held:
-        if not held:
+    async with _state_lease(org, ns, key) as leased:
+        if not leased:
             return 0
         with sequential_reads():
             state = await store.read_state(org, ns, key)
@@ -407,8 +407,8 @@ async def confirm(
     BackendUnavailableError when the audit row's insert fails, nothing confirmed, with
     no `retryable` of its own since a failed insert may still have written the row."""
     key = domain.catalogue_key(source_name, operation)
-    async with _state_lease(org, namespace, key) as held:
-        if not held:
+    async with _state_lease(org, namespace, key) as leased:
+        if not leased:
             # Before the state is read or anything is written: a resend is safe on this
             # op, which is not idempotent.
             raise OverloadedError(

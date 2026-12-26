@@ -183,11 +183,15 @@ async def test_a_write_that_is_no_snapshot_retires_nothing(records: Retiring) ->
 async def test_a_snapshot_that_holds_every_partition_writes_and_retires_nothing(
     records: Retiring,
 ) -> None:
+    """Fails when a snapshot that holds every partition it names skips the read of the
+    origin's live records: only that read finds a partition the state never counted."""
     await records.snapshot(_in("eu", "api"))
     records.events.clear()
     result = await records.snapshot(_in("eu", "web"), ["eu"])
     assert (result.written, result.retired) == (0, 0)
     assert records.writes() == [] and records.live() == {"api": "eu"}
+    pages = [e[1] for e in records.events if e[0] == "live_of_origin"]
+    assert pages == [("", ek.PUT_ROWS_MAX)]
 
 
 async def test_a_held_partition_and_a_grown_one_past_the_record_bound_still_apply(

@@ -129,7 +129,8 @@ class LiveCatalogueConfirmOutput(BaseModel):
     accepted_rows: int
     # The held count the confirmation accepts.
     proposed_rows: int
-    # An estimate of the records the next refresh retires; that refresh decides.
+    # An estimate of the partition's records the next refresh retires, other partitions'
+    # not counted; that refresh decides.
     would_retire: int
     # Send this back as `preview_sha256` to confirm; it changes with the proposal or the
     # accepted count.

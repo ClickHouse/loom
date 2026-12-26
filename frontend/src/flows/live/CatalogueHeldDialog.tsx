@@ -50,12 +50,11 @@ function refusedPreview(e: unknown): Preview | null {
   };
 }
 
-/** Whether the rows read again still hold the partition; null when the read failed or no
- *  longer shows the catalogue, which says nothing of the confirmation. */
+/** Whether the rows read again still hold the partition. */
 function stillHeld(rows: readonly LiveSourceRow[] | null, held: HeldPartitionRef): boolean | null {
-  const card = rows?.find((r) => r.name === held.source)?.catalogues?.find((c) => c.operation === held.operation);
-  if (!card) return null;
-  return card.partitions.some((p) => p.name === held.partition && Boolean(p.held));
+  if (rows === null) return null;
+  const card = rows.find((r) => r.name === held.source)?.catalogues?.find((c) => c.operation === held.operation);
+  return Boolean(card?.partitions.some((p) => p.name === held.partition && p.held));
 }
 
 export function CatalogueHeldDialog({
