@@ -10,8 +10,8 @@ flight under another key, gives up while the server still runs that batch's firs
 or continues batches cut another way, a stopped import counts or reports a batch its
 checkpoint does not record, a checkpoint of another import (another server, identity or
 cut of the file) is taken for this one, or blocks it once finished or with no batch
-recorded, a row is stored twice or without its tags, sensitivity, valid_at and source
-trace, a valid_at is sent in a form the server reads as another time, a time the op
+recorded, a row is stored twice or without its tags, sensitivity, valid_at, source trace
+and labels, a valid_at is sent in a form the server reads as another time, a time the op
 refuses is sent, a row with a valid_to or a label field is written by a server that
 drops it, a repeat
 the op reads as the same entry stops the file, a row holding a credential or a row's text
@@ -1127,6 +1127,52 @@ def test_a_server_that_drops_a_label_field_stores_nothing(
     code, _, err = _import(capsys, _write(tmp_path / "store.jsonl", _labelled(450)))
     assert code == 1 and "not applied by this server: labels" in err
     assert all(body["dry_run"] for body, _ in server.sent) and not server.stored
+
+
+def _varied(n: int) -> list[dict[str, Any]]:
+    """`n` rows with tags, each with labels of its own in turn: none, `[]`, one namespace,
+    two namespaces."""
+    kinds: tuple[dict[str, Any], ...] = (
+        {},
+        {"labels": []},
+        {"labels": ["eng"]},
+        {"labels": ["eng", "ops"]},
+    )
+    return [{**row, **kinds[i % len(kinds)]} for i, row in enumerate(_plain(n))]
+
+
+def _stored_once_with_their_labels(server: _Server, rows: list[dict[str, Any]]) -> None:
+    assert len(server.stored) == len(rows) and set(server.stored.values()) == {1}
+    for row in rows:
+        assert server.rows[import_key(row["value"])].get("labels") == row.get("labels")
+
+
+def test_each_row_of_a_batch_keeps_its_own_labels(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the rows of one batch are sent under one label list, or a row's labels
+    are dropped or given to another row."""
+    rows = _varied(450)
+    server = _wired(monkeypatch, tmp_path, _Server())
+    assert _import(capsys, _write(tmp_path / "store.jsonl", rows))[0] == 0
+    _stored_once_with_their_labels(server, rows)
+
+
+def test_a_kill_after_a_commit_resumes_with_each_rows_labels(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a resumed import sends labelled rows again without their labels, or
+    stores a row of the batch it sends again twice."""
+    rows = _varied(450)
+    server = _wired(monkeypatch, tmp_path, _Server())
+    path = _write(tmp_path / "store.jsonl", rows)
+    _kill_after(monkeypatch, 1)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    assert _checkpoint(path)["next_batch"] == 1
+    assert _import(capsys, path, "--resume")[0] == 0
+    _stored_once_with_their_labels(server, rows)
+    assert _checkpoint(path)["complete"] is True
 
 
 @pytest.mark.parametrize("mode", [(), ("--dry-run",)], ids=["run", "dry run"])

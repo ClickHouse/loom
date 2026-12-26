@@ -425,6 +425,7 @@ _FLAG_KEYS = (
     "require_audience",
     "companion_writer",
     "declares_derivation",
+    "isolates_contexts",
     "unknown",
     "delegation",
 )

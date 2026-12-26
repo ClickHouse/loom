@@ -634,6 +634,17 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
+## A first-run window on a worker's source
+
+Upgrade the source workers before setting `backfill_days` on a source whose reader
+follows moves. A worker release that sends no `moved_from` reports gone the listed copy
+of a document it finds moved to an id with no copy and last changed before the window:
+the upload answers `unchanged`, the copy is removed, and the window keeps the document
+out from then on, upgraded worker or not. A window on any other source needs nothing of
+the workers: a release that does not read the claim's `item_floor` fetches every item,
+and the server keeps out what the window does
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 850).
+
 ## Source worker settings
 
 A source worker sends a turn's uploads in batches of up to 500
@@ -1261,12 +1272,34 @@ shadow's chunks alone. Every other document chunk's vector is in its coded copy,
 `loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
 and the index and cluster builds read it.
 
-- **Before the upgrade.** Migration 441 (`441_chunk_vectors_in_copy.sql`) refuses while
-  a namespace that holds chunk vectors has no complete copy, and names the first ones.
-  The previous release's `knowledge_vector_index` worker fills them in the background,
-  the most searched first. Run `loom doctor` on the previous release until its
-  `vector_copy` line passes (`N of N namespaces ready`), then upgrade. A refused
-  migration leaves the previous release serving.
+- **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
+  the runner copies into `loom.chunk_ivf`, inside ClickHouse, about twenty thousand
+  chunk rows a statement, the vectors of every namespace whose copy is not complete.
+  From 1.4, whose releases keep no copy, that is every chunk vector no erasure stamped,
+  a retired version's too. A coded copy takes vectors of its codec's width alone: the
+  run leaves out a chunk vector of another width, an earlier model's that no search
+  reads, and says how many. The first boot lasts about as long as ClickHouse takes to
+  read `chunks.embedding` once and write it again: on a 32-core server shared with other
+  work, 15 to 40 seconds per GiB of 3,072-dimension vectors this query reports, spread
+  over six monthly partitions, with the database `LOOM_CH_DATABASE` sets in place of
+  `<LOOM_CH_DATABASE>`:
+
+  ```sql
+  SELECT formatReadableSize(sum(data_compressed_bytes)) FROM system.parts_columns
+  WHERE active AND database = '<LOOM_CH_DATABASE>' AND table = 'chunks'
+    AND column = 'embedding'
+  ```
+
+  `loom migrate --dry-run` says how many namespaces the run copies and how many chunk
+  vectors they hold, and the run prints a line per million rows it copied. More
+  partitions of `loom.chunks` and many small namespaces take longer than the size alone
+  says: a statement reads some rows past its range in every part it reaches, and each
+  namespace takes an insert of its own. A run stopped part way copies only what is still
+  missing when it runs again. Where the copy may pass the startup probe's 15 minutes
+  (`probes.startup`), run the new build's `loom migrate` before it starts, as step 6 of
+  [the full stop](#the-full-stop-from-14) says, or raise
+  `probes.startup.failureThreshold`: a pod the probe stops keeps what it copied, but the
+  rollout waits through its restarts.
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.
@@ -2590,8 +2623,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check
    does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns. Put the database `LOOM_CH_DATABASE` sets in place of
-   `<LOOM_CH_DATABASE>`:
+   per 100 million turns, and the first boot copies every document chunk's vector into
+   its coded copy ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy)). Put the database
+   `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
    ```sql
    SELECT sum(rows) FROM system.parts
@@ -2741,7 +2776,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    learnings queue, the conversation threads, the messages' saved state, the knowledge
    reports and the corrections among them; a boot would do both under the startup probe's
    budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
-   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   messages, naming `loom migrate`. Under either authority, where the copy of the document
+   vectors may pass the startup probe's 15 minutes ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy) sizes it), run the new build's
+   `loom migrate` first too, with the chart as `new_job loom-migrate 'loom migrate'`
+   (`new_job` is defined in step 2 of the [upgrade procedure](#upgrade-procedure)), while
+   every 1.4 process stays stopped. No sync state is read before their copy ends (rules 322,
    370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
    give the queries that size the sync states, the learnings queue, the knowledge reports
    and the corrections). The copy of the working-memory blocks and the conflict allowlist
@@ -3570,7 +3610,8 @@ such erasure again once the newer build serves alone
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
-([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
+([labels](../architecture/labels.md#rolling-upgrades)). `namespace.set` and
+`collection.set` store a default label;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
 While any row carries a `reach_removed` entry, do not roll back past the build whose every

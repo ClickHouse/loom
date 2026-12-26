@@ -82,7 +82,9 @@ from server.memory.api.models_loom_search import (
     LiveRowHit,
     LiveSearchHit,
     LiveSearchResults,
+    MemoryFilter,
     SearchInput,
+    memory_filter,
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import private_notes, served_reads
@@ -121,6 +123,7 @@ from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.serve_line import drop_off_line_search_hits
 from server.memory.app.served_superseded import replaced_facts
+from server.memory.app.type_filter import EntityTypesUnread, OntologyUnread
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
@@ -565,10 +568,13 @@ async def _published_knowledge(
         return knowledge
 
 
-# The section of a leg `reviewed_only` did not run. Its plane records no review by another
-# person, so the leg is not started: the answer names the section instead of serving it
-# unfiltered.
-NOT_SEARCHED: dict[str, Any] = {"results": [], "skipped": "reviewed_only"}
+def not_searched(narrowed: MemoryFilter) -> dict[str, Any]:
+    """The section of a leg a memory filter did not run. Its plane records no review by
+    another person or entity type, so the leg is not started: the answer names the section
+    and the filter instead of serving it unfiltered."""
+    return {"results": [], "skipped": narrowed}
+
+
 # The section of a corpus the request's `sections` left out.
 NOT_SELECTED: dict[str, Any] = {"results": [], "skipped": "sections"}
 
@@ -587,14 +593,18 @@ def _conversations_section(conv: ConversationSearchOutput) -> dict[str, Any]:
     return {**conv_dump, "results": conv_hits}
 
 
-def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> None:
+def _raise_fatal(results: Iterable[SectionResult], *, input: SearchInput) -> None:
     """Raise the first section error that is the call's answer rather than its section's:
-    a query too long to embed, a refusal of the memory leg under `reviewed_only`, or a
+    a query too long to embed, a refusal of the memory leg under a memory filter
+    (`memory_filter`), its unread vocabulary or entity types under `entity_type`, or a
     cancellation."""
+    narrowed = memory_filter(input) is not None
+    unread = (OntologyUnread, EntityTypesUnread) if input.entity_type is not None else ()
     for error in (r.error for r in results if r.error is not None):
         if (
             isinstance(error, VectorInputTooLargeError)
-            or (reviewed_only and isinstance(error, ValidationError))
+            or (narrowed and isinstance(error, ValidationError))
+            or isinstance(error, unread)
             or not isinstance(error, Exception)
         ):
             raise error
@@ -659,6 +669,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=plan.input.reviewed_only,
+        entity_type=plan.input.entity_type,
         include_superseded=plan.input.include_superseded,
         since=plan.input.since,
         until=plan.input.until,
@@ -845,7 +856,7 @@ class _KnowledgeSection:
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
         # Its plane records no review by another person; it applies every literal filter.
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
         if plan.instants is not None and plan.knowledge_at is None:
             return _skipped(self.name, "not_at_record_time")
@@ -966,7 +977,7 @@ class _ProfileSection:
     name = "profile"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
         return (
             time_skip(self.name, plan)
@@ -1003,7 +1014,7 @@ class _ConversationsSection:
     name = "conversations"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
         if (skipped := time_skip(self.name, plan)) is not None:
             return skipped
@@ -1031,7 +1042,7 @@ class _TrackerSection:
     name = "tracker"
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
-        if plan.input.reviewed_only:
+        if memory_filter(plan.input) is not None:
             return _skipped(self.name, "filtered_out")
         if (skipped := time_skip(self.name, plan)) is not None:
             return skipped
@@ -1227,7 +1238,8 @@ def _unserved(plan: SearchPlan, result: SectionResult | None) -> dict[str, Any]:
     if result is None:
         return dict(NOT_SELECTED)
     if result.value is None:
-        return dict(NOT_SEARCHED) if plan.input.reviewed_only else {"results": []}
+        narrowed = memory_filter(plan.input)
+        return not_searched(narrowed) if narrowed is not None else {"results": []}
     return dict(result.value)
 
 
@@ -1251,9 +1263,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     sections then stop `PUBLICATION_RESERVE_S` before the deadline, so one that runs to
     it leaves the check its time.
 
-    Under `reviewed_only` the memory section alone runs, with the field, so its check
-    filters the rows before the cut; the others report themselves skipped, and
-    knowledge, profile and conversations answer `NOT_SEARCHED`. A refusal of the
+    Under `reviewed_only` or `entity_type` the memory section alone runs, with the field,
+    so its check filters the rows before the cut; the others report themselves skipped,
+    and knowledge, profile and conversations answer `not_searched`. A refusal of the
     memory leg is raised, since a section error would read as an empty filtered answer;
     so are a query too long to embed and a cancellation.
 
@@ -1264,7 +1276,6 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     leading home fact withholds none of the turns a search for exact text found."""
     # The source access of a read of mirrored items, None for any other read.
     mirrored = plan.knowledge[1] if plan.knowledge and plan.knowledge[1].marked else None
-    reviewed_only = plan.input.reviewed_only
     sections_deadline = deadline if mirrored is None else Earlier(deadline, PUBLICATION_RESERVE_S)
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
     # The knowledge section's renders recheck one page, whose asks they count together.
@@ -1275,14 +1286,14 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         permission_recheck.one_page(),
     ):
         results = {r.name: r for r in await run_sections(plan, sections_deadline)}
-        _raise_fatal(results.values(), reviewed_only=reviewed_only)
+        _raise_fatal(results.values(), input=plan.input)
         knowledge = results.get("knowledge")
         if mirrored is not None and knowledge is not None and knowledge.leg.state in SERVED_STATES:
             (first, sources), read = knowledge.value, mirrored
             knowledge = await finish_section(
                 knowledge, lambda: _knowledge_result(first, read, plan, sources), deadline
             )
-            _raise_fatal([knowledge], reviewed_only=reviewed_only)
+            _raise_fatal([knowledge], input=plan.input)
             results["knowledge"] = knowledge
         if knowledge is not None and knowledge.leg.state in SERVED_STATES:
             # The copies the documents leg's reads left out for their state, and the chunks

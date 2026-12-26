@@ -11483,10 +11483,22 @@ in ClickHouse as before.
      column list and its record writes keep only the keys its schema names. The erasure
      stamp of N empties `speaker` and `speaker_keys` with the quotes, and the census of N
      counts an edge holding either, and the proposals of a namespace and of a user's
-     documents; N-1 writes neither, so it leaves none behind. **Rollback**: the columns
-     and the table stay and are ignored; an older build serves the people tags as plain
-     tags, and its write with tags replaces the whole list. The mixed-version gate does
-     not check this rule.
+     documents; N-1 writes neither, so it leaves none behind. A decision's next write on N
+     (`decision.record`, `decision.outcome`, a `decision.review` correction) replaces a
+     client's tag stored under the two prefixes with the people tags of the record it
+     writes. `decision.record` writes the people keys only after `decision_gates` says
+     every live server runs migration 298 and migration 445 (rule 887), since an older
+     build's person erasure would leave them, and `revision` only after rule 900's mark;
+     before that it stores no people key and refuses a call that sends `owner`, `due` or
+     `evidence` with 503 `OVERLOADED`, reason `rollout_incomplete`, retry in 30 seconds,
+     writing nothing. A build without the three request fields stores none of them and
+     names them in `ignored_args`; once the people keys are written, its
+     `decision.outcome` of a record keeps every key its decision schema names.
+     **Rollback**: the columns and the table stay and are ignored; an older build serves
+     the people tags as plain tags, and its write with tags replaces the whole list. The
+     mixed-version gate checks the people fields (`decision_people_across`): N-1 names an
+     owner in `ignored_args`, N refuses one while N-1 lacks migration 445 and otherwise
+     stores it, and N-1's outcome keeps it.
 
 538. **A Slack source's follow item** (`299_slack_follow_gate.sql`, no statement;
      `SLACK_FOLLOW_MIGRATION`). N-1 reads every item of a Slack source as a channel item:
@@ -20594,12 +20606,15 @@ in ClickHouse as before.
      `backfill_days` and the upload's `moved_from` are additive. A worker that does not
      know the floor fetches every item and the put keeps it out; it sends no
      `moved_from` either, so it reports gone the listed copy of a document it finds
-     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
-     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
-     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
-     writes no `backfill_days` and so clears the window; none happens once the gate
-     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
-     fails on the unreadable controls and stores nothing, and N-1 refuses
+     moved before the window, whose upload answers `unchanged`. That copy is removed,
+     and the window keeps the document out from then on, so the source workers are
+     upgraded before a window is set on a source whose reader follows moves
+     ([upgrades](../operations/upgrades.md#a-first-run-window-on-a-workers-source)). N-1
+     keeps nothing out by a window, names `moved_from` in a put's `ignored_args` and
+     ignores it in a `put_batch` entry. An N-1 write of the source's controls row (its
+     secret policy) writes no `backfill_days` and so clears the window; none happens
+     once the gate passes. Rolled back to N-1 with retention set on such a source, N-1's
+     put of it fails on the unreadable controls and stores nothing, and N-1 refuses
      `set_retention` on it (`not_governable`), so a namespace admin turns the retention
      off on N before the rollback; a window alone is ignored.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
@@ -21429,12 +21444,25 @@ in ClickHouse as before.
 
 881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
      reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
-     `vector_copy.VECTORS_IN_COPY_MIGRATION`): the runner applies the migration only
-     once every namespace that holds chunk vectors has a `ready` copy of their model
-     (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
-     back-fill writes, in Postgres under the Postgres authority), and otherwise refuses,
-     naming the first ones, while N-1 serves on. N reads the vectors of every namespace
-     but a derived shadow from the copy, whatever its row says, as N-1 reads every
+     `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
+     runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
+     stamped, a retired version's too, of every namespace that holds chunk vectors and
+     has no `ready` copy of their model (`prechecks.copy_backfill_complete`, which reads
+     the `copy/documents` rows N-1's back-fill writes, in Postgres under the Postgres
+     authority). A coded copy takes vectors of its codec's width alone, so a chunk vector
+     of another width, an earlier model's that no search of the serving model reads, is
+     left out and counted in the run's output. An N-1 that writes copy rows serves on
+     meanwhile, and a key its back-fill copies too is read once. An erasure N-1 runs
+     waits for no statement of the fill, which records no start
+     (`saga_steps.wait_out_copy_fill` waits for the back-fill's): a statement that read a
+     chunk row before the erasure stamped it can write its copy row after the erasure's
+     copy step, the saga's final census, which counts `loom.chunk_ivf`, fails the saga on
+     that row so its next run deletes it, and the census of `loom erasure-re-verify`
+     counts one written after that. Only an unreleased build has the back-fill. From 1.4,
+     whose builds keep no copy, the runner copies every chunk vector, and nothing serves
+     meanwhile, so no chunk is written without its copy row and no erasure runs: the
+     first release after 1.4 is a full stop. N reads the vectors of every namespace but a
+     derived shadow from the copy, whatever its row says, as N-1 reads every
      `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
      erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
@@ -21468,11 +21496,11 @@ in ClickHouse as before.
      chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
      point needs an embedding rebuild of the affected namespaces, and a rollback to a
      build before N-1, which ranks `chunks.embedding`, is not supported.
-     `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
+     `tests/unit/test_copy_fill_before_migration.py` checks the fill,
      `tests/unit/test_chunk_copy_writes.py` the write gate,
      `tests/unit/test_chunk_vector_clear.py` the clear pass,
      `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
-     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the precheck
+     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the fill
      under the Postgres authority and the clear on a plain column, and
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
@@ -21759,6 +21787,139 @@ in ClickHouse as before.
      wrote for such a call as rows of another call, and keeps the undeclared arguments in
      the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
      mixed-version gate does not check this rule.
+
+894. **A search reads a graph only once every replica has loaded it** (no migration; the
+     `warm` key of a `build` row's `detail`; the live setting
+     `vector_index_read_timeout_ms`, which replaces the fixed one-second graph read
+     limit; `SEARCH_HOLD_SECONDS` from 31 s to 35.25 s): N's build pass warms each ready
+     index's graphs on every replica and records each replica that answered under
+     `warm`, and N's search reads a graph only while every replica has an entry newer
+     than its start
+     ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). N-1
+     ignores `warm`, keeps it when it writes the row again from the detail it read, and
+     reads a graph whenever the row is `ready`, as before. A `ready` row with no `warm`
+     entries, as every row is before the first pass on N, is read by N's searches as
+     cold: they scan every `hnsw` namespace until that pass warms its graphs, which
+     waits as long as an N-1 process holds the build lease, up to the whole worker
+     rollout. N-1 does not drop `warm` when it turns searches to the scan for a swap, so
+     a swap N began and N-1 completes keeps the entries of the graph it replaced, and
+     N's searches can read the new graphs before every replica has loaded them, until
+     N's next pass warms them. Such a read is bounded by `vector_index_read_timeout_ms`
+     and answered by the scan, never with a wrong row. N waits 35.25 s after a row a
+     search may trust before a drop, to cover the longest graph read the setting allows,
+     where N-1's build, its erasure step and its swap wait 31 s. So while an N-1 process
+     holds the build lease or runs an erasure, keep `vector_index_read_timeout_ms` at or
+     below its default 1,000 ms: a longer N read could still run when N-1 drops the
+     partition it reads, which costs that search its graph and answers it by the scan,
+     never with a wrong row. N names `cold` in `vector_index_skipped` and in
+     `coverage.legs[].tier`, and `warming` and `replicas` in the vector search status;
+     N-1 answers none of them. A rollback leaves `warm` in the rows, which N-1 does not
+     read. `tests/unit/test_vector_index_warm.py` checks the hold against the setting's
+     bound, `tests/unit/test_vector_index_worker.py` that a pass warms a row with no
+     entries, and the mixed-version gate does not check this rule.
+
+895. **`memory.list` with `deleted_only` marks the deleted rows whose whole text is refused**
+     (no migration, no stored form; a wire field added: `restore_refused` on a list entry).
+     For a caller who holds the role `memory.restore` needs on the namespace, in a read not
+     narrowed to a user, a session or an audience, N marks the deleted entries whose whole
+     text the refusal policy of their user holds as a deleted value, and N's dashboard
+     shows such a row in Recently deleted with **Restore** unavailable and the reason
+     before any press. The mark comes with every entry and is never named in `fields`,
+     which an N-1 replica would refuse by name. N-1 answers without the mark, whoever asks,
+     and N's dashboard reads an entry without it as not checked: a page an N-1 replica
+     answered keeps the days left "unless its text is refused" beside an enabled
+     **Restore**, and says the text is refused once `memory.restore` refuses the press, as
+     N-1's dashboard does for every such row. `memory.restore` decides on both builds, so
+     the window admits no restore that a deletion refuses. N-1's SDKs and dashboard ignore
+     the field. The mark is read from the refusal policy both builds write and nothing is
+     stored for it, so rows deleted before the upgrade are marked too and a rollback leaves
+     nothing behind. `tests/unit/test_memory_list_restore_refused.py` and
+     `frontend/src/views/recent/DeletedMemoryFooter.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
+896. **An appended turn's vector follows the answer** (no migration;
+     `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
+     `conversation.append` answers once the message row is stored, with `not_indexed`
+     `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.
+     A client built from the closed enum of `not_indexed` reads `pending` once regenerated,
+     and an older Rust client fails to parse N's append answer, though the turn is stored.
+     N's walk embeds a turn either build left without a vector, as N-1's own replayed import
+     would; N-1 runs no such worker. A rollback leaves the worker's `loom.worker_status`
+     rows, which N-1 does not read; a turn N appended whose vector had not landed is found
+     by its words, and a re-sent `conversation.import` embeds it.
+     `tests/unit/test_conversation_append.py` and
+     `tests/unit/test_conversation_embed_repair.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+897. **`memory.search` and `search.query` filter by entity type** (no migration; no stored
+     form; `entity_type` added to both inputs and `type_check` to the memory answer). N
+     serves only the memory rows naming an entity of the asked type or a subtype, and
+     `search.query` then searches no other corpus. N-1 does not know the field: it answers
+     hits of every type and names `entity_type` in `ignored_args`, which the SDKs raise as
+     `NotAppliedError`, `loom memory-search` and the Memories page show as not applied.
+     A page N parked for a typed search holds typed rows only and names the type: N-1
+     serves it as parked, and N refuses a later page sent with another type. A page N-1
+     parked names none, so N refuses a later page of it sent with a type. Nothing is stored
+     in another form, so a rollback needs no step. `tests/unit/test_memory_search_entity_type.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+898. **A document index row carries its chunk's time and retention stamps, and expires
+     with it** (`448_vector_index_retention.sql`: `created_at` and the three stamps on
+     `loom.chunk_vectors` and `loom.chunk_vectors_staging`,
+     `materialize_ttl_recalculate_only` on those and on the memory index's tables, and
+     `ttl_only_drop_parts` on both staging tables; `IndexSpec.stamped_migration`): N
+     writes each index row with its chunk's `created_at` and stamps, and its retention
+     pass gives both tables the TTL of `loom.chunks` without the warm tier. N-1 writes
+     index rows without those columns, so a row it writes holds the time of its insert
+     and no stamp, and expires no earlier than its chunk. So a build N begins while
+     `loom.instances` holds a live process below migration 448 writes no `stamped` mark,
+     and once none is live N builds again, once, each ready index of a namespace whose
+     chunks expire that lacks the mark (the count's reason `unstamped`); its graph serves
+     until the new one moves in. N-1 refuses `hnsw` for a namespace whose chunks expire
+     and N does not: an index set through N during the rollout is built again that way.
+     N's audit builds an index again when it counts rows more than twice
+     `merge_with_ttl_timeout` past their expiry (the reason `expired`); N-1 counts none,
+     and a walk N-1 left in a `build` row holds counts without `expired`, which N's walk
+     adds its own to. A rollback needs no step: N-1 neither reads nor writes the
+     columns, and the TTL stays on the index tables. N-1's retention pass has no target
+     for them, so while a release below this one reconciles retention, during the
+     rollout or after a rollback, a change to the chunk window reaches `loom.chunks` and
+     not the index tables: until N reconciles again, an index row can expire on the old
+     window before its chunk, and the hourly audit copies back what that drops.
+     `tests/unit/test_vector_index_worker.py` checks both rebuilds and a walk N-1 left,
+     `tests/unit/test_vector_index_retention.py` that the build names the migration that
+     adds the columns, and the mixed-version gate does not check this rule.
+
+899. **A commit that waits on a full dependents scan record fails with its own kind** (no
+     migration, no wire change). N records the wait in the ingest tier's health record as
+     kind `dependents_backlog` with its fix, and `code.index_status` warns of it; N-1
+     records the same wait as kind `unknown` with the error `RuntimeError`. N-1 counts N's
+     record as `unknown` (shared) in its fleet gauges. Its `code.index_status` and
+     `code.repos` show the fix N stored, and its `code.index_status` does not warn, while
+     its `code_tier_failing` problem (`/v1/health`, the dashboard, `loom doctor`) builds the
+     fix again from the kind, so it shows the unknown kind's fix with `dependents_backlog`
+     as the reason. N's next failing pass writes the kind again over N-1's. A rollback needs
+     no step. `tests/unit/test_code_tier_health.py` and `tests/unit/test_code_status_ops.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+900. **A decision record carries the key's revision only once every process stamps it**
+     (`449_decision_revision_gate.sql`, no statement; `DECISION_REVISION_MIGRATION` in
+     `server/memory/domain/decision_schema.py`). N's decision write (`decision.record`,
+     `decision.outcome`, a `decision.review` correction) stores `revision` in the record:
+     the key's revision plus one, read from its record history before the row and record
+     writes; two writes at one key at once can read the same revision and store the same
+     one ([decision lineage](decision-lineage.md)). N-1, which may already hold the key in
+     its decision schema (rule 537), writes a record with no revision from
+     `decision.record` and one with the revision of the record it replaces from
+     `decision.outcome`, so neither raises the key's revision, and a stamp of N beside
+     them would repeat or skip one. So N stamps nothing until `machines.fleet_at` says
+     every live process runs migration 449 (`decision_gates.revision_ready`), and until
+     then the key's revision is the count of its records, as N-1 reads it. **Rollback**:
+     records N stamped keep their revision; N-1's later records leave the key's revision
+     where N's last stamp put it, and N's next write after the roll-forward raises it by
+     one. `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
+     file, and `tests/unit/test_decision_ops.py` checks that a write before it stamps
+     nothing; the mixed-version gate does not check this rule.
 
 ## What checks them
 

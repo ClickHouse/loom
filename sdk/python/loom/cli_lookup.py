@@ -4,6 +4,7 @@
   loom lookup callers Parser.parse_args
   loom lookup outline src/cli/parser.py --namespace code-api
   loom lookup paths "where are command options parsed?"
+  loom lookup preview "where are command options parsed?"
 
 `paths QUESTION` asks `code.search` for the first five distinct files among its
 first eight hits. It prints one repository-relative path per line in rank order.
@@ -11,6 +12,15 @@ Run it in a checkout with an indexed origin or name a repository with `--namespa
 It refuses the default namespace (`-`). No hits or an abstention means no paths
 and exit 4. Check standard error for incomplete results, uncertain matches or
 a failing or stale index. Use `--json` for the search answer and its trace.
+
+`preview QUESTION` asks once for up to three files under the same rules. Each
+path stands alone on a line. The next line gives the full hit range, such as
+`lines 175-340`. Below it are up to three numbered opening lines verified
+against the indexed file. Long lines can be missing.
+Use the file's `code.read expected_commit` hint to read more at that revision.
+One hint at the end applies to all files. A location alone says `[location only]`.
+Tabs and other nonprinting characters in source are escaped. Use `--json` for
+the original text.
 
 `def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their
 source, and prints each as `path:line  name(parameters)`. `callers NAME` asks
@@ -85,6 +95,12 @@ from loom.cli_default_namespace import code_agent
 from loom.cli_docs import checkout_repository, in_repository_org
 from loom.cli_repo_groups import _mappings
 from loom.errors import NotFound
+from loom.file_selection import (
+    definition_request,
+    preview_opening,
+    preview_request,
+    repository_path,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -125,15 +141,6 @@ _NO_OUTLINE = {
     "not_covered": "the index does not hold that file",
     "no_match": "the index could not read that file's declarations",
 }
-# `def` prints places: the source, the examples, the history, the linked memories and
-# the lead block are not asked for.
-_PLACES_ONLY = {
-    "include_body": False,
-    "include_history": False,
-    "include_examples": False,
-    "include_lessons": False,
-    "lead": False,
-}
 # `callers` prints the calls of the definition named: no other edge kind, and no walk
 # widened to the overrides of a base declaration.
 _CALLS_ONLY = {"edge_kinds": ["calls"], "include_ambiguous": False, "include_lessons": False}
@@ -152,6 +159,12 @@ def add_parser(sub: Any) -> None:
         ("callers", "NAME", _NAME_HELP, "print the call sites of NAME"),
         ("outline", "PATH", _PATH_HELP, "print the file's declarations"),
         ("paths", "QUESTION", "a question about the code", "print up to five ranked file paths"),
+        (
+            "preview",
+            "QUESTION",
+            "a question about the code",
+            "show verified lines or locations in up to three files",
+        ),
     ):
         k = kinds.add_parser(name, help=text, description=text)
         k.add_argument("target", metavar=target, help=what)
@@ -320,10 +333,31 @@ def _paths(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str
     return paths, notes, 0
 
 
+def _preview(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
+    paths, notes, code = _paths(answer, target)
+    rows = _mappings(answer.get("results"))
+    output: list[str] = []
+    shared = bool(rows) and all(row.get("next") == rows[0].get("next") for row in rows)
+    for row in rows:
+        lines = preview_opening(row)
+        if lines is None:
+            return [], ["loom lookup preview: invalid preview in search answer"], 1
+        output.append(row["path"])
+        output.append(f"lines {row['start_line']}-{row['end_line']}")
+        output.extend(lines)
+        if not lines:
+            output.append("[location only] code.read")
+        elif not shared:
+            output.append(row["next"])
+    if shared and rows[0]["next"] != "code.read":
+        output.append(rows[0]["next"])
+    return output if paths else [], notes, code
+
+
 _Render = Callable[[Mapping[str, Any], str], tuple[list[str], list[str], int]]
 # For each lookup: its op, the request it sends for a target, and how its answer prints.
 _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
-    "def": ("code.symbol", lambda t: {"name": t, **_PLACES_ONLY}, _definitions),
+    "def": ("code.symbol", definition_request, _definitions),
     "callers": ("code.callers", lambda t: {"name": t, **_CALLS_ONLY}, _callers),
     "outline": ("code.outline", lambda t: {"path": t, "include_lessons": False}, _outline),
     "paths": (
@@ -337,6 +371,7 @@ _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
         },
         _paths,
     ),
+    "preview": ("code.search", preview_request, _preview),
 }
 
 
@@ -366,25 +401,23 @@ async def _source(agent: Agent, namespace: str) -> _Source:
     return _Source(row["namespace"], checkout, str(row.get("git_head") or ""))
 
 
-def _in_scope(source: _Source, answer: Mapping[str, Any]) -> bool:
+def _in_scope(source: _Source, answer: Mapping[str, Any], *, preview: bool) -> bool:
     """A path printed on its own must name one file in the requested repository."""
     rows = answer.get("results")
-    if answer.get("fanout") or not isinstance(rows, list) or len(rows) > 5:
+    if answer.get("fanout") or not isinstance(rows, list) or len(rows) > (3 if preview else 5):
         return False
+    seen: set[str] = set()
     for row in rows:
         if not isinstance(row, Mapping) or row.get("namespace") not in (None, "", source.namespace):
             return False
         path = row.get("path")
         if (
             not isinstance(path, str)
-            or not path.isprintable()
-            or path != path.strip()
-            or path.startswith(("-", "~"))
-            or "\\" in path
-            or ":" in path
-            or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+            or (preview and (path in seen or len(path) > 1024))
+            or not repository_path(path)
         ):
             return False
+        seen.add(path)
         if source.checkout:
             try:
                 _checkout.relative_path(source.checkout, path, cwd=source.checkout.root)
@@ -430,20 +463,29 @@ def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str,
     if source.stands_in:
         return [_DEFAULT_ANSWERED]
     commit = source.commit
-    if lookup == "paths":
+    if lookup in ("paths", "preview"):
         # The index may have advanced since the repository listing.
         commit = str((answer.get("as_of") or {}).get("commit") or "")
-    # git would read a served commit that starts with '-' as an option
-    if source.checkout is None or not _checkout.COMMIT.fullmatch(commit):
+    if source.checkout is None or (lookup != "preview" and not _checkout.COMMIT.fullmatch(commit)):
         return []
-    cited = _cited_paths(lookup, target, answer)
     notes = []
-    moved = _checkout.differing(source.checkout, cited, commit)
-    if moved:
-        notes.append(
-            f"the lines for {_listed(moved)} are from the indexed commit {commit[:10]}; "
-            "this checkout has another version"
-        )
+    revisions: dict[str, list[str]] = {}
+    if lookup == "preview":
+        # A verified file can predate the search head. Compare the revision quoted.
+        for row in _mappings(answer.get("results")):
+            revision = row["next"].partition("=")[2] or commit
+            revisions.setdefault(revision, []).append(row["path"])
+    else:
+        revisions[commit] = _cited_paths(lookup, target, answer)
+    for revision, paths in revisions.items():
+        if not _checkout.COMMIT.fullmatch(revision):
+            continue
+        moved = _checkout.differing(source.checkout, paths, revision)
+        if moved:
+            notes.append(
+                f"the lines for {_listed(moved)} are from the indexed commit {revision[:10]}; "
+                "this checkout has another version"
+            )
     if lookup != "callers" or answer.get("ambiguous"):  # a name to choose: no calls were read
         return notes
     changed = _checkout.changed_files(source.checkout.root, source.commit) or []
@@ -460,6 +502,7 @@ def _of_checkout(source: _Source, lookup: str, target: str, answer: Mapping[str,
 
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     op, request, render = _LOOKUPS[args.lookup]
+    search = op == "code.search"
     target = args.target
     async with code_agent(args, base_url) as agent:
         if not args.org and not agent.transport.has_credential:
@@ -467,10 +510,13 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             print(f"loom lookup: not signed in; {hint}, or pass --org", file=sys.stderr)
             return 2
         source = await _source(agent, args.namespace)
-        if args.lookup == "paths" and source.namespace.strip() in ("", "-"):
-            print("loom lookup paths: name an indexed repository with --namespace", file=sys.stderr)
+        if search and source.namespace.strip() in ("", "-"):
+            print(
+                f"loom lookup {args.lookup}: name an indexed repository with --namespace",
+                file=sys.stderr,
+            )
             return 2
-        if source.checkout is not None and args.lookup != "paths":
+        if source.checkout is not None and not search:
             try:
                 target = _from_root(source.checkout, args.lookup, target)
             except ValueError:
@@ -491,10 +537,15 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             cli_output.print_note_lines(map(_line, _of_checkout(source, args.lookup, target, {})))
             cli_output.report("lookup", e, args)
             return NOTHING
-    if args.lookup == "paths" and not _in_scope(source, answer):
-        print("loom lookup paths: expected paths in the selected repository", file=sys.stderr)
+    if search and not _in_scope(source, answer, preview=args.lookup == "preview"):
+        print(
+            f"loom lookup {args.lookup}: expected paths in the selected repository", file=sys.stderr
+        )
         return 1
     lines, notes, code = render(answer, target)
+    if code == 1:
+        cli_output.print_note_lines(notes)
+        return code
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:

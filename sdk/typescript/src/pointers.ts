@@ -183,6 +183,8 @@ const NOT_SEARCHED_RES = [
   // "which change made X …", "when did X start …": answered from history, not from code
   /\b(which|what)\s+(change|commit|pr|pull request|release|version)\b|\bwhen did\b|\bsince (which|what)\b|\b(introduced|regressed) (by|in)\b/i,
 ];
+const CONTINUATION_RE =
+  /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
 const UNNAMED_CHANGE_RE = /^what would (?:this change|these changes|it) (?:affect|impact)\b/i;
 const NAME = "`?([A-Za-z_]\\w*(?:(?:::|\\.)[A-Za-z_]\\w*)*)`?";
 const END_NAME = "(?=\\s|[?,;]|:(?!:)|\\.(?:\\s|$)|$)";
@@ -209,12 +211,14 @@ const MEMORY_RES = [
 const HOST_NOTICE = "<task-notification>";
 
 /** Whether the hook answers `prompt` with a pointer search. Not a short prompt, a slash
- *  command, a host's notice that a background task ended, thanks, a task over supplied
+ *  command, a host's notice, thanks, a bare continuation, a task over supplied
  *  text only, a literal search, a task about uncommitted work, a question about history
  *  or saved memory, or a question about one named definition. */
 function isSearched(prompt: string): boolean {
   const trimmed = prompt.trim();
   if (trimmed.length < MIN_PROMPT_CHARS || trimmed.startsWith("/") || trimmed.startsWith(HOST_NOTICE)) return false;
+  // searchQuery can strip a second sentence that names the next task.
+  if (CONTINUATION_RE.test(trimmed.replace(/\s+/g, " "))) return false;
   const asked = searchQuery(trimmed);
   if (NOT_SEARCHED_RES.some((pattern) => pattern.test(asked))) return false;
   const query = searchQuery(prompt).slice(0, QUERY_MAX_CHARS);

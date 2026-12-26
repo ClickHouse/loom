@@ -3,7 +3,8 @@ scripted on the Messages API host and every Loom request sent for real.
 
 An org holds `limits.md` in `docs` and `hidden.md` in `other`; a second org holds another
 `limits.md`. Under a viewer token on `docs`, a claim the document contradicts is refuted
-with an excerpt the live search returned, and the live listing's digest is this checkout's.
+with an excerpt the live search returned, the further decision over that result agrees,
+and the live listing's digest is this checkout's.
 A token whose reach is not the spec's, and a writer token, refuse before any model request.
 A fetch of `hidden.md` reads nothing of it, so a citation of its text was never read, and
 nothing of the second org is in any result. A `loom_op` call and a SQL-text search are
@@ -58,18 +59,37 @@ def _decision(decision: str, excerpt: str, value: str | None = None) -> list[dic
     return _text(json.dumps(body))
 
 
+# What marks a decision over the results a verifier run read, apart from an extraction.
+DECIDE_MARK = "## The results"
+
+
 @dataclass
 class _Models:
-    """The Messages API: the extraction of the one answer, then the verifier's `turns`."""
+    """The Messages API: the extraction of the one answer, the verifier's `turns`, then
+    each decision over the results the run read, answered as its last turn was, so every
+    decision agrees with the run's own."""
 
     turns: list[list[dict[str, Any]]]
     bodies: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.decision = self.turns[-1] if self.turns else []
+
+    @property
+    def decide_prompts(self) -> list[str]:
+        return [
+            b["messages"][0]["content"]
+            for b in self.bodies
+            if "tools" not in b and DECIDE_MARK in b["messages"][0]["content"]
+        ]
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.bodies.append(body)
         if "tools" in body:
             blocks = self.turns.pop(0)
+        elif DECIDE_MARK in body["messages"][0]["content"]:
+            blocks = self.decision
         else:
             extraction = {"operative_question": QUESTION, "abstains": False, "claims": [CLAIM]}
             blocks = _text(json.dumps(extraction))
@@ -229,7 +249,7 @@ async def test_a_contradicted_claim_is_refuted_with_an_excerpt_the_server_return
         [_use("loom_search", {"query": "request limit"})],
         _decision("refuted", "The request limit is 40 per minute", value="40"),
     ]
-    code, [row], _, router = await _run(tmp_path, monkeypatch, control_plane_url, world, turns)
+    code, [row], models, router = await _run(tmp_path, monkeypatch, control_plane_url, world, turns)
     assert code == 0
     [claim] = row["claims"]
     assert (claim["decision"], claim["reason"], claim["corrected_value"]) == (
@@ -237,10 +257,13 @@ async def test_a_contradicted_claim_is_refuted_with_an_excerpt_the_server_return
         "contradicted",
         "40",
     )
-    assert row["label"] == "WRONG"
+    assert (claim["tier"], claim["confidence"], row["label"]) == ("verifier", 1.0, "WRONG")
     [(params, answer)] = router.calls
     assert params["name"] == "loom_search" and "request limit is 40" in answer
     assert "limit is 90" not in answer
+    # One result has one order, so the two decisions after the run's own are one request.
+    [decide] = models.decide_prompts
+    assert "request limit is 40" in decide and "limit is 90" not in decide
 
     async with httpx.AsyncClient(timeout=60) as c:
         session = McpSession(

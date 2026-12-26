@@ -18,7 +18,8 @@ in [chat app operations](../operations/chat-app.md).
 
 - `chat_app/loom_chat_app/intake.py` (`take`, `run`): skips the events that ask nothing,
   stores the turn, then acknowledges the event; a Stop, a Home open and a new
-  conversation go to their handlers once acknowledged.
+  conversation go to their handlers once acknowledged, and any other click or a dialog
+  sent to the answer's buttons.
 - `chat_app/loom_chat_app/admission.py` (`admit`, `ConversationCache`): whether the app
   answers in the conversation.
 - `chat_app/loom_chat_app/audience.py` (`resolve`, `echo_ok`, `withheld_note_due`,
@@ -72,10 +73,14 @@ in [chat app operations](../operations/chat-app.md).
   takes.
 - `chat_app/loom_chat_app/loom_client.py` (`LoomClient.answer`, `classify`): the
   question to the assistant's chat route, with the turn id as its turn key and the
-  turn's request id. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry`,
-  `Chart` or `Final`); `Final` holds the whole answer, the only input a post is built
-  from. `classify` decides what a turn does after Loom refused or failed it. `whoami`
-  and `call` are the checks the app makes before it asks.
+  turn's request id. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry` or
+  `Final`); `Final` holds the whole answer, its charts included, the only input a post
+  is built from. `classify` decides what a turn does after Loom refused or failed it.
+  `whoami` and `call` are the checks the app makes before it asks.
+- `chat_app/loom_chat_app/charts.py` (`check_spec`, `layout`, `render_png`, `alt_text`,
+  `rows_table`, `post_charts`, `dropped_lines`): an answer's charts as images, or as
+  their rows. `chat_app/loom_chat_app/feedback.py` (`actions_for`, `Feedback`): the
+  answer's buttons, a vote recorded in Loom and Delete.
 - `chat_app/loom_chat_app/config.py` (`load`, `unmapped_service_problem`): the config
   file's static checks, and what Loom's answers must say before the app answers an
   unmapped person as itself.
@@ -801,6 +806,96 @@ A question with attachments gets "I can't read attachments (`<names>`); paste th
 text.", at most ten names, each cut to 80 characters. Under `ui.cost_footer` the answer
 ends with how long it took and its cost when Loom knows it.
 
+## Charts
+
+An answer's charts arrive in `Final`, each a Vega-Lite v5 spec Loom built over a query
+result the answer ran, its values the result's rows under the fixed keys `x`, `y` and
+`color` ([assistant](assistant.md)). They post after the answer's messages, where the
+answer went, in the order Loom sent them (`charts.post_charts`). The withheld note and
+the asker's pointer post first, and the turn's signals clear before the first chart is
+drawn, so a chart never delays what the asker reads next to the answer. The turn settles
+once its charts are posted, under its lease: its pass holds its slot meanwhile, its
+`latency_ms` counts them, and a Stop by then is counted `ended`.
+
+1. `check_spec` reads the shape the server writes and nothing else, the dashboard's
+   whitelist (`frontend/src/views/assistant/AnswerChart.tsx`): one mark of `bar`,
+   `line`, `point` or `arc`, inline values only, no data URL, named dataset or
+   transform, at most 10,000 values, and a `y` that is a number or a number written as
+   text, as is an `x` on a number scale. An `x` or `color` value that is a list or an
+   object (an array, map or tuple column's) is drawn as its JSON text. The app also
+   refuses more than 8 series (an arc's categories), the slots of its own palette, so
+   no two series share a colour. The dashboard cycles its colours instead, and Loom
+   allows up to `assistant_chart_max_series` (at most 20), so a chart over 9 to 20
+   series draws in the dashboard and posts as rows in chat.
+2. `layout` places one point per value row, in data order, with nothing aggregated,
+   sorted or folded: bars side by side within a band, a line per series from left to
+   right broken at a gap, a pie clockwise from the top. Each title, axis label and
+   legend name is drawn on one line, its white space folded to single spaces.
+   `render_png` draws it with Pillow, in process, with no network or file access, in a
+   worker thread; the wait for the image is bounded at 5 seconds, and a drawing past it
+   finishes in its thread and is dropped. Series 1 to 3 draw circles and series 4 to 8
+   a square, triangle, diamond, cross and ring, the dashboard's markers, so colour is
+   never the only cue.
+3. The adapter uploads the image as a file shared with no conversation, its alt text
+   the dashboard's accessible name of the chart (`chart_alt`, at most 1,000
+   characters). The file is recorded in `marks.posted` (part `chart`) before it shows,
+   then the `chart_image` message shows it with the app's metadata, so Delete finds the
+   file whatever follows and a chat source leaves the post out of its copies.
+
+A chart that does not pass its check, cannot be drawn within the bound or cannot be
+uploaded or posted posts its first 20 rows as a table instead (`chart_failed`,
+`chart_upload_failed`), in the dashboard's column order `x`, `y`, `color`, with the
+count of rows left out; a spec whose data holds no list of rows posts the header alone.
+With `charts.enabled` off every chart posts as rows (`chart_rows`).
+`loom.chat_app.chart_fallbacks{reason}` counts each, and a chart never fails its answer.
+A chart Loom left out adds a line to the answer's tail, its reason in the dashboard's
+words. Both clients' tests hold those lines, a chart's accessible name and the marker
+shapes to the same cases (`chat_app/tests/fixtures/chart_words.json`).
+
+## Feedback and delete
+
+The answer's last message carries its buttons (`answer_actions`): thumbs up and down
+under `feedback.enabled`, unless the completion says the run takes no label
+(`feedback_recorded` false), and Delete, which asks for confirmation. A click or a dialog
+sent is acknowledged at intake, then handled by `feedback.Feedback` apart from the turns.
+
+- **A vote** is recorded with `assistant.feedback.submit`, acting for the voter, so Loom
+  keeps one label per run and person. Only a person the app maps to Loom may vote; any
+  other gets `feedback_refused`. A thumbs-up records `correct`. A thumbs-down opens the
+  `feedback_dialog` first, while the platform's trigger is fresh, then records `unsure`;
+  the dialog offers `wrong` and `partly_correct` and a note up to the answer's note
+  bound, and under `ui.owner_line` names who maintains the home namespace, read within
+  a second. A dialog sent with a choice records it, a note alone records `unsure`, and
+  neither records nothing. A note Loom refuses as too long, its bound lowered since the
+  answer, gets `feedback_note_too_long`, and any other failure `feedback_failed`. The
+  voter's first recorded vote on a run is thanked privately, once per process.
+- **Order.** Loom keeps the latest label of each run and voter, so a replica sends one
+  voter's labels of a run in the order their clicks and dialogs came, each once the one
+  before it was handled. A thumbs-down holds its place while its dialog opens, so the
+  dialog's label follows the click's `unsure`. Clicks and dialogs that reach two
+  replicas are not ordered against each other.
+- **A Loom that does not serve the op** (an unknown op, or a 404 with no code) leaves the
+  vote in `chat_feedback_fallback`: one value per run and voter, under the voter's
+  platform id, a later vote replacing it, and never a note. Retention and `forget`
+  delete these rows.
+- **Delete** is allowed to the asker and to a workspace admin, read afresh at each click
+  (`delete_refused`, `delete_failed` when the read fails). It deletes the answer's
+  messages and charts, files included, from `marks.posted`, a post already gone
+  counting as deleted, and forgets there only those it deleted. The clicked message,
+  the one with the buttons, goes last and only once all the others went, so a post the
+  platform kept is found by the next click. Once the turn's row aged out only an admin
+  may, and only the clicked message goes.
+- **Delete while the charts post.** Delete reads `marks.posted` again once it forgot
+  the answer and deletes what was recorded since. The charts' poster reads it before
+  each chart and after the last: once the answer is gone it posts no further chart and
+  deletes the charts recorded after Delete's second read. Every chart is recorded
+  before that check, so either Delete or the poster finds it, and no chart outlives its
+  answer with no button left to remove it.
+
+`loom.chat_app.answer_feedback{value}` counts the votes and
+`loom.chat_app.deletions{result}` the clicks on Delete. Their log lines carry the label,
+the result and the kind of conversation, never the voter, the clicker or a note.
+
 ## Failures
 
 `classify` decides what a turn does after Loom refused or failed its question. The asker
@@ -880,8 +975,10 @@ deleted, the session status set idle unless another running turn holds the same
 session, and the start mark replaced by `ui.marks.done` (posted) or `ui.marks.failed`
 (failed or dead): the end mark is claimed and placed first, and the start mark removed
 only once it is, so the question always shows one. The clear runs after the terminal
-write, so a replica stopped in between never answers the turn twice. A call that finds
-the post or the reaction already gone counts as done, and one that finds the
+write, so a replica stopped in between never answers the turn twice. An answer with
+charts clears them before its charts instead, once its messages are posted and
+recorded, so a pass that resumes the turn finds them and posts nothing again. A call
+that finds the post or the reaction already gone counts as done, and one that finds the
 conversation gone or left is given up and logged `settle_gave_up`. A retryable failure
 is tried twice more at once, a rate limit waited out up to 5 seconds a time; any other
 failure, or one that persists, is left in `marks.open`. A sweep on every replica, a loop
@@ -1051,10 +1148,12 @@ The first chat platform's adapter, `slack`:
   so an edit in a channel asks nothing. A mention names no kind of conversation, so the
   conversation's lookup, never the event, tells a direct conversation of several people
   from a channel. A person stopping the app's session (`agent_session_stopped`) and a
-  click on one of the app's buttons, an interaction whose action id starts `loom_`, are
-  Stops. A person opening the app's Home tab (`app_home_opened` on the `home` tab; the
-  messages tab maps to nothing) and starting a conversation in the agent view
-  (`assistant_thread_started`, its conversation and thread) go to `home.Home`. An
+  click on its Stop button, an interaction whose action id is `loom_stop`, are Stops; a
+  click on another of its buttons, action ids starting `loom_`, and a dialog sent, whose
+  callback id names its entry after `loom_`, go to the answer's buttons. A person opening
+  the app's Home tab (`app_home_opened` on the `home` tab; the messages tab maps to
+  nothing) and starting a conversation in the agent view (`assistant_thread_started`, its
+  conversation and thread) go to `home.Home`. An
   envelope is acknowledged once intake stored its turn, and any envelope the app does
   not answer at once. When the platform asks for a new connection it is opened at once;
   after any other end the next waits 2, 4, 8 … seconds, at most 30, jittered.
@@ -1128,16 +1227,16 @@ The first chat platform's adapter, `slack`:
 Every message the app posts is an entry of the message inventory,
 `chat_app/loom_chat_app/messages.yaml`, a list of entries:
 
-| Key          | What it holds                                                                                                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                                                                   |
-| `trigger`    | when the app posts it                                                                                                                                                                |
-| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app), `owner` or `home`                                        |
-| `template`   | one node per item: `text` (a paragraph), `lines` (a paragraph a line) or `context` (small print), escaped so it writes no mention or link, or `markdown`; none on a `composed` entry |
-| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts                                                    |
-| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`                                                          |
-| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                                                                  |
-| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                                                                     |
+| Key          | What it holds                                                                                                                                                                                                                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                                                                                                                                                                                     |
+| `trigger`    | when the app posts it                                                                                                                                                                                                                                                                                  |
+| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app), `owner` or `home`                                                                                                                                                          |
+| `template`   | one node per item: `text` (a paragraph), `lines` (a paragraph a line) or `context` (small print), escaped so it writes no mention or link, `markdown`, `table` (a row per line, cells split by tabs), or an image item that names its `image` file, `alt` text and `title`; none on a `composed` entry |
+| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts                                                                                                                                                                      |
+| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries, a `style`, its name in words when the text is a symbol (`label`) and what the platform asks before it sends the click (`confirm`)                                                       |
+| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase, or a dialog's title, fields and options                                                                                                                                                           |
+| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                                                                                                                                                                                       |
 
 A `home` entry is a person's Home view. A `markdown` node fills only `{welcome}`, the
 operator's text, parsed with its links kept. The file is refused when an id repeats, a
@@ -1212,17 +1311,30 @@ for an owner alert.
 | `home`                            | `home`     | a person opened the app's Home: the welcome and their sources                                                               |
 | `home_limited`                    | `home`     | a person opened the app's Home: the welcome and why their sources are not listed                                            |
 | `welcome`                         | `thread`   | a person started a new conversation with the app in the agent view                                                          |
+| `chart_image`                     | `thread`   | a chart of the answer, as an image, right after it                                                                          |
+| `chart_rows`                      | `thread`   | a chart of the answer, as its rows, while `charts.enabled` is off                                                           |
+| `chart_failed`                    | `thread`   | a chart of the answer that could not be drawn, as its rows                                                                  |
+| `chart_upload_failed`             | `thread`   | a chart of the answer whose image could not be uploaded or posted, as its rows                                              |
+| `feedback_dialog`                 | `private`  | a thumbs-down on an answer: the dialog of what was wrong, for the voter alone                                               |
+| `feedback_refused`                | `private`  | a vote from a person the app cannot map to Loom                                                                             |
+| `feedback_thanks`                 | `private`  | the voter's first recorded vote on an answer                                                                                |
+| `feedback_failed`                 | `private`  | Loom refused or failed a vote                                                                                               |
+| `feedback_note_too_long`          | `private`  | Loom refused the dialog's note as longer than its bound, lowered since the answer                                           |
+| `delete_refused`                  | `private`  | someone other than the asker or a workspace admin clicked an answer's Delete                                                |
+| `delete_failed`                   | `private`  | the workspace admin check or a delete of an answer failed                                                                   |
 
 The parts of an answer are entries of their own, each posted only inside an `answer`
 message: `omitted`, `omitted_link`, `sources_heading`, the `source_*` lines, the
 `statement_*` sentences and comment lines, `support_uncited`, `support_unsupported`,
 `support_unchecked`, `wrapped_up`, `wrapped_up_bare`, `searched`, `not_searched`,
-`owner`, `owner_none`, `help_pointer`, `attachments`, `attachments_more`, `cost_footer`
-and `cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)). The
-lines of the command replies and the Home are too: `welcome_default`, `command_words`,
-`status_answer_set`, `status_answer_set_unread`, `sources_card`, `sources_more`,
-`sources_more_nolink`, `sources_waiting`, `sources_waiting_channel`,
-`sources_waiting_channel_undated` and `sources_waiting_days`.
+`owner`, `owner_none`, `help_pointer`, `attachments`, `attachments_more`, `cost_footer`,
+`cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)),
+`chart_dropped` and `answer_actions`. `chart_more_rows` is part of a chart's rows and
+`chart_alt` an image's alt text ([Charts](#charts)). The lines of the command replies and
+the Home are too: `welcome_default`, `command_words`, `status_answer_set`,
+`status_answer_set_unread`, `sources_card`, `sources_more`, `sources_more_nolink`,
+`sources_waiting`, `sources_waiting_channel`, `sources_waiting_channel_undated` and
+`sources_waiting_days`.
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
@@ -1417,6 +1529,9 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.queued_notes`                          | counter   | `queued_note` posts for questions behind the asker's earlier one                                  |
 | `loom.chat_app.renderer_omissions{kind}`              | counter   | answers cut to four messages (`answer_cut`), and blocks an adapter cut (`block_cut`)              |
 | `loom.chat_app.home_views{result}`                    | counter   | Home views by result: `published`, `refused`, `unavailable` or `failed`                           |
+| `loom.chat_app.chart_fallbacks{reason}`               | counter   | charts posted as rows: `off`, `spec`, `series`, `values`, `render`, `timeout` or `upload`         |
+| `loom.chat_app.answer_feedback{value}`                | counter   | votes recorded or kept as fallback rows: `correct`, `unsure`, `wrong` or `partly_correct`         |
+| `loom.chat_app.deletions{result}`                     | counter   | clicks on an answer's Delete: `deleted`, `refused` or `failed`                                    |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
@@ -1446,7 +1561,8 @@ sent and cut, and whether the thread read stopped before the question (`truncate
 - A drain never counts an attempt.
 - Every signal a turn places is recorded before or as it is placed, and every exit
   clears it, or leaves it recorded for the sweep.
-- Only the asker stops a turn.
+- Only the asker stops a turn, and only the asker or a workspace admin deletes an answer.
+- A chart's image plots its values as Loom sent them, one point per row.
 - No question reaches Loom while a readiness check fails or the last pass is stale.
 - An answer in a conversation other than a direct one is read under an audience no
   wider than its readers, or goes to the asker alone; a fallback only narrows, and an

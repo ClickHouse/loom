@@ -613,6 +613,8 @@ _ECHO_SITES: dict[str, str] = {
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
     "transport/mcp_outcome.py::reply_adds": "a served call passed the check",
     "knowledge/app/composites.py::_unread": "names a part's keys only when `names_fit` holds",
+    "memory/api/models_webhook.py::_filter_in_events": "names the key through `quoted_name`, "
+    "which checks `names_fit`",
     "operations/arguments.py::unread_paths": "names none; its caller is `_unread` above",
 }
 _ECHO_CALLS = frozenset(

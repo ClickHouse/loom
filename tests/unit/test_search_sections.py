@@ -656,7 +656,7 @@ async def test_reviewed_only_skips_every_corpus_that_records_no_review(
         "tracker": ("skipped", "filtered_out"),
         "catalog": ("skipped", "filtered_out"),
     }
-    assert payload["knowledge"] == fanout.NOT_SEARCHED
+    assert payload["knowledge"] == fanout.not_searched("reviewed_only")
     this = await search_plan(
         org=ORG, namespace=HOME, query="deploy day", namespace_scope="this", reviewed_only=True
     )

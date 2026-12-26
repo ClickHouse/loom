@@ -660,8 +660,9 @@ async def test_the_token_list_reads_the_admin_namespaces_in_its_one_statement(
     assert await pg_service_accounts.listed_for("acme", ["alice@x.io", "a\x00"], 200) == []
     ((sql, args),) = sent
     assert args == ("acme", ["alice@x.io"], 200)  # no row holds a NUL
-    assert "namespaces && ARRAY(SELECT namespace FROM loom.namespace_grants WHERE org = $1" in sql
-    assert "lower(subject) = ANY($2::text[]) AND role = 'admin' AND revoked_at IS NULL" in sql
+    # The admin grants, one probe of the person's index per spelling.
+    assert "namespaces && ARRAY(" in sql and pg_registry.each_spelling("$2::text[]") in sql
+    assert "org = $1 AND lower(subject) = s.spelling AND role = 'admin' AND revoked_at" in sql
 
 
 # The modules that send Postgres statements on `loom.service_accounts`.

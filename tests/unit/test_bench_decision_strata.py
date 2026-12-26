@@ -22,7 +22,7 @@ from server.knowledge.domain.decision_strata import Span
 from server.knowledge.domain.transcripts import layout_transcript, parse_vtt
 from tests.unit.clock_fake import ManualClock
 
-FIXTURE = b.DATASET
+FIXTURE = b.ROOT / "bench" / "fixtures" / "decision_strata"
 SERVED = json.loads((FIXTURE / "served.json").read_text())
 RUN = tuple(b.LOADERS)  # the origins a run loads
 
@@ -68,7 +68,7 @@ def _rewrite_gold(dataset: Path, edit: Any) -> None:
 def test_check_passes_on_the_example_set_and_prints_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert b.main(["check"]) == 0
+    assert b.main(["check", "--dataset", str(FIXTURE)]) == 0
     assert capsys.readouterr().out == ""
 
 
@@ -105,7 +105,7 @@ def test_check_with_a_minimum_counts_every_gold_decision_on_every_origin(
     # Unverified gold counts too (m2-sync makes meeting's three), and so does every origin,
     # whether or not a run loads it: the beta decision's link pairs meeting-1, chat-1 and
     # issue-1.
-    assert b.main(["check", "--minimum", "3"]) == 1
+    assert b.main(["check", "--dataset", str(FIXTURE), "--minimum", "3"]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "origin meeting: 1 gold decisions naming an owner, fewer than 30",
         "origin meeting: 2 same-decision item pairs, fewer than 30",
@@ -125,7 +125,7 @@ def test_check_scored_counts_verified_gold_and_pairs_among_the_items_a_run_loads
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # m2-sync is unverified, and the beta decision pairs meeting-1 with no item a run loads.
-    assert b.main(["check", "--scored"]) == 1
+    assert b.main(["check", "--dataset", str(FIXTURE), "--scored"]) == 1
     assert capsys.readouterr().out.splitlines() == [
         line
         for o in RUN
@@ -392,8 +392,17 @@ class Refusing:
         raise AssertionError("a dry run uploaded")
 
 
-def _run(out: Path, *extra: str) -> list[str]:
-    return ["run", "--base-url", "http://loom.example", "--out", str(out), *extra]
+def _run(out: Path, *extra: str, dataset: Path = FIXTURE) -> list[str]:
+    return [
+        "run",
+        "--base-url",
+        "http://loom.example",
+        "--out",
+        str(out),
+        "--dataset",
+        str(dataset),
+        *extra,
+    ]
 
 
 def test_a_run_without_paid_prints_the_plan_and_calls_nothing(
@@ -442,9 +451,15 @@ def test_a_paid_run_refuses_before_any_call(
     assert message in capsys.readouterr().err
 
 
-def _paid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: Any, *extra: str) -> int:
+def _paid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: Any,
+    *extra: str,
+    dataset: Path = FIXTURE,
+) -> int:
     monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "50", *extra)
+    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "50", *extra, dataset=dataset)
     return b.main(args, client=server)
 
 
@@ -694,9 +709,7 @@ def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_q
         "decision_maker_basis": "stated",
     }
     server = FakeServer([row])
-    assert (
-        _paid(tmp_path, monkeypatch, server, "--origins", "meeting", "--dataset", str(dataset)) == 0
-    )
+    assert _paid(tmp_path, monkeypatch, server, "--origins", "meeting", dataset=dataset) == 0
     figures = json.loads((tmp_path / "out" / "results.json").read_text())["origins"]["meeting"]
     counts = {key: (f["hits"], f["n"]) for key, f in figures["figures"].items()}
     # Paired with the beta decision: recalled, with its maker judged.
@@ -993,16 +1006,19 @@ def test_release_check_holds_the_committed_result_to_the_dataset_and_the_tuple(
     tmp_path: Path, data: b.Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths = _paths(tmp_path)
-    assert b.main(["release-check"], paths=paths) == 1  # nothing has run on this gold
+    committed = json.loads(paths.result.read_text()) | {"gold_version": ""}
+    paths.result.write_text(b.dump_json(committed))
+    check = ["release-check", "--dataset", str(FIXTURE)]
+    assert b.main(check, paths=paths) == 1  # nothing has run on this gold
     assert capsys.readouterr().out.splitlines() == [
         f"gold version none is not the dataset's {data.version}"
     ]
     results = _results(tmp_path, data, meeting="pass")
     assert b.main(["gate", "--results", str(results), "--write"], paths=paths) == 0
-    assert b.main(["release-check"], paths=paths) == 0
+    assert b.main(check, paths=paths) == 0
     paths.origins.write_text(paths.origins.read_text().replace('("meeting",)', "()"))
     capsys.readouterr()
-    assert b.main(["release-check"], paths=paths) == 1
+    assert b.main(check, paths=paths) == 1
     assert capsys.readouterr().out.splitlines() == [
         "passing ['meeting'] is not the released default origins []"
     ]

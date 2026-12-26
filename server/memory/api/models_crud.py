@@ -51,6 +51,7 @@ from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
+    DecisionPeopleOptional,
     DecisionTrustOptional,
     QuoteOut,
     ReviewEntry,
@@ -257,6 +258,7 @@ class MemoryGetOutput(
     CodeStateOptional,
     DependenciesOptional,
     DecisionTrustOptional,
+    DecisionPeopleOptional,
     KindStateOptional,
     PrivateNoteOptional,
     AudienceEcho,
@@ -1471,14 +1473,15 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Only deleted rows within the 14-day grace window, and rows past an expiry that deletes
-    # them (`expired`), newest first whatever `sort_by` says. Hidden from the MCP listing:
-    # it is a recovery view.
+    # them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a
+    # row a restore would refuse, for a caller with the role a restore needs. Hidden from
+    # the MCP listing: it is a recovery view.
     deleted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`,
     # `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
-    # scope and code state fields and a copied row's `source_class`. An entry of a list at
-    # another time also keeps `verdict`, `withheld`, `since` and `source_class`. Empty =
-    # every field. See MemoryGetInput.fields.
+    # scope and code state fields and a copied row's `source_class`. A deleted entry also
+    # keeps `restore_refused`, and an entry of a list at another time `verdict`, `withheld`,
+    # `since` and `source_class`. Empty = every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1492,6 +1495,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Not on the wire. False skips the count behind `today`: the list of the private notes
     # beside a team's page has no use for it.
     _count_today: bool = True
+    # Not on the wire. The loop time the page's `restore_refused` marks are read by, None
+    # for the lookup's own bound alone: the list of the private notes beside a team's
+    # page is cut at a time of its own, and its marks stop short of it.
+    _marks_by: float | None = None
 
 
 class _MemoryListEntry(
@@ -1527,6 +1534,8 @@ class _MemoryListEntry(
             data.pop("protected", None)
         if not self.expired:
             data.pop("expired", None)
+        if not self.restore_refused:
+            data.pop("restore_refused", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         without_unset_trust(data, self)
@@ -1555,6 +1564,16 @@ class _MemoryListEntry(
     expired: bool = False
     valid_at: datetime | None = None  # real-world time the fact became true; NULL = unsupplied
     tombstoned_at: datetime | None = None  # None for live rows
+    # On a `deleted_only` list, for a caller who holds the role memory.restore needs on
+    # the namespace: the refusal policy holds this deleted row's whole text as a deleted
+    # value, so a restore of it is refused. It is the row a deletion removed, or another
+    # deleted row of its user with the same text. Left out unless true, and an entry
+    # without the mark says nothing: a viewer's entry carries none, and neither does one
+    # of a read narrowed to a user, a session or an audience, a `high` row, a row whose
+    # value is not text or is longer than its preview, a row whose text respells a refused
+    # one or holds it inside other text, or any row when the caller's role or the policy
+    # could not be read, or not in time (`degraded` then names `restore_refusals_unread`).
+    restore_refused: bool = False
     # Lifecycle state from loom.memory.status, so a superseded row served on
     # request is recognisable.
     status: str = "active"
@@ -1689,8 +1708,9 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # The parts of the answer that could not be read, as "<op>: <what is missing>":
     # `memory.list: code_links_dropped` when no entry could carry its `code_state`,
     # `memory.list: private_notes_unread` when some private notes are missing. Those are the
-    # caller's own notes below, not read in time or with no room in the reply. Left out when
-    # the answer is whole.
+    # caller's own notes below, not read in time or with no room in the reply.
+    # `memory.list: restore_refusals_unread` says the page's deleted entries were not
+    # checked for `restore_refused`. Left out when the answer is whole.
     degraded: list[str] = Field(default_factory=list)
     # On a first page, an `unchanged` one included, the caller's own private notes about
     # this namespace that pass the list's filters (its `agent` aside), in the list's own
@@ -1760,6 +1780,7 @@ class MemoryGetByIdOutput(
     PastTimeItem,
     CodeStateOptional,
     DecisionTrustOptional,
+    DecisionPeopleOptional,
     KindStateOptional,
     AudienceEcho,
     _MemoryVersionOutput,

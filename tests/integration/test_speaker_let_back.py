@@ -16,9 +16,17 @@ entry id as the confirmation, and the page the entry holds for the person's word
 are refused and remove nothing. No let-back wrote the entries' table outside the
 governance journal (`ops.health`'s `governance_journal_bypass`).
 
+A table source assigned to a worker stores each row with its link column. A person
+erasure purged one row and keeps it out whole. While the revision of the source's spec
+that declares the rows' link pattern has qualified but waits for its approval, the row's
+link names nothing and a let-back by it is refused, removing nothing; once a namespace
+admin approved it, Check a link answers the link `excluded` for the person, and that link
+lets the row back: its next sync stores it, and a meeting written after still stores none
+of the person's turns.
+
 Entries are written in this process with `speaker_suppressions.insert_entry`, as an
 erasure that erased the pages whole writes them; the pages and the meeting are written
-in-process as their sources' syncs write them.
+in-process as their sources' syncs write them, and the table's rows by the worker's turns.
 
 A defect these fail on: a link resolved to another address than the one the entry hashed,
 a let-back after which the next sync is still kept out, one that lets the person's turns
@@ -45,6 +53,7 @@ from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import speaker_suppressions
 from server.knowledge.app import source_sync
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.assigned_source import TABLE_READER, assigned_uri
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.domain.speaker_text import PLACEHOLDER
@@ -54,6 +63,23 @@ from tests.integration import _speakers
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
 from tests.integration._sources import NAME, seed_source
+from tests.integration.test_source_qualification import _ended
+from tests.integration.test_source_revision import (
+    _ASSIGN,
+    PASSED,
+    PATTERN,
+    REVISION,
+    _assignment,
+    _qualified,
+)
+from tests.integration.test_source_worker_turn_ch import (
+    DIGEST,
+    HOME,
+    HOST,
+    _assigned,
+    _upload,
+    qualify_revision,
+)
 
 EMAIL = "ana.ruiz@acme.test"
 ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
@@ -64,6 +90,8 @@ PAGE = f"Budget review\nowner: {EMAIL}\nreply: thanks, noted"
 COPY = "Budget review\nreply: thanks, noted"
 SHIP = "We ship the export on Friday after the review."
 DEMO = "Then the demo moves to Monday morning."
+# A table row's text, which names nobody: once its address is let back nothing holds it.
+ROW = "Row 8: budget line for travel, approved."
 _LIVE = (
     "SELECT content FROM loom.documents FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
@@ -148,20 +176,37 @@ def _bypassed(url: str, token: str, org: str) -> list[dict[str, Any]]:
     return [s for s in check["data"]["sites"] if s["table"] == speaker_suppressions.TABLE]
 
 
+def _later_meeting_keeps_the_turns_out(
+    url: str, mint_test_token: Callable[..., str], ch_client: Any, org: str, ns: str
+) -> None:
+    """The entries still keep the person's turns out of a meeting written after the
+    let-backs, and no let-back wrote the entries' table outside the governance journal."""
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+
+    async def written() -> str:
+        await sources_store.insert_source(weekly)
+        lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
+        return await _speakers.meeting(weekly, "Weekly planning 2026-12-08", lines, [ANA, BEN])
+
+    params = {"org": org, "ns": ns, "uri": run(written)}
+    [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
+    assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    assert _bypassed(url, platform, org) == []
+
+
 def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_stay_out(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     url = control_plane_url
     org, ns = unique_org("let-back"), f"eng-{uuid.uuid4().hex[:8]}"
     seed_source(ch_client, org, ns)
-    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
     typed, checked, shared, units, held = (_page() for _ in range(5))
     # The held page's other link, which a copy stored at its own address also stores.
     view = held.removesuffix("/edit") + "/view"
     copy = f"https://wiki.example.com/{uuid.uuid4().hex[:12]}/budget-review"
 
     async def seed() -> tuple[str, str]:
-        await sources_store.insert_source(weekly)
         mine = await _entry(org, ns, added=[typed, checked, shared, held], units=[units])
         return mine, await _entry(org, ns, added=[shared], limited=True)
 
@@ -252,19 +297,85 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     assert run(lambda: _sync(org, ns, held))
     assert stored(held) and stored(copy)
     assert held_out() == {mine: 0, other: 1}
+    _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, ns)
 
-    # The entry still keeps the person's turns out of a meeting written after.
-    meeting = run(
-        lambda: _speakers.meeting(
-            weekly,
-            "Weekly planning 2026-12-08",
-            [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)],
-            [ANA, BEN],
-        )
+
+def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    ch_client: Any,
+    worker_source_org: Any,
+) -> None:
+    """Fails when the purged row's link names it, or lets it back, before the revision
+    that declares the link pattern is approved; when Check a link does not then answer
+    the link `excluded` for the person with its entry; when the let-back by that link
+    removes nothing or answers another address than the row's; when the row stays out at
+    its next sync; or when the let-back ends the entry or lets the person's turns back
+    into a meeting written after."""
+    url = control_plane_url
+    org, worker = _assigned(
+        url, mint_test_token, ch_client, worker_source_org, "let-back-row", reader=TABLE_READER
     )
-    params = {"org": org, "ns": ns, "uri": meeting}
-    [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
-    assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
+    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    scope = {"org": org, "namespace": HOME}
+    turn_of = {**scope, "name": "notes"}
+    # The assigned spec's first turn proves its words; the erasure purged row 8 and its
+    # entry keeps the row's address out whole.
+    first = _qualified(url, worker, org, reader=TABLE_READER)
+    row = assigned_uri(first["source"]["source_id"], "row-8")
+    link = PATTERN.format(id="row-8")
+    entry = run(lambda: _entry(org, HOME, added=[row]))
 
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    assert _bypassed(url, platform, org) == []
+    def located() -> dict[str, Any]:
+        answer = _post(url, admin, "knowledge.source.locate", {**scope, "entries": [link]})
+        [answered] = answer["entries"]
+        return dict(answered)
+
+    def held_out() -> list[tuple[str, int]]:
+        listed = _post(url, admin, "erasure.suppressions_list", scope)["entries"]
+        return [(e["entry_id"], e["documents_held_out"]) for e in listed]
+
+    qualify_revision(
+        url,
+        admin,
+        worker,
+        org,
+        held=DIGEST,
+        digest=REVISION,
+        reader=TABLE_READER,
+        link_pattern=PATTERN,
+        link_pattern_check=PASSED,
+    )
+    # The qualified revision is not yet the source's spec: its pattern names nothing, so
+    # the link is not recognised and its let-back is refused with the row still held out.
+    waiting = located()
+    assert waiting["matches"] == [], waiting
+    assert waiting["unrecognised"]["sources_without_pattern"] == ["notes"], waiting
+    body = {**scope, "entry_id": entry, "address": link, "confirm": link}
+    refused = _call(url, admin, "erasure.suppressions_remove", body)
+    assert refused.status_code == 422, refused.text[:500]
+    assert refused.json()["detail"]["reason"] == "link_not_recognised"
+    assert held_out() == [(entry, 1)]
+
+    approved = _post(url, admin, _ASSIGN, {**_assignment(org, REVISION), "reader": TABLE_READER})
+    assert approved["changed"]
+    [found] = located()["matches"]
+    assert (found["state"], found["address"], found["reason"]) == ("excluded", row, "person")
+    assert [(h["entry_id"], h["whole"]) for h in found["holders"]] == [(entry, True)]
+
+    done = _post(url, admin, "erasure.suppressions_remove", body)
+    assert (done["removed"], done["address"]) == (True, row)
+
+    # The row's next sync, on the approved spec, stores it.
+    _post(url, admin, "knowledge.source.sync_now", turn_of)
+    poll = {"org": org, "readers": [TABLE_READER], "profile_digests": [REVISION]}
+    turn = _post(url, worker, "knowledge.source.worker.claim", poll)
+    assert turn["status"] == "claimed", turn
+    put = {**turn_of, "claim": turn["claim"], **_upload("row-8", ROW, source_link=link)}
+    stored = _post(url, worker, "knowledge.source.worker.put", put)
+    assert (stored["status"], stored["source_uri"]) == ("stored", row)
+    _ended(url, worker, org, turn["claim"])
+    [after] = located()["matches"]
+    assert (after["state"], after["address"], after["holders"]) == ("indexed", row, [])
+    assert held_out() == [(entry, 0)]
+    _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, HOME)

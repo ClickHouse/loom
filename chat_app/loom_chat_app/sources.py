@@ -162,7 +162,9 @@ def statements(text: str, numbered: Sequence[Numbered], *, show: bool) -> str:
     return text
 
 
-def _when(date: str | None) -> datetime | None:
+def utc_time(date: str | None) -> datetime | None:
+    """`date`, ISO-8601, in UTC, a time with no offset read as UTC; None when it does not
+    parse."""
     if not date:
         return None
     try:
@@ -172,20 +174,26 @@ def _when(date: str | None) -> datetime | None:
     return when.astimezone(UTC) if when.tzinfo else when.replace(tzinfo=UTC)
 
 
-def _month_name(when: datetime) -> str:
-    return _MONTHS[when.month - 1]
+def month_label(when: datetime) -> str:
+    """A UTC time as `Mon YYYY`."""
+    return f"{_MONTHS[when.month - 1]} {when.year}"
+
+
+def day_label(when: datetime) -> str:
+    """A UTC time as `D Mon YYYY`."""
+    return f"{when.day} {month_label(when)}"
 
 
 def month(date: str | None) -> str:
     """`date` as `Mon YYYY` in UTC; "" when it does not parse."""
-    when = _when(date)
-    return f"{_month_name(when)} {when.year}" if when else ""
+    when = utc_time(date)
+    return month_label(when) if when else ""
 
 
 def day(date: str | None) -> str:
     """`date` as `D Mon YYYY` in UTC; "" when it does not parse."""
-    when = _when(date)
-    return f"{when.day} {_month_name(when)} {when.year}" if when else ""
+    when = utc_time(date)
+    return day_label(when) if when else ""
 
 
 def _web(url: str) -> str:
@@ -272,8 +280,8 @@ def source_lines(n: Numbered, *, ui: UiConfig, run_id: str, home: str) -> list[i
         line = m.group(1) if (m := _LINE.search(c.text)) else ""
         return [_line("source_code", {"n": num, "ref": c.ref, "line": f":{line}" if line else ""})]
     if c.kind == "live":
-        fetched = _when(c.fetched_at)
-        when = f"{fetched:%H:%M} UTC {day(c.fetched_at)}" if fetched else ""
+        fetched = utc_time(c.fetched_at)
+        when = f"{fetched:%H:%M} UTC {day_label(fetched)}" if fetched else ""
         vars = {
             "n": num,
             "operation": c.operation_title or c.operation,

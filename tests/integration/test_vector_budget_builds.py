@@ -230,7 +230,7 @@ async def test_builds_wait_for_a_slot_and_fill_at_background_priority() -> None:
             for state in states:
                 graphs |= budget.ready_graphs(DOCUMENT_INDEX, [state])
             env = await _pass(graphs, budget.flights(states))
-            for state in sorted(states, key=engine._turn_order):
+            for state in sorted(states, key=lambda s: engine._turn_order(s, {})):
                 if await engine.advance(state, env) == vi.QUEUED:
                     queued.add(f"{state.org}/{state.namespace}")
                 now = [await ns.state() for ns in spaces]
@@ -306,7 +306,8 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     await ns.set_hnsw()
     before = await _vector_index.state_rows(ns.org)
 
-    env = await engine.read_pass(build.DOCUMENTS, [await ns.state()], [])
+    state = await ns.state()
+    env = await engine.read_pass(build.DOCUMENTS, [state], [state], [])
 
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"

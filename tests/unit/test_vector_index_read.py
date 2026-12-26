@@ -17,7 +17,9 @@ once; two lists merged out of distance order; an answer that does not name the m
 or the reason; a fallback counted against a provider; a distance that differs between
 the two tables; an index that lost rows since its build counted them served as a whole
 page; a rescoring bound checked for fewer candidates than the read asks for, or raised
-by removals that were not read; and a fleet read for every org.
+by removals that were not read; a fleet read for every org; and a graph read before
+every replica has loaded it, a slow graph read named anything but `cold`, or a graph
+the request could not read when warm named `cold`.
 """
 
 from __future__ import annotations
@@ -34,11 +36,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import label_scope, leg_work, naming
+from server.core import label_scope, leg_work, naming, request_work
 from server.core.ch import class_timeout_s, sequential_reads_var
+from server.core.errors import BackendTimeoutError
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index import methods, warm
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import coverage_tally, search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
@@ -65,12 +68,18 @@ SCAN = methods.class_scan("documents")
 SCANNED = ["ranked", "keyed"]
 # The same under a filter: the count of the keys it ranks first.
 KEYED_SCAN = ["counted", *SCANNED]
+# The cluster's one replica, started at its clock's 100 s, and the build's warm-up of a
+# graph on it at 200 s.
+REPLICA = warm.ReplicaStart("ch-1", 100.0)
+WARMED = {"ch-1": {"at": 200.0, "cold": False}}
 
 
 def _state(namespace: str = "docs", *, detail: dict[str, Any] | None = None, **over: Any):
     """A namespace's state as the search reads it: `hnsw`, with a `ready` row of the
-    newest reset, the model and the width, written twenty seconds ago."""
-    held = {"reset": 7, "model": MODEL, "width": WIDTH, "estimate": 2560, **(detail or {})}
+    newest reset, the model and the width, written twenty seconds ago, whose graphs the
+    one replica has loaded."""
+    held = {"reset": 7, "model": MODEL, "width": WIDTH, "estimate": 2560, vi.WARM: WARMED}
+    held |= detail or {}
     row = {
         "org": ORG,
         "namespace": namespace,
@@ -241,8 +250,21 @@ def _q(**over: Any) -> HybridSearchQuery:
     return HybridSearchQuery(**{**base, **over})
 
 
+@pytest.fixture
+def replicas(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The replicas `warm.replicas` answers: the one replica, or what a test puts here
+    (`None`: the read failed)."""
+    held: list[Any] = [(REPLICA,)]
+
+    async def read(*, ch: Any = None) -> Any:
+        return held[0]
+
+    monkeypatch.setattr(warm, "replicas", read)
+    return held
+
+
 @pytest.fixture(autouse=True)
-def _clean() -> Any:
+def _clean(replicas: list[Any]) -> Any:
     index_state.reset_cache()
     vector_index_read.reset_skips()
     degradations.begin()
@@ -371,7 +393,8 @@ async def test_a_ready_stamped_namespace_is_read_through_the_index(clock: Manual
         "vector_search_with_rescoring": 1,
         "hnsw_candidate_list_size_for_search": 256,
         "max_limit_for_vector_search_queries": 80,
-        "max_execution_time": 1,
+        "max_execution_time": 1.0,
+        "timeout_overflow_mode": "throw",
     }
     sql, params, _ = ch.of("keyed")
     assert "FROM loom.chunks WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
@@ -1253,25 +1276,41 @@ async def test_an_index_that_lost_rows_runs_the_scan_and_says_failed(
     assert report.vector_index_skipped() == [("docs", "failed"), ("notes", "failed")]
 
 
-async def test_a_time_limit_runs_the_scan_and_skips_the_index_for_30_s(
-    clock: ManualClock,
+@pytest.mark.parametrize(
+    "error",
+    [BackendTimeoutError("read past its deadline"), RuntimeError("Code: 159. TIMEOUT_EXCEEDED")],
+)
+async def test_a_time_limit_runs_the_scan_names_it_cold_and_skips_the_index_for_30_s(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    """A candidate statement that passes its limit is answered by the scan; the process
-    then leaves the namespace's index alone for 30 s and reads it again after."""
+    """A candidate statement that passes `vector_index_read_timeout_ms`, in ClickHouse or
+    in this process, is answered by the scan in the same request and named `cold`: no
+    `degraded` note, the leg's tier and the request's ledger say it. The process then
+    leaves the namespace's index alone for 30 s, as `cold`, and reads it again after."""
+    monkeypatch.setattr(live, "vector_index_read_timeout_ms", 250)
     _hold(_state())
-    slow = _CH(candidate_error=TimeoutError("1 s"), scan=[_scanned("doc://a", 0.4)])
+    slow = _CH(candidate_error=error, scan=[_scanned("doc://a", 0.4)])
 
-    hits, report = await _search(_q(), slow)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        hits, report = await _search(_q(), slow)
 
     assert slow.kinds() == ["candidates", *SCANNED] and [h.source_uri for h in hits] == ["doc://a"]
-    assert report.vector_index_skipped() == [("docs", "failed")]
-    assert degradations.current() == [NOTE.format("failed")]
+    # The read's limit is the setting's, in ClickHouse, which throws past it.
+    _sql, _params, sent = slow.of("candidates")
+    assert sent is not None and sent["max_execution_time"] == 0.25
+    assert sent["timeout_overflow_mode"] == "throw"
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_COLD)]
+    assert degradations.current() == []
+    assert work.vector_fallback == [vi.SKIP_COLD]
+    assert report.tier() == "cold"
+    assert warm.read_timeouts()[DOCUMENT_INDEX.index_name] >= 1
 
     clock.advance(vi.INDEX_SKIP_SECONDS - 1)
     _hold(_state())
     ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.4)])
     _hits, report = await _search(_q(), ch)
-    assert ch.kinds() == SCANNED and report.vector_index_skipped() == [("docs", "failed")]
+    assert ch.kinds() == SCANNED and report.vector_index_skipped() == [("docs", vi.SKIP_COLD)]
 
     clock.advance(1)
     _hold(_state())
@@ -1280,7 +1319,202 @@ async def test_a_time_limit_runs_the_scan_and_skips_the_index_for_30_s(
     assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
 
 
-async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock) -> None:
+async def test_a_failed_read_is_named_failed_and_noted(clock: ManualClock) -> None:
+    """A read that fails for any reason but its time limit is `failed`, with the note."""
+    _hold(_state())
+    broken = _CH(candidate_error=RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED"))
+    broken.scan = [_scanned("doc://a", 0.4)]
+
+    _hits, report = await _search(_q(), broken)
+
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+    assert degradations.current() == [NOTE.format("failed")]
+    assert report.tier() is None
+
+
+@pytest.mark.parametrize(
+    ("entries", "reps"),
+    [
+        # never warmed on the replica
+        ({}, (REPLICA,)),
+        # warmed before the replica's last start: it restarted since
+        ({"ch-1": {"at": 50.0, "cold": False}}, (REPLICA,)),
+        # warmed, then its searches missed the cache
+        ({"ch-1": {"at": 200.0, "cold": True}}, (REPLICA,)),
+        # warm on one replica of two
+        (WARMED, (REPLICA, warm.ReplicaStart("ch-2", 100.0))),
+        # the replicas could not be read, or none answered
+        (WARMED, None),
+    ],
+)
+async def test_a_graph_not_loaded_on_every_replica_reads_the_scan_as_cold(
+    clock: ManualClock,
+    replicas: list[Any],
+    entries: dict[str, Any],
+    reps: tuple[warm.ReplicaStart, ...] | None,
+) -> None:
+    """A search reads a graph only once every replica has loaded it since that replica
+    started, with no cache miss since: otherwise the namespace takes its scan, named
+    `cold`, and the index is not read at all. The status reads the same plan."""
+    replicas[0] = reps
+    _hold(_state(detail={vi.WARM: entries}))
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.4)])
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(), ch)
+
+    assert ch.kinds() == SCANNED
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_COLD)]
+    assert degradations.current() == [] and work.vector_fallback == [vi.SKIP_COLD]
+    skip = vector_index_read.default_search_skip
+    assert await skip(ORG, "docs", model=MODEL, width=WIDTH, ch=ch) == vi.SKIP_COLD  # type: ignore[arg-type]
+
+
+async def test_a_graph_loaded_on_every_replica_is_read(
+    clock: ManualClock, replicas: list[Any]
+) -> None:
+    """Every replica warmed since its start: the graph serves, and nothing is noted."""
+    replicas[0] = (REPLICA, warm.ReplicaStart("ch-2", 150.0))
+    both = {**WARMED, "ch-2": {"at": 151.0, "cold": False, "ms": 1000}}
+    _hold(_state(detail={vi.WARM: both}))
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)])
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(), ch)
+
+    assert ch.kinds() == ["candidates", "keyed"] and report.vector_index_skipped() == []
+    assert work.vector_fallback == []
+
+
+async def test_a_refusal_comes_before_cold(clock: ManualClock, replicas: list[Any]) -> None:
+    """A graph that may not serve for another reason keeps that reason when it is also
+    cold: an unverified index is `unverified`, whatever the replicas hold."""
+    replicas[0] = None
+    _hold(_state(build_age_ms=vi.STAMP_FRESH_SECONDS * 1000 + 1))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)])
+
+    _hits, report = await _search(_q(), ch)
+
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_UNVERIFIED)]
+
+
+async def test_a_withheld_source_or_a_failed_read_comes_before_cold(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, replicas: list[Any]
+) -> None:
+    """A namespace that scans whatever its graph holds keeps that reason when it is also
+    cold: `cold` names only a scan the graph's warm-up would have spared."""
+    from server.knowledge.app import copy_freshness
+
+    left_out = [copy_freshness.Withheld(unread=frozenset({"docs"}))]
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return left_out[0]
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    replicas[0] = None
+    _hold(_state())
+    _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FILTERED)]
+
+    # A read that failed skips the graph for 30 s, whether or not it is warm meanwhile.
+    left_out[0], replicas[0] = copy_freshness.Withheld(), (REPLICA,)
+    broken = _CH(candidate_error=RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED"))
+    broken.scan = [_scanned("doc://a", 0.4)]
+    _hits, report = await _search(_q(), broken)
+    replicas[0] = None
+    _hold(_state())
+    _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
+    assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+
+
+@pytest.mark.parametrize("cause", ["unloaded", "timed_out"])
+@pytest.mark.parametrize(
+    ("over", "removed", "matches", "reason"),
+    [
+        ({"top_k": 126}, False, 1000, vi.SKIP_PAGE_SIZE),
+        ({}, True, 299, vi.SKIP_PERMISSION),
+        ({"tags": ["policy"]}, False, 299, vi.SKIP_FILTERED),
+        ({"tags": ["policy"]}, False, 1000, vi.SKIP_COLD),
+    ],
+    ids=["page_size", "permission", "filtered", "read_when_warm"],
+)
+async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    replicas: list[Any],
+    cause: str,
+    over: dict[str, Any],
+    removed: bool,
+    matches: int,
+    reason: str,
+) -> None:
+    """A graph the request could not read were it loaded on every replica keeps the
+    reason it could not: a page past the candidate ceiling, or label removals or filters
+    that keep less than `vector_filter_postfilter_min_share` of its rows. `cold`, from
+    the replicas or from a read past its time limit, names only a scan the warm-up would
+    have spared, and only then reaches the ledger and the leg's tier."""
+    if cause == "unloaded":
+        replicas[0] = None
+    else:
+        _hold(_state(detail={"rows": 1000}))
+        slow = _CH(candidate_error=BackendTimeoutError("read past its deadline"))
+        slow.scan = [_scanned("doc://a", 0.4)]
+        await _search(_q(), slow)
+    if removed:
+
+        async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)})
+
+        monkeypatch.setattr(label_scope, "scope", scoped)
+    _hold(_state(detail={"rows": 1000}))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=matches)
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(**over), ch)
+
+    assert "candidates" not in ch.kinds()
+    assert report.vector_index_skipped() == [("docs", reason)]
+    cold = reason == vi.SKIP_COLD
+    assert work.vector_fallback == ([vi.SKIP_COLD] if cold else [])
+    assert (report.tier() == "cold") == cold
+
+
+async def test_a_cold_graph_counts_towards_the_rescoring_bound(clock: ManualClock) -> None:
+    """The graphs' rescored rows are held against the bound as if every graph were
+    loaded: a cold graph whose rows, with a warm one's, pass it sends both to the scan
+    as `merging`, the plan its warm-up would leave. Under the bound the cold one alone
+    is `cold`, and the warm one is read through its graph."""
+    half = vi.RESCORING_BOUND_ROWS // 2
+    scan = [_scanned("doc://a", 0.4), _scanned("doc://n", 0.5, "notes")]
+    both = _q(namespaces=("docs", "notes"))
+
+    _hold(
+        _state("docs", detail={"estimate": half}),
+        _state("notes", detail={"estimate": half, vi.WARM: {}}),
+    )
+    _hits, report = await _search(both, _CH(scan=scan))
+    assert report.vector_index_skipped() == [("docs", "merging"), ("notes", "merging")]
+
+    under = half - 1
+    _hold(
+        _state("docs", detail={"estimate": under}),
+        _state("notes", detail={"estimate": under, vi.WARM: {}}),
+    )
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=scan)
+    _hits, report = await _search(both, ch)
+    assert report.vector_index_skipped() == [("notes", vi.SKIP_COLD)]
+    assert report.ranked["docs"] == vi.HNSW and ch.of("candidates")[1]["idx"] == ["docs"]
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionError("gone"), BackendTimeoutError("read past its deadline")]
+)
+async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock, error: Exception) -> None:
+    """A keyed read of the chunks that fails, even at a time limit, is no slow graph:
+    `failed`, noted, and no graph read counted as timed out."""
     _hold(_state())
 
     class _Broken(_CH):
@@ -1288,13 +1522,16 @@ async def test_a_failed_keyed_read_runs_the_scan(clock: ManualClock) -> None:
             # The index's keyed read fails; the scan's, which follows it, answers.
             if "IN {keys:" in sql and "keyed" not in self.kinds():
                 self.calls.append(("keyed", sql, params, settings))
-                raise ConnectionError("gone")
+                raise error
             return await super().query_all(sql, params, settings=settings)
 
     ch = _Broken(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
+    timed_out = warm.read_timeouts()
     hits, report = await _search(_q(), ch)
     assert ch.kinds() == ["candidates", "keyed", *SCANNED] and len(hits) == 1
     assert report.vector_index_skipped() == [("docs", "failed")]
+    assert degradations.current() == [NOTE.format("failed")]
+    assert warm.read_timeouts() == timed_out
 
 
 async def test_indexed_and_unindexed_namespaces_merge_by_distance(clock: ManualClock) -> None:
