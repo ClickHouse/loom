@@ -424,10 +424,11 @@ async def _save_version(job: dict[str, Any], version: int, over: int) -> dict[st
     """The job saved at the publish stage with the chunk version its run inserts next.
     A version above one past `over`, the version of the row this run read, is the run's
     own clock stamp, which another writer's chunks carry only when its clock read the
-    same nanosecond: it is noted for this task, and deleted by this run once the job's
-    row is gone. One past `over` is a number another writer that read the same row
-    takes too, so it is not noted: while the job's row is there, a run that stops after
-    it is retired by its retry, its failure or its next run, as any version is."""
+    same nanosecond or the row it read is numbered one below: it is noted for this
+    task, and deleted by this run once the job's row is gone. One past `over` is a
+    number another writer that read the same row takes too, so it is not noted: while
+    the job's row is there, a run that stops after it is retired by its retry, its
+    failure or its next run, as any version is."""
     saved = await _save(job, stage=ingestions.PUBLISH, doc_version=version)
     _UNSENT.set((job["source_uri"], version) if version > over + 1 else None)
     return saved

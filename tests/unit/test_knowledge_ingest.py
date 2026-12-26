@@ -2245,7 +2245,7 @@ def test_a_job_erased_after_its_chunks_writes_no_document_row(
 ) -> None:
     """An erasure that deletes the job's row between its chunk insert and its
     document row: no document row is written for the erased scope, and the run deletes
-    the chunk version it saved, retiring nothing."""
+    the chunk version it saved as its own clock stamp, retiring nothing."""
     job_id = _ingest(world, _upload(world))
     versions = _deleted_after_its_chunks(world, job_id)
     logged = _run_logged(world, caplog, job_id)
@@ -2328,8 +2328,8 @@ def test_a_run_with_no_token_that_lost_its_lease_reads_its_job_once(
 ) -> None:
     """Under the ClickHouse authority a run holds no token: one that lost its lease reads
     its job once, with sequential consistency. With the row there it deletes nothing and
-    logs the lost lease; with no row it deletes the chunk version it saved and logs that
-    the job was deleted."""
+    logs the lost lease; with no row it deletes the chunk version it saved as its own
+    clock stamp and logs that the job was deleted."""
     from server.core import ch
 
     job_id = _ingest(world, _upload(world))
@@ -2680,7 +2680,8 @@ def test_an_erasure_between_a_tables_batches_stops_its_rows(
     monkeypatch.setattr(datasets.datasets_repo, "insert_rows", erased_after_one)
     assert _run(world, job_id) is None  # JobGone: the run writes nothing more
     assert inserted == 1 and world.dataset_rows == []
-    # The run deletes the chunk version it saved and forgets that version's datasets.
+    # The run deletes the chunk version it saved as its own clock stamp and forgets that
+    # version's datasets.
     [(uri, version)] = world.deleted
     assert uri == "repo://sales.csv" and (uri, 0, version) in world.forgotten
     assert world.chunks == [] and world.catalog == [] and world.retired == []
@@ -3618,8 +3619,8 @@ def test_under_postgres_a_run_whose_job_row_is_gone_deletes_the_chunk_version_it
     world: World, on_pg: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The job's row is deleted between the run's chunk insert and its next read of it:
-    the run deletes the chunk version it saved and writes no retirement and no document
-    row."""
+    the run deletes the chunk version it saved as its own clock stamp and writes no
+    retirement and no document row."""
     job_id = _ingest(world, _upload(world))
     versions = _deleted_after_its_chunks(world, job_id)
     logged = _run_logged(world, caplog, job_id)
@@ -3653,7 +3654,8 @@ def test_a_renewal_that_finds_no_job_row_ends_the_run_as_a_deleted_jobs(
     world: World, on_pg: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A renewal that finds no row loses the lease: the run reads its job once, finds no
-    row, deletes the chunk version it saved and logs that the job was deleted."""
+    row, deletes the chunk version it saved as its own clock stamp and logs that the job
+    was deleted."""
     job_id = _ingest(world, _upload(world))
     _lease_lost_at_the_datasets(monkeypatch, lambda: world.held.pop(job_id))
     logged = _run_logged(world, caplog, job_id)
