@@ -588,6 +588,8 @@ async def test_a_collections_admin_sets_its_method_and_an_outsider_reads_it_as_m
             "ivf",
             "override",
         ), status
+        # The suite's server runs no worker (LOOM_BACKGROUND_WORKERS=off), so the queued
+        # build keeps its phase between the op's read and the command line's.
         lines = _cli(control_plane_url, admin, "status", "--namespace", col, "--org", org)
         assert lines == cli.status_lines(status), lines
 

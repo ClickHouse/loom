@@ -39,7 +39,10 @@ def test_each_answer_prints_the_dashboards_copy_line_phase_percentage_and_cluste
         assert lines[1] == f"  {copy}"
         assert lines[2].endswith(f"; {phase[:1].lower()}{phase[1:]}")
     assert printed[0][1] == "  Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)"
-    assert printed[1][2] == "  whole namespace: configured ivf; serving codes_first; clustering 42%"
+    assert (
+        printed[0][2] == "  whole namespace: configured ivf; serving ivf; waiting for a build slot"
+    )
+    assert printed[1][2] == "  whole namespace: configured ivf; serving ivf; clustering 42%"
     assert printed[2][2] == "  whole namespace: configured ivf; serving ivf, 812 clusters; ready"
 
 

@@ -608,7 +608,8 @@ describe("NamespaceVectorSearchControl", () => {
     "reads a %s scope on an unbuilt default (%s) once, and sets it to that default's method",
     async (cls, reason, button, waits, refusal) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      const refused = refusal ? { hnsw: refusal } : {};
+      // Every index switched off refuses a graph and clusters on the scope, as the set does.
+      const refused = refusal ? { hnsw: refusal, ivf: refusal } : {};
       await show(answer({ [cls]: [scope({ configured: "hnsw", phase: "queued", reason, detail: waits, refused })] }));
       const cell = row(cls === "memory" ? "Memory" : "Documents", "Whole namespace");
       expect(within(cell).getByText(waits)).toBeInTheDocument();
@@ -619,7 +620,8 @@ describe("NamespaceVectorSearchControl", () => {
       expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
       expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
       if (refusal) {
-        // Every index switched off refuses the graph: nothing to weigh.
+        // Both refused in the server's sentence: nothing to weigh.
+        expect(within(dialog()).getAllByText(refusal)).toHaveLength(2);
         expect(sets()).toEqual([]);
         expect(confirm()).toHaveAttribute("aria-disabled", "true");
         return;
@@ -688,7 +690,7 @@ describe("NamespaceVectorSearchControl", () => {
     await show([backfilling, clustering, moved, served]);
     const whole = () => row("Documents", "Whole namespace");
     expect(screen.getByTestId("vector-search-copy").textContent).toBe(progress.lines[0][0]);
-    expect(within(whole()).getByText("Building")).toBeInTheDocument();
+    expect(within(whole()).getByText("Waiting for a build slot")).toBeInTheDocument();
     expect(live().textContent).toBe("");
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
     await settle();

@@ -1103,8 +1103,8 @@ async def _refused(
     release does not serve for the class (`methods.SERVED`), a graph of an agent's scope
     (`rules.agent_graph`), and a graph or clusters the deployment refuses now
     (`rules.refusal`), the documents graph also for the part budget of the table its
-    reads `docs` place it in. A class that serves no graph or clusters reads no
-    deployment state."""
+    reads `docs` place it in, then at budget 0 any graph or clusters (`_budget_refusal`).
+    A class that serves no graph or clusters reads no deployment state."""
     served = methods.SERVED[cls]
     unserved: dict[str, str] = {
         m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
@@ -1113,12 +1113,14 @@ async def _refused(
     if not indexed:
         return dict.fromkeys(scopes, unserved)
     facts = await reads.facts(docs)
+    # Budget 0 refuses every graph and router a set queues, of any size.
+    off = rules.SWITCHED_OFF if reads.weight is not None and reads.weight.limit == 0 else ""
     return {
         scope: unserved
         | {
             m: text
             for m in indexed
-            if (text := rules.agent_graph(scope, m) or rules.refusal(facts, m))
+            if (text := rules.agent_graph(scope, m) or rules.refusal(facts, m) or off)
         }
         for scope in scopes
     }

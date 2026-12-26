@@ -1543,9 +1543,33 @@ async def test_at_budget_zero_a_graph_or_clusters_are_switched_off(
     assert "off a graph" not in refused.message
 
 
+async def test_at_budget_zero_refused_names_a_graph_and_clusters_switched_off(
+    world: World,
+) -> None:
+    """Budget 0 refuses every graph and router a set queues, whatever its size: each scope
+    of a class that serves one names it in the set's sentence, after the deployment states
+    the set answers first."""
+    world.present = frozenset({"documents", "memory"})
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    answer = await _status()
+
+    off = {"hnsw": rules.SWITCHED_OFF, "ivf": rules.SWITCHED_OFF}
+    assert _scope(answer).refused == off
+    for scope in ("private", "shared", "chunks"):
+        assert _scope(answer, "memory", scope).refused == off, scope
+    for method in ("hnsw", "ivf"):
+        for asked in ({}, {"vector_class": "memory", "scope": "private"}):
+            refused = await _refused(
+                world, ValidationError, "budget_exceeded", method=method, **asked
+            )
+            assert refused.message == off[method], asked
+    world.version = RuntimeError("down")
+    assert _scope(await _status()).refused == {**off, "hnsw": rules.VERSION_UNREAD}
+
+
 async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: World) -> None:
-    """A budget refusal depends on the change: the status's `refused` holds the
-    deployment states alone, and the set answers the 422."""
+    """A refusal of a budget above 0 depends on the change: the status's `refused` holds
+    the deployment states alone, and the set answers the 422."""
     world.weight = budget.Weight(limit=GIB, deployment=GIB, org=0, own=0)
     assert _scope(await _status()).refused == {}
     await _refused(world, ValidationError, "budget_exceeded")
