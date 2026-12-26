@@ -1,5 +1,6 @@
-"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, and
-of `assistant.feedback.submit`, a label on an answer's run."""
+"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, of
+`assistant.feedback.submit`, a label on an answer's run, and of `assistant.feedback.list`,
+the labelled answers of a namespace."""
 
 from __future__ import annotations
 
@@ -10,9 +11,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
 from server.assistant.domain.feedback import (
+    MAX_LIST_LIMIT,
     MAX_NOTE_CHARS,
     RUN_ID_PATTERN,
     AnswerLabel,
+    EffectiveKind,
     LabelerKind,
 )
 from server.assistant.domain.fitting import Speaker, default_speaker
@@ -572,3 +575,105 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
+
+
+class AssistantFeedbackListInput(AudienceInput):
+    org: str
+    namespace: str
+    since: datetime | None = Field(
+        None,
+        description=(
+            "Answers finished at or after this time; default 30 days before `until`, or "
+            "answer_feedback_retention_days before it when `run_id` is set."
+        ),
+    )
+    until: datetime | None = Field(
+        None, description="Answers finished before this time; default now."
+    )
+    labels: list[Literal["correct", "partly_correct", "wrong", "unsure"]] = Field(
+        default_factory=list,
+        max_length=4,
+        description="Effective labels to keep; empty keeps every labelled answer.",
+    )
+    labeler_kind: EffectiveKind | None = Field(
+        None, description="Keep answers whose effective label is of this kind; default any."
+    )
+    run_id: str = Field(
+        "",
+        pattern=f"^(?:{RUN_ID_PATTERN[1:-1]})?$",
+        description=(
+            "One answer's run; empty for every run. With a run id, `since` defaults to the "
+            "retention window, so the run is found however old it is."
+        ),
+    )
+    include_notes: bool = Field(
+        False,
+        description=(
+            "Return notes; a note shows only when you read every namespace the answer read, "
+            "otherwise its label comes with note_withheld."
+        ),
+    )
+    limit: int = Field(50, ge=1, le=MAX_LIST_LIMIT, description="Answers per page, at most 200.")
+    cursor: str = Field(
+        "", max_length=512, description="next_cursor of the previous page; empty for the first."
+    )
+
+
+class AnswerLabelItem(BaseModel):
+    label: str
+    # The person's folded name, the token's principal for automation, or `judge:` and the
+    # judge's fingerprint.
+    labeler: str
+    labeler_kind: EffectiveKind
+    # When the label was stored.
+    recorded_at: datetime
+    # The online judge's fingerprint in force when the label was stored; '' for none.
+    fingerprint: str = ""
+    # The labeler's note; '' when there is none, when notes were not asked for, or when it
+    # is withheld.
+    note: Annotated[str, CONTENT] = ""
+    # True when the label has a note you may not read: you do not read every namespace the
+    # answer read.
+    note_withheld: bool = False
+    # True once an admin closed the label; a newer label from the same labeler reopens it.
+    closed: bool = False
+
+
+class EffectiveLabel(BaseModel):
+    label: str
+    labeler_kind: EffectiveKind
+
+
+class AnswerCitedItem(BaseModel):
+    kind: Literal["document", "memory"]
+    # The namespace that holds the item; always one you read.
+    namespace: str
+    # The document's address or the memory key.
+    key: str
+    # The document revision or memory version the answer cited; 0 when unknown.
+    version: int
+
+
+class AnswerFeedbackItem(BaseModel):
+    run_id: str
+    # When the answer finished.
+    answered_at: datetime
+    # The label the answer counts: a person's latest outranks automation's, which outranks
+    # the online judge's.
+    effective: EffectiveLabel
+    # The latest label of each labeler, newest first.
+    labels: list[AnswerLabelItem]
+    # The items the answer cited in namespaces you read, in citation order; empty when its
+    # record is gone.
+    cited_items: list[AnswerCitedItem] = Field(default_factory=list)
+    # The items it cited in namespaces you do not read, counted and never named.
+    cited_hidden: int = 0
+    # How many namespaces the answer read, its own included; never named.
+    namespaces_read_count: int = 0
+
+
+class AssistantFeedbackListOutput(AudienceEcho):
+    # The labelled answers of this page, newest first.
+    items: list[AnswerFeedbackItem] = Field(default_factory=list)
+    # Pass as `cursor` for the next page; '' on the last.
+    next_cursor: str = ""

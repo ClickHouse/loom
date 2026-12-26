@@ -1316,12 +1316,11 @@ class KnowledgeSourceTranscription(BaseModel):
 
     audio_hours_per_window: float | None = Field(
         default=None,
-        description="Hours of audio the source transcribes in one window: every media file "
-        "each time its copy is derived again (knowledge_source_rolling_margin_hours before "
-        "the rolling window ends), and no more than the daily quota over the window when it "
-        "fits; or a recording window's meetings without a transcript. Null for a Drive source "
-        "that transcribes each file once, as it is new or changed (a strict rolling window, "
-        "or none).",
+        description="Hours of audio one window transcribes. A rolling Drive source: every "
+        "media file each time its copy is derived again, no more than the daily quota over "
+        "the window when it fits. A recording source: the window's meetings without a "
+        "transcript. Null for a Drive source that transcribes each file once, as it is new "
+        "or changed.",
     )
     window_days: int | None = Field(
         default=None,
@@ -1332,11 +1331,10 @@ class KnowledgeSourceTranscription(BaseModel):
         description="Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds)."
     )
     fits: bool = Field(
-        description="Whether the daily quota keeps up: it transcribes every media file of a "
-        "rolling Drive source within a copy's life (its window less 24 hours), or a "
-        "recording window's hours within the window. False means copies expire before they "
-        "are transcribed again, or meetings wait longer for a transcript. True for a source "
-        "that transcribes each file once."
+        description="Whether the daily quota transcribes every media file of a rolling Drive "
+        "source within a copy's life (its window less 24 hours), or a recording window's "
+        "hours within the window, so no copy expires and no meeting waits longer before it "
+        "is transcribed; true for a source that transcribes each file once."
     )
     files_counted: int = Field(
         default=0,
@@ -1384,7 +1382,7 @@ class KnowledgeSourceTranscription(BaseModel):
         "remote; none when this deployment has no transcriber for them, so each item is "
         "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
         "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
-        "capabilities could not be read."
+        "capabilities, or the deployment's processes, could not be read."
     )
     meeting_transcripts: bool = Field(
         default=False,
@@ -1403,8 +1401,9 @@ _TRANSCRIPTION = (
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "
-    "the store refused, or an upstream budget that could not be read), so transcription is "
-    "null; a later dry run or check projects it again."
+    "the store refused, or an upstream budget, the source's retention controls or its "
+    "exclusion rules that could not be read), so transcription is null; a later dry run or "
+    "check projects it again."
 )
 
 
@@ -2074,9 +2073,10 @@ class KnowledgeSourceSync(BaseModel):
     )
     store_deleted_held: int | None = Field(
         default=None,
-        description="Recording source that follows the store: store deletions held because "
-        "they are more than knowledge_source_absent_share_max of the source's copies; none "
-        "is removed. To remove them: turn follow-the-store off, run a store check, then turn "
+        description="Recording source that follows the store: copies (transcripts and "
+        "summaries) of meetings the store deleted or trashed, held because they are more than "
+        "knowledge_source_absent_share_max of the source's copies; none is removed. To remove "
+        "them: turn follow-the-store off, run a store check, then turn "
         "follow-the-store on again and confirm what the check found. The check finds a "
         "meeting transcript the store deleted at once, but a recording in the store's trash "
         "only once the store answers it missing, which may be when the store deletes it for "

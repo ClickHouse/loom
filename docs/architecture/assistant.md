@@ -1901,6 +1901,46 @@ answer whose audience is that user. A namespace erasure deletes every answer ask
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
 item keys. MCP does not serve the operation: an agent's label would read as a person's.
 
+### Listing answer labels
+
+An admin of a namespace pages its labelled answers with `assistant.feedback.list`, newest
+first, 50 a page by default and at most 200, with a cursor bound to the namespace. The
+window is the 30 days before `until` (default now) unless `since` is given; a list asked
+for one `run_id` opens on the whole retention, so a link to an older answer still finds
+it. Each answer gives:
+
+- the label it counts: among the labels not `retracted`, a person's outranks
+  automation's, which outranks the online judge's, and within each the latest counts.
+  `labels` and `labeler_kind` filter on that label, so an answer a person marked
+  `correct` is not listed under `wrong` because automation said so;
+- every labeler's latest label, newest first, with the labeler, its kind, when it was
+  stored, the judge fingerprint in force then and whether it is closed;
+- the memories and documents it cited, each version once in citation order, but only in
+  namespaces the caller reads now; the others are counted in `cited_hidden` and never
+  named;
+- how many namespaces it read, never their names, since an admin of the namespace may not
+  read them.
+
+Notes come only with `include_notes`, and a note shows only to a caller who reads every
+namespace the answer read, each checked as a viewer through the request's gate. Any other
+caller gets the label with an empty note and `note_withheld: true`; a label with no note
+is never marked withheld. A check that cannot be verified withholds the note or hides the
+item and adds `identity: answer_reach_unverified` to `degraded`. A list without
+`include_notes` returns no note.
+
+The [run's reads](../features/runs.md#run-reads-and-parent-runs) take every namespace the
+list serves from: the listed namespace, the namespace of each cited item shown and, for an
+answer whose note is shown, every namespace the answer read, since a note can repeat what
+the answer read there. A later write in the run is labelled for those namespaces, so a
+note's text does not reach a reader of the listed namespace alone.
+
+The list cannot keep people's notes to an audience or to a read scope below the
+namespace, so the gate refuses both before the handler runs, as it refuses the
+`knowledge.reports` operations. A call for an audience other than the caller, named in
+the body, the `X-Loom-Audience` header or the token's claim, gets 403
+`audience_unsupported`; a token whose read scope is below the whole namespace gets 403.
+MCP does not serve the operation: an admin reads answer labels outside the chat.
+
 ## Quality trail
 
 Every answer whose checks ran, a mirrored one aside, puts five figures on its
@@ -2206,8 +2246,9 @@ table until every live replica runs that migration, since an older replica's era
 no step for it: until then an answer streams with no record (its completion's
 `feedback_recorded` false, counted in `loom.answer.record_failures`) and
 `assistant.feedback.submit` answers 503
-`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
-and a label on a run it answered is missing, as that run has no record
+`rollout_incomplete` with a 30-second retry. A build N-1 answers both
+`assistant.feedback.submit` and `assistant.feedback.list` as unknown, and a label on a
+run it answered is missing, as that run has no record
 ([rule 882](rolling-upgrades.md#the-rules)). Historical additive migrations and retained
 metadata stay readable by an older build. Runtime replacement is a capability cutover,
 not proof that old and new assistant implementations can share every deployment setting.
