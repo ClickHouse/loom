@@ -514,7 +514,7 @@ table. Requirements, as the module meets them:
     scrubbed job stays claimable during the wait, so a run may save the scope's content
     again: its index row stays, the residue census counts it, and the saga runs the step
     again.
-  - _Session erasure._ Its first three steps run under the Postgres authority alone.
+  - _Session erasure._ Its first three steps are the Postgres authority's fencing steps.
     `pg_cell_jobs.delete` deletes the session's extraction jobs whatever their state, found
     by `jobs_by_session`: fenced in id order, the leases of the replays under way waited
     out, then deleted, and the step marked, in one transaction
