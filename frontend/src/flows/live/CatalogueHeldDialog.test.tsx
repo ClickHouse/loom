@@ -1,7 +1,13 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirmLiveCatalogue, type LiveCatalogueConfirmAnswer, type LiveSourceRow } from "../../api/live";
+import {
+  confirmLiveCatalogue,
+  type LiveCatalogueConfirmAnswer,
+  type LiveCatalogueState,
+  type LiveSourceRow,
+} from "../../api/live";
 import { ApiError } from "../../lib/errors";
+import { liveRow } from "../../test/liveRows";
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { ALREADY_CONFIRMED, CatalogueHeldDialog, CONFIRMED, PREVIEW_CHANGED } from "./CatalogueHeldDialog";
 
@@ -36,8 +42,8 @@ const refusal = (reason: string, detail: Record<string, unknown> = {}) =>
     detail: { reason, ...detail },
   });
 
-function dialog(held = HELD) {
-  const reload = vi.fn(async (): Promise<LiveSourceRow[] | null> => []);
+function dialog(held = HELD, rows: LiveSourceRow[] | null = []) {
+  const reload = vi.fn(async (): Promise<LiveSourceRow[] | null> => rows);
   const onClose = vi.fn();
   render(<CatalogueHeldDialog id={ID} held={held} reload={reload} onClose={onClose} />);
   return { reload, onClose };
@@ -101,6 +107,50 @@ describe("confirming a held catalogue partition", () => {
     const { reload, onClose } = dialog();
     await waitFor(() => expect(onClose).toHaveBeenCalledWith(ALREADY_CONFIRMED));
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  /** The source's row read again, its catalogue holding the partition or no longer. */
+  const reread = (held: boolean): LiveSourceRow[] => {
+    const at = "2026-12-01T10:00:00Z";
+    const hold = { accepted: 100, proposed: 30, first_held_at: at, agreeing_runs: 0 };
+    const card: LiveCatalogueState = {
+      operation: "accounts",
+      entity_kind: "account",
+      state: held ? "held" : "fresh",
+      rows: 100,
+      last_accepted_at: at,
+      last_run_at: at,
+      failures: 0,
+      partitions: [{ name: "eu", rows: 100, accepted_at: at, held: held ? hold : null }],
+      last_error: "",
+      last_error_text: "",
+      dropped: {},
+      columns: null,
+      partition_column: "region",
+    };
+    return [liveRow({ name: "directory", catalogues: [card] })];
+  };
+
+  // Fails when a confirmation the server may have taken reads as done although the source
+  // read again still holds the partition, failed, or no longer shows the catalogue.
+  it.each([
+    ["the partition is no longer held", reread(false), CONFIRMED],
+    ["the partition is still held", reread(true), null],
+    ["the read failed", null, null],
+    ["the source is gone", [], null],
+    ["the catalogue is gone", [liveRow({ name: "directory", catalogues: [] })], null],
+  ])("an unanswered Confirm reads the card again: %s", async (_case, rows, closed) => {
+    confirm.mockResolvedValueOnce(preview());
+    confirm.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { reload, onClose } = dialog(HELD, rows);
+    await screen.findByText("about 70 records");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    if (closed) await waitFor(() => expect(onClose).toHaveBeenCalledWith(closed));
+    else {
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+    }
   });
 
   // Fails when a catalogue of one partition is named by an empty string in the dialog.
