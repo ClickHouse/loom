@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.api.models_search import CodeDeliveredRange
+from server.code.app.read import PreviewReader
 from server.code.app.search import delivery
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
@@ -92,10 +93,12 @@ async def search(
     risk_prefetch: Any = None,
     # The request's budget, started by the handler; else one from `deadline_ms`
     budget: code_deadline.Budget | None = None,
+    preview_reader: PreviewReader | None = None,
 ) -> CodeSearchResult:
     # A model override selects its own ORDER BY range within the namespace.
     model = embedding_model or _model_name(embedder)
     result = CodeSearchResult(
+        preview_reader=preview_reader,
         path_prefix=path_prefix,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
