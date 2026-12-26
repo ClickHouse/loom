@@ -722,6 +722,36 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
 });
 
 for (const width of [375, 1280]) {
+  test(`finding a group waits for grants after the register loads at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    let release!: () => void;
+    const delay = new Promise<void>((done) => {
+      release = done;
+    });
+    await page.route("**/v1/stewardship.list", (route) => route.fulfill({ json: LIST }));
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: READ }));
+    await page.route("**/v1/grants.list", async (route) => {
+      await delay;
+      return route.fulfill({ json: { rows: [{ subject: "group:network", role: "writer", status: "active" }] } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await page.getByRole("button", { name: "refund-window", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Owner & review date · refund-window" });
+    const picker = dialog.getByRole("combobox", { name: "Review owner" });
+    await expect(picker).toHaveValue("ana@example.com");
+    await picker.click();
+    await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
+    await picker.fill("group:network");
+    await expect(dialog.getByText("Loading groups…")).toBeVisible();
+    release();
+    await expect(dialog.getByRole("option", { name: /group:network/ })).toBeVisible();
+    await expect(dialog.getByText("Loading groups…")).toHaveCount(0);
+    await picker.press("ArrowDown");
+    await picker.press("Enter");
+    await expect(picker).toHaveValue("group:network");
+  });
+
   test(`finding a group waits for the full owner list at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     await installApi(page);

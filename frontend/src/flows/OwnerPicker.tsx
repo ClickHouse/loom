@@ -41,7 +41,7 @@ export function OwnerPicker({
   const [requested, setRequested] = useState(false);
   const [assigned, setAssigned] = useState<ReadonlyMap<string, boolean>>();
   const [people, setPeople] = useState<Owner[]>([]);
-  const [status, setStatus] = useState("Loading members…");
+  const [memberStatus, setMemberStatus] = useState<string | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   // People and groups may arrive in either order. Keep the keyboard on the same owner.
   const [highlight, setHighlight] = useState<string | null>(null);
@@ -68,9 +68,9 @@ export function OwnerPicker({
               a.subject.localeCompare(b.subject),
           );
         setPeople(choices);
-        setStatus(cut ? "Only some members are listed. You can type an account." : "");
+        setMemberStatus(cut ? "Only some members are listed. You can type an account." : "");
       } catch {
-        if (live()) setStatus("Could not load members. You can still type an account.");
+        if (live()) setMemberStatus("Could not load members. You can still type an account.");
       }
     },
     [org, namespace, me],
@@ -118,7 +118,13 @@ export function OwnerPicker({
   const matches = choices.filter((p) => p.subject.toLowerCase().includes(term));
   const active = matches.findIndex((item) => item.subject === highlight);
   const group = value.trim().toLowerCase().startsWith("group:");
-  const message = (!group && status) || (loadingGroups ? "Loading groups…" : "");
+  // Either the grants or the assignments can supply a group.
+  const waitingForGroups = loadingGroups || (allowGroup && memberStatus === null);
+  const message = group
+    ? waitingForGroups
+      ? "Loading groups…"
+      : ""
+    : (memberStatus ?? "Loading members…") || (loadingGroups ? "Loading groups…" : "");
   const expanded = query !== null && !disabled;
   const open = expanded && matches.length > 0;
   // A second page of people can move a highlighted group down the list.

@@ -293,6 +293,44 @@ describe("the Stewardship tab", () => {
     }
   });
 
+  it("waits for groups from grants after the assignments arrive", async () => {
+    seed("admin");
+    let land!: (value: Awaited<ReturnType<typeof listGrants>>) => void;
+    vi.mocked(listGrants).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    expect(await screen.findByRole("option", { name: /group:ops/ })).toBeVisible();
+    await userEvent.type(picker, "group:network");
+    expect(screen.getByText("Loading groups…")).toBeVisible();
+    await act(async () =>
+      land({
+        rows: [{ subject: "group:network", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+      }),
+    );
+    expect(screen.getByRole("option", { name: /group:network/ })).toBeVisible();
+    expect(screen.queryByText("Loading groups…")).toBeNull();
+  });
+
+  it("keeps a typed group usable if the member lookup fails", async () => {
+    seed("admin");
+    vi.mocked(listGrants).mockRejectedValueOnce(new Error("Unavailable"));
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    expect(await screen.findByText(/Could not load members/)).toBeVisible();
+    await userEvent.type(picker, "group:network");
+    expect(screen.queryByText(/Could not load members|Loading groups|No matching/)).toBeNull();
+    expect(picker).toHaveValue("group:network");
+  });
+
   it("keeps the selected group when the member names arrive after the first arrow press", async () => {
     seed("admin");
     let land!: (value: Awaited<ReturnType<typeof listGrants>>) => void;
