@@ -309,6 +309,12 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
+    # Write-time extraction density profile: "balanced" keeps default behavior,
+    # "quality" retains more detail, and "compact" writes tighter facts scaled to
+    # input length; None uses memory_extract_profile (default "balanced").
+    extract_profile: Literal["balanced", "quality", "compact"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
     # Optional second-pass extractor judge (adds an LLM call); off by default.
     judge_extraction: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Typed extraction. When set, the extractor produces ONE record matching the

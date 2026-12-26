@@ -21175,6 +21175,7 @@ type MemorySetFromMessagesInput struct {
 	CountUserCorrections   *bool                                `json:"count_user_corrections,omitempty"`
 	ServedKeys             *[]string                            `json:"served_keys,omitempty"`
 	MaxTokens              *int64                               `json:"max_tokens,omitempty"`
+	ExtractProfile         Optional[string]                     `json:"extract_profile,omitempty"`
 	JudgeExtraction        *bool                                `json:"judge_extraction,omitempty"`
 	RecordSchema           Optional[map[string]json.RawMessage] `json:"record_schema,omitempty"`
 	MemoryKey              Optional[string]                     `json:"memory_key,omitempty"`

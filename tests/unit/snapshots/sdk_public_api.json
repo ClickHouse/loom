@@ -4820,6 +4820,7 @@
           "messages",
           "extra_tags",
           "max_tokens",
+          "extract_profile",
           "user_id",
           "session_id",
           "run_id",

@@ -6935,6 +6935,16 @@
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
         },
+        "memory_extract_profile": {
+          "default": "balanced",
+          "enum": [
+            "balanced",
+            "quality",
+            "compact"
+          ],
+          "type": "string",
+          "description": "Default write-time extraction density profile when a request omits `extract_profile`: \"balanced\" keeps current behavior, \"quality\" maximizes detail retention, and \"compact\" writes tighter statements scaled relative to input segment length."
+        },
         "memory_extract_session_captures": {
           "default": true,
           "type": "boolean",

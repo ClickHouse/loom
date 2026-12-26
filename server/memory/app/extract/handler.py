@@ -961,6 +961,7 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
     return {
         "coverage_sweep": getattr(input, "coverage_sweep", None),
         "llm_cache": getattr(input, "llm_cache", None),
+        "extract_profile": getattr(input, "extract_profile", None),
         # What the session's Loom calls carried, clipped.
         "session_values": [
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v
