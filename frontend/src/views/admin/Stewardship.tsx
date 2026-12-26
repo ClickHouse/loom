@@ -355,15 +355,16 @@ export function StewardshipPanel() {
   };
   const narrowed = mine || problemsOnly || states.length > 0;
   const filtered = narrowed || owner !== null;
-  const groups = narrowed || list.truncated || answered !== asked ? undefined : reviewGroups(available);
+  const refreshing = answered !== asked;
+  const groups = narrowed || list.truncated || refreshing ? undefined : reviewGroups(available);
   const owners = new Set(available.map((item) => item.steward ?? ""));
   if (owner !== null) owners.add(owner);
   // A filter or a cut list may hide the item: only the whole list says that it is gone.
-  const gone = named && !selected && !filtered && !list.truncated && answered === asked;
+  const gone = named && !selected && !filtered && !list.truncated && !refreshing;
   const toggleState = (state: string) =>
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
-  const empty = !filtered && items.length === 0;
+  const empty = !refreshing && !filtered && items.length === 0;
   const showSavedItem = (target: ItemTarget, changed: boolean) => {
     // A filter or a link to a different item could hide the first review.
     setOwner(null);
@@ -438,7 +439,7 @@ export function StewardshipPanel() {
               }}
               triggerProps={{
                 "aria-label": "Filter by review owner",
-                "aria-describedby": list.truncated ? `${ownerStatus} ${ownerStatus}-limit` : ownerStatus,
+                "aria-describedby": !refreshing && list.truncated ? `${ownerStatus} ${ownerStatus}-limit` : ownerStatus,
               }}
             >
               <Select.Item value="all">All owners</Select.Item>
@@ -471,13 +472,21 @@ export function StewardshipPanel() {
           </span>
         </div>
       )}
-      {list.truncated && (
+      {!refreshing && list.truncated && (
         <p id={`${ownerStatus}-limit`} className="m-0 text-xs text-text-muted">
           <span>The first {fmtInt(STEWARDSHIP_LIMIT)} are listed.</span> The owner filter checks only these items.
           Choose a review state to narrow the list.
         </p>
       )}
-      {owner === null ? (
+      {refreshing ? (
+        <p id={ownerStatus} className="m-0 wrap-anywhere text-sm text-text-muted" role="status">
+          {owner === null
+            ? "Updating reviews…"
+            : owner
+              ? `Updating reviews for ${stewardName(owner)}…`
+              : "Updating reviews without an owner…"}
+        </p>
+      ) : owner === null ? (
         <span id={ownerStatus} className="sr-only">
           All owners
         </span>
@@ -498,7 +507,7 @@ export function StewardshipPanel() {
           {GONE}
         </p>
       )}
-      {items.length === 0 && filtered ? (
+      {!refreshing && items.length === 0 && filtered ? (
         <ListState
           kind="filtered"
           things="items"
@@ -509,13 +518,13 @@ export function StewardshipPanel() {
             setStates([]);
           }}
         />
-      ) : empty ? null : (
+      ) : items.length === 0 ? null : (
         <>
           <div ref={nav}>
             <div ref={box}>
               <Table
                 aria-label="Owners & review dates"
-                aria-busy={answered !== asked || undefined}
+                aria-busy={refreshing || undefined}
                 size="sm"
                 headers={phone ? PHONE_HEADERS : HEADERS}
                 rows={shown.map((item) => ({

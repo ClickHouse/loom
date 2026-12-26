@@ -20,6 +20,7 @@ export function OwnerPicker({
   namespace,
   allowGroup,
   groups,
+  inactiveGroup,
   value,
   error,
   disabled,
@@ -29,6 +30,7 @@ export function OwnerPicker({
   namespace: string;
   allowGroup: boolean;
   groups?: ReadonlyMap<string, boolean>;
+  inactiveGroup?: string;
   value: string;
   error: string | null;
   disabled: boolean;
@@ -100,6 +102,8 @@ export function OwnerPicker({
   if (allowGroup) {
     const known = new Map(granted.map((id) => [id, true]));
     for (const [id, active] of groups ?? assigned ?? []) known.set(id, active);
+    // The item read can find an inactive team still present in the list or grants.
+    if (inactiveGroup) known.delete(inactiveGroup);
     for (const subject of [...known.keys()].sort()) {
       if (known.get(subject)) choices.push({ subject, role: "Group · Uses backup owner", self: false, viewer: false });
     }

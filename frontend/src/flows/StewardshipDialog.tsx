@@ -223,6 +223,7 @@ export function StewardshipDialog({
                   <OwnerPicker
                     key={`${org}/${namespace}/${target.kind}`}
                     groups={groups}
+                    inactiveGroup={item?.problem === "group_inactive" ? item.steward : undefined}
                     org={org}
                     namespace={namespace}
                     allowGroup={forItem}

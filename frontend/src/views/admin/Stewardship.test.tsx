@@ -327,6 +327,65 @@ describe("the Stewardship tab", () => {
     expect(picker).toHaveFocus();
   });
 
+  it.each([true, false])("drops an inactive group on a fresh item read (in queue %s)", async (inQueue) => {
+    seed("admin");
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item("refund-window", { steward: "group:ops", problem: "group_inactive" }),
+    });
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: ["group:ops", "group:network"].map((subject) => ({
+        subject,
+        role: "writer" as const,
+        status: "active" as const,
+        granted_at: "",
+        granted_by: "",
+      })),
+    });
+    if (inQueue) {
+      render(<StewardshipPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for refund-window" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Change owner…" }));
+    } else {
+      vi.mocked(listStewardship).mockRejectedValueOnce(new Error("List not available"));
+      dialog();
+    }
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await waitFor(() => expect(picker).toHaveValue("group:ops"));
+    await userEvent.click(picker);
+    expect(await screen.findByRole("option", { name: /group:network/ })).toBeVisible();
+    expect(screen.queryByRole("option", { name: /group:ops/ })).toBeNull();
+    expect(picker).toHaveValue("group:ops");
+    expect(assignStewardship).not.toHaveBeenCalled();
+  });
+
+  it("waits for the owner count while clearing a server filter", async () => {
+    seed("admin");
+    render(<StewardshipPanel />);
+    const owners = await screen.findByRole("button", { name: "Filter by review owner" });
+    await userEvent.click(owners);
+    await userEvent.click(within(await screen.findByRole("dialog")).getByText("group ops"));
+    const problems = screen.getByRole("button", { name: "Problems only" });
+    vi.mocked(listStewardship).mockResolvedValueOnce({ ...LIST, items: [ITEMS[0]] });
+    await userEvent.click(problems);
+    expect(await screen.findByRole("button", { name: "Clear filters" })).toBeVisible();
+    expect(owners).toHaveAccessibleDescription(/0 items assigned to group ops/);
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    await userEvent.click(problems);
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(owners).toHaveAccessibleDescription(/Updating reviews for group ops/);
+    expect(screen.queryByText(/0 items assigned to group ops/)).toBeNull();
+    await act(async () => land(LIST));
+    expect(owners).toHaveAccessibleDescription(/1 item assigned to group ops/);
+    expect(screen.getByRole("button", { name: "on-call-rota" })).toBeVisible();
+  });
+
   it("reuses the visible groups in the queue when changing an owner", async () => {
     seed("admin");
     vi.mocked(getStewardship).mockResolvedValue({
