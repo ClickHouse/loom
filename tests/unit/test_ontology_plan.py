@@ -273,49 +273,28 @@ def test_write_order_puts_a_parent_type_before_its_new_subtype():
     assert _order([], file) == ["add:z_parent", "add:a_child"]
 
 
-def test_write_order_adds_a_parent_type_before_a_retired_subtype_naming_it():
+def test_write_order_puts_no_parent_type_before_a_retired_subtype():
+    # A retire's check takes a parent type the plan adds as held, so a retired add sorts
+    # by its name alone.
     file = [term("a_child", parent_type="z_parent", status="retired"), term("z_parent")]
-    assert _order([], file) == ["add:z_parent", "add:a_child"]
-    # A parent type Loom holds stays after: its retire waits for its subtypes'.
-    loom = [term("z_parent"), term("a_child", parent_type="z_parent")]
-    file = [
-        term("z_parent", status="retired"),
-        term("a_child", parent_type="z_parent", status="retired"),
-    ]
-    assert _order(loom, file) == ["retire:a_child", "retire:z_parent"]
+    assert _order([], file) == ["add:a_child", "add:z_parent"]
 
 
-def test_write_order_frees_names_before_the_parent_type_a_retired_type_needs():
-    # `service` takes the alias `svc` frees, so it waits for that retire, and the retired
-    # `legacy_worker` under it waits for `service`.
+def test_write_order_retires_a_type_before_the_parent_type_it_names_takes_its_names():
+    # `svc` is retired under `service`, which takes `svc` as an alias: the retire frees it
+    # before the add.
+    file = [term("svc", parent_type="service", status="retired"), term("service", aliases=["svc"])]
+    assert _order([term("svc")], file) == ["change:svc", "add:service"]
+    # Every retire goes before every add, whatever the names: `old` sorts before `svc` and
+    # names `service`, which takes `svc`.
+    loom = [term("old"), term("svc")]
     file = [
-        term("svc", status="retired"),
+        term("old", parent_type="service", status="retired"),
+        term("svc", parent_type="legacy", status="retired"),
+        term("legacy"),
         term("service", aliases=["svc"]),
-        term("legacy_worker", parent_type="service", status="retired"),
     ]
-    assert _order([term("svc")], file) == [
-        "retire:svc",
-        "add:service",
-        "add:legacy_worker",
-    ]
-    # A retire of a live type that moves it under `service` frees its own names after the
-    # rows that free names and need nothing, here the retire of `zsvc` sorted after it.
-    loom = [term("worker"), term("zsvc")]
-    file = [
-        term("worker", parent_type="service", status="retired"),
-        term("zsvc", status="retired"),
-        term("service", aliases=["zsvc"]),
-    ]
-    assert _order(loom, file) == ["retire:zsvc", "add:service", "change:worker"]
-    # So does a parent type whose retire waits for that retire of its subtype.
-    loom = [term("q"), term("r", parent_type="q"), term("zsvc")]
-    file = [
-        term("q", status="retired"),
-        term("r", parent_type="service", status="retired"),
-        term("zsvc", status="retired"),
-        term("service", aliases=["zsvc"]),
-    ]
-    assert _order(loom, file) == ["retire:zsvc", "add:service", "change:r", "retire:q"]
+    assert _order(loom, file) == ["change:old", "change:svc", "add:legacy", "add:service"]
 
 
 def test_write_order_puts_a_retired_add_with_the_adds():

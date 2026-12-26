@@ -934,6 +934,9 @@ class LayersView:
     another replica's write, which `forget` drops from the writer's process alone."""
 
     rows: list[dict[str, Any]]
+    # The entity types an apply's plan adds, which a retire it checks may name as a parent
+    # type before their rows are written (`_check_types`); none for a register.
+    types_added: frozenset[str] = frozenset()
 
     @cached_property
     def terms(self) -> ontology_layers.Terms:
@@ -1868,10 +1871,10 @@ def _check_types(
     (`type_tree.check_parent`), when the write sets it or changes the type's status: a
     chain cut before the check, as by an older build's retire, never blocks another edit.
     A retire that sets a parent type is refused one the namespace holds no entity type of,
-    at any status, or one that loops (`type_tree.check_loop`). A type that leaves the live
-    types is refused while a live type names it as its parent type, and one that becomes
-    pending, by a demote or a restore, while an accepted type does
-    (`type_tree.check_retire`)."""
+    at any status, that the apply's plan does not add either, or one that loops
+    (`type_tree.check_loop`). A type that leaves the live types is refused while a live
+    type names it as its parent type, and one that becomes pending, by a demote or a
+    restore, while an accepted type does (`type_tree.check_retire`)."""
     # The view's live types and their subtypes by parent type, read once per view rather
     # than per write; the walks down never step onto the type itself, so its stored link to
     # its parent type never counts.
@@ -1888,9 +1891,10 @@ def _check_types(
     elif parent and moved:
         # A retired type may name a parent type that is retired too, as an exported subtree
         # does; the restore that makes the type live checks its parent type in full. The
-        # register reads the parent type's row at any status, and an apply writes a parent
-        # type it adds first (`ontology_plan.write_order`).
-        if layers.terms.get("entity_type", parent) is None:
+        # register reads the parent type's row at any status. An apply takes one its plan
+        # adds before the add is written: the add may take a name the retire frees, so the
+        # retire goes first (`ontology_plan.write_order`).
+        if layers.terms.get("entity_type", parent) is None and parent not in layers.types_added:
             refused = type_tree.Refusal("parent_type_unknown")
         else:
             refused = type_tree.check_loop(types, input.name)

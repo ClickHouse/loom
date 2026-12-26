@@ -23,8 +23,10 @@ replaces it, one in no repository the caller reads stays text, and a base's term
 count against the refs bound; a file's ref that names a stored ref in another form is not
 read in the index; the facet fields a derived rule projects are read once per plan,
 before the claim when the file states the rule; a file of retired subtypes, under a
-type it adds or one retired too, applies to an empty namespace; and a hide of a seed
-relation the namespace stores no row of is written before a term that takes its words."""
+type it adds or one retired too, applies to an empty namespace; a retire under a type the
+file adds is written before every add, so the add may take its names, and `skip` keeps it
+when the add is refused; and a hide of a seed relation the namespace stores no row of is
+written before a term that takes its words."""
 
 from __future__ import annotations
 
@@ -505,25 +507,73 @@ async def test_a_file_of_retired_subtypes_applies_to_an_empty_namespace(
     assert (row.refusal.reason, row.refusal.field) == ("parent_type_unknown", "parent_type")
 
 
-async def test_an_apply_retires_a_name_before_adding_the_parent_type_that_takes_it(
+async def test_an_apply_retires_a_type_under_the_parent_type_that_takes_its_alias(
     table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
 ) -> None:
-    """Fails when an apply checks a parent type it adds, for a retired subtype under it,
-    before the retire that frees the alias the parent type takes: the add is refused
-    `alias_taken`, and the subtype `parent_type_unknown`."""
+    """Fails when a retire under a parent type the apply adds waits for that add while the
+    add takes a name the retire frees: `service` is refused `alias_taken`, and `svc`
+    `parent_type_unknown`. Such a file is the export of a namespace that renamed `svc`,
+    applied to one that still holds it."""
     await _register(kind="entity_type", name="svc")
     document = _doc(
-        {"name": "svc", "status": "retired"},
+        {"name": "svc", "parent_type": "service", "status": "retired"},
         {"name": "service", "aliases": ["svc"]},
         {"name": "legacy_worker", "parent_type": "service", "status": "retired"},
     )
     out = await _apply(document)
-    assert (out.applied.written, out.totals) == (3, {"add": 2, "retire": 1})
+    assert (out.applied.written, out.totals) == (3, {"add": 2, "change": 1})
     stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
     assert stored == {
         "legacy_worker": ("tombstoned", "service"),
         "service": ("accepted", ""),
-        "svc": ("tombstoned", ""),
+        "svc": ("tombstoned", "service"),
+    }
+
+
+async def test_a_skipped_add_leaves_the_retire_under_it_written(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when the retire of `svc` under `service` is refused, or held back, once a check
+    refuses the add of `service` after it: the retire is checked first, so `skip` keeps it,
+    and the restore that makes `svc` live refuses the missing parent type."""
+    await _register(kind="entity_type", name="svc")
+    await _register(kind="entity_type", name="team", aliases=["crew"])
+    document = _doc(
+        {"name": "svc", "parent_type": "service", "status": "retired"},
+        {"name": "service", "aliases": ["svc", "crew"]},
+    )
+    out = await _apply(document, on_refusal="skip")
+    assert [t.name for t in out.applied.skipped] == ["service"]
+    stored = _stored(table)
+    assert "service" not in stored
+    assert (stored["svc"]["status"], stored["svc"]["parent_type"]) == ("tombstoned", "service")
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(ValidationError) as restore:
+        await _register(kind="entity_type", name="svc", parent_type="service", status="accepted")
+    assert restore.value.extra == {"reason": "parent_type_unknown", "field": "parent_type"}
+
+
+async def test_an_apply_retires_every_type_before_the_parent_types_it_adds(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when the retire of `old`, which sorts first and names the added `service`,
+    brings `service` in before the retire of `svc` frees the alias `service` takes."""
+    await _register(kind="entity_type", name="old")
+    await _register(kind="entity_type", name="svc")
+    document = _doc(
+        {"name": "old", "parent_type": "service", "status": "retired"},
+        {"name": "svc", "parent_type": "legacy", "status": "retired"},
+        {"name": "legacy"},
+        {"name": "service", "aliases": ["svc"]},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (4, {"add": 2, "change": 2})
+    stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
+    assert stored == {
+        "legacy": ("accepted", ""),
+        "old": ("tombstoned", "service"),
+        "service": ("accepted", ""),
+        "svc": ("tombstoned", "legacy"),
     }
 
 

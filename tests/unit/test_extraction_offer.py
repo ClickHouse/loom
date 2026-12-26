@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
 
 from server.identity.app.vocabulary import extraction_offer
 from server.identity.domain import ontology_layers as layers
+from server.identity.domain import ontology_offer
 from server.identity.domain.ontology_offer import NO_OFFER, Offer, OfferedType, offer
 from server.memory.app import pipeline
 from server.memory.app.extract.prompts import (
@@ -210,14 +212,23 @@ async def test_an_offer_reads_a_long_text_or_a_large_vocabulary_in_a_thread(
     assert threaded[-1] == ("type_24",) and len(threaded) == 4
 
 
-def test_a_types_only_offer_matches_no_verb_and_counts_none_toward_the_cap() -> None:
+def test_a_types_only_offer_matches_no_verb_and_counts_none_toward_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[tuple[str, ...]] = []
+    build = ontology_offer._matcher
+
+    def recorded(names: Iterable[str], aliases: Any) -> Any:
+        built.append(tuple(names))
+        return build(built[-1], aliases)
+
+    monkeypatch.setattr(ontology_offer, "_matcher", recorded)
     verbs = [_row(f"verb_{i:02}", "accepted") for i in range(25)]
     past = _snap(*_types(25), *verbs)
     got = offer(past, "verb_03 links type_24", verbs=False)
     assert _names(got.types)[0] == "type_24" and got.verbs == () and got.per_input
-    # Its verb matcher is never built: only the type matcher was folded.
-    assert "_verb_matcher" not in past.offerable.__dict__
-    assert "_type_matcher" in past.offerable.__dict__
+    # Only the type names were folded into a matcher: no verb matcher was built.
+    assert built == [tuple(f"type_{i:02}" for i in range(25))]
     # The types fit: the offer is every type in name order, the same for every input.
     fits = _snap(*_types(3), *verbs)
     assert offer(fits, "verb_03", verbs=False) == Offer(fits.offerable.types, ())
@@ -230,8 +241,6 @@ def test_concurrent_offers_of_one_snapshot_build_each_matcher_once(
     spelling into the same matcher."""
     import threading
     import time
-
-    from server.identity.domain import ontology_offer
 
     builds: list[str] = []
     built = ontology_offer._matcher
@@ -258,8 +267,6 @@ def test_a_built_type_matcher_is_read_while_another_thread_builds_the_verb_match
     inline on the event loop would block it while a pipeline offer's thread builds the verb
     matcher."""
     import threading
-
-    from server.identity.domain import ontology_offer
 
     able = _snap(*_types(25), _row("owns", "accepted")).offerable
     types = able.type_matcher
