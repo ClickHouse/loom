@@ -622,7 +622,7 @@ async def test_only_the_per_set_read_of_the_labelled_lines_is_bounded(
     await pg_tasks.labelled_counts(ORG, inbox="work", per_set=False)
     (by_set, by_set_args), (by_group, by_group_args) = sent
     assert by_set.endswith("GROUP BY 1, 2, 3, 4, 5 LIMIT $4")
-    assert by_set_args[-1] == pg_tasks.TASK_COUNT_SETS_MAX + 1
+    assert by_set_args[-1] == pg_tasks.LINE_SETS_MAX + 1
     assert "LIMIT" not in by_group and "0::bigint AS set_id" in by_group
     assert by_group_args == by_set_args[:-1]
 
@@ -871,18 +871,97 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             pages.append(after)
             return [t for t in tasks if after is None or t["task_id"] > after][: args[1]]
 
+        async def execute(self, sql: str, *args: Any) -> str:
+            return "UPDATE 0" if sql == steps_pg._SCRUB_KEPT_TASKS else "SET"
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            return 0
+
     @asynccontextmanager
     async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
         yield _Conn([], set())
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[None]:
+        yield None
 
     async def mark(conn: Any, org: str) -> None:
         marked.append(org)
 
     monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
     monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice", "a\x00"]) == 6
     assert sorted(deleted) == sorted(named + asked) and marked == [ORG]
     # One pass over both kinds, each page after the last one's final id.
     ids = [t["task_id"] for t in tasks]
     assert pages == [None, *ids[1::2]]
+
+
+@pytest.mark.parametrize("unsent", [0, 2])
+async def test_the_user_erasure_blanks_the_task_lines_kept_for_the_user(
+    monkeypatch: pytest.MonkeyPatch, unsent: int
+) -> None:
+    """Fails when a task line kept for the user keeps its text or its holder, when the
+    statements bind a spelling Postgres cannot store, or when the step marks itself before
+    an unsent event kept for the user can reach ClickHouse, whose `tasks.delete` then
+    blanks it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    order: list[str] = []
+
+    class _Conn(_ErasureConn):
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            return []
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            sent.append((sql, args))
+            return "UPDATE 3" if sql == steps_pg._SCRUB_KEPT_TASKS else "SET"
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            sent.append((sql, args))
+            return unsent
+
+    @asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
+        yield _Conn([], set())
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[None]:
+        order.append("mark")
+        yield None
+
+    async def sleep(s: float) -> None:
+        order.append(f"wait {s}")
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "insert_bound_s", lambda: 2.5)
+    monkeypatch.setattr(steps_pg, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(steps_pg, "_mark_step", lambda conn, org: _nothing())
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["erin@example.com", "e\x00"]) == 3
+    assert steps_pg._SCRUB_KEPT_TASKS == (
+        "UPDATE loom.tasks SET reason = '', outcome = '{}', item_set_id = 0, kept_person = '' "
+        "WHERE org = $1 AND item_set_id <> 0 AND kept_person = ANY($2::text[])"
+    )
+    assert [a for sql, a in sent if sql == steps_pg._SCRUB_KEPT_TASKS] == [
+        (ORG, ["erin@example.com"])
+    ]
+    assert [a for sql, a in sent if sql == steps_pg._KEPT_UNSENT] == [
+        (ORG, ['"kept_person": "erin@example.com"'])
+    ]
+    assert order == (["wait 2.5", "mark"] if unsent else ["mark"])
+
+
+def test_an_unsent_event_kept_for_the_user_is_matched_whatever_a_note_quotes() -> None:
+    """Fails when the outbox needle misses the encoded line, or matches a note that quotes
+    it, whose quotes the event's JSON escapes."""
+    from server.tasks.store.pg_task_outbox import encode
+
+    def row(**kw: Any) -> str:
+        return encode({"task_id": uuid.uuid4(), "ts": datetime(2026, 1, 1, tzinfo=UTC), **kw})
+
+    (needle,) = steps_pg._kept_needles(["erin@example.com"])
+    assert needle in row(note="done", item_set_id=7, kept_person="erin@example.com")
+    assert needle not in row(note=needle, item_set_id=0, kept_person="")
+    assert needle not in row(note="", item_set_id=7, kept_person="erin@example.com.au")

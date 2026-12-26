@@ -78,10 +78,11 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     OUTSIDE_ROW_USER,
     PAYLOAD_UID,
-    PERSON_TASKS,
+    PERSON_TASK_ROWS,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
+    RUN_CHECK_CALLER_UP_TO,
     RUN_INTENT_CALLER_UP_TO,
     RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
@@ -93,6 +94,7 @@ from server.erasure.store.predicates import (
     SUGGESTION_ERASED,
     SUGGESTION_PERSON,
     UID,
+    UID_OR_KEPT_LINE,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
@@ -963,10 +965,12 @@ _CENSUS: tuple[Substrate, ...] = (
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace. Its user axis is the
     # reminder task, whose brief names the accounts that should act, and the question,
-    # addressed to a person or posted by their token.
-    Substrate("loom.tasks", PERSON_TASKS, "tasks.delete", "tasks.person_delete"),
-    Substrate("loom.task_events", UID, "tasks.delete", "tasks.delete"),
-    Substrate("loom.agent_runs", UID, "agent_runs.delete", "agent_runs.delete"),
+    # addressed to a person or posted by their token. In the user scope each task and run
+    # table also counts the rows that hold a line kept for the user (`KEPT_LINE`), which
+    # its step blanks.
+    Substrate("loom.tasks", PERSON_TASK_ROWS, "tasks.delete", "tasks.person_delete"),
+    Substrate("loom.task_events", UID_OR_KEPT_LINE, "tasks.delete", "tasks.delete"),
+    Substrate("loom.agent_runs", UID_OR_KEPT_LINE, "agent_runs.delete", "agent_runs.delete"),
     # A run's live state: in the user scope the rows of the user's runs, by user id or by
     # the run's person, up to the second the erasure was recorded in.
     Substrate(
@@ -980,7 +984,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # id and those the user reported, up to the second the erasure was recorded in.
     Substrate(
         "loom.run_checks",
-        RUN_ROW_CALLER_UP_TO,
+        RUN_CHECK_CALLER_UP_TO,
         "run_ledger.delete",
         "run_ledger.delete",
         session_step="run_ledger.delete",
@@ -1967,9 +1971,8 @@ _REQUESTER = (
 # run board".
 _LINE_HOLDER = (
     "none: `kept_person`, the one Loom principal or writer identity that reads a task or run "
-    "line's text; a person erasure never names a Loom user, and a user erasure deletes the "
-    "rows the table's own user predicate names and leaves a line kept for the user on any "
-    "other row"
+    "line's text; a person erasure never names a Loom user, and a user erasure blanks a line "
+    "kept for the user, its texts and its holder (`KEPT_LINE`)"
 )
 # A table that can hold a person's identifiers (an address, an upstream account id, a member
 # list, an upstream author, login or speaker, a requester, an addressee) names the person
@@ -2056,7 +2059,7 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.speaker_suppressions": "none: keyed person hashes only, the keep-out guard",
     "loom.sso_links": _PRINCIPALS,
     # A question's addressee, a Loom principal, whose question a user erasure deletes, and
-    # a line's holder (`kept_person`), as `_LINE_HOLDER` says.
+    # a line's holder (`kept_person`), whose line it blanks, as `_LINE_HOLDER` says.
     "loom.tasks": _PRINCIPALS,
 }
 

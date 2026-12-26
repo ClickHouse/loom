@@ -5,7 +5,7 @@ the item checks faked: item set 1's item is admitted, item set 2's refused.
 A labelled line the check refuses is in no list or pull, and a count leaves it out, while a
 kept line is listed, pulled and counted with its text kept; a pull claims only the labelled
 lines its check admitted, so one that reaches todo after the check is left out; past
-`TASK_COUNT_SETS_MAX` sets a count leaves out every labelled line of a group, admitted or
+`LINE_SETS_MAX` sets a count leaves out every labelled line of a group, admitted or
 not; a kept line's event reaches the outbox with its holder, which the send carries into
 loom.task_events (server/tasks/app/per_item.py, server/tasks/store/pg_tasks.py)."""
 
@@ -121,8 +121,8 @@ async def test_past_the_bound_a_count_leaves_out_every_labelled_line(
     await _lined(admitted, 1)
     await _lined(refused, 2)
     _checked(monkeypatch)
-    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 1)
-    monkeypatch.setattr(pg_tasks, "TASK_COUNT_SETS_MAX", 1)
+    monkeypatch.setattr(per_item, "LINE_SETS_MAX", 1)
+    monkeypatch.setattr(pg_tasks, "LINE_SETS_MAX", 1)
     rows = await repo.inbox_counts(ORG, inbox=INBOX)
     assert [(r["status"], r["n"]) for r in rows] == [("todo", 2)]
     # Two sets past a bound of one: the admitted line is left out with the refused one.

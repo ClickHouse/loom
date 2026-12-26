@@ -31,8 +31,8 @@ from server.tasks.domain.run_summary import summary_json
 from server.tasks.store import pg_tasks
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import (
+    LINE_SETS_MAX,
     NONE_LEFT_OUT,
-    TASK_COUNT_SETS_MAX,
     InboxCountRow,
     LeftOut,
     canonical_task_id,
@@ -145,7 +145,7 @@ async def listed[R: Mapping[str, Any]](
     """What `read` lists for the current request: read again, with the item sets its rows'
     refused lines carry left out, until a read holds no refused line, so a page is never
     short for a row the request is not served. Past `LIST_ROUNDS` reads, or
-    `TASK_COUNT_SETS_MAX` sets, every labelled line is left out."""
+    `LINE_SETS_MAX` sets, every labelled line is left out."""
     left = NONE_LEFT_OUT
     for _ in range(LIST_ROUNDS):
         rows = await read(left)
@@ -153,7 +153,7 @@ async def listed[R: Mapping[str, Any]](
         if not refused:
             return rows
         sets = tuple(sorted({*left.sets, *refused}))
-        if len(sets) > TASK_COUNT_SETS_MAX:
+        if len(sets) > LINE_SETS_MAX:
             break
         left = LeftOut(sets)
     return await read(LeftOut(every=True))
@@ -162,13 +162,13 @@ async def listed[R: Mapping[str, Any]](
 async def pull_admitted(org: str, inbox: str) -> tuple[int, ...] | None:
     """The item sets whose labelled lines a pull under the Postgres authority may claim for
     the current request: those of the inbox's labelled todo lines its check admits, none
-    past `TASK_COUNT_SETS_MAX` sets, and None, every line, when no check runs (auth off).
+    past `LINE_SETS_MAX` sets, and None, every line, when no check runs (auth off).
     The claim takes no other labelled line, so one that reaches todo after this read (a
     reopen, the resume sweep) is left out, not claimed unchecked."""
     if not settings.auth_actually_required():
         return None
     sets = await pg_tasks.todo_line_sets(org, inbox)
-    if len(sets) > TASK_COUNT_SETS_MAX:
+    if len(sets) > LINE_SETS_MAX:
         return ()
     refused = await refused_sets(org, ({"item_set_id": i} for i in sets))
     return tuple(sorted(set(sets) - refused))
@@ -183,7 +183,7 @@ async def counts(
 ) -> list[InboxCountRow]:
     """`repo.inbox_counts` for the current request: less, per group, the labelled lines its
     check refuses, a group that holds no other row left out. The labelled lines are read
-    beside the count, per group and item set, or, past `TASK_COUNT_SETS_MAX` pairs, by a
+    beside the count, per group and item set, or, past `LINE_SETS_MAX` pairs, by a
     second read of every labelled line of each group. A kept line is counted: its state
     shows. With auth off no check runs, and the count is read alone."""
     scope: dict[str, Any] = {"namespace": namespace, "inbox": inbox, "me": me}
@@ -194,7 +194,7 @@ async def counts(
     )
     if not rows or not pairs:
         return rows
-    if len(pairs) > TASK_COUNT_SETS_MAX:
+    if len(pairs) > LINE_SETS_MAX:
         refused_pairs = await repo.labelled_counts(org, **scope, per_set=False)
     else:
         refused = await refused_sets(org, pairs)

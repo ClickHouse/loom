@@ -28,9 +28,11 @@ TASK_COLS = (
 TASK_FIELDS: tuple[str, ...] = tuple(c.strip() for c in TASK_COLS.split(","))
 
 
-# The (group, item set) pairs a count correction reads before it subtracts every labelled
-# row of each group instead (`labelled_counts`).
-TASK_COUNT_SETS_MAX: Final = 1_000  # not a setting: a bound on one statement
+# The item sets of labelled lines one read checks: a list or a pull past it leaves out every
+# labelled line (`per_item.listed`, `per_item.pull_admitted`), and a count correction past
+# that many (group, item set) pairs subtracts every labelled line of each group
+# (`labelled_counts`).
+LINE_SETS_MAX: Final = 1_000  # not a setting: a bound on one statement
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,34 +52,31 @@ class LeftOut:
 NONE_LEFT_OUT: Final = LeftOut()
 
 
-def per_item_candidates(left: LeftOut, params: dict[str, Any], *, alias: str = "") -> str:
+def per_item_candidates(left: LeftOut, params: dict[str, Any]) -> str:
     """The ClickHouse condition of a `loom.tasks` or `loom.task_events` read that leaves out
     `left`'s lines ('' when it leaves out none), binding `left_out_sets` in `params`."""
     if not left:
         return ""
-    col = f"{alias}." if alias else ""
     if left.every:
-        return f"({col}item_set_id = 0 OR {col}kept_person != '')"
+        return "(item_set_id = 0 OR kept_person != '')"
     params["left_out_sets"] = list(left.sets)
     return (
-        f"({col}item_set_id = 0 OR {col}kept_person != '' "
-        f"OR NOT has({{left_out_sets:Array(UInt64)}}, {col}item_set_id))"
+        "(item_set_id = 0 OR kept_person != '' "
+        "OR NOT has({left_out_sets:Array(UInt64)}, item_set_id))"
     )
 
 
-def per_item_candidates_pg(left: LeftOut, args: list[Any], *, alias: str = "") -> str:
+def per_item_candidates_pg(left: LeftOut, args: list[Any]) -> str:
     """`per_item_candidates` under the Postgres authority: its argument is appended to
     `args` and numbered after those already there, each item set id bound as the bigint
     Postgres stores it as (`set_ids.pg_int64`)."""
     if not left:
         return ""
-    col = f"{alias}." if alias else ""
     if left.every:
-        return f"({col}item_set_id = 0 OR {col}kept_person <> '')"
+        return "(item_set_id = 0 OR kept_person <> '')"
     args.append([set_ids.pg_int64(i) for i in left.sets])
     return (
-        f"({col}item_set_id = 0 OR {col}kept_person <> '' "
-        f"OR NOT ({col}item_set_id = ANY(${len(args)}::bigint[])))"
+        f"(item_set_id = 0 OR kept_person <> '' OR NOT (item_set_id = ANY(${len(args)}::bigint[])))"
     )
 
 

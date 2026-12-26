@@ -45,8 +45,8 @@ from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED
 from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
+    LINE_SETS_MAX,
     TASK_COLS,
-    TASK_COUNT_SETS_MAX,
     TASK_FIELDS,
     EventPage,
     GrantSubjectRow,
@@ -825,7 +825,7 @@ async def labelled_counts(
     ch: _CHClient | None = None,
 ) -> list[LabelledCountRow]:
     """The labelled lines (an item set and no holder) of `inbox_counts`' groups, per group
-    and item set, at most `TASK_COUNT_SETS_MAX` + 1 pairs; with `per_set` False, per group
+    and item set, at most `LINE_SETS_MAX` + 1 pairs; with `per_set` False, per group
     alone (`item_set_id` 0) and unbounded, as `inbox_counts` reads its groups, since a
     group cut from it would keep its refused lines. A count subtracts those its caller's
     check refuses, so the statement is a decision's (`ch.decision_settings`)."""
@@ -846,7 +846,7 @@ async def labelled_counts(
     by_set, limit = "toUInt64(0)", ""
     if per_set:
         by_set, limit = "item_set_id", " LIMIT {lim:UInt32}"
-        params["lim"] = TASK_COUNT_SETS_MAX + 1
+        params["lim"] = LINE_SETS_MAX + 1
     rows = await ch.query_all(
         "SELECT inbox, status, blocked_on, (kind != 'question' OR status != 'blocked' "
         "OR q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))"

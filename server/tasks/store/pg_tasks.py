@@ -41,7 +41,7 @@ from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.domain.states import TERMINAL, TaskStatus
 from server.tasks.store.rows import (
-    TASK_COUNT_SETS_MAX,
+    LINE_SETS_MAX,
     TASK_FIELDS,
     InboxCountRow,
     LabelledCountRow,
@@ -503,7 +503,7 @@ async def labelled_counts(
     mine = args.add(_stored(me))
     by_set, limit = "0::bigint", ""
     if per_set:
-        by_set, limit = "item_set_id", f" LIMIT {args.add(TASK_COUNT_SETS_MAX + 1)}"
+        by_set, limit = "item_set_id", f" LIMIT {args.add(LINE_SETS_MAX + 1)}"
     rows = await pg.fetch(
         "SELECT inbox, status, blocked_on, (kind <> 'question' OR status <> 'blocked' "
         f"OR q_addressed_to = '' OR q_addressed_to = ANY({mine}::text[])) AS for_me, "
@@ -526,7 +526,7 @@ async def labelled_counts(
 
 async def todo_line_sets(org: str, inbox: str) -> list[int]:
     """The item sets of the inbox's todo tasks whose line is labelled, at most
-    `TASK_COUNT_SETS_MAX` + 1, through tasks_per_item: a pull leaves out those its
+    `LINE_SETS_MAX` + 1, through tasks_per_item: a pull leaves out those its
     caller's check refuses."""
     if pg.unstorable((org, inbox)):
         return []
@@ -535,7 +535,7 @@ async def todo_line_sets(org: str, inbox: str) -> list[int]:
         "AND status = 'todo' AND item_set_id <> 0 AND kept_person = '' LIMIT $3",
         org,
         inbox,
-        TASK_COUNT_SETS_MAX + 1,
+        LINE_SETS_MAX + 1,
     )
     return [set_ids.u64(int(r["item_set_id"])) for r in rows]
 

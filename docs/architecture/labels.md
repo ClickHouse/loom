@@ -2204,31 +2204,31 @@ through the label condition, so a write that stores one keeps its outcome on the
 itself: the ops that store a line (`stores_lines`: `task.complete`, `task.fail`,
 `task.wont_do`, `task.progress`, `run.progress`, `run.complete` and `run.intent`) take
 `per_item_outcome` and answer `withheld`, `withheld_from_readers` and `applied` as an op
-that stores content does.
-`labels.line_label` settles the write over the item reads that attribute it, as a memory
-write is settled, and the line is stored as two columns: `item_set_id`, the line's item
-set (0 for none), and `kept_person`, the one identity that reads its text: the person for
-a kept line, the writer identity for a withheld one, '' for a labelled one.
+that stores content does. `labels.line_label` settles the write over the item reads that
+attribute it, as a memory write is settled, and the line is stored as two columns:
+`item_set_id`, the line's item set (0 for none), and `kept_person`, the one identity that
+reads its text: the person for a kept line, the writer identity for a withheld one, '' for
+a labelled one.
 
 A task's line covers its reason and outcome: `task.complete` and `task.fail` replace both
 and store their own line, and `task.wont_do`, which replaces the reason and keeps the
 outcome, joins the stored outcome's line. A task event carries the line of the note,
 reason and patch it records (`task.progress` sets the event's line and leaves the row's,
 and a `task.complete` that sends a note and no outcome sets the event's line and stores
-none on the row, whose texts it leaves empty).
-A run board row's line covers `doing` and `last_action`: a report that leaves one of them
-in place joins that text's line, and a report that writes neither keeps the row's; a
-begin carries the stored line with the texts it keeps. A run row's line covers its
-`final_response` and `summary` (`run.complete`, which joins the line of a text it leaves
-in place; a begin keeps it with the summary; a `session.brief_save` that adds its done
-items and dead ends to the summary joins the row's line, as a close that leaves both texts
-in place would, and one whose line cannot be settled leaves the summary as it was), and a
-run intent's line its declared `summary`, which overlaps serve to other runs' callers. A
-run check's line covers its `command` and `summary`: a check replaces its id's row whole,
-so it carries the write's own line, which `run.progress` and `run.complete` settle once
-for the write's checks, and a check with neither text carries none. A commit carries no
-line: its subject is the one the run's repository holds for its own readers, masked as the
-run's other texts are, and a subject a client sends there is not held to this rule.
+none on the row, whose texts it leaves empty). A run board row's line covers `doing` and
+`last_action`: a report that leaves one of them in place joins that text's line, and a
+report that writes neither keeps the row's; a begin carries the stored line with the texts
+it keeps. A run row's line covers its `final_response` and `summary` (`run.complete`,
+which joins the line of a text it leaves in place; a begin keeps it with the summary; a
+`session.brief_save` that adds its done items and dead ends to the summary joins the row's
+line, as a close that leaves both texts in place would, and one whose line cannot be
+settled leaves the summary as it was), and a run intent's line its declared `summary`,
+which overlaps serve to other runs' callers. A run check's line covers its `command` and
+`summary`: a check replaces its id's row whole, so it carries the write's own line, which
+`run.progress` and `run.complete` settle once for the write's checks, and a check with
+neither text carries none. A commit carries no line: its subject is the one the run's
+repository holds for its own readers, masked as the run's other texts are, and a subject a
+client sends there is not held to this rule.
 
 A write that drew on no item keeps the stored line, and its answer says how the line
 stores the text: `withheld` with the labelled message for a labelled line, with `kept_in`
@@ -2275,10 +2275,9 @@ user is every brief of its namespace. The done items and dead ends a save adds t
 summary are stored kept or labelled on the run row, and the same text stays readable in
 the brief: the summary fill does not cover the brief.
 
-- kept or withheld: the line's text is served to its holder alone; every other reader
-  sees the row's state, times and owner, and `kept private by its author` in place of
-  each text field that holds text (`label_scope.KEPT_PRIVATE_TEXT`), and the row is
-  counted.
+- kept or withheld: the line's text is served to its holder alone; every other reader sees
+  the row's state, times and owner, and `kept private by its author` in place of each text
+  field that holds text (`label_scope.KEPT_PRIVATE_TEXT`), and the row is counted.
 - labelled: a request whose check refuses an item of the line
   (`namespace_labels.items_admitted`, over the whole item sets `labels.whole_item_sets`
   reads) is not served the task or event and does not count it; a run's texts read as ''
@@ -2286,49 +2285,53 @@ the brief: the summary fill does not cover the brief.
   command and summary on `run.get`. A set that lost an item, and one whose items cannot be
   read, refuses.
 
-The reads take the rule in `server/tasks/app/per_item.py`, which passes the store the
-sets to leave out (`rows.per_item_candidates`): a list or a pull reads its candidates with
+The reads take the rule in `server/tasks/app/per_item.py`, which passes the store the sets
+to leave out (`rows.per_item_candidates`): a list or a pull reads its candidates with
 `item_set_id` and `kept_person`, checks the distinct sets of the labelled lines, and reads
 again with the refused sets left out until a read holds none, so a page is never short;
-past three reads or `TASK_COUNT_SETS_MAX` (1,000) sets it leaves out every labelled line.
-A pull under the Postgres memory authority claims in one statement, so it checks the
-inbox's labelled todo lines first and claims only the labelled lines whose sets the check
+past three reads or `LINE_SETS_MAX` (1,000) sets it leaves out every labelled line. A pull
+under the Postgres memory authority claims in one statement, so it checks the inbox's
+labelled todo lines first and claims only the labelled lines whose sets the check
 admitted: a line that reaches todo after the check (a reopen, the resume sweep) is left
-out, not claimed unchecked. `task.counts` keeps its statement and subtracts, per
-group, the labelled lines the caller's check refuses, read beside the count by one
-statement of at most `TASK_COUNT_SETS_MAX` + 1 (group, item set) pairs; past the bound a
-second statement, which reads every group as the count does, subtracts every labelled line
-of each group.
+out, not claimed unchecked. `task.counts` keeps its statement and subtracts, per group,
+the labelled lines the caller's check refuses, read beside the count by one statement of
+at most `LINE_SETS_MAX` + 1 (group, item set) pairs; past the bound a second statement,
+which reads every group as the count does, subtracts every labelled line of each group.
 `task.updates`, `task.watch` and `task.history` drop the events whose labelled line the
 reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
 tasks, so they also drop every event of a task whose row's labelled line the check
 refuses, a task the reads answer as missing, whatever line the event carries: a page's
-labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook
-notice, whose receiver is checked against no list, drops every labelled event and every
-event of a task whose line is labelled. The cursors of `task.updates`, `task.watch` and
-the webhook delivery move past the events they dropped (`rows.EventPage`), so a long
-poll or a delivery pass never reads them again, and a `task.watch` stream sends an `id`
-frame with no data past them, so a reconnect's `Last-Event-ID` resumes there. One cursor
-read takes at most `repo.EVENT_PAGES_MAX` (5) pages past such events: a long poll or a
-stream whose read moved past only such events reads on at once rather than wait for a
-wake, and the next delivery pass goes on from where the last stopped. Each read of a
-long poll (`task.updates`, `task.pull`) or a stream checks the items' lists anew
+labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook notice,
+whose receiver is checked against no list, drops every labelled event and every event of a
+task whose line is labelled. The cursors of `task.updates`, `task.watch` and the webhook
+delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
+delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
+no data past them, so a reconnect's `Last-Event-ID` resumes there. One cursor read takes
+at most `repo.EVENT_PAGES_MAX` (5) pages past such events: a long poll or a stream whose
+read moved past only such events reads on at once rather than wait for a wake, and the
+next delivery pass goes on from where the last stopped. Each read of a long poll
+(`task.updates`, `task.pull`) or a stream checks the items' lists anew
 (`namespace_labels.renew_items_memo`), so a reader taken off a list is not served the
 line's events on what an earlier read of the request found. A create retry answers the
 poster its own task whose labelled line its check refuses with its reason and outcome
-blank. The session judge reads no final response whose run
-carries a line with items. Each statement that reads `loom.tasks` or `loom.task_events`
-takes the filter or has an exemption with its reason
-(`tests/unit/test_task_per_item_reads.py`).
+blank. The session judge reads no final response whose run carries a line with items. Each
+statement that reads `loom.tasks` or `loom.task_events` takes the filter or has an
+exemption with its reason (`tests/unit/test_task_per_item_reads.py`).
 
-A user erasure takes a line as it takes the same text stored with no line: the rows each
-table's user predicate names (`server/erasure/store/census.py`) go with the user, and the
-rest of a namespace's task and run board text goes with the namespace. `kept_person`
-decides who reads a line's text and is not one of the people a row names, since the text
-belongs to the inbox or run board it was written to, as every other task outcome and note
-does. The erasure of the person a line is kept for therefore leaves the line: that person
-reads its text while a request can authenticate as them, and every other reader gets the
-placeholder.
+A user erasure takes the rows each table's user predicate names
+(`server/erasure/store/census.py`), and a namespace erasure the rest of the namespace's
+task and run board text. A line kept for the user is text only they read, so it goes with
+them, as a memory kept for them does: the step that owns each line table in the user scope
+(`tasks.person_delete`, `tasks.delete`, `agent_runs.delete`, `run_ledger.delete`, and
+`pg_tasks.delete` under the Postgres memory authority) blanks the texts of each line whose
+holder is one of the user's spellings and clears the line (`predicates.KEPT_LINE`,
+`steps_ledgers.scrub_kept_lines`). The row stays, with its state and every other text, so
+a task another principal posted keeps its title, brief and history, and every reader then
+reads the line's fields empty. The user census of each line table counts those lines;
+under the Postgres memory authority `pg:loom.tasks` also counts the events kept for the
+user that the outbox has not sent, for which `pg_tasks.delete` waits the insert bound, so
+that `tasks.delete` blanks them in `loom.task_events`. A line withheld for a bot's or a
+token's writer identity names no person, and goes with its namespace.
 
 ## One current version per key
 

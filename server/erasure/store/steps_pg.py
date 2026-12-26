@@ -4167,20 +4167,62 @@ async def delete_pg_tasks_by_namespace(org: str, namespace: str | Sequence[str])
     return removed
 
 
+# The tasks that hold a line kept for one of a user's spellings (`predicates.KEPT_LINE`),
+# read through tasks_per_item: the step blanks the line's texts and its holder in place,
+# and the task stays, with its state and every other text.
+_KEPT_TASK = "org = $1 AND item_set_id <> 0 AND kept_person = ANY($2::text[])"
+_SCRUB_KEPT_TASKS = (
+    "UPDATE loom.tasks SET reason = '', outcome = '{}', item_set_id = 0, kept_person = '' "
+    f"WHERE {_KEPT_TASK}"
+)
+# The events kept for one of them that the outbox has not sent, whose line is a key of the
+# event's JSON text (`pg_task_outbox.encode`). The text is matched, not cast to jsonb, which
+# refuses the escaped NUL a note may hold; a note's quotes, escaped there, match no needle.
+_KEPT_UNSENT = (
+    "SELECT count(*) FROM loom.task_outbox o WHERE o.org = $1 AND EXISTS "
+    "(SELECT 1 FROM unnest($2::text[]) AS k(needle) WHERE strpos(o.row, k.needle) > 0)"
+)
+
+
+def _kept_needles(spellings: Sequence[str]) -> list[str]:
+    """What an outbox row's JSON text holds when its event is kept for one of `spellings`."""
+    return [f'"kept_person": {json.dumps(s)}' for s in spellings]
+
+
+async def _count_kept_tasks(conn: Any, org: str, spellings: Sequence[str]) -> int:
+    """The tasks that hold a line kept for one of the user's `spellings`, and the events kept
+    for one of them that the outbox has not sent yet."""
+    names = [s for s in spellings if not pg.unstorable(s)]
+    tasks = await conn.fetchval(f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK}", org, names)
+    unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
+    return int(tasks or 0) + int(unsent or 0)
+
+
 async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
     """The reminder tasks whose brief names the user under any of their `spellings` and the
     questions addressed to them or posted by their token, in every namespace of the org,
-    page by page. The tasks' events stay: they hold no brief and no question text."""
+    page by page, then the lines kept for the user on other tasks, blanked. The tasks'
+    events stay: they hold no brief and no question text. An event kept for the user that
+    the outbox has not sent may still be on its way to ClickHouse: the step waits the
+    insert bound before its mark then, so `tasks.delete`, after it, blanks the event."""
     if pg.unstorable(org):
         return 0
+    names = [s for s in spellings if not pg.unstorable(s)]
     removed = 0
     limit = settings.pg_erasure_page_rows
     async with pg.dedicated(session_class="long") as conn:
-        found = await _person_tasks(conn, org, [s for s in spellings if not pg.unstorable(s)])
+        found = await _person_tasks(conn, org, names)
         for start in range(0, len(found), limit):
             removed += (await _delete_tasks(conn, org, found[start : start + limit]))[0]
         async with conn.transaction():
-            await _mark_step(conn, org)
+            await pg.bound_lock_waits(conn)
+            removed += int((await conn.execute(_SCRUB_KEPT_TASKS, org, names)).split()[-1])
+        unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
+    if unsent:
+        log.info("erasure pg step: waiting the insert bound for unsent events kept for a user")
+        await asyncio.sleep(pg.insert_bound_s())
+    async with pg.transaction() as conn:
+        await _mark_step(conn, org)
     return removed
 
 
@@ -5821,9 +5863,11 @@ async def _scope_tasks(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
 ) -> dict[str, int]:
     """A namespace's tasks and task outbox rows, or the tasks that name one of a user's
-    `spellings`."""
+    `spellings` or hold a line kept for one of them, with the events kept for one of them
+    that the outbox has not sent."""
     if scope_type != "namespace":
-        return {"pg:loom.tasks": len(await _person_tasks(conn, org, spellings))}
+        named = len(await _person_tasks(conn, org, spellings))
+        return {"pg:loom.tasks": named + await _count_kept_tasks(conn, org, spellings)}
     tasks = await conn.fetchval(
         "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",
         org,

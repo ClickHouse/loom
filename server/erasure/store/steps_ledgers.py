@@ -44,6 +44,7 @@ from server.erasure.store.predicates import (
     ERASED_SAVED_EMBEDDINGS,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON,
+    KEPT_LINE,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -1767,11 +1768,52 @@ async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[N
         yield
 
 
-async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+# The texts of a task or run line kept for a user (`KEPT_LINE`), by table, each with the
+# column's default: a user erasure sets them and clears the line, and the row stays.
+_KEPT_LINE_TEXTS: dict[str, dict[str, str]] = {
+    "loom.tasks": {"reason": "''", "outcome": "'{}'"},
+    "loom.task_events": {"reason": "''", "note": "''", "patch": "'{}'"},
+    "loom.agent_runs": {"final_response": "''", "summary": "''"},
+    "loom.run_state": {"doing": "''", "last_action": "''"},
+    "loom.run_checks": {"command": "''", "summary": "''"},
+    "loom.run_intents": {"summary": "''"},
+}
+
+
+async def scrub_kept_lines(
+    tables: Sequence[str], org: str, spellings: Sequence[str], ch: _CHClient | None
+) -> int:
+    """Blank each line of `tables` kept for the user under any of their spellings
+    (`KEPT_LINE`): the texts it covers and its holder, so no reader is served them again.
+    The row stays, with its state and every other text."""
+    where = f"org = {{org:String}} AND {KEPT_LINE}"
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    params = {"org": org, "spellings": sorted(set(spellings))}
+    total = 0
+    for table in tables:
+        blanks = ", ".join(f"{c} = {v}" for c, v in _KEPT_LINE_TEXTS[table].items())
+        total += await erasure_mutations.count_then_mutate(
+            table,
+            count_where=where,
+            mutation=f"UPDATE {blanks}, item_set_id = 0, kept_person = ''",
+            mutation_where=where,
+            params=params,
+            final=False,
+            ch=ch,
+        )
+    return total
+
+
+async def delete_task_events_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The task events filed under the user id, and the lines kept for the user under any
+    of their spellings, which are blanked (`scrub_kept_lines`)."""
     async with _tasks_writer_lease(org, ch):
-        return await delete_scoped(
+        n = await delete_scoped(
             "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
         )
+        return n + await scrub_kept_lines(("loom.task_events",), org, spellings, ch)
 
 
 async def delete_tasks_by_namespace(
@@ -1789,10 +1831,11 @@ async def delete_person_tasks_by_user(
     """Every row version of every task that names the user under any of their spellings
     (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
     question addressed to them or posted by their token. One mutation by predicate, under
-    the lease `delete_tasks_by_namespace` holds. The tasks' events stay: they hold no
+    the lease `delete_tasks_by_namespace` holds, then the lines kept for the user on the
+    other tasks are blanked (`scrub_kept_lines`). The tasks' events stay: they hold no
     brief and no question text."""
     async with _tasks_writer_lease(org, ch):
-        return await delete_scoped(
+        n = await delete_scoped(
             "loom.tasks",
             org=org,
             scope_where=PERSON_TASKS,
@@ -1804,6 +1847,7 @@ async def delete_person_tasks_by_user(
             },
             ch=ch,
         )
+        return n + await scrub_kept_lines(("loom.tasks",), org, spellings, ch)
 
 
 _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")
@@ -1944,6 +1988,8 @@ _RUN_LEDGER_TABLES = (
     "loom.run_intents",
     "loom.code_run_links",
 )
+# Those whose rows carry a line.
+_RUN_LINE_TABLES = ("loom.run_state", "loom.run_checks", "loom.run_intents")
 
 
 async def delete_run_ledger_by_namespace(
@@ -1956,9 +2002,11 @@ async def delete_run_ledger_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The rows of the user's runs: those filed under the user id and those whose person
-    is one of the user's spellings (`CODE_CALLER`)."""
+    is one of the user's spellings (`CODE_CALLER`); then the lines kept for the user on
+    other runs' rows are blanked (`scrub_kept_lines`)."""
     params = {"uid": user_id, "label_actors": label_actors(spellings)}
-    return await _delete_many(_RUN_LEDGER_TABLES, org, CODE_CALLER, params, ch)
+    n = await _delete_many(_RUN_LEDGER_TABLES, org, CODE_CALLER, params, ch)
+    return n + await scrub_kept_lines(_RUN_LINE_TABLES, org, spellings, ch)
 
 
 async def delete_run_ledger_by_session(
@@ -1985,11 +2033,16 @@ async def delete_agent_runs_by_namespace(
     )
 
 
-async def delete_agent_runs_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def delete_agent_runs_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The runs filed under the user id, with their claims, and the lines kept for the user
+    under any of their spellings on other runs, which are blanked (`scrub_kept_lines`)."""
     await _delete_run_claims(org, UID, {"uid": user_id}, ch)
-    return await delete_scoped(
+    n = await delete_scoped(
         "loom.agent_runs", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
+    return n + await scrub_kept_lines(("loom.agent_runs",), org, spellings, ch)
 
 
 # Curation tables name the namespace's memory keys (and, for operator edges,

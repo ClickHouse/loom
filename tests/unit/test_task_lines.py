@@ -577,7 +577,7 @@ async def test_a_count_leaves_out_the_refused_labelled_lines(
 async def test_past_the_bound_every_labelled_line_of_a_group_is_left_out(
     checked: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 1)
+    monkeypatch.setattr(per_item, "LINE_SETS_MAX", 1)
     asked: list[bool] = []
 
     async def labelled_counts(org: str, *, per_set: bool = True, **kw: Any) -> list[Any]:
@@ -606,7 +606,7 @@ async def test_a_postgres_pull_claims_only_the_sets_its_check_admits(
     monkeypatch.setattr(per_item.pg_tasks, "todo_line_sets", todo_line_sets)
     assert await per_item.pull_admitted(ORG, "ops") == (ADMITTED,)
     # Past the bound no labelled line is claimed.
-    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 2)
+    monkeypatch.setattr(per_item, "LINE_SETS_MAX", 2)
     assert await per_item.pull_admitted(ORG, "ops") == ()
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     assert await per_item.pull_admitted(ORG, "ops") is None
@@ -697,9 +697,9 @@ def test_an_event_carries_its_line_only_when_it_has_items() -> None:
 def test_the_candidate_filter_leaves_out_labelled_lines_only() -> None:
     params: dict[str, Any] = {}
     assert rows.per_item_candidates(LeftOut(), params) == "" and params == {}
-    assert rows.per_item_candidates(LeftOut((3, 2**63)), params, alias="t") == (
-        "(t.item_set_id = 0 OR t.kept_person != '' "
-        "OR NOT has({left_out_sets:Array(UInt64)}, t.item_set_id))"
+    assert rows.per_item_candidates(LeftOut((3, 2**63)), params) == (
+        "(item_set_id = 0 OR kept_person != '' "
+        "OR NOT has({left_out_sets:Array(UInt64)}, item_set_id))"
     )
     assert params == {"left_out_sets": [3, 2**63]}
     assert rows.per_item_candidates(LeftOut(every=True), {}) == (
@@ -776,8 +776,8 @@ async def test_past_the_bound_every_groups_labelled_lines_are_subtracted_on_clic
     """Run on clickhouse-local over the tasks DDL, with the bound at 1: three groups hold a
     labelled line each, so the per-set read is cut and the per-group read, which no bound
     cuts, subtracts every one of them."""
-    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 1)
-    monkeypatch.setattr(repo, "TASK_COUNT_SETS_MAX", 1)
+    monkeypatch.setattr(per_item, "LINE_SETS_MAX", 1)
+    monkeypatch.setattr(repo, "LINE_SETS_MAX", 1)
     setup = [
         clickhouse_local.ddl("tasks"),
         "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, title,"
