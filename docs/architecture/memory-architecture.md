@@ -640,6 +640,50 @@ down.
 | `update` (0.95 to 0.98, or `manual_review`), `contradiction`     | 0.95 or more | flag both rows `conflicted` for review           |
 | `elaboration`, `restatement`, `related`, `unrelated`             | 0.90 or more | clear a flag between the pair                    |
 
+The table gives the first decision. Two [value checks](../features/memory/conflicts-and-refusal.md#the-conflict-resolver)
+can change it. A contradiction can still go to review when the judge
+disagrees on the entity or the attribute. The confidence must reach both
+the flag and clear thresholds. The rule for separate anonymous sessions
+still applies.
+
+- When the judge agrees on the entity, a change to one value can qualify
+  if the words up to the last word match.
+- Opposite decisions about the same named subject can qualify even when
+  the judge disagrees on both. The remaining words must agree, including
+  any later sentence. For example, “The plan was approved. Notify Finance.”
+  and “The plan was denied. Notify Finance.” qualify when the keys do not
+  distinguish the decisions. “Approved for import” and “denied import”
+  also refer to the same object.
+
+The write checks for an explicit change that leaves an identical current statement.
+This pair needs no conflict flag even below the duplicate threshold. The check
+does not relax the threshold for a duplicate or remove another disputed peer.
+A statement such as “The budget went from 1000 to 1700” gives the current
+amount. Without a subject that identifies a quantity, the first number
+can matter just as much. A workshop that went from 1000 to 1700 has a different
+start from one that went from 1100 to 1700. A train that moved from 14 Street
+to 34 Street keeps both stops. A distance unit does not settle this question.
+A road closure can have two kilometre markers. Two trails can rise to the same
+elevation from different starting points. A return to the original value
+still depends on the starting value. If two records give different starting
+amounts and both describe the same rollback, a proposed clear leaves the pair
+open for review. A previous decision about a report also
+matters when the current sentence only says it is ready.
+
+The resolver then reads the current statements. A change that restates the same
+current value, or a count compared with a duration, cancels a flag or retirement
+before it is written. A proposed clear leaves an existing dispute open if the
+values still disagree. When a change names the other value as the one it replaced,
+a proposed clear at the flag threshold can instead open a dispute for a person.
+Neither value check can retire a memory.
+
+The resolver takes both key locks in name order before it reads the current
+versions and the exception. **Allow both** holds the target key from settlement
+through the exception write. On ClickHouse the resolver renews
+the existing write lease. On Postgres the key lock still covers one commit.
+A separate review lease keeps other resolvers out between commits. An exception
+write that fails leaves the active rows available for another comparison.
+
 The three thresholds are `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` (0.98),
 `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE` (0.95) and
 `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE` (0.90), in that order (the settings

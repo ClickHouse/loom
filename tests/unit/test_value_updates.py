@@ -64,6 +64,91 @@ def _peer(mid: str, key: str, value: str, valid_at: str | None) -> dict[str, Any
     }
 
 
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("backfill", [True, False])
+def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_current_limit(
+    stored: bool, backfill: bool
+) -> None:
+    new = "The retry limit changed from 12 to 40."
+    same = "The retry limit changed from 16 to 40."
+    different = "The retry limit changed from 24 to 32."
+    if stored:
+        new, same, different = (f'"{text}"' for text in (new, same, different))
+    date = "2023-05-22" if backfill else "2023-05-30"
+    peers = [
+        _peer("p1", "first", same, "2023-05-23"),
+        _peer("p2", "second", different, "2023-05-23"),
+    ]
+    links = vu.decide_links("n1", "next", new, date, peers)
+    assert [(link.older_id, link.newer_id) for link in links] == [
+        ("n1", "p2") if backfill else ("p2", "n1")
+    ]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_the_retry_count_and_delay_can_both_apply(stored: bool, reverse: bool) -> None:
+    count = "The maximum retry count for the sync service is 12 attempts."
+    delay = "The maximum retry delay for the sync service is 30 seconds."
+    older, newer = (delay, count) if reverse else (count, delay)
+    if stored:
+        older, newer = f'"{older}"', f'"{newer}"'
+    assert not vu.is_value_update(older, newer)
+    assert not vu.decide_links(
+        "n1", "next", newer, "2023-05-30", [_peer("p1", "first", older, "2023-05-23")]
+    )
+    assert vu.is_value_update(older, older.replace("12", "15").replace("30", "60"))
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("minus", ["-", "−"])
+def test_a_temperature_change_has_to_name_the_same_bound(
+    stored: bool, reverse: bool, minus: str
+) -> None:
+    low = f"The minimum storage temperature is {minus}5 degrees."
+    upper = "The maximum storage temperature is 5 degrees."
+    same = "The minimum storage temperature is 5 degrees."
+    if stored:
+        low, upper, same = (f'"{t}"' for t in (low, upper, same))
+    for other, links in [(upper, False), (same, True)]:
+        before, after = (other, low) if reverse else (low, other)
+        peer = _peer("one", "before", before, "2023-05-23") | {"cos": 0.97}
+        assert vu.is_value_update(before, after) is links
+        assert bool(vu.decide_links("two", "after", after, "2023-05-24", [peer])) is links
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("minus", ["-", "−"])
+@pytest.mark.parametrize(
+    ("text", "links"),
+    [
+        ("The temperature at latitude {}45 is 15 degrees.", False),
+        ("The temperature is 15 degrees at latitude {}45.", False),
+        ("The sensor at {}45 degrees is enabled.", False),
+        ("The temperature at latitude -45 is {}15 degrees.", True),
+        ("The temperature at station 5 is {}5 degrees.", True),
+        ("The temperature is {}0.5 degrees.", True),
+    ],
+)
+def test_a_sign_changes_a_reading_only_on_the_same_subject(
+    reverse: bool, minus: str, text: str, links: bool
+) -> None:
+    left, right = text.format(minus), text.format("")
+    before, after = (right, left) if reverse else (left, right)
+    peer = _peer("one", "before", f'"{before}"', "2023-05-23") | {"cos": 0.9}
+    assert vu.is_value_update(before, after) is links
+    assert bool(vu.decide_links("two", "after", f'"{after}"', "2023-05-24", [peer])) is links
+
+
+@pytest.mark.parametrize("high", ["−6", "6"])
+def test_a_new_upper_bound_does_not_replace_the_lower_one(high: str) -> None:
+    low = "The minimum storage temperature is −5 degrees."
+    upper = f"The maximum storage temperature is {high} degrees."
+    assert not vu.is_value_update(low, upper)
+    assert not vu.is_value_update(upper, low)
+
+
 def test_decide_links_marks_the_older_side() -> None:
     peers = [_peer("p1", "user_running_personal_best", OLD, "2023-05-23")]
     links = vu.decide_links("n1", "user_5k_personal_best_time", NEW, "2023-05-30", peers)

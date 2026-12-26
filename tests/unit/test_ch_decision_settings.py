@@ -265,6 +265,7 @@ from server.memory.app import (
 from server.memory.store import (
     Identity,
     MemoryRow,
+    conflicts,
     decision_sources,
     entity_records,
     history,
@@ -2349,6 +2350,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
+    "allowed memory pairs": _sequential(
+        lambda c: conflicts.allowlisted_peers("org-a", "a", "limit", ch=c),  # type: ignore[arg-type]
+    ),
+    "allowed memory pair under lock": _sequential(
+        lambda c: conflicts.allowed_pair(
+            "org-a",
+            "a",
+            "limit",
+            "threshold",
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
     "retired version purge candidates": _retired_purge_candidates,
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,

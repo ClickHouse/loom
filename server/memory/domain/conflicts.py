@@ -5,9 +5,12 @@ reads are server/memory/app/conflicts.py."""
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
@@ -217,22 +220,25 @@ def strip_parentheticals(text: str) -> str:
 
 # Value tokens: clock times (27:12, 5:30pm), money, percentages, plain numbers with an
 # optional unit (5k, 10km).
+_MINUS = re.compile(r"(?<!\w)[-−](?=[$€£]?\d)")
 _VALUE_RE = re.compile(
-    r"(?<![A-Za-z])(?:\$|€|£)?\d+(?:[.,:]\d+)*(?:\s?(?:%|am|pm|k|km|kg|lb|lbs|mi|hrs?|min|s))?(?![A-Za-z])",
+    r"(?<![A-Za-z])(?:(?<!\w)[-−])?(?:\$|€|£)?\d+(?:[.,:]\d+)*(?:\s?(?:%|am|pm|k|km|kg|lb|lbs|mi|hrs?|min|s))?(?![A-Za-z])",
     re.IGNORECASE,
 )
 # a comma before exactly three digits: "1,000" is 1000
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 
 
-def value_tokens(text: str) -> set[str]:
-    """Normalised value tokens in `text` ("27:12", "25:50", "$40", "5k")."""
-    out: set[str] = set()
+def _values(text: str) -> Iterator[str]:
     for m in _VALUE_RE.finditer(text or ""):
         # "5 k" reads as "5k"
-        token = "".join(m.group(0).split()).lower()
-        out.add(_THOUSANDS.sub("", token))
-    return out
+        token = "".join(m.group(0).split()).lower().replace("−", "-")
+        yield _THOUSANDS.sub("", token)
+
+
+def value_tokens(text: str) -> set[str]:
+    """Normalised value tokens in `text` ("27:12", "25:50", "$40", "5k")."""
+    return set(_values(text))
 
 
 _DATE_IN_TEXT_RE = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
@@ -248,12 +254,443 @@ def date_tokens(text: str) -> set[str]:
     return out
 
 
+def plain_claim(stored: str) -> str:
+    """A stored value as text: a JSON string is shown unquoted."""
+    if not stored.startswith('"'):
+        return stored
+    try:
+        value = json.loads(stored)
+    except (TypeError, ValueError):
+        return stored
+    return value if isinstance(value, str) else stored
+
+
+# The old value in an explicit change can make the earlier statement look
+# like part of the new one. Keep ranges ("from 10 to 20") intact. A short
+# value can include units or the dots of a host, version or email address.
+_VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
+_OLD_VALUE = rf"{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}}"
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_CALENDAR_DAY = (
+    rf"(?:\d{{4}}-\d\d-\d\d|(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?:,?\s+\d{{4}})?)"
+)
+_CHANGE_FROM = re.compile(
+    r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
+    r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
+    r"(?P<motion>moved|went|rose|fell|dropped))"
+    r"\s+(?P<subject>(?:the|our|my)\s+\w+(?:\s+\w+){0,2}\s+)?"
+    rf"(?:on\s+{_CALENDAR_DAY}\s+)?"
+    rf"from\s+(?P<old>{_OLD_VALUE})\s+to\s+(?=\S)",
+    re.IGNORECASE,
+)
+_WAS_NOW = re.compile(
+    rf"\b(?:was|were|used to be)\s+(?P<old>{_OLD_VALUE})[,;.]\s*"
+    r"(?:but\s+)?(?:(?:it\s+|they\s+)?(?P<verb>is|are)\s+)?now\s+"
+    r"(?P<subject>it\s+is\s+|they\s+are\s+)?(?=\S)",
+    re.IGNORECASE,
+)
+_STATES = (
+    {"on", "off", "enabled", "disabled"},
+    {"open", "closed"},
+    {"online", "offline"},
+    {"onsite", "remote", "hybrid"},
+)
+_NAMED_ATTRIBUTE = re.compile(
+    r"\b(?:owner|lead|primary|contact|city|region|location|office)"
+    r"(?:\s+(?:of|for)(?:\s+[\w-]+){1,8})?\s+$",
+    re.I,
+)
+_MEASURED_VALUE = re.compile(_VALUE_RE.pattern + r"(?:\s+[a-z]{1,20})?", re.I)
+_CURRENT_VALUE = re.compile(_OLD_VALUE)
+_VALUE_END = re.compile(r"(?:\s+again)?[.!?]*\s*\Z", re.I)
+_HISTORY_END = re.compile(
+    r"(?:,\s*(?:(?:up|down)\s+from"
+    r"|(?P<attribute>previously|formerly|(?:who\s+)?took\s+over\s+from))|(?<!\s)\s+instead\s+of"
+    r"|\.\s+it\s+(?:(?P<movement>moved|changed|switched)\s+from|(?P<was>was)))"
+    rf"\s+(?P<previous>{_OLD_VALUE})\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+_USED_TO = re.compile(r"\bused to\b[^.!?]{1,96}\bnow\b", re.I)
+_REVERSAL = re.compile(
+    r"\b(?:(?:and|then|but|went|moved|rolled|changed|switched|was|is)\s+back|"
+    r"back(?:\s+to\b|(?=\s*(?:[.,;!?]|$)))|reverted|reversed|undone|restored|"
+    r"return(?:ed|s|ing)?\s+(?:it\s+)?to|reset|(?:original|previous|prior|initial)\s+value)\b",
+    re.I,
+)
+_QUANTITY = re.compile(
+    r"\b(?:altitude|amount|balance|budget|cap|capacity|cost|count|delay|distance|duration|fee|"
+    r"height|latency|length|limit|population|price|quota|rate|rent|revenue|sales|score|size|speed|"
+    r"temperature|threshold|timeout|total|weight|width)\s*$",
+    re.I,
+)
+_PRESENT_VALUE = re.compile(
+    rf"\b(?:is|are)\s+(?:(?:now|currently)\s+)?(?P<current>{_OLD_VALUE})$", re.I
+)
+_TIME = re.compile(r":|(?:am|pm)$", re.I)
+_MEASURE = re.compile(
+    r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?$",
+    re.I,
+)
+_CHANGE_DATE = re.compile(rf"{_OLD_VALUE}(?P<date>\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$)", re.I)
+_CURRENT = re.compile(r"\b(?:is|are)\s+(?:now|currently)\s+(?P<where>[^.!?]+)$", re.I)
+_PLACE = re.compile(r"\b(?:office|headquarters|address|location|region|site|city|country)\b", re.I)
+
+
+def _current_place(claim: str) -> bool:
+    """“It moved from Rome” can describe a journey even when a train is now on time."""
+    current = _CURRENT.search(claim)
+    if current is None:
+        return False
+    where = re.sub(r"^(?:in|at)\s+", "", current["where"], flags=re.I)
+    return bool(where and where[0].isupper() and _PLACE.search(claim[: current.start()]))
+
+
+def _same_measure(claim: str, previous: str) -> bool:
+    """An order number in one sentence need not be a price in the next."""
+    if not _VALUE_RE.fullmatch(previous):
+        return False
+    last = next((m for m in _VALUE_RE.finditer(claim) if m.end() == len(claim)), None)
+    if last is None or not _MEASURE.search(claim[: last.start()]):
+        return False
+
+    return _unit(last[0]) == _unit(previous)
+
+
+def _unit(value: str) -> str:
+    return "clock" if _TIME.search(value) else re.sub(r"[\d.,\s−-]", "", value.lower())
+
+
+def _ambiguous_change(text: str) -> bool:
+    """A reversed or denied change does not establish a new value."""
+    change = _CHANGE_FROM.search(text) or _WAS_NOW.search(text) or _HISTORY_END.search(text)
+    return bool(change and (_REVERSAL.search(text) or "not" in negations(text)))
+
+
+def _interval(m: re.Match[str]) -> bool:
+    """A shared ending can be a destination or an end time, even for bare numbers."""
+    old = m["old"]
+    if re.fullmatch(_CALENDAR_DAY, old, re.I):
+        return True
+    end = _VALUE_RE.match(m.string, m.end())
+    if _TIME.search(old) or (end and _TIME.search(end[0])):
+        # A meeting went from 8 to 10 am. An alarm moved from 8 to 10 am.
+        return m["motion"].lower() == "went"
+    if not _MEASURED_VALUE.fullmatch(old):
+        return False
+    # A road can rise from one elevation to another. An altitude reading
+    # can change by the same amount. Only the subject distinguishes them.
+    subject = m["subject"] or m.string[: m.start()]
+    return not _QUANTITY.search(subject)
+
+
+def _same_attribute(m: re.Match[str]) -> bool:
+    """“It is now ready” can follow either verdict on a report."""
+    old = m["old"]
+    new = _CURRENT_VALUE.match(m.string, m.end())
+    if not new or not _VALUE_END.match(m.string, new.end()):
+        return False
+    current = new[0].removesuffix(" again")
+    subject = ""
+    if m.re is _WAS_NOW and (m["verb"] or m["subject"]):
+        subject = m.string[: m.start()]
+    return _comparable_values(old, current, subject)
+
+
+def _comparable_values(old: str, current: str, subject: str) -> bool:
+    """A named handoff needs an explicit subject. “Now open a ticket” is an instruction."""
+    if _MEASURED_VALUE.fullmatch(old) and _MEASURED_VALUE.fullmatch(current):
+        return _unit(old) == _unit(current)
+    if any({old.lower(), current.lower()} <= group for group in _STATES):
+        return True
+    return bool(
+        _NAMED_ATTRIBUTE.search(subject)
+        and all(word[0].isupper() for word in (old + " " + current).split())
+    )
+
+
+def _same_prior_attribute(claim: str, previous: str) -> bool:
+    current = _PRESENT_VALUE.search(claim)
+    return bool(
+        current and _comparable_values(previous, current["current"], claim[: current.start()])
+    )
+
+
+def _stated_change(m: re.Match[str]) -> str:
+    """Keep both ends of a journey and an independent sentence like “Now send it”."""
+    if m.re is _CHANGE_FROM:
+        subject = m["subject"] or ""
+        # In “We switched the owner” the owner is the subject of the new claim.
+        if m["actor"]:
+            if not subject:
+                return m[0]
+            if m.start() == 0 and m[0][0].isupper():
+                subject = subject[0].upper() + subject[1:]
+        if not m["motion"]:
+            return subject + "is "
+        if _interval(m):
+            return m[0]
+    else:
+        subject = ""
+    return subject + "is " if _same_attribute(m) else m[0]
+
+
+def _stated_values(text: str) -> tuple[str, list[str]]:
+    """The current claim and the values explicitly named as earlier ones."""
+    previous: list[str] = []
+    date = ""
+
+    def replace_change(match: re.Match[str]) -> str:
+        nonlocal date
+        current = _stated_change(match)
+        if current != match[0]:
+            previous.append(match["old"])
+            # “12 to 40 on March 12” repeats 12. Only a date on this value
+            # describes the change. Keep a deadline in a later sentence.
+            if dated := _CHANGE_DATE.match(match.string, match.end()):
+                date = dated["date"]
+        return current
+
+    value = _WAS_NOW.sub(replace_change, _CHANGE_FROM.sub(replace_change, text))
+    value = value.removesuffix(date)
+    # A standalone “It was approved” adds a fact. Only a stated measure
+    # after another measure can use the bare “It was” form.
+    tail = _HISTORY_END.search(value)
+    if tail is not None:
+        claim = value[: tail.start()]
+        if tail["attribute"] and not _same_prior_attribute(claim, tail["previous"]):
+            return value, previous
+        if tail["was"] and not _same_measure(claim, tail["previous"]):
+            return value, previous
+        if tail["movement"] and not (
+            _current_place(claim) or _same_measure(claim, tail["previous"])
+        ):
+            return value, previous
+        previous.append(tail["previous"])
+        value = claim
+    return value, previous
+
+
+def current_claims(a: str, b: str) -> tuple[str, str]:
+    """Compare the stated values of a change for duplicate and review decisions."""
+    if _ambiguous_change(a) or _ambiguous_change(b):
+        return a, b
+    left, _ = _stated_values(a)
+    right, _ = _stated_values(b)
+    if (left, right) == (a, b):
+        return a, b
+
+    def present(value: str) -> str:
+        value = value.strip().removesuffix(".").replace("−", "-")
+        value = re.sub(r"\b(is|are)\s+now\s+", r"\1 ", value, flags=re.I)
+        # “The alarm moved from 09:00” can replace “The alarm is at 09:00”.
+        value = re.sub(
+            r"\b(is|are)\s+at\s+(?=(?:[01]?\d|2[0-3]):[0-5]\d\b)", r"\1 ", value, flags=re.I
+        )
+        return _THOUSANDS.sub("", re.sub(r"(?<!\s)\s+again$", "", value, flags=re.I))
+
+    return present(left), present(right)
+
+
+def restates_current(a: str, b: str) -> bool:
+    """After an explicit change the two present statements agree exactly."""
+    left, right = plain_claim(a), plain_claim(b)
+    if left == right:
+        return False
+    old, new = current_claims(left, right)
+    return old == new
+
+
+def quotes_old_value(written: str, current: str, other: str) -> bool:
+    """The change names the value that distinguishes the other statement."""
+    if written == current:
+        return False
+    # A previous value must appear intact. The hour of one time and
+    # the minutes of another do not make a third time.
+    _, previous = _stated_values(written)
+    if signs := _changed_signs(other, current):
+        return any(value_tokens(prior) == signs for prior in previous)
+    numbers = value_tokens(other) - value_tokens(current)
+    old = set(canonical(other).split()) - set(canonical(current).split())
+    if not old:
+        return False
+    # A date or a second update can contain some of the same words.
+    # One previous value must account for the whole difference.
+    return any(
+        numbers <= value_tokens(value) and old <= set(canonical(value).split())
+        for value in previous
+    )
+
+
+def _changed_signs(before: str, after: str) -> set[str]:
+    """Align values before taking sets. Station 5 can read 5 or −5 degrees."""
+    if not (_MINUS.search(before) or _MINUS.search(after)):
+        return set()
+    if canonical(_MINUS.sub("", before)) != canonical(_MINUS.sub("", after)):
+        return set()
+    return {
+        x
+        for x, y in zip(_values(before), _values(after), strict=False)
+        if x != y and x.removeprefix("-") == y.removeprefix("-")
+    }
+
+
+_DECISION = re.compile(
+    r"(?P<subject>(?:the|our|my)(?:\s+[\w-]+){1,6}\s+(?:was|were|is|are))\s+(?P<state>\w+)\b",
+    re.I,
+)
+_OPPOSED = (
+    ({"approved", "accepted"}, {"rejected", "declined", "denied"}),
+    ({"enabled"}, {"disabled"}),
+    ({"open"}, {"closed"}),
+)
+
+
+_RESTORED = re.compile(
+    _MEASURED_VALUE.pattern + r",?\s+(?:(?:then|but|and|before)\s+)?(?:was\s+)?"
+    r"(?:(?:return(?:ed|ing)?|reset|reverted|restored|(?:rolled|changed|switched|went|moved) back)"
+    r"\s+to\s+(?:(?:its|the)\s+)?(?:old|previous|original|initial|prior)\s+"
+    r"(?:value|amount|setting|limit)|rolled back|undone|reverted)"
+    r"[.!?]?\s*",
+    re.I,
+)
+
+
+def different_restored_values(a: str, b: str, *, old_key: str, new_key: str) -> bool:
+    """Rolling the same change back to two different amounts leaves a dispute."""
+    left, right = _CHANGE_FROM.search(a), _CHANGE_FROM.search(b)
+    if not left or not right:
+        return False
+    x, y = left["old"], right["old"]
+    return bool(
+        a[: left.start("old")] == b[: right.start("old")]
+        and a[left.end("old") :] == b[right.end("old") :]
+        and _MEASURED_VALUE.fullmatch(x)
+        and _MEASURED_VALUE.fullmatch(y)
+        and _unit(x) == _unit(y)
+        and value_tokens(x) != value_tokens(y)
+        and _RESTORED.fullmatch(a, left.end())
+        and "not" not in negations(a)
+        and not _keys_name_their_values(a, b, old_key, new_key)
+    )
+
+
+def opposing_decisions(a: str, b: str, *, old_key: str, new_key: str) -> bool:
+    """Opposite decisions on one named subject, with the rest of the claim unchanged."""
+    left, right = _DECISION.match(a), _DECISION.match(b)
+    if not left or not right or left["subject"] != right["subject"]:
+        return False
+    one, two = left["state"].lower(), right["state"].lower()
+    if not any((one in yes and two in no) or (two in yes and one in no) for yes, no in _OPPOSED):
+        return False
+    tail_a, tail_b = a[left.end() :], b[right.end() :]
+    if tail_a != tail_b:
+        # “Approved for import” and “denied import” share the same object.
+        if {one, two} != {"approved", "denied"}:
+            return False
+        approved, denied = (tail_a, tail_b) if one == "approved" else (tail_b, tail_a)
+        if not denied.startswith(" ") or approved != " for" + denied:
+            return False
+    return not _keys_name_their_values(a, b, old_key, new_key)
+
+
+def opposite_signs(a: str, b: str) -> bool:
+    """The object tokenizer drops punctuation. A minus can be the whole dispute."""
+    return bool(_changed_signs(a, b))
+
+
+_BOUND = re.compile(
+    r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is "
+    r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?) (?P<unit>[a-z]+(?: per [\w-]+)?|°[cf]|%)\.?",
+    re.I,
+)
+
+
+def compatible_bounds(a: str, b: str) -> bool | None:
+    """Whether the minimum permits the maximum. Compare a single pair of
+    opposite bounds only when the property and unit match exactly."""
+    left = _BOUND.fullmatch(plain_claim(a).strip())
+    if not left:
+        return None
+    right = _BOUND.fullmatch(plain_claim(b).strip())
+    if (
+        not right
+        or left["bound"].lower() == right["bound"].lower()
+        or left["property"] != right["property"]
+        or left["unit"] != right["unit"]
+    ):
+        return None
+    low, high = (left, right) if left["bound"].lower() == "minimum" else (right, left)
+    return Decimal(low["number"].replace("−", "-")) <= Decimal(high["number"].replace("−", "-"))
+
+
+_LOCATION_SIGN = re.compile(r"(\bat\s+(?:latitude|longitude|station|sensor|probe)\s+)-(?=\d)", re.I)
+_READING = re.compile(r"\b(?:is|was|reads)\s+[-−]?\d", re.I)
+
+
+def different_locations(a: str, b: str) -> bool:
+    """The same reading at two locations distinguished by a sign.
+    A statement about a location itself can still be a dispute."""
+    left, right = plain_claim(a).replace("−", "-"), plain_claim(b).replace("−", "-")
+    if not (_LOCATION_SIGN.search(left) or _LOCATION_SIGN.search(right)):
+        return False
+    return (
+        left != right
+        and first_statement(left) == left
+        and first_statement(right) == right
+        and _READING.search(left) is not None
+        and _LOCATION_SIGN.sub(r"\1", left) == _LOCATION_SIGN.sub(r"\1", right)
+    )
+
+
+_READING_SIGN = re.compile(
+    r"(\b(?:is|are|was|were|reads|equals)\s+(?:now\s+)?|[:=]\s*)[-−](?=[$€£]?\d)", re.I
+)
+
+
+def different_readings(a: str, b: str) -> bool:
+    """A minus alone can change a reading only on the same scale and subject."""
+    if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
+        return False
+    if _MINUS.search(a) or _MINUS.search(b):
+        left, right = current_claims(a, b)
+        if opposite_signs(left, right):
+            # A sign in the subject (latitude −45) distinguishes two readings.
+            return canonical(_READING_SIGN.sub(r"\1", left)) == canonical(
+                _READING_SIGN.sub(r"\1", right)
+            )
+        return values_differ(_MINUS.sub("", a), _MINUS.sub("", b))
+    return True
+
+
+def first_statement(text: str) -> str:
+    """A separate sentence may follow the changed value on one side."""
+    return re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+
+
+def explicit_replacement(
+    a: str, b: str, left: str, right: str, *, old_key: str, new_key: str
+) -> bool:
+    """A shared attribute can be short when the change itself names the prior value."""
+    from server.memory.domain.triples_follow_rows import object_substitution
+
+    return (
+        (quotes_old_value(left, a, b) or quotes_old_value(right, b, a))
+        and object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
+        and not _keys_name_their_values(a, b, old_key, new_key)
+    )
+
+
 def values_differ(a: str, b: str) -> bool:
     """True when both texts state values and each holds one the other lacks ("27:10" /
     "26:30"). One side restating the other's value plus more ("27:12" / "27:12 in the 5k")
     does not differ, and the day written into a text is not a value."""
     va, vb = value_tokens(a) - date_tokens(a), value_tokens(b) - date_tokens(b)
-    return bool(va and vb) and not (va <= vb or vb <= va)
+    return (bool(va and vb) and not (va <= vb or vb <= va)) or opposite_signs(a, b)
 
 
 def same_content_words(a: str, b: str) -> bool:
@@ -274,7 +711,14 @@ def same_content_words(a: str, b: str) -> bool:
     retry downloads"). Each negation word counts as one "not", so "None of the tests pass" /
     "Not all of the tests pass" read as the same."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
-    a, b = _HISTORY_ASIDE_RE.sub("", a), _HISTORY_ASIDE_RE.sub("", b)
+    a, b = _HISTORY_ASIDE_RE.sub("", plain_claim(a)), _HISTORY_ASIDE_RE.sub("", plain_claim(b))
+    left, right = current_claims(a, b)
+    changed = (left, right) != (a, b)
+    # The final state of a reversal or an unparsed past and present pair
+    # is unclear. Preserve both accounts for comparison.
+    if a != b and not changed and any(_ambiguous_change(t) or _USED_TO.search(t) for t in (a, b)):
+        return False
+    a, b = left, right
     if negations(a) != negations(b) or _value_replaced(a, b):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
@@ -293,6 +737,8 @@ def same_content_words(a: str, b: str) -> bool:
     # "… is 26" / "… is 27").
     if wa <= wb or wb <= wa:
         return True
+    if changed:
+        return False
     if templated_substitution(a, b):
         return False  # the same shape with a different fill is an update, not a restatement
     jaccard = len(wa & wb) / len(wa | wb)
@@ -503,6 +949,9 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
         templated_substitution(old, new)
         and object_substitution(old, new) is not None
         and not _keys_name_their_values(old, new, old_key, new_key)
+        and not restates_current(old, new)
+        and not different_locations(old, new)
+        and compatible_bounds(old, new) is None
     )
 
 
@@ -601,7 +1050,8 @@ def canonical(text: str) -> str:
     Deliberately shallow: stemming/stopword removal would false-match
     "Postgres is great" with "Postgres is the worst".
     """
-    s = text.lower()
+    # Keep a leading sign distinct from the dash inside a date or a ticket number.
+    s = _MINUS.sub("minus", text.lower())
     s = _PUNCT.sub("", s)
     s = _WHITESPACE.sub(" ", s).strip()
     return s

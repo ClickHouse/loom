@@ -1628,6 +1628,12 @@ const REVIEW_REASON = {
   retry: "The last decision needs another look. Check the current memories before deciding.",
   protected: "A pinned or sensitive memory needs an individual decision.",
   unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
+  values: "The values differ for the same fact. Check which value applies, or keep both if their scopes differ.",
+  measures: "These memories describe a count and a duration. Choose Allow both if both apply.",
+  locations: "These readings refer to different locations. Check the signs and choose Allow both if both apply.",
+  compatible: "The minimum and maximum can both apply. Choose Allow both if they define the same range.",
+  inverted: "The minimum exceeds the maximum. Check the limits and units in both sources before deciding.",
+  same: "These memories give the same current value. Check the dates and any earlier values before deciding.",
   unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
   changed: "At least one memory has changed since the comparison. Check the current versions below.",
   contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
@@ -1645,6 +1651,18 @@ const REVIEW_REASON = {
 };
 type ManualReason = keyof typeof REVIEW_REASON;
 
+function valueReviewReason(pair: Record<string, unknown>): ManualReason | null {
+  if (pair.action !== "nothing" && pair.action !== "flag") return null;
+  if (pair.reason === "different_values") return "values";
+  if (pair.reason === "inverted_bounds") return "inverted";
+  if (pair.action !== "nothing") return null;
+  if (pair.reason === "same_current_value") return "same";
+  if (pair.reason === "different_measures") return "measures";
+  if (pair.reason === "different_locations") return "locations";
+  if (pair.reason === "compatible_bounds") return "compatible";
+  return null;
+}
+
 /** Only a verified update of the same fact can retire another memory in bulk. */
 function whyReviewPair(
   target: ConflictRow,
@@ -1655,7 +1673,8 @@ function whyReviewPair(
 ): ManualReason | null {
   if (unsettled) return "retry";
   if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high") return "protected";
-  if (pair.action !== "flag") return "unchanged";
+  const reason = valueReviewReason(pair);
+  if (pair.action !== "flag" && !reason) return "unchanged";
   if (!judgedSha || !target.content_sha256 || !peer.content_sha256 || !pair.memory_sha256 || !pair.peer_sha256)
     return "unknown";
   if (
@@ -1664,6 +1683,7 @@ function whyReviewPair(
     pair.peer_sha256 !== peer.content_sha256
   )
     return "changed";
+  if (reason) return reason;
   if (pair.verdict === "contradiction") return "contradiction";
   if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true) return "different";
   if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence)) return "individual";

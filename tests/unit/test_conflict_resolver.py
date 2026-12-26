@@ -633,7 +633,7 @@ def _mem(mid: str = "m1", **kw: Any) -> Any:
         expires_at=None,
         valid_to=None,
         sensitivity="",
-        version=0,
+        version=1,
         tags=[],
         source_trace="",
     )
@@ -650,6 +650,7 @@ _ROW_AT = _PEER_AT + 86_400 * 10**9  # 2026-01-03
 def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     e = NS(
         mem=_mem(),
+        exceptions={},
         heads={},
         flags_left=set(),
         peers=[_peer_row("m2", "s2", "office_city", '"Office is in Paris"') | {"similarity": 0.8}],
@@ -738,6 +739,14 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         return e.captured_settings
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", namespace_write_row)
+
+    async def allowed(
+        org: str, namespace: str, memory_key: str, peer_key: str
+    ) -> tuple[str, str] | None:
+        assert namespace == "ns"
+        return e.exceptions.get(peer_key)
+
+    monkeypatch.setattr("server.memory.store.conflicts.allowed_pair", allowed)
     monkeypatch.setattr(queue, "cluster_peers", cluster)
     monkeypatch.setattr(resolver, "judge", judge)
     monkeypatch.setattr(queue, "stamp_judged", stamp)
@@ -826,6 +835,37 @@ async def test_flagged_undecided_pair_still_judged(row_env: NS) -> None:
     row_env.mem, row_env.llm_calls = _mem(), 0
     await _resolve()
     assert row_env.cluster_kw["only_flagged"] is False and row_env.llm_calls == 1
+
+
+@pytest.mark.parametrize("settled", [("m1",), ("m2",), ("m1", "m2")])
+@pytest.mark.parametrize("verdict", ["update", "contradiction"])
+async def test_an_allow_during_judgement_keeps_both_sessions_of_one_key(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, settled: tuple[str, ...], verdict: str
+) -> None:
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    row_env.peers[0]["version"] = row_env.heads["m2"].version = 100
+    row_env.mem.version = 100
+    for mid, other in [("m1", "m2"), ("m2", "m1")]:
+        if mid in settled:
+            row_env.heads[mid].status = "conflicted"
+            row_env.heads[mid].conflict_with = [other]
+    row_env.peers[0].update(
+        status=row_env.heads["m2"].status, conflict_with=row_env.heads["m2"].conflict_with
+    )
+    judge = resolver.judge
+
+    async def review(*args: Any, **kwargs: Any) -> Any:
+        answer = await judge(*args, **kwargs)
+        for mid in settled:
+            row_env.heads[mid] = NS(
+                **(vars(row_env.heads[mid]) | dict(version=101, status="active", conflict_with=[]))
+            )
+        return answer
+
+    monkeypatch.setattr(resolver, "judge", review)
+    counts = await _resolve()
+    assert counts.judged == counts.skipped_changed == 1
+    assert not row_env.acted
 
 
 async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: NS) -> None:
@@ -1013,13 +1053,64 @@ async def test_a_peers_stamp_keeps_a_mark_still_owed(monkeypatch, mark: Any, sta
     assert await queue.stamp_judged(_q(), ch=object()) == 1, "its own turn stamps it"
 
 
+@pytest.mark.parametrize(
+    ("first", "linked", "written"),
+    [
+        ("contradiction", "neither", True),
+        ("contradiction", "both", False),
+        ("contradiction", "target", True),
+        ("related", "target", True),
+        ("related", "peer", False),
+        ("update", "target", True),
+    ],
+)
+@pytest.mark.parametrize("another_review", [False, True])
+async def test_a_comparison_only_follows_its_own_changes_to_the_target(
+    row_env: NS,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    linked: str,
+    written: bool,
+    another_review: bool,
+) -> None:
+    # All three sessions have one key. A human decision can keep the text unchanged.
+    if linked in ("both", "target"):
+        row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    if linked in ("both", "peer"):
+        row_env.heads["m2"].status, row_env.heads["m2"].conflict_with = "conflicted", ["m1"]
+        row_env.peers[0].update(status="conflicted", conflict_with=["m1"])
+    row_env.peers.append(
+        _peer_row("m3", "s3", "office_city", '"Office is in Lyon"') | {"similarity": 0.7}
+    )
+    row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
+    row_env.asserted["m3"] = _PEER_AT
+    row_env.answer = _answer(_entry("p1", first, 1.0), _entry("p2", "contradiction", 1.0))
+    settle = resolver._settle_pair
+
+    async def compare(*args: Any, **kwargs: Any) -> Any:
+        result = await settle(*args, **kwargs)
+        if args[3]["memory_id"] == "m2":
+            assert result and result["action"] in (cr.FLAG, cr.CLEAR, cr.RETIRE)
+            version = 1 + int(written) + int(another_review)
+            row_env.heads["m1"] = NS(**(vars(row_env.mem) | {"version": version}))
+        return result
+
+    monkeypatch.setattr(resolver, "_settle_pair", compare)
+    counts = await _resolve()
+    assert counts.skipped_changed == int(another_review)
+    assert ((cr.FLAG, "m1", "m3") in row_env.acted) == (not another_review)
+    assert [p["peer_id"] for p in row_env.audits[0]] == (["m2"] if another_review else ["m2", "m3"])
+
+
 async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_it(
     row_env: NS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     row_env.peers.append(
         _peer_row("m3", "s3", "office_town", '"Office is in Lyon"') | {"similarity": 0.7}
     )
-    row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
+    row_env.heads["m3"] = _mem(
+        "m3", session_id="s3", memory_key="office_town", content_sha256="sha-m3"
+    )
     row_env.asserted["m3"] = _PEER_AT
     row_env.answer = _answer(
         _entry("p1", "contradiction", 0.95), _entry("p2", "contradiction", 0.95)
@@ -1077,7 +1168,9 @@ async def test_a_failed_audit_read_after_a_failed_pair_raises_the_pairs_error(
     row_env.peers.append(
         _peer_row("m3", "s3", "office_town", '"Office is in Lyon"') | {"similarity": 0.7}
     )
-    row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
+    row_env.heads["m3"] = _mem(
+        "m3", session_id="s3", memory_key="office_town", content_sha256="sha-m3"
+    )
     row_env.asserted["m3"] = _PEER_AT
     row_env.answer = _answer(
         _entry("p1", "contradiction", 0.95), _entry("p2", "contradiction", 0.95)
@@ -1162,6 +1255,821 @@ async def test_a_sure_update_of_equal_or_higher_standing_retires_as_before(
     assert row_env.acted == [(cr.RETIRE, "m1", "m2")] and counts.retired == 1
     (pair,) = row_env.audits[0]
     assert pair["action"] == cr.RETIRE and "reason" not in pair
+
+
+def _pair_values(row_env: NS, new: str, peer: str) -> None:
+    row_env.mem.value, row_env.mem.value_text = new, json.dumps(new)
+    row_env.peers[0]["value"] = json.dumps(peer)
+    row_env.heads["m2"].value = peer
+    row_env.heads["m2"].value_text = json.dumps(peer)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("fact", "should_clear"),
+    [
+        ("The maximum retry count for the sync service is 40 attempts per batch.", False),
+        (
+            "The maximum retry count for the sync service changed from 12 to 40 attempts per batch. The new limit is 40 attempts.",
+            False,
+        ),
+        ("The wait between retries for the sync service is 30 seconds per batch.", True),
+        (
+            "The maximum retry count for the shipping service changed from 20 to 40 attempts per batch.",
+            True,
+        ),
+        (
+            "The maximum retry count for the shipping service changed from 20 to 40 attempts per batch. The new limit is 40 attempts.",
+            True,
+        ),
+        (
+            "The maximum retry count for the sync service changed on server 1 from 12 to 40 attempts per batch.",
+            True,
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts per batch. Each retry waits 30 seconds.",
+            True,
+        ),
+    ],
+)
+async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration(
+    row_env: NS, fact: str, should_clear: bool, reverse: bool
+) -> None:
+    old = "The maximum retry count for the sync service is 12 attempts per batch."
+    new, peer = (old, fact) if reverse else (fact, old)
+    _pair_values(row_env, new, peer)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "elaboration", 1.0))
+    counts = await _resolve("manual_review")
+    if should_clear:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted and counts.skipped_no_action == 1
+        (entry,) = row_env.audits[0]
+        assert entry["action"] == cr.NOTHING and entry["reason"] == "different_values"
+        assert entry["memory_sha256"] and entry["peer_sha256"]
+        assert fact not in json.dumps(entry)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("old", "fact", "keeps_flag"),
+    [
+        (
+            "The owner of the Atlas billing integration is Riley on the payments team.",
+            "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
+            True,
+        ),
+        (
+            "The current lead of the Sol reporting team is Taylor.",
+            "The current lead of the Sol reporting team is now Dana, who took over from Taylor.",
+            True,
+        ),
+        (
+            "The current office of the Atlas design team is now Rome. It moved from Paris.",
+            "The current office of the Atlas design team is Paris.",
+            True,
+        ),
+        (
+            "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
+            "The owner of the Atlas billing integration is Riley on the payments team.",
+            True,
+        ),
+        (
+            "The owner of the Atlas billing integration is Riley on the payments team again.",
+            "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
+            True,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the billing API is /v2/objects.",
+            True,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the billing API is /v1/invoices.",
+            True,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the shipping API is /v2/objects.",
+            False,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the billing API is /v1/objects. Use it for invoices.",
+            False,
+        ),
+    ],
+)
+async def test_an_unrelated_verdict_cannot_clear_changes_to_the_same_attribute(
+    row_env: NS, old: str, fact: str, keeps_flag: bool, reverse: bool
+) -> None:
+    new, peer = (old, fact) if reverse else (fact, old)
+    _pair_values(row_env, new, peer)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    counts = await _resolve("manual_review")
+    if keeps_flag:
+        assert not row_env.acted and counts.skipped_no_action == 1
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    else:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "different"),
+    [
+        ("The request count is 20 requests.", "The delay is 5 seconds.", True),
+        ("The timeout is 5 seconds.", "The number of workers is 12 workers.", True),
+        ("The retry count is 12 attempts.", "The retry count is 3 attempts.", False),
+        ("The retry delay is 12 seconds.", "The retry delay is 30 minutes.", False),
+        ("The number of seconds is 12 seconds.", "The delay is 40 seconds.", False),
+        (
+            "The number of attempts is 12 attempts. The delay is 5 seconds.",
+            "The delay is 30 seconds.",
+            False,
+        ),
+        ("The retry count changed from 12 to 40 attempts.", "The timeout is 30 seconds.", False),
+        ("The maximum number of retries is 2.", "The delay is 30 seconds.", False),
+        ("The maximum wait is 3 attempts.", "The request count is 5 requests.", False),
+    ],
+)
+def test_different_measures_require_two_distinct_properties_and_units(
+    left: str, right: str, different: bool
+) -> None:
+    assert cr.different_measures(left, right) is different
+    assert cr.different_measures(right, left) is different
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("case", ["inverted", "allowed", "cross", "weak", "valid"])
+async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
+    row_env: NS, reverse: bool, case: str
+) -> None:
+    low = "4" if case == "valid" else "6"
+    a = f"The minimum storage temperature is {low} degrees."
+    b = "The maximum storage temperature is 5 degrees."
+    if case == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    row_env.mem.memory_key = "ranges/one"
+    row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "ranges/two"
+    if case == "allowed":
+        row_env.exceptions["ranges/two"] = ("", "")
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 0.92 if case == "weak" else 1.0))
+    await _resolve("manual_review")
+    if case == "inverted":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        assert row_env.audits[0][0]["reason"] == "inverted_bounds"
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["contradiction", "update", "unrelated"])
+async def test_a_signed_latitude_changes_the_location_of_the_reading(
+    row_env: NS, reverse: bool, verdict: str
+) -> None:
+    left = "The temperature is 15 degrees at latitude −45."
+    right = "The temperature is 15 degrees at latitude 45."
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_locations"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("low", ["-5", "6"])
+@pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+async def test_compatible_bounds_do_not_conflict_and_inverted_bounds_need_review(
+    row_env: NS, reverse: bool, low: str, verdict: str
+) -> None:
+    minimum = f"The minimum storage temperature is {low} degrees."
+    maximum = "The maximum storage temperature is 5 degrees."
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((minimum, maximum) if reverse else (maximum, minimum)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    (entry,) = row_env.audits[0]
+    if low == "6":
+        assert entry["reason"] == "inverted_bounds"
+        assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+    else:
+        if verdict != "unrelated":
+            assert entry["reason"] == "compatible_bounds"
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("verdict", "policy"),
+    [("update", "newest_wins"), ("update", "manual_review"), ("contradiction", "manual_review")],
+)
+async def test_a_count_and_a_duration_do_not_displace_each_other(
+    row_env: NS, reverse: bool, verdict: str, policy: str
+) -> None:
+    old = "The maximum retry count for the sync service is 12 attempts per batch."
+    fact = "The wait between retries for the sync service is 30 seconds per batch."
+    new, peer = (old, fact) if reverse else (fact, old)
+    _pair_values(row_env, new, peer)
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve(policy)
+    assert not row_env.acted and counts.skipped_no_action == 1
+    (entry,) = row_env.audits[0]
+    assert entry["action"] == cr.NOTHING and entry["reason"] == "different_measures"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        ("The release owner changed from Riley to Morgan.", "The release owner is Morgan."),
+        ("The retry limit is 40, up from 12.", "The retry limit is 40."),
+        ("The retry limit is 40. It was 12.", "The retry limit is 40."),
+        ("The retry limit was 12, now 40", "The retry limit is 40."),
+        ("The lead is now Dana, who took over from Taylor.", "The lead is Dana."),
+        ("The team lead is now Dana, previously Taylor.", "The team lead is Dana."),
+        (
+            "The lead for the reporting team is now Dana, previously Taylor.",
+            "The lead for the reporting team is Dana.",
+        ),
+        (
+            "The altitude went from 1000 ft to 1700 ft.",
+            "The altitude went from 1100 ft to 1700 ft.",
+        ),
+        ("The route length went from 4 km to 8 km.", "The route length went from 5 km to 8 km."),
+        (
+            "The stopping distance moved from 2 km to 5 km.",
+            "The stopping distance moved from 3 km to 5 km.",
+        ),
+        ("The gate is now open, previously closed.", "The gate is open."),
+        ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
+        (
+            "The altitude rose from 1200 ft to 1700 ft.",
+            "The altitude rose from 1500 ft to 1700 ft.",
+        ),
+        ("The speed dropped from 1200 to 900.", "The speed dropped from 1500 to 900."),
+        ("The temperature fell from 40 to 25.", "The temperature fell from 31 to 25."),
+        ("The rent rose from 1000 to 1700.", "The rent rose from 1200 to 1700."),
+        ("The delay is now 500 ms, previously 200 ms.", "The delay is 500 ms."),
+        ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
+    ],
+)
+async def test_a_restatement_of_the_current_claim_is_not_another_update(
+    row_env: NS, reverse: bool, first: str, last: str
+) -> None:
+    new, peer = (last, first) if reverse else (first, last)
+    _pair_values(row_env, new, peer)
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not row_env.acted and counts.skipped_no_action == 1
+    assert row_env.audits[0][0]["reason"] == "same_current_value"
+
+
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("binding", ["unchanged", "other", "any", "incomplete"])
+async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
+    row_env: NS, policy: str, binding: str
+) -> None:
+    from server.core.hashing import sha256_value_json
+
+    row_env.mem.memory_key = "new_key"
+    row_env.heads["m2"].memory_key = "old_key"
+    row_env.peers[0]["memory_key"] = "old_key"
+    _pair_values(row_env, "The office is in Rome.", "The office is in Paris.")
+    h = sha256_value_json(row_env.mem.value_text)
+    other = sha256_value_json(row_env.heads["m2"].value_text)
+    row_env.exceptions["old_key"] = {
+        "unchanged": (h, other),
+        "any": ("", ""),
+        "other": (h, h),
+        "incomplete": (h, ""),
+    }[binding]
+    await _resolve(policy)
+    if binding in ("any", "unchanged"):
+        assert not row_env.acted
+    else:
+        assert row_env.acted == [(cr.FLAG if policy == "manual_review" else cr.RETIRE, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize(
+    ("left", "right", "opposed"),
+    [
+        (
+            "The request was approved. Now it is public.",
+            "The request was denied. Now it is public.",
+            True,
+        ),
+        (
+            "The product was approved for import. It is now available.",
+            "The product was denied import. It is now available.",
+            True,
+        ),
+        (
+            "The queue was enabled. It is now open to everyone.",
+            "The queue was disabled. It is now open to everyone.",
+            True,
+        ),
+        (
+            "The reports were accepted. They are now ready.",
+            "The reports were declined. They are now ready.",
+            True,
+        ),
+        ("The queue was enabled. It is now disabled.", "The queue is disabled.", False),
+        (
+            "The report was approved. It is now ready.",
+            "The import was denied. It is now ready.",
+            False,
+        ),
+        ("The request was approved for export.", "The request was denied import.", False),
+        ("The request was approved yesterday.", "The request was denied today.", False),
+        ("The request was approved.", "The request was accepted.", False),
+    ],
+)
+async def test_matching_decisions_survive_a_missed_subject_or_a_second_read(
+    row_env: NS, reverse: bool, linked: bool, left: str, right: str, opposed: bool
+) -> None:
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    entry = _entry("p1", "unrelated" if linked else "contradiction", 1.0)
+    row_env.answer = _answer({**entry, "same_entity": False, "same_attribute": False})
+    await _resolve()
+    if opposed:
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+        (audit,) = row_env.audits[0]
+        assert audit["reason"] == "different_values" and audit["same_entity"] is False
+    elif not linked:
+        assert not row_env.acted
+    else:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("mode", ["cross", "weak", "update", "keys", "condition"])
+async def test_opposite_decisions_still_need_an_in_scope_confident_contradiction(
+    row_env: NS, mode: str
+) -> None:
+    _pair_values(
+        row_env,
+        "The request was approved. Now it is public.",
+        "The request was denied. Now it is public.",
+    )
+    if mode == "condition":
+        _pair_values(
+            row_env,
+            "If the request was approved, record it.",
+            "If the request was denied, record it.",
+        )
+    if mode == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    if mode == "keys":
+        row_env.mem.memory_key = "approved"
+        row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "denied"
+    entry = _entry(
+        "p1", "update" if mode == "update" else "contradiction", 0.9 if mode == "weak" else 1.0
+    )
+    row_env.answer = _answer({**entry, "same_entity": False, "same_attribute": False})
+    await _resolve()
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "mode", ["same", "cross", "unsure", "different", "update", "entity", "keys", "measures"]
+)
+async def test_a_disputed_property_needs_a_shared_subject_and_different_values(
+    row_env: NS, mode: str, reverse: bool
+) -> None:
+    a = "The report is ready. It was approved."
+    b = "The report is ready. It was rejected."
+    if mode == "different":
+        b = "The report is ready. It was submitted on time."
+    if mode == "measures":
+        a = "The maximum retry count for batch import is 12 attempts."
+        b = "The wait between retries for batch import is 30 seconds."
+    if mode == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    if mode == "keys":
+        row_env.mem.memory_key = "approved" if reverse else "rejected"
+        row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = (
+            "rejected" if reverse else "approved"
+        )
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    v = _entry(
+        "p1", "update" if mode == "update" else "contradiction", 0.9 if mode == "unsure" else 1.0
+    )
+    row_env.answer = _answer({**v, "same_entity": mode != "entity", "same_attribute": False})
+    await _resolve("newest_wins")
+    if mode == "same":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        (audit,) = row_env.audits[0]
+        assert audit["reason"] == "different_values" and audit["same_attribute"] is False
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b", "clear"),
+    [
+        ("The temperature is -5 degrees.", "The temperature is 5 degrees.", False),
+        ("The temperature is 5 degrees.", "The temperature is −5 degrees.", False),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 is -5 degrees.",
+            False,
+        ),
+        (
+            "The temperature at station 5 is −5 degrees.",
+            "The temperature at station 5 is 5 degrees.",
+            False,
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 is −5 degrees.",
+            True,
+        ),
+        ("The temperature is 0.5 degrees.", "The temperature is -0.5 degrees.", False),
+        ("The temperature is -5 degrees.", "The temperature is −5 degrees.", True),
+        ("The minimum is -5 degrees.", "The maximum is 5 degrees.", True),
+        ("The trip started on 2026-01-05.", "The trip ended on 2026-01-06.", True),
+    ],
+)
+async def test_a_sign_can_be_the_only_difference_in_a_dispute(
+    row_env: NS, reverse: bool, a: str, b: str, clear: bool
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    if clear:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("The lead is Riley", "The lead changed from Riley to Morgan"),
+        ("The lead is Taylor.", "The lead is now Dana, who took over from Taylor."),
+        ("The lead is Riley.", "The lead is Morgan, previously Riley."),
+        ("The alarm is at 09:00.", "The alarm moved from 09:00 to 10:00."),
+        ("The temperature is -5 degrees.", "The temperature changed from -5 to 5 degrees."),
+        ("The temperature is 5 degrees.", "The temperature changed from 5 to −5 degrees."),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from −5 to 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 2025-04-12."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
+        ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
+        ("The meeting is at 12:30.", "The meeting changed from 12:30 to 12:45."),
+    ],
+)
+async def test_a_quoted_change_still_needs_a_decision(
+    row_env: NS, reverse: bool, linked: bool, a: str, b: str
+) -> None:
+    row_env.mem.memory_key = "lead/one"
+    row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "lead/two"
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize(
+    "verdict, policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The report is ready. It was approved.", "The report is ready. It was rejected."),
+        ("Our flight went from London to Paris.", "Our flight went from Berlin to Paris."),
+        (
+            "The maintenance window went from 8 to 10 pm.",
+            "The maintenance window went from 9 to 10 pm.",
+        ),
+        ("The outage went from 8 to 10:30.", "The outage went from 9 to 10:30."),
+        (
+            "The trip went from 8 December to 26 December.",
+            "The trip went from 9 December to 26 December.",
+        ),
+        ("The outage went from 8 Sep to 30 Sep.", "The outage went from 9 Sep to 30 Sep."),
+        ("The road closure went from 5 km to 8 km.", "The road closure went from 4 km to 8 km."),
+        (
+            "The mountain trail rose from 1200 ft to 1700 ft.",
+            "The mountain trail rose from 1500 ft to 1700 ft.",
+        ),
+        ("The road dropped from 1200 ft to 900 ft.", "The road dropped from 1500 ft to 900 ft."),
+        ("The river fell from 1500 m to 700 m.", "The river fell from 1300 m to 700 m."),
+        ("The path rose from 8 to 16 metres.", "The path rose from 11 to 16 metres."),
+        ("Repairs moved from 4 mi to 10 mi.", "Repairs moved from 6 mi to 10 mi."),
+        (
+            "The alert went from 12 seconds to 30 seconds.",
+            "The alert went from 18 seconds to 30 seconds.",
+        ),
+        ("The outage went from 210 ms to 450 ms.", "The outage went from 250 ms to 450 ms."),
+        (
+            "The retry limit changed from 12 to 40, then returned to its original value.",
+            "The retry limit changed from 18 to 40, then returned to its original value.",
+        ),
+        (
+            "The cap changed from 12 to 40 before returning to its old value.",
+            "The cap changed from 18 to 40 before returning to its old value.",
+        ),
+        (
+            "The retry limit changed from 12 to 40 but was reset to its prior value.",
+            "The retry limit changed from 18 to 40 but was reset to its prior value.",
+        ),
+        ("The report is ready, previously approved.", "The report is ready, previously rejected."),
+        ("The report is ready, formerly approved.", "The report is ready, formerly rejected."),
+        ("The gate is open, previously accepted.", "The gate is open, previously refused."),
+        (
+            "The order number is 25, previously 15 days.",
+            "The order number is 25, previously 20 days.",
+        ),
+        (
+            "The policy is now public, previously allowed.",
+            "The policy is now public, previously blocked.",
+        ),
+        (
+            "The train moved from 14 Street to 34 Street.",
+            "The train moved from 23 Street to 34 Street.",
+        ),
+        ("The workshop went from 1000 to 1700.", "The workshop went from 1100 to 1700."),
+        (
+            "The outage went from 1000 HKT to 1200 HKT.",
+            "The outage went from 1100 HKT to 1200 HKT.",
+        ),
+        ("The project went from 1999 to 2024.", "The project went from 2000 to 2024."),
+        ("The conference went from 1300 to 1600.", "The conference went from 1430 to 1600."),
+        ("Maintenance went from 1300 to 1600.", "Maintenance went from 1330 to 1600."),
+        ("The handover went from 2100 to 600.", "The handover went from 2200 to 600."),
+        (
+            "The exhibition went from 1100 BRT to 1440 BRT.",
+            "The exhibition went from 1200 BRT to 1440 BRT.",
+        ),
+        ("The exhibition went from 1897 to 1901.", "The exhibition went from 1898 to 1901."),
+        ("The reign went from 1567 to 1582.", "The reign went from 1568 to 1582."),
+        (
+            "The train went from 14 Street to 34 Street.",
+            "The train went from 23 Street to 34 Street.",
+        ),
+        (
+            "The traveler went from 125 Street to 181 Street.",
+            "The traveler went from 145 Street to 181 Street.",
+        ),
+        ("The driver went from 35 Road to 50 Road.", "The driver went from 45 Road to 50 Road."),
+        (
+            "The maintenance window went from 0800 UTC to 1100 UTC.",
+            "The maintenance window went from 0900 UTC to 1100 UTC.",
+        ),
+        ("The shift went from 2100 GMT to 0600 GMT.", "The shift went from 2200 GMT to 0600 GMT."),
+        ("The event went from 8 CET to 10 CET.", "The event went from 9 CET to 10 CET."),
+        (
+            "The maintenance window went from 0800 to 1100.",
+            "The maintenance window went from 0900 to 1100.",
+        ),
+        ("The outage went from 830 to 2400.", "The outage went from 930 to 2400."),
+        (
+            "The outage went from 0830 hours to 2300 hours.",
+            "The outage went from 0930 hours to 2300 hours.",
+        ),
+        ("The trip went from 8 April to 22 April.", "The trip went from 9 April to 22 April."),
+        ("The shift went from 830 PDT to 1730 PDT.", "The shift went from 930 PDT to 1730 PDT."),
+        ("The tour went from 8 Sept to 26 Sept.", "The tour went from 9 Sept to 26 Sept."),
+        (
+            "The backup window went from 0830Z to 1100Z.",
+            "The backup window went from 0930Z to 1100Z.",
+        ),
+        (
+            "The train is now on time. It moved from Rome.",
+            "The train is now on time. It moved from Berlin.",
+        ),
+        (
+            "The service is now back online. It moved from Paris.",
+            "The service is now back online. It moved from Madrid.",
+        ),
+        ("The train moved from Seoul to Busan.", "The train moved from Daegu to Busan."),
+        ("The report was rejected. Now send it.", "The report was approved. Now send it."),
+        ("The report was approved. It is now ready.", "The report was rejected. It is now ready."),
+        (
+            "The reports were accepted. They are now ready.",
+            "The reports were declined. They are now ready.",
+        ),
+        (
+            "The request was approved. Now it is public.",
+            "The request was denied. Now it is public.",
+        ),
+        (
+            "The report was approved, but is now ready.",
+            "The report was rejected, but is now ready.",
+        ),
+        (
+            "The gate was open. It is now locked for inspection.",
+            "The gate was closed. It is now locked for inspection.",
+        ),
+        ("The transfer was $50. It is now 6 pm.", "The transfer was $80. It is now 6 pm."),
+        (
+            "The queue was enabled. It is now open to everyone.",
+            "The queue was disabled. It is now open to everyone.",
+        ),
+        ("The report was rejected, now send it.", "The report was approved, now send it."),
+        ("The server was online. Now open a ticket.", "The server was offline. Now open a ticket."),
+        (
+            "The batch limit was 40. Now 7 jobs are pending.",
+            "The batch limit was 20. Now 7 jobs are pending.",
+        ),
+        (
+            "The queue was enabled, now open the panel.",
+            "The queue was disabled, now open the panel.",
+        ),
+        (
+            "The status was off. Now on-call staff can read it.",
+            "The status was on. Now on-call staff can read it.",
+        ),
+        (
+            "The outage went from 09:00 to 10:00.",
+            "The outage went from 08:00 to 10:00.",
+        ),
+        ("The check went from 9 am to 2 pm.", "The check went from 7 am to 2 pm."),
+        (
+            "The train arrived in Paris. It moved from Rome.",
+            "The train arrived in Paris. It moved from Madrid.",
+        ),
+        (
+            "The invoice for order 123 arrived. It was $40.",
+            "The invoice for order 123 arrived. It was $60.",
+        ),
+        (
+            "The price is $123. It was 40%.",
+            "The price is $123. It was 60%.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, but then reverted.",
+            "The retry limit changed from 18 to 40, but then reverted.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, then rolled back.",
+            "The retry limit changed from 18 to 40, then rolled back.",
+        ),
+        (
+            "The limit changed from 20 to 40. The next review is due on March 12.",
+            "The limit changed from 20 to 40. The next review is due on March 18.",
+        ),
+        (
+            "The train is now in transit. It moved from Rome.",
+            "The train is now in transit. It moved from London.",
+        ),
+        (
+            "The train is now in Berlin. It moved from Rome.",
+            "The train is now in Berlin. It moved from London.",
+        ),
+        ("The driver went from 9 to 7 Card Street.", "The driver went from 3 to 7 Card Street."),
+        (
+            "The rate changed from 12 to 40, then back.",
+            "The rate changed from 17 to 40, then back.",
+        ),
+        (
+            "The responses were accepted. Now we can ship.",
+            "The responses were refused. Now we can ship.",
+        ),
+    ],
+)
+async def test_an_independent_predicate_is_not_an_old_value(
+    row_env: NS, verdict: str, policy: str, reverse: bool, first: str, second: str
+) -> None:
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve(policy)
+    assert row_env.acted == [(cr.FLAG if policy == "manual_review" else cr.RETIRE, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        (
+            "The maximum retry count for the billing service is 12.",
+            "The maximum retry count for the shipping service changed from 20 to 40.",
+        ),
+        (
+            "The maximum retry count is 12.",
+            "The maximum retry count changed on server 1 from 12 to 40.",
+        ),
+        (
+            "The maximum retry count for the billing service is 12.",
+            "The maximum retry count for the shipping service changed from 12 to 40.",
+        ),
+    ],
+)
+async def test_a_change_to_one_service_leaves_another_alone(
+    row_env: NS, reverse: bool, linked: bool, one: str, two: str
+) -> None:
+    _pair_values(row_env, *((one, two) if reverse else (two, one)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve()
+    assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ", then returned to its original value.",
+        " before returning to its old value.",
+        " but was reset to its prior value.",
+        ", then rolled back.",
+        ", then rolled back to its original value.",
+        ", then switched back to the initial value.",
+        ", then went back to its old value.",
+        ", then moved back to the previous value.",
+        ", then rolled back to the original limit.",
+        ", then returned to the original setting.",
+    ],
+)
+@pytest.mark.parametrize("case", ["same", "other", "distinct", "explicit", "disputed"])
+async def test_only_a_return_to_different_starting_values_keeps_the_pair_open(
+    row_env: NS, reverse: bool, tail: str, case: str
+) -> None:
+    if case == "explicit":
+        tail = ", then rolled back to 35."
+    a = "The retry limit changed from 12 to 40" + tail
+    b = a.replace("12", "18") if case != "same" else a
+    if case == "other":
+        b = b.replace("retry", "request")
+    if reverse:
+        a, b = b, a
+    if case == "distinct":
+        row_env.mem.memory_key = "limit/18" if reverse else "limit/12"
+        key = "limit/12" if reverse else "limit/18"
+        row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = key
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == ([] if case == "disputed" else [(cr.CLEAR, "m1", "m2")])
+
+
+@pytest.mark.parametrize(
+    "mode", ["quote", "cross", "allowed", "ordinary", "weak", "other", "renamed"]
+)
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_a_clear_verdict_cannot_hide_a_named_handoff(
+    row_env: NS, mode: str, reverse: bool
+) -> None:
+    a = "The current lead of the reporting team is Taylor."
+    b = "The current lead of the reporting team is now Dana, who took over from Taylor."
+    if mode == "ordinary":
+        b = "The current lead of the reporting team is Dana."
+    if mode == "other":
+        b = "The current lead of the data team is now Dana, who took over from Taylor."
+    if mode == "renamed":
+        b = "The current lead of the reporting team is now Dana, who took over from Chris."
+    if mode == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    row_env.mem.memory_key = "lead/one"
+    row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "lead/two"
+    if mode == "allowed":
+        row_env.exceptions["lead/two"] = ("", "")
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 0.92 if mode == "weak" else 1.0))
+    await _resolve("manual_review")
+    if mode == "quote":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    else:
+        assert not row_env.acted
 
 
 @pytest.mark.parametrize(
@@ -1973,8 +2881,10 @@ async def test_a_retirement_behind_the_newer_row_of_the_pair(retire_env: NS) -> 
     )
     assert seen["new_memory_id"] == "m2" and seen["expected_sha256"] == "sha-cur"
     assert [p.memory_id for p in seen["refined_peers"]] == ["m1"]
-    assert seen["skip_peer"](NS(content_sha256="sha-late")) is False
-    assert seen["skip_peer"](NS(content_sha256="other")) is True, "a revised loser stays"
+    assert seen["expected_version"] == current.version
+    assert seen["skip_peer"](NS(content_sha256="sha-late", version=late.version)) is False
+    assert seen["skip_peer"](NS(content_sha256="other", version=late.version)) is True
+    assert seen["skip_peer"](NS(content_sha256="sha-late", version=late.version + 1)) is True
     assert records[0]["reason"] == "conflict_resolver"
     assert records[0]["retired"][0]["label"] == "update"
     assert followed == [("m1", "m2")]

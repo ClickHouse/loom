@@ -38,6 +38,40 @@ NOTHING = "nothing"
 # only flags it, and `append_only` is never judged.
 RETIRING_POLICIES = ("newest_wins", "auto_reinforce")
 
+# One quantity with a named property and unit, optionally per item. A list,
+# comparison or change of units needs the ordinary review.
+_MEASURE = re.compile(
+    r"(?P<label>[a-z][\w -]{1,150}) (?:is|are|=) (?:now )?\d+(?:[.,]\d+)? "
+    r"(?P<unit>[a-z]+)(?: per [\w-]+)?\.?",
+    re.I,
+)
+_TIME_UNITS = frozenset(
+    (
+        "ms s sec secs min mins hr hrs second seconds millisecond milliseconds "
+        "minute minutes hour hours day days week weeks"
+    ).split()
+)
+
+
+def _measure(text: str) -> str:
+    found = _MEASURE.fullmatch(text.strip().lower())
+    if not found:
+        return ""
+    words = set(found["label"].split())
+    counts = bool(words & {"count", "quantity", "number"})
+    duration = bool(words & {"duration", "delay", "interval", "timeout", "latency", "wait"})
+    if counts == duration:
+        return ""
+    if duration:
+        return "duration" if found["unit"] in _TIME_UNITS else ""
+    return "count" if found["unit"] not in _TIME_UNITS else ""
+
+
+def different_measures(left: str, right: str) -> bool:
+    """A count and a wait can both apply to the same operation."""
+    return {_measure(left), _measure(right)} == {"duration", "count"}
+
+
 # A value is cut to this many characters in the prompt.
 MAX_VALUE_CHARS = 700  # not a setting: the thresholds were calibrated on this prompt
 

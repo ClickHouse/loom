@@ -647,6 +647,18 @@ describe("ReviewQueue", () => {
   it.each([
     [null, /No recorded comparison was found for this pair/],
     [{ action: "clear", verdict: "related" }, /last comparison found no update/],
+    [{ action: "nothing", reason: "different_values" }, /values differ for the same fact/],
+    [{ action: "flag", verdict: "unrelated", reason: "different_values" }, /values differ for the same fact/],
+    [{ action: "nothing", reason: "different_measures" }, /a count and a duration/],
+    [{ action: "flag", reason: "inverted_bounds" }, /minimum exceeds the maximum/],
+    [{ action: "nothing", reason: "inverted_bounds" }, /minimum exceeds the maximum/],
+    [{ action: "nothing", reason: "compatible_bounds" }, /minimum and maximum can both apply/],
+    [{ action: "nothing", reason: "different_locations" }, /readings refer to different locations/],
+    [{ action: "flag", reason: "inverted_bounds", peer_sha256: "changed" }, /changed since the comparison/],
+    [{ action: "nothing", reason: "compatible_bounds", peer_sha256: "changed" }, /changed since the comparison/],
+    [{ action: "nothing", reason: "same_current_value" }, /the same current value/],
+    [{ action: "nothing", reason: "different_measures", peer_sha256: "changed" }, /changed since the comparison/],
+    [{ action: "nothing", reason: "different_values", peer_sha256: "changed" }, /changed since the comparison/],
     [
       { memory_sha256: undefined, peer_sha256: undefined, same_entity: undefined, same_attribute: undefined },
       /cannot verify both versions/,
