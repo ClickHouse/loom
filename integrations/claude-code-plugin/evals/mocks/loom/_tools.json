@@ -498,6 +498,18 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "valid_at": {
+            "type": "string",
+            "description": "ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it."
+          },
+          "valid_to": {
+            "type": "string",
+            "description": "ISO 8601 time it stops holding, exclusive; omitted keeps it."
+          },
+          "clear_valid_to": {
+            "description": "Reopen by dropping the end, not with `valid_to`; default false.",
+            "type": "boolean"
           }
         },
         "required": [

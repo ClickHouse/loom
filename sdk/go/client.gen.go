@@ -4871,6 +4871,9 @@ type MemoryUserCorrectionsUndeclineInput = wire.MemoryUserCorrectionsUndeclineIn
 // MemoryUserCorrectionsUndeclineOutput is the response from memory.user_corrections.undecline.
 type MemoryUserCorrectionsUndeclineOutput = wire.MemoryUserCorrectionsUndeclineOutput
 
+// MemoryValiditySpan is a model used by Loom operations.
+type MemoryValiditySpan = wire.MemoryValiditySpan
+
 // MemoryVerifyInput is the request to memory.verify.
 type MemoryVerifyInput = wire.MemoryVerifyInput
 
@@ -17181,8 +17184,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
 	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}, {"char_limit", ""}, {"citations", ""}, {"classify", ""}, {"clear_expiry", ""}, {"confidence", ""}, {"dry_run", ""}, {"entities", ""}, {"evidence_class", ""}, {"expire_reason", ""}, {"files", ""}, {"if_match_sha256", ""}, {"include_per_item", ""}, {"memory_key", ""}, {"memory_type", ""}, {"on_expire", ""}, {"pinned", ""}, {"proposed", ""}, {"relations", ""}, {"sensitivity", ""}, {"source_class", ""}, {"source_resource_id", ""}, {"source_trace", ""}, {"tags", ""}, {"ttl_seconds", ""}, {"valid_at", ""}, {"valid_to", ""}, {"value", ""}},
-	"memory.update":                          {{"entity_types", ""}},
-	"memory.update_by_id":                    {{"entity_types", ""}},
+	"memory.update":                          {{"clear_valid_to", "span"}, {"entity_types", ""}, {"valid_at", "span"}, {"valid_to", "span"}},
+	"memory.update_by_id":                    {{"clear_valid_to", "span"}, {"entity_types", ""}, {"valid_at", "span"}, {"valid_to", "span"}},
 	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}, {"contextualize", ""}, {"detect_updates", ""}, {"entries", ""}, {"include_per_item", ""}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},

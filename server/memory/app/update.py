@@ -21,12 +21,13 @@ from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
 from server.core import audit_label, idempotency, label_scope, pg, pg_lease, request_work
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import fits_datetime_column, naive_utc_now, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
     ChecksRequiredError,
     IdempotentConflictError,
     PreconditionFailedError,
+    ValidationError,
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
@@ -44,6 +45,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateCandidate,
     MemoryUpdateInput,
     MemoryUpdateOutput,
+    MemoryValiditySpan,
 )
 from server.memory.app import (
     after_write,
@@ -99,8 +101,10 @@ from server.memory.store.rows import (
     Identity,
     identity_key,
     json_column,
+    read_memory_value,
     row_field,
     serves_unread_text,
+    stored_value_text,
     version_over,
     written_now,
 )
@@ -264,7 +268,7 @@ async def handle_memory_update_by_id(
     else:
         namespace = await namespace_named(input.org, target_of(in_namespace), Role.WRITER)
     if namespace is None:
-        return MemoryUpdateByIdOutput(updated=False)
+        return MemoryUpdateByIdOutput(updated=False, span=_answered_span(input))
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
         input.memory_id,
@@ -277,17 +281,29 @@ async def handle_memory_update_by_id(
         own_actor=own,
     )
     if existing is None:
-        return _no_live_row()
+        return _no_live_row(input)
     await gate_row("memory.update_by_id")
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
     if not out.updated:
-        return _no_live_row()
+        return _no_live_row(input)
     if notes and out._states_facts:
         out.ontology_notes = write_notes.answered(notes)
     return out
+
+
+def _answered_span(input: Any, row: Mapping[str, Any] | None = None) -> MemoryValiditySpan | None:
+    """The answer's `span` (`validity_span_field`): the bounds of the version row `row`,
+    none when nothing was written, and no `span` for a call that sent no validity field. An
+    SDK raises for a sent field with no `span` (`APPLIED_FIELDS`)."""
+    sent = input.valid_at is not None or input.valid_to is not None
+    if not sent and "clear_valid_to" not in input.model_fields_set:
+        return None
+    if row is None:
+        return MemoryValiditySpan()
+    return MemoryValiditySpan(valid_at=row["valid_at"], valid_to=row["valid_to"])
 
 
 def _stated(
@@ -304,12 +320,12 @@ def _stated(
     return write_notes.Stated(input.relations, input.entity_types, entities)
 
 
-def _no_live_row() -> MemoryUpdateByIdOutput:
+def _no_live_row(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's answer for an id whose namespace the caller writes and that
     names no live row there. It is the answer for an id no namespace holds, so the call's
     ledger row names no namespace either (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
-    return MemoryUpdateByIdOutput(updated=False)
+    return MemoryUpdateByIdOutput(updated=False, span=_answered_span(input))
 
 
 async def revise_fetched_row(
@@ -407,7 +423,12 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     ch = get_client()
     candidates = await live_rows_for_key(input, ch)
     if not candidates:
-        return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
+        return MemoryUpdateOutput(
+            updated=False,
+            memory_key=input.memory_key,
+            reason="not_found",
+            span=_answered_span(input),
+        )
     if len(candidates) > 1:
         raise ambiguous_key(input.memory_key, input.namespace, candidates)
     memory_id = str(candidates[0]["memory_id"])
@@ -420,7 +441,12 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         scope=WHOLE_NAMESPACE,
     )
     if existing is None:
-        return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
+        return MemoryUpdateOutput(
+            updated=False,
+            memory_key=input.memory_key,
+            reason="not_found",
+            span=_answered_span(input),
+        )
     assert_own_row(existing, op="memory.update")
     (noted,) = await write_notes.for_writes(input.org, input.namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
@@ -442,6 +468,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         conflict_peers=out.conflict_peers,
         duplicate_of=out.duplicate_of,
         idempotent_replay=out.idempotent_replay,
+        span=out.span or _answered_span(input),
         ontology_notes=write_notes.answered(notes) if notes and out._states_facts else [],
     )
 
@@ -555,9 +582,9 @@ def _update_embedding_row(
 ) -> dict[str, Any]:
     """The loom.memory_embeddings row mirroring an update's version row `memory_row`.
 
-    Each column the version row decides (value, run, confidence, tags, concepts, status,
-    provenance, attestation) is read from it; the rest are carried from `existing`, else
-    FINAL surfaces zeroed columns over the prior real values."""
+    Each column the version row decides (value, run, confidence, tags, concepts, validity,
+    expiry, status, provenance, attestation) is read from it; the rest are carried from
+    `existing`, else FINAL surfaces zeroed columns over the prior real values."""
     import server.memory.store as memory_repo
     from server.memory.domain.trust import CONFIRMED_STATES, verification_state
 
@@ -580,9 +607,9 @@ def _update_embedding_row(
         confidence=float(memory_row["confidence"]),
         tombstoned_at=None,
         created_at=naive_utc_now(),
-        valid_at=getattr(existing, "valid_at", None),
-        valid_to=getattr(existing, "valid_to", None),
-        expires_at=getattr(existing, "expires_at", None),
+        valid_at=memory_row["valid_at"],
+        valid_to=memory_row["valid_to"],
+        expires_at=memory_row["expires_at"],
         tags=memory_row["tags"],
         entities=list(memory_row["entities"]),
         files=list(getattr(existing, "files", None) or []),
@@ -644,12 +671,20 @@ def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
         )
 
 
+def _text_sha256(text: str) -> str:
+    """The content hash of a stored text, by the value it reads as: one that is not JSON,
+    or nests past the parser's depth, is served as a string."""
+    return _content_sha256(read_memory_value(text))
+
+
 def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     """Optimistic concurrency: the live row's hash must match before accepting."""
     if not input.if_match_sha256:
         return
     current_sha = served_content_sha256(existing.value)
-    if current_sha != input.if_match_sha256:
+    # A committed replay answers the hash of the stored text. Hashed from the text: a redaction
+    # keeps the column's hash of the text it removed, and a copy of that row drops its mark.
+    if input.if_match_sha256 not in (current_sha, _text_sha256(stored_value_text(existing))):
         raise stale_hash_refusal(existing, current_sha)
 
 
@@ -740,14 +775,27 @@ def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own. Raises the 422 of a write where the value
-    to keep is a string the row does not hold (`serves_unread_text`)."""
+    to keep is a string the row does not hold (`serves_unread_text`), and of a value past
+    the char cap (`enforce_char_limit`)."""
     # A tags/concepts-only rewrite keeps the value; the row is still
     # re-emitted whole (never an in-place ALTER).
-    if input.value is None and serves_unread_text(existing):
-        raise nested_value_refusal()
-    new_value = existing.value if input.value is None else input.value
-    serialized_value = json.dumps(new_value)
-    new_sha = _content_sha256(new_value)
+    if input.value is None:
+        if serves_unread_text(existing):
+            raise nested_value_refusal()
+        # The stored text, not the parsed value: that has lost what the JSON column does not
+        # render, such as a null member. The row keeps its hash, of the text or, once
+        # verified, of the served value; a redacted row's is of another text.
+        new_value = existing.value
+        serialized_value = stored_value_text(existing)
+        new_sha = row_content_sha256(existing)
+        text_sha = _text_sha256(serialized_value)
+        if new_sha not in (served_content_sha256(new_value), text_sha):
+            new_sha = text_sha
+    else:
+        new_value = input.value
+        serialized_value = json.dumps(new_value)
+        new_sha = _content_sha256(new_value)
+    enforce_char_limit(input.char_limit, serialized_value)
     new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
@@ -755,6 +803,37 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
         else [str(c).strip() for c in input.concepts if str(c).strip()]
     )
     return new_value, serialized_value, new_sha, new_tags, new_concepts
+
+
+def revised_validity(input: Any, existing: MemoryRow) -> dict[str, datetime | None]:
+    """The `valid_at` and `valid_to` a revision of `existing` writes, as row overrides: a
+    bound the input sends, else the row's own, and no end when it sends `clear_valid_to`. A
+    bound is stored as a DateTime column holds it (naive UTC, to the second). 422 for a bound
+    outside the column's range and for a span that is empty (`valid_to` not after
+    `valid_at`). An input that sends none of the three leaves both exactly as the row has
+    them."""
+    sent = [t for t in (input.valid_at, input.valid_to) if t is not None]
+    if not sent and not input.clear_valid_to:
+        return {"valid_at": existing.valid_at, "valid_to": existing.valid_to}
+    for name, at in (("valid_at", input.valid_at), ("valid_to", input.valid_to)):
+        if at is not None and not fits_datetime_column(at):
+            raise ValidationError(f"{name} must fall between 1970 and 2106", field=name)
+
+    def bound(sent_at: datetime | None, held: datetime | None) -> datetime | None:
+        at = held if sent_at is None else sent_at
+        return None if at is None else to_naive_utc_second(at)
+
+    valid_at = bound(input.valid_at, existing.valid_at)
+    valid_to = None if input.clear_valid_to else bound(input.valid_to, existing.valid_to)
+    if valid_at is not None and valid_to is not None and valid_to <= valid_at:
+        # Name the bound the call sent: a start alone past the stored end is the start's fault.
+        moved = "valid_at" if input.valid_to is None and input.valid_at is not None else "valid_to"
+        raise ValidationError(
+            f"the span is empty: valid_to ({valid_to.isoformat()}Z) must be after "
+            f"valid_at ({valid_at.isoformat()}Z)",
+            field=moved,
+        )
+    return {"valid_at": valid_at, "valid_to": valid_to}
 
 
 def _said_of_old_value(input: Any) -> dict[str, Any]:
@@ -1116,7 +1195,7 @@ async def _replayed_revision(
         raise idempotency.unanswered() from None
     if prior is None:
         return None
-    version, content_sha256, recorded_hash = prior
+    version, content_sha256, recorded_hash, bounds = prior
     if recorded_hash != body_hash:
         idempotency.note(op, "conflict")
         raise IdempotentConflictError(idempotency.CONFLICT_MESSAGE)
@@ -1127,6 +1206,7 @@ async def _replayed_revision(
         new_version=version,
         content_sha256=content_sha256,
         idempotent_replay="committed",
+        span=MemoryValiditySpan(**bounds),
     )
 
 
@@ -1438,6 +1518,7 @@ async def _embed_and_check(
     probe: bool,
     tags: list[str],
     attested: bool,
+    span: dict[str, datetime | None],
     held: bool,
 ) -> tuple[list[float], list[float], str, Any, list[float]]:
     """(the revised value's vector, its key's vector, the key text embedded, the conflict
@@ -1448,9 +1529,12 @@ async def _embed_and_check(
     of a revision past its end.
     `probe`: the replaced value of a decided revision, when live and searchable, is
     embedded in the same request, for the restate probe (`restates`). `held`: the revision
-    keeps the text of a row a person stands behind (`protection.undemoted`)."""
+    keeps the text of a row a person stands behind (`protection.undemoted`). `span`: the
+    revision's stored validity, which dates the conflict check."""
     if embedder is None:
         return [], [], "", None, []
+    from server.memory.domain.conflicts import conflict_date
+
     # Same embed text as memory.set (topic-keying aside). Recompute the
     # key embedding too (its vector lives only on the embeddings table)
     # and mirror the prior ranking signals forward, else FINAL surfaces
@@ -1460,11 +1544,12 @@ async def _embed_and_check(
     stage = memory_stage.stage_of(
         existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
     )
-    # A revision keeps the row's `valid_to`, and one of an expired row clears the expiry
-    # (`_refuse_blind_revival`).
-    ended = past_end(None, existing.valid_to)
+    # The end the revision stores, which this call may have moved; a revision of an expired
+    # row clears the expiry (`_refuse_blind_revival`).
+    ended = past_end(None, span["valid_to"])
     embed_retired = (
         probe
+        and not ended
         and stage != "undecided"
         and not memory_stage.is_distilled_event(existing.source_trace)
         and existing.status in SERVED_STATUSES
@@ -1484,6 +1569,7 @@ async def _embed_and_check(
         op=op,
         undecided=stage == "undecided",
         ended=ended,
+        new_valid_at=conflict_date(span["valid_at"], span["valid_to"]),
     )
     conflict_result = memory_stage.undisputed(
         conflict_result,
@@ -1551,7 +1637,7 @@ async def _write_revision(
     new_version = version_over(existing)
     new_confidence = getattr(input, "confidence", None)
     new_value, serialized_value, new_sha, new_tags, new_concepts = _revised_fields(input, existing)
-    enforce_char_limit(input.char_limit, serialized_value)
+    span = revised_validity(input, existing)
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
@@ -1589,6 +1675,7 @@ async def _write_revision(
         tags=new_tags,
         attested=behind.attested,
         held=behind.held,
+        span=span,
     )
     duplicate_of_id, status_cols = status_columns(conflict_result)
     # memory_id is preserved (carried from `existing`) — usage events and
@@ -1596,7 +1683,8 @@ async def _write_revision(
     memory_row = memory_repo.build_memory_version_row(
         existing,
         value=serialized_value,
-        value_json=json_column(new_value, serialized_value),
+        # Without a new value the builder carries the row's own `value_json`.
+        **({} if input.value is None else {"value_json": json_column(new_value, serialized_value)}),
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=_revision_run_id(input, existing),
@@ -1606,6 +1694,7 @@ async def _write_revision(
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,
+        **span,
         **(
             memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
             if existing.content_sha256 != new_sha
@@ -1712,7 +1801,7 @@ async def _write_revision(
     follow()
     if pending is not None:
         raise pending
-    return _revision_answer(memory_row, new_version, new_sha, conflict_result, duplicate_of_id)
+    return _revision_answer(input, existing, memory_row, new_sha, conflict_result, duplicate_of_id)
 
 
 async def _state_revision_facts(
@@ -1748,21 +1837,26 @@ async def _state_revision_facts(
 
 
 def _revision_answer(
+    input: Any,
+    existing: MemoryRow,
     memory_row: dict[str, Any],
-    new_version: int,
     new_sha: str,
     conflict_result: Any,
     duplicate_of_id: str,
 ) -> MemoryUpdateByIdOutput:
     """The answer of a revision that wrote `memory_row`; its ontology notes are answered
     when the row states its relations (`graph_holders.states_graph_facts`)."""
+    # The answer's hash is the next `if_match_sha256`, which is compared with the hash of
+    # the value as served; a kept value's stored hash can be of the stored text.
+    answered = new_sha if input.value is not None else served_content_sha256(existing.value)
     out = MemoryUpdateByIdOutput(
         updated=True,
-        new_version=new_version,
-        content_sha256=new_sha,
+        new_version=int(memory_row["version"]),
+        content_sha256=answered,
         conflict_verdict=conflict_result.verdict if conflict_result is not None else "",
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,
     )
+    out.span = _answered_span(input, memory_row)
     out._states_facts = graph_holders.states_graph_facts(memory_row)
     return out

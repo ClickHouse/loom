@@ -1927,6 +1927,20 @@ class MemoryGetByIdOutput(
     _entity_types_read: bool = PrivateAttr(default=False)
 
 
+# The validity fields of memory.update and memory.update_by_id. A bound left out keeps the
+# row's own; an offset is converted to UTC and the time cut to the second.
+_VALID_AT_UPDATE = (
+    "ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it."
+)
+_VALID_TO_UPDATE = "ISO 8601 time it stops holding, exclusive; omitted keeps it."
+_CLEAR_VALID_TO_UPDATE = "Reopen by dropping the end, not with `valid_to`; default false."
+
+
+def _refuse_end_and_clear(valid_to: datetime | None, clear_valid_to: bool) -> None:
+    if valid_to is not None and clear_valid_to:
+        raise ValueError("pass `valid_to` or `clear_valid_to: true`, not both")
+
+
 class MemoryUpdateByIdInput(BaseModel):
     """Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
     That refusal writes no memory version; read the current row before retrying."""
@@ -1973,6 +1987,30 @@ class MemoryUpdateByIdInput(BaseModel):
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
 
+    valid_at: datetime | None = Field(default=None, description=_VALID_AT_UPDATE)
+    valid_to: datetime | None = Field(default=None, description=_VALID_TO_UPDATE)
+    clear_valid_to: bool = Field(default=False, description=_CLEAR_VALID_TO_UPDATE)
+
+    @model_validator(mode="after")
+    def _validity(self) -> MemoryUpdateByIdInput:
+        _refuse_end_and_clear(self.valid_to, self.clear_valid_to)
+        return self
+
+
+class MemoryValiditySpan(BaseModel):
+    """The `valid_at` and `valid_to` a version holds; None for a bound it does not have."""
+
+    valid_at: datetime | None = None
+    valid_to: datetime | None = None
+
+
+def validity_span_field() -> Any:
+    """The `span` field of an update's answer: the written version's validity, both bounds
+    None when nothing was written. A call that sends `valid_at`, `valid_to` or
+    `clear_valid_to` is answered it, and so is a committed replay; other answers leave it
+    out. A server that ignores those fields never sends it."""
+    return Field(default=None, exclude_if=lambda span: span is None)
+
 
 class MemoryUpdateByIdOutput(BaseModel):
     # False when memory_id has no live row in a namespace the caller can write that is
@@ -1995,6 +2033,7 @@ class MemoryUpdateByIdOutput(BaseModel):
     # earlier send wrote, whose answer was lost: nothing is written again, and the
     # conflict fields are not recomputed. "" otherwise.
     idempotent_replay: str = ""
+    span: MemoryValiditySpan | None = validity_span_field()
     # Notes on terms this write used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, when the revision states no fact (a 'high' row) or wrote
@@ -2137,6 +2176,15 @@ class MemoryUpdateInput(BaseModel):
     # Not on the wire: as MemoryUpdateByIdInput's.
     _types: dict[str, str] | None = PrivateAttr(default=None)
 
+    valid_at: datetime | None = Field(default=None, description=_VALID_AT_UPDATE)
+    valid_to: datetime | None = Field(default=None, description=_VALID_TO_UPDATE)
+    clear_valid_to: bool = Field(default=False, description=_CLEAR_VALID_TO_UPDATE)
+
+    @model_validator(mode="after")
+    def _validity(self) -> MemoryUpdateInput:
+        _refuse_end_and_clear(self.valid_to, self.clear_valid_to)
+        return self
+
 
 class MemoryUpdateCandidate(BaseModel):
     memory_id: str
@@ -2170,6 +2218,7 @@ class MemoryUpdateOutput(BaseModel):
     duplicate_of: str = ""
     # See MemoryUpdateByIdOutput.
     idempotent_replay: str = ""
+    span: MemoryValiditySpan | None = validity_span_field()
     # Notes on terms this write used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, when the revision states no fact (a 'high' row) or wrote

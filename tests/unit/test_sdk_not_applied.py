@@ -296,6 +296,35 @@ def test_an_import_end_an_older_server_dropped_raises() -> None:
     assert _post("memory.import", ended, applied) == applied
 
 
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id"])
+@pytest.mark.parametrize(
+    ("sent", "span"),
+    [
+        (
+            {"valid_to": "2025-06-01T00:00:00Z"},
+            {"valid_at": None, "valid_to": "2025-06-01T00:00:00"},
+        ),
+        ({"clear_valid_to": True}, {"valid_at": None, "valid_to": None}),
+    ],
+    ids=["end", "reopen"],
+)
+def test_an_update_validity_an_older_server_did_not_apply_raises(
+    op: str, sent: dict[str, Any], span: dict[str, Any]
+) -> None:
+    """Fails when an update answer without `span` reaches the caller as one that applied
+    the validity it sent: a server a release behind answers a committed replay with
+    neither `span` nor `ignored_args`."""
+    applied = {"updated": True, "new_version": 2, "span": span}
+    assert _post(op, sent, applied) == applied
+    replayed = {"updated": True, "new_version": 2, "idempotent_replay": "committed"}
+    named = {**applied, "ignored_args": list(sent)}
+    for older in (replayed, named):
+        with pytest.raises(NotAppliedError) as raised:
+            _post(op, sent, older)
+        assert (raised.value.fields, raised.value.stored) == (tuple(sent), True)
+    assert _post(op, {"tags": ["t"]}, replayed) == replayed
+
+
 def test_an_audience_header_the_answer_does_not_echo_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

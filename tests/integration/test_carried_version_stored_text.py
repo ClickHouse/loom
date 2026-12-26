@@ -1,7 +1,7 @@
 """A version written without a new value stores the text its writer stored.
 
-A verification, a lock, an unlock, a touch, a delete, the tombstone of the expiry sweep
-and a restore each write the next version of a row from the head they read. Each case
+A verification, a lock, an unlock, a touch, an update of the validity alone, a delete, the
+tombstone of the expiry sweep and a restore each write the next version of a row from the head they read. Each case
 here fails when that version's `value` column holds anything but the bytes of the version
 before it: the value a read serves is ClickHouse's rendering of the text (compact, keys in
 order, a whole float as an integer, no null member, no empty object), and a version built
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -162,6 +163,35 @@ async def test_each_carrying_op_keeps_the_stored_text(
             verification = got["verification"]
             assert verification in ("human", "process"), got
         assert got["verification"] == verification, f"the verification is not current after {op}"
+
+
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id"])
+async def test_an_update_without_a_value_keeps_the_stored_text(
+    client: httpx.AsyncClient, me: dict[str, str], ch_client: Any, op: str
+) -> None:
+    """Fails when an update that sends only `valid_to` stores the served rendering as the
+    row's text, rewrites its JSON column or its hash, or answers another hash than the
+    one `memory.get` serves, which the next `if_match_sha256` is compared with."""
+    await _ok(client, me, "memory.set", memory_key=KEY, value=WRITTEN)
+    before = await asyncio.to_thread(_newest_row, ch_client, me, KEY)
+    assert before["value"] == json.dumps(WRITTEN)
+    got = await _ok(client, me, "memory.get", memory_key=KEY)
+
+    end = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
+    row_id = {"memory_key": KEY} if op == "memory.update" else {"memory_id": got["memory_id"]}
+    answer = await _ok(client, me, op, valid_to=end.isoformat(), **row_id)
+    assert answer["updated"], answer
+    assert datetime.fromisoformat(answer["span"]["valid_to"]).replace(tzinfo=UTC) == end
+
+    row = await asyncio.to_thread(_newest_row, ch_client, me, KEY)
+    assert row["version"] > before["version"]
+    assert row["valid_to"].replace(tzinfo=UTC) == end
+    for column in ("value", "value_json", "content_sha256"):
+        assert row[column] == before[column], column
+
+    after = await _ok(client, me, "memory.get", memory_key=KEY)
+    assert _spelled(after["value"]) == _spelled(got["value"])
+    assert answer["content_sha256"] == after["content_sha256"] == got["content_sha256"]
 
 
 async def test_an_expired_row_is_tombstoned_and_restored_with_its_stored_text(

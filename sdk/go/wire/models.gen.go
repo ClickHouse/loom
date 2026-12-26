@@ -21843,22 +21843,26 @@ type MemoryUpdateByIDInput struct {
 	Relations     *[][3]string                `json:"relations,omitempty"`
 	EntityTypes   Optional[map[string]string] `json:"entity_types,omitempty"`
 	EvidenceClass Optional[string]            `json:"evidence_class,omitempty"`
+	ValidAt       Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo       Optional[string]            `json:"valid_to,omitempty"`
+	ClearValidTo  *bool                       `json:"clear_valid_to,omitempty"`
 }
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
 type MemoryUpdateByIDOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Updated          bool               `json:"updated"`
-	NewVersion       *int64             `json:"new_version,omitempty"`
-	ContentSHA256    *string            `json:"content_sha256,omitempty"`
-	ConflictVerdict  *string            `json:"conflict_verdict,omitempty"`
-	ConflictPeers    *int64             `json:"conflict_peers,omitempty"`
-	DuplicateOf      *string            `json:"duplicate_of,omitempty"`
-	IdempotentReplay *string            `json:"idempotent_replay,omitempty"`
-	OntologyNotes    *[]OntologyNote    `json:"ontology_notes,omitempty"`
+	IgnoredArgs      *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                        `json:"mirrored,omitempty"`
+	Degraded         *[]string                    `json:"degraded,omitempty"`
+	Updated          bool                         `json:"updated"`
+	NewVersion       *int64                       `json:"new_version,omitempty"`
+	ContentSHA256    *string                      `json:"content_sha256,omitempty"`
+	ConflictVerdict  *string                      `json:"conflict_verdict,omitempty"`
+	ConflictPeers    *int64                       `json:"conflict_peers,omitempty"`
+	DuplicateOf      *string                      `json:"duplicate_of,omitempty"`
+	IdempotentReplay *string                      `json:"idempotent_replay,omitempty"`
+	Span             Optional[MemoryValiditySpan] `json:"span,omitempty"`
+	OntologyNotes    *[]OntologyNote              `json:"ontology_notes,omitempty"`
 }
 
 // MemoryUpdateCandidate is a model used by Loom operations.
@@ -21891,26 +21895,30 @@ type MemoryUpdateInput struct {
 	Entities      Optional[[]string]          `json:"entities,omitempty"`
 	Relations     *[][3]string                `json:"relations,omitempty"`
 	EntityTypes   Optional[map[string]string] `json:"entity_types,omitempty"`
+	ValidAt       Optional[string]            `json:"valid_at,omitempty"`
+	ValidTo       Optional[string]            `json:"valid_to,omitempty"`
+	ClearValidTo  *bool                       `json:"clear_valid_to,omitempty"`
 }
 
 // MemoryUpdateOutput is the response from memory.update.
 type MemoryUpdateOutput struct {
-	IgnoredArgs      *[]string                `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string       `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                    `json:"mirrored,omitempty"`
-	Degraded         *[]string                `json:"degraded,omitempty"`
-	Updated          bool                     `json:"updated"`
-	MemoryID         *string                  `json:"memory_id,omitempty"`
-	MemoryKey        *string                  `json:"memory_key,omitempty"`
-	NewVersion       *int64                   `json:"new_version,omitempty"`
-	ContentSHA256    *string                  `json:"content_sha256,omitempty"`
-	Reason           *string                  `json:"reason,omitempty"`
-	Candidates       *[]MemoryUpdateCandidate `json:"candidates,omitempty"`
-	ConflictVerdict  *string                  `json:"conflict_verdict,omitempty"`
-	ConflictPeers    *int64                   `json:"conflict_peers,omitempty"`
-	DuplicateOf      *string                  `json:"duplicate_of,omitempty"`
-	IdempotentReplay *string                  `json:"idempotent_replay,omitempty"`
-	OntologyNotes    *[]OntologyNote          `json:"ontology_notes,omitempty"`
+	IgnoredArgs      *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                        `json:"mirrored,omitempty"`
+	Degraded         *[]string                    `json:"degraded,omitempty"`
+	Updated          bool                         `json:"updated"`
+	MemoryID         *string                      `json:"memory_id,omitempty"`
+	MemoryKey        *string                      `json:"memory_key,omitempty"`
+	NewVersion       *int64                       `json:"new_version,omitempty"`
+	ContentSHA256    *string                      `json:"content_sha256,omitempty"`
+	Reason           *string                      `json:"reason,omitempty"`
+	Candidates       *[]MemoryUpdateCandidate     `json:"candidates,omitempty"`
+	ConflictVerdict  *string                      `json:"conflict_verdict,omitempty"`
+	ConflictPeers    *int64                       `json:"conflict_peers,omitempty"`
+	DuplicateOf      *string                      `json:"duplicate_of,omitempty"`
+	IdempotentReplay *string                      `json:"idempotent_replay,omitempty"`
+	Span             Optional[MemoryValiditySpan] `json:"span,omitempty"`
+	OntologyNotes    *[]OntologyNote              `json:"ontology_notes,omitempty"`
 }
 
 // MemoryUserCorrectionsAcceptInput is the request to memory.user_corrections.accept.
@@ -21942,6 +21950,12 @@ type MemoryUserCorrectionsUndeclineInput = UserCorrectionsUndeclineInput
 
 // MemoryUserCorrectionsUndeclineOutput is the response from memory.user_corrections.undecline.
 type MemoryUserCorrectionsUndeclineOutput = UserCorrectionsUndeclineOutput
+
+// MemoryValiditySpan is a model used by Loom operations.
+type MemoryValiditySpan struct {
+	ValidAt Optional[string] `json:"valid_at,omitempty"`
+	ValidTo Optional[string] `json:"valid_to,omitempty"`
+}
 
 // MemoryVerifyInput is the request to memory.verify.
 type MemoryVerifyInput struct {

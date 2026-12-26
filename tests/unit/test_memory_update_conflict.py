@@ -302,6 +302,30 @@ async def test_a_revision_keeps_the_rows_end_in_its_check(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_days", "sent", "ended"),
+    [
+        (None, {"valid_to": _NOW.replace(microsecond=0) - timedelta(days=1)}, True),
+        (-1, {"valid_to": _NOW.replace(microsecond=0) + timedelta(days=1)}, False),
+        (-1, {"clear_valid_to": True}, False),
+    ],
+    ids=["ends", "moves_the_end_later", "reopens"],
+)
+async def test_a_revision_that_moves_the_end_is_checked_by_the_end_it_stores(
+    wired, probes, stored_days: int | None, sent: dict[str, Any], ended: bool
+) -> None:
+    """A call that ends a live row reads no peer; one that reopens an ended row is judged
+    as any other. Neither probes for the replaced text: the version that ends serves no
+    value in its place, and no search served the text of an ended row."""
+    stored = None if stored_days is None else _NOW + timedelta(days=stored_days)
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(valid_to=stored))
+    await update_mod.handle_memory_update(_input(**sent))
+    assert [kw["ended"] for kw in calls.check] == [ended]
+    assert probes == []
+    assert [row["valid_to"] for (row,) in calls.superseded] == [sent.get("valid_to")]
+
+
+@pytest.mark.asyncio
 async def test_a_revived_rows_revision_is_judged_but_probes_no_replaced_value(
     wired, probes
 ) -> None:
@@ -1134,6 +1158,41 @@ async def test_a_merge_or_duplicate_verdict_probes_nothing(
     wired(verdict, row=_row(status="active"))
     out = await update_mod.handle_memory_update(_input())
     assert out.duplicate_of == _ID_P and probes == []
+
+
+_END = datetime(2099, 3, 1)
+_START = datetime(2099, 2, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_id", [False, True], ids=["update", "update_by_id"])
+@pytest.mark.parametrize(
+    ("held", "sent", "expected"),
+    [
+        ({}, {"valid_to": _END}, _END - timedelta(seconds=1)),
+        ({}, {"valid_at": _START}, _START),
+        ({}, {}, None),
+        ({"valid_at": _START}, {}, _START),
+    ],
+    ids=["end-only", "start-sent", "no-span", "held-start"],
+)
+async def test_a_revision_is_dated_as_memory_set_dates_its_row(
+    wired, by_id: bool, held: dict[str, Any], sent: dict[str, Any], expected: datetime | None
+) -> None:
+    """The conflict check dates the revision by the span it writes, so an end with no start
+    orders a peer that starts at or after it as later (a conflict, not a refinement)."""
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(**held))
+    if by_id:
+        await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(
+                org="test", memory_id=_ID_A, value="Deploys happen on Friday", **sent
+            )
+        )
+    else:
+        await update_mod.handle_memory_update(_input(**sent))
+    assert calls.check[0]["new_valid_at"] == expected
 
 
 @pytest.mark.asyncio

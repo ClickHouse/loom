@@ -23978,6 +23978,12 @@ export interface MemoryUpdateInput {
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
   entity_types?: Record<string, string> | null;
+  /** ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it. */
+  valid_at?: string | null;
+  /** ISO 8601 time it stops holding, exclusive; omitted keeps it. */
+  valid_to?: string | null;
+  /** Reopen by dropping the end, not with `valid_to`; default false. */
+  clear_valid_to?: boolean;
 }
 
 export interface MemoryUpdateCandidate {
@@ -23987,6 +23993,11 @@ export interface MemoryUpdateCandidate {
   session_id?: string;
   version?: number;
   status?: string;
+}
+
+export interface MemoryValiditySpan {
+  valid_at?: string | null;
+  valid_to?: string | null;
 }
 
 export interface MemoryUpdateOutput {
@@ -24001,6 +24012,7 @@ export interface MemoryUpdateOutput {
   conflict_peers?: number;
   duplicate_of?: string;
   idempotent_replay?: string;
+  span?: MemoryValiditySpan | null;
   ontology_notes?: OntologyNote[];
 }
 
@@ -24017,6 +24029,12 @@ export interface MemoryUpdateByIdInput {
   relations?: Array<[string, string, string]>;
   entity_types?: Record<string, string> | null;
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
+  /** ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it. */
+  valid_at?: string | null;
+  /** ISO 8601 time it stops holding, exclusive; omitted keeps it. */
+  valid_to?: string | null;
+  /** Reopen by dropping the end, not with `valid_to`; default false. */
+  clear_valid_to?: boolean;
 }
 
 export interface MemoryUpdateByIdOutput {
@@ -24027,6 +24045,7 @@ export interface MemoryUpdateByIdOutput {
   conflict_peers?: number;
   duplicate_of?: string;
   idempotent_replay?: string;
+  span?: MemoryValiditySpan | null;
   ontology_notes?: OntologyNote[];
 }
 
@@ -32778,8 +32797,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.touch", group: "memory", method: "touch", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: false },
   { name: "memory.unlock", group: "memory", method: "unlock", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.unpin", group: "memory", method: "unpin", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
-  { name: "memory.update", group: "memory", method: "update", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 170, audit: false, readOnly: false, appliedFields: {"entity_types": ""} },
-  { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"entity_types": ""} },
+  { name: "memory.update", group: "memory", method: "update", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 170, audit: false, readOnly: false, appliedFields: {"clear_valid_to": "span", "entity_types": "", "valid_at": "span", "valid_to": "span"} },
+  { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"clear_valid_to": "span", "entity_types": "", "valid_at": "span", "valid_to": "span"} },
   { name: "memory.user_corrections.accept", group: "memory", method: "userCorrectionsAccept", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.user_corrections.decline", group: "memory", method: "userCorrectionsDecline", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.user_corrections.dismiss", group: "memory", method: "userCorrectionsDismiss", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

@@ -8,19 +8,33 @@ takes the update_by_id write path, none answers not_found, several answer
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+import json
+from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
 
 from server.core import pg_lease
+from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
-from server.memory.api.models_crud import MemoryUpdateInput
+from server.memory.api.models_crud import (
+    MemoryAmendInput,
+    MemoryUpdateByIdInput,
+    MemoryUpdateInput,
+    MemoryValiditySpan,
+)
+from server.memory.app import amend
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
+from server.memory.domain.conflicts import ConflictResult
+from server.memory.domain.embed_text import _build_embed_text
+from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.past_time import decide
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import MemoryRow
 from tests.unit.memory_store import one_holder
 
@@ -128,7 +142,6 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         # conflicts and runs same-key supersession; keep both inert here.
         from server.memory.app import conflicts as cf
         from server.memory.app import key_supersession as ks
-        from server.memory.domain.conflicts import ConflictResult
 
         async def _clear(**_: Any) -> ConflictResult:
             return ConflictResult(verdict="clear", peers=[])
@@ -739,6 +752,7 @@ async def test_a_revisions_audit_row_names_the_caller_not_the_earlier_writer(
 # ---- a keyed update applies once ---------------------------------------------------
 
 _BOUND = ("scoped-key", "body-hash")
+_NO_BOUNDS = {"valid_at": None, "valid_to": None}
 
 
 @pytest.fixture
@@ -788,7 +802,7 @@ async def test_a_resend_answers_the_keyed_revision_and_writes_nothing(wired, key
     from server.core import request_work
 
     ch = wired([_cand(_ID_A)], _row())
-    keyed["revision"] = (120, "a" * 64, "body-hash")
+    keyed["revision"] = (120, "a" * 64, "body-hash", _NO_BOUNDS)
     bag = request_work.begin()
     # Its precondition held for the first send; the revision since moved the head past it.
     out = await update_mod.handle_memory_update(_update(if_match_sha256="b" * 64))
@@ -805,7 +819,7 @@ async def test_a_resend_with_another_body_is_refused(wired, keyed) -> None:
     from server.core.errors import IdempotentConflictError
 
     ch = wired([_cand(_ID_A)], _row())
-    keyed["revision"] = (120, "a" * 64, "other-body-hash")
+    keyed["revision"] = (120, "a" * 64, "other-body-hash", _NO_BOUNDS)
     with pytest.raises(IdempotentConflictError) as refused:
         await update_mod.handle_memory_update(_update())
     assert refused.value.status_code == 409 and ch.inserts == []
@@ -836,3 +850,357 @@ async def test_a_pipeline_revision_under_a_keyed_request_names_no_key(wired, key
     assert out.updated and keyed["asked"] == []
     [written] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
     assert written["client_op_id"] == ""
+
+
+def test_the_precondition_takes_the_stored_hash_and_the_served_one() -> None:
+    """Fails when an update conditional on the stored hash, which a committed replay
+    answers, is refused: a null member of the stored value makes it differ from the
+    served hash."""
+    text = {"topic": "tide tables", "note": None}
+    stored = update_mod._content_sha256(text)
+    served = served_content_sha256({"topic": "tide tables"})
+    held = _row(value={"topic": "tide tables"}, value_text=json.dumps(text), content_sha256=stored)
+    assert stored != served
+    for sent in (stored, served):
+        update_mod.check_update_precondition(_update(if_match_sha256=sent), held)
+    with pytest.raises(HTTPException) as refused:
+        update_mod.check_update_precondition(_update(if_match_sha256="0" * 64), held)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["current_sha256"] == served
+
+
+def test_the_precondition_judges_a_text_nested_past_the_parser() -> None:
+    """Fails when a conditional update over such a row raises instead of comparing."""
+    deep = "[" * 100_000 + "]" * 100_000
+    held = _row(value=deep, value_text=deep)
+    update_mod.check_update_precondition(_update(if_match_sha256=served_content_sha256(deep)), held)
+    with pytest.raises(HTTPException) as refused:
+        update_mod.check_update_precondition(_update(if_match_sha256="0" * 64), held)
+    assert refused.value.status_code == 409
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.asyncio
+async def test_an_update_without_a_value_drops_the_hash_of_a_redacted_text(
+    wired, by_id: bool
+) -> None:
+    """Fails when the version written over a redacted row carries the removed text's hash,
+    which a committed replay would answer and the next precondition refuse."""
+    head = _row(
+        value="[REDACTED]",
+        value_text=REDACTED_VALUE,
+        content_sha256=update_mod._content_sha256(_VALUE),
+        redacted_at=_NOW,
+    )
+    ch = wired([_cand(_ID_A)], head)
+    out = await _revise(by_id, valid_to=_NOW)
+    [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+    assert version["value"] == REDACTED_VALUE
+    assert version["content_sha256"] == out.content_sha256 == served_content_sha256("[REDACTED]")
+
+
+_NULL_MEMBER = '{"rate": 5, "note": null}'
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.parametrize(
+    ("served", "text", "held"),
+    [
+        ("Tea at four", "Tea at four", served_content_sha256("Tea at four")),
+        ({"rate": 5}, _NULL_MEMBER, update_mod._content_sha256({"rate": 5, "note": None})),
+        ({"rate": 5}, _NULL_MEMBER, served_content_sha256({"rate": 5})),
+    ],
+    ids=["bare_text", "as_set", "as_verified"],
+)
+@pytest.mark.asyncio
+async def test_an_update_without_a_value_keeps_the_hash_of_its_text(
+    wired, by_id: bool, served: Any, text: str, held: str
+) -> None:
+    """Fails when an update that keeps the text changes the row's hash, which reads as an
+    edit of the text: a set stores the hash of the text, a verification that of the served
+    value. The next precondition takes the hash it leaves."""
+    row = _row(value=served, value_text=text, content_sha256=held)
+    ch = wired([_cand(_ID_A)], row)
+    await _revise(by_id, valid_to=_NOW)
+    [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+    assert (version["value"], version["content_sha256"]) == (text, held)
+    update_mod.check_update_precondition(_update(if_match_sha256=held), row)
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["redacted", "copy_of_it"])
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id", "memory.amend"])
+@pytest.mark.asyncio
+async def test_the_hash_of_a_redacted_text_is_refused(
+    wired, monkeypatch: pytest.MonkeyPatch, op: str, marked: bool
+) -> None:
+    """Fails when a caller that read a text before its redaction writes over the redacted
+    head on that text's hash, which the row keeps in `content_sha256`. A copy of the row
+    keeps the hash too, without the redaction's mark."""
+    removed = update_mod._content_sha256(_VALUE)
+    served = served_content_sha256("[REDACTED]")
+    head = _row(
+        value="[REDACTED]",
+        value_text=REDACTED_VALUE,
+        content_sha256=removed,
+        redacted_at=_NOW if marked else None,
+    )
+    ch = wired([_cand(_ID_A)], head)
+    monkeypatch.setattr(amend, "get_client", lambda: ch)
+
+    async def call(sha: str) -> Any:
+        if op == "memory.amend":
+            return await amend.handle_memory_amend(
+                MemoryAmendInput(
+                    org="test",
+                    namespace="personal",
+                    memory_key="deploy_day",
+                    value=_VALUE,
+                    valid_from=_NOW - timedelta(days=9),
+                    valid_to=_NOW - timedelta(days=5),
+                    if_match_sha256=sha,
+                )
+            )
+        return await _revise(op == "memory.update_by_id", value=_VALUE, if_match_sha256=sha)
+
+    with pytest.raises(HTTPException) as refused:
+        await call(removed)
+    assert refused.value.status_code == 409 and ch.inserts == []
+    assert refused.value.detail["code"] == "PRECONDITION_FAILED"
+    assert refused.value.detail["current_sha256"] == served
+    update_mod.check_update_precondition(_update(if_match_sha256=served), head)
+
+
+# The span a revision writes: memory.update (by key) and memory.update_by_id (by id) alike.
+_START = datetime(2024, 1, 1, 12, 0, 0)
+_END = datetime(2025, 6, 1, 0, 0, 0)
+_VALUE = "Deploys happen on Tuesday"
+_BOTH_OPS = pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+
+
+async def _revise(by_id: bool, **sent: Any) -> Any:
+    if by_id:
+        return await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, **sent)
+        )
+    return await update_mod.handle_memory_update(
+        MemoryUpdateInput(org="test", namespace="personal", memory_key="deploy_day", **sent)
+    )
+
+
+def _written(ch: _StubCH) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The one version row and the one search document a revision wrote."""
+    [version] = [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
+    [document] = [r for t, rs in ch.inserts if t == "loom.memory_embeddings" for r in rs]
+    return version, document
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_metadata_only_call_closes_the_span_and_keeps_the_rest(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    out = await _revise(by_id, valid_to=_END, tags=["closed"])
+    assert out.updated
+    version, document = _written(ch)
+    for row in (version, document):
+        assert (row["valid_at"], row["valid_to"]) == (_START, _END)
+        assert row["content_sha256"] == update_mod._content_sha256(_VALUE)
+    assert version["value"] == f'"{_VALUE}"' and out.content_sha256 == version["content_sha256"]
+    assert version["tags"] == ["closed"] and version["memory_id"] == _ID_A
+    assert out.span == MemoryValiditySpan(valid_at=_START, valid_to=_END)
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_call_without_a_value_keeps_the_stored_columns(
+    wired, monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    """Fails when a version written without a new value stores the served value, which has
+    lost the null member of the stored text, as its `value`, `value_json` or hash, or
+    embeds or checks another text than the stored one."""
+    stored = '{"topic": "tide tables", "note": null}'
+    rendered = '{"topic":"tide tables"}'  # the JSON column drops a null member
+    original = update_mod._content_sha256({"topic": "tide tables", "note": None})
+    held = _row(
+        value={"topic": "tide tables"},
+        value_text=stored,
+        value_json=rendered,
+        content_sha256=original,
+    )
+    ch = wired([_cand(_ID_A)], held)
+    seen: list[str] = []
+    embed = update_mod._embed_value_and_key
+
+    async def _embed(embedder: Any, text: str, *rest: Any) -> Any:
+        seen.append(text)
+        return await embed(embedder, text, *rest)
+
+    async def _check(**sent: Any) -> Any:
+        seen.append(sent["new_value"])
+        return ConflictResult(verdict="clear", peers=[])
+
+    monkeypatch.setattr(update_mod, "_embed_value_and_key", _embed)
+    monkeypatch.setattr("server.memory.app.conflicts.check_on_commit", _check)
+
+    out = await _revise(by_id, valid_to=_END)
+
+    assert out.updated
+    version, document = _written(ch)
+    assert (version["value"], version["value_json"]) == (stored, rendered)
+    assert version["content_sha256"] == document["content_sha256"] == original
+    assert seen == [_build_embed_text(stored, memory_key="deploy_day"), stored]
+    assert document["content_excerpt"] == build_excerpt(stored, memory_key="deploy_day")
+    # The answer's hash is the one `memory.get` serves, so it passes `if_match_sha256`.
+    assert out.content_sha256 == served_content_sha256(held.value)
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_call_sets_the_start_and_keeps_the_end(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=datetime(2020, 1, 1), valid_to=_END))
+    assert (await _revise(by_id, valid_at=_START)).updated
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_clear_valid_to_reopens_the_row(wired, by_id: bool) -> None:
+    # The row is expired too (`_END` is past), so the reopening also needs `revive`, which
+    # clears the expiry on the version row and the search document alike.
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START, valid_to=_END, expires_at=_END))
+    out = await _revise(by_id, clear_valid_to=True, revive=True)
+    assert out.updated and out.span == MemoryValiditySpan(valid_at=_START)
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"], r["expires_at"]) for r in (version, document)] == [
+        (_START, None, None)
+    ] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_revive_clears_the_expiry_on_the_version_and_the_document(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(expires_at=_END))
+    assert (await _revise(by_id, revive=True)).updated
+    version, document = _written(ch)
+    assert [r["expires_at"] for r in (version, document)] == [None, None]
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_an_offset_bound_is_written_as_the_utc_instant(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    sent = datetime(2025, 6, 1, 2, 0, 0, 999_999, tzinfo=timezone(timedelta(hours=2)))
+    assert (await _revise(by_id, valid_to=sent)).updated
+    version, document = _written(ch)
+    assert version["valid_to"] == document["valid_to"] == _END
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_call_that_sends_no_validity_writes_the_row_s_own(wired, by_id: bool) -> None:
+    held = _row(valid_at=_START, valid_to=_END)
+    ch = wired([_cand(_ID_A)], held)
+    out = await _revise(by_id, tags=["still-open"], value="Deploys happen on Thursday")
+    assert out.updated and "span" not in out.model_dump()
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_an_empty_span_is_refused_and_writes_nothing(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    with pytest.raises(ValidationError, match="the span is empty"):
+        await _revise(by_id, valid_to=_START)
+    with pytest.raises(ValidationError, match="between 1970 and 2106"):
+        await _revise(by_id, valid_to=datetime(2200, 1, 1))
+    assert ch.inserts == []
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_closed_row_reads_half_open_through_the_past_time_rule(wired, by_id: bool) -> None:
+    held = _row(valid_at=_START)
+    ch = wired([_cand(_ID_A)], held)
+    out = await _revise(by_id, valid_to=_END)
+    closed = SimpleNamespace(**_written(ch)[0])
+    rows = [held, closed]
+
+    def ask(record_ns: int, world: datetime) -> Any:
+        return decide(rows, record_ns, world, served=None, ends_apply=False)
+
+    after = out.new_version
+    second = timedelta(seconds=1)
+    before_end = ask(after, _END - second)
+    assert (before_end.verdict, before_end.row) == ("value", closed)
+    at_end = ask(after, _END)
+    assert (at_end.verdict, at_end.row) == ("ended", closed)
+    # Read as recorded before the close, the row had no end.
+    unclosed = ask(after - 1, _END)
+    assert (unclosed.verdict, unclosed.row) == ("value", held)
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_validity_update_that_writes_nothing_still_answers_a_span(
+    wired, by_id: bool
+) -> None:
+    """Fails when an answer that wrote nothing has no `span`: an SDK would raise its
+    not-applied error for a memory that is only missing."""
+    ch = wired([], None)
+    out = await _revise(by_id, valid_to=_END)
+    assert not out.updated and out.span == MemoryValiditySpan() and ch.inserts == []
+    assert "span" not in (await _revise(by_id, tags=["t"])).model_dump()
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_resend_of_a_keyed_validity_update_answers_the_committed_span(
+    wired, keyed, by_id: bool
+) -> None:
+    """Fails when the replay of a committed revision lacks the `span` the first send
+    answered: an SDK would raise its not-applied error for a write that applied."""
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    first = await _revise(by_id, valid_to=_END)
+    version, _ = _written(ch)
+    bounds = {name: version[name] for name in ("valid_at", "valid_to")}
+    keyed["revision"] = (version["version"], version["content_sha256"], "body-hash", bounds)
+    wrote = len(ch.inserts)
+
+    again = await _revise(by_id, valid_to=_END)
+
+    assert again.idempotent_replay == "committed" and len(ch.inserts) == wrote
+    assert again.span == first.span == MemoryValiditySpan(valid_at=_START, valid_to=_END)
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_revision_keeps_the_row_s_span(wired) -> None:
+    # revise_as_pipeline (and apply_everywhere, the decision extractor and the user
+    # corrections, which build the update inputs) send none of the validity fields.
+    ch = wired([], _row(valid_at=_START, valid_to=_END))
+    out = await update_mod.revise_as_pipeline(
+        "test",
+        "personal",
+        _ID_A,
+        "Deploys happen on Thursday",
+        if_match_sha256=served_content_sha256(_VALUE),
+        if_match_files=[],
+    )
+    assert out.updated
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_value_past_the_char_limit_is_refused_and_writes_nothing(
+    wired, by_id: bool
+) -> None:
+    ch = wired([_cand(_ID_A)], _row())
+    with pytest.raises(HTTPException) as refused:
+        await _revise(by_id, value="Deploys happen on Thursday", char_limit=10)
+    assert refused.value.status_code == 422
+    assert refused.value.detail["code"] == "CHAR_LIMIT_EXCEEDED"
+    assert ch.inserts == []
+    # A limit the new value fits writes it.
+    assert (await _revise(by_id, value="Thursday", char_limit=20)).updated

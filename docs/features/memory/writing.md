@@ -389,6 +389,11 @@ row can be created again. Expiry does not bypass the row's lock, pin or retentio
 An omitted or empty precondition keeps unconditional set behavior. The absence value
 also reaches `memory.pin` and `profile.set` through their `memory.set` write path;
 `memory.update`, `memory.update_by_id` and `memory.move` require a content hash.
+`memory.update`, `memory.update_by_id`, `memory.amend` and `memory.apply_everywhere` also
+accept the hash of the text as stored, which a committed replay of an update without a `value`
+answers.
+The hash of a text that a redaction removed answers 409, on the redacted row and on a copy
+of it.
 
 ```python
 from loom import Agent
@@ -572,6 +577,44 @@ with no `valid_at` that ended before it was written. `memory.get`,
 recorded by then) from the version history, with what the answer covers
 ([past-time reads](./past-time-reads.md)). On `memory.search` and `memory.ask`,
 `as_of_basis: "knowledge_time"` reads `as_of` as a record time.
+
+### End or reopen a memory's validity
+
+`memory.update` and `memory.update_by_id` take `valid_at`, `valid_to` and
+`clear_valid_to`. A bound a call leaves out keeps the row's own, so a call that sends
+only `valid_to` ends the memory and keeps its start. Leave `value` out to keep the
+text: the call writes a new version with the same text and hash, and the earlier versions
+stay readable. Use it to end a memory on the day its successor takes effect. The call
+writes the revision as any update does: the caller becomes its writer, and the row's
+`char_limit` is dropped unless the call sends it, so pass the row's cap to keep it.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.update" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","memory_key":"plan/pricing",
+       "valid_to":"2026-07-01T00:00:00Z"}'
+```
+
+`valid_to` is exclusive: a read with `as_of` before it serves the memory, and a read at
+`valid_to` or later answers `ended` ([past-time reads](./past-time-reads.md)). A
+`valid_to` in the future is allowed; a search drops the row once the time passes.
+`clear_valid_to: true` reopens the memory, so the new version has no end; send it or
+`valid_to`, not both (422). The answer to a call that sends any of the three carries
+`span`, the `valid_at` and `valid_to` of the written version, both null when nothing was
+written.
+
+A time with an offset is converted to UTC, and a time without one is read as UTC. The
+row stores whole seconds, so fractions of a second are cut. A time before
+`1970-01-01T00:00:00Z`, or at or after `2106-02-07T06:28:16Z`, answers 422, and so does a
+span that is empty, where the resulting `valid_to` is not after the resulting `valid_at`;
+the message names both instants and nothing is written. A call that sends none of the
+three fields keeps both bounds as they are.
+
+On a [protected memory](./conflicts-and-refusal.md#protected-memories) an agent's call
+that ends it sooner than it ends now, or ends one that had no end, is refused with 423
+`LOCKED`, `reason: "memory_protected"`; a person sets that end with their own call. A
+later end and `clear_valid_to` are allowed. Protection judges the end only, as for
+`memory.set`, so an agent's call may still move `valid_at`.
 
 ## Tags, entities and files
 

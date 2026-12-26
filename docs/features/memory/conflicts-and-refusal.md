@@ -81,8 +81,9 @@ text does. Each write is judged:
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
   unless the peer's `valid_at` is later than the new row's (a new row with a `valid_to`
   and no start is dated a second before it), or the peer's source stands above the
-  new row's ([standing](#standing)): either answers `conflict`. When each key names its
-  own value, the older row is
+  new row's ([standing](#standing)): either answers `conflict`. `memory.update` and
+  `memory.update_by_id` date the version they write by its stored `valid_at` and
+  `valid_to`, the same way. When each key names its own value, the older row is
   [a member of a set](#members-of-a-set-under-newest_wins), not an earlier value, and
   stays.
 
@@ -420,7 +421,7 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
 
 - **An agent's change is refused** with 423 `LOCKED`, `reason: "memory_protected"`: another
   text, a delete, a retirement, a rename, an unpin, a lower confidence, an earlier expiry
-  and the sensitivity `high`, which takes it out of search.
+  or `valid_to`, and the sensitivity `high`, which takes it out of search.
   Saying the same text again, a use, a tag and a conflict mark pass. The refusal carries
   the call that [asks a person for the change](#asking-for-a-change).
 - **A write that carries a [label](../../architecture/labels.md) is judged as any other.** An

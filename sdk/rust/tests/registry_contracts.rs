@@ -3097,6 +3097,11 @@ fn memory_update() {
         "memory.update:idempotent_replay"
     );
     assert_eq!(
+        encoded["span"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update:span"
+    );
+    assert_eq!(
         encoded["ontology_notes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.update:ontology_notes"
@@ -3141,6 +3146,11 @@ fn memory_update_by_id() {
         encoded["idempotent_replay"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update_by_id:idempotent_replay"
+    );
+    assert_eq!(
+        encoded["span"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update_by_id:span"
     );
     assert_eq!(
         encoded["ontology_notes"],

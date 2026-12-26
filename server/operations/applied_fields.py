@@ -516,8 +516,20 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "private": "",
         "stage": "",
     },
-    "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": ""},
+    # A server a release behind writes the revision with the row's own span and answers no
+    # `span`, also in a committed replay, which names nothing in `ignored_args`.
+    "memory.update": {
+        "clear_valid_to": "span",
+        "entity_types": "",
+        "valid_at": "span",
+        "valid_to": "span",
+    },
+    "memory.update_by_id": {
+        "clear_valid_to": "span",
+        "entity_types": "",
+        "valid_at": "span",
+        "valid_to": "span",
+    },
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.

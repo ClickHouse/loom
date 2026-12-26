@@ -22455,6 +22455,53 @@ in ClickHouse as before.
      that the staging gate changes the staging table. The mixed-version gate does not
      check this rule: it runs every build with its workers off, so no chunk build of N
      begins beside N-1.
+923. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+     and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
+     nothing new stored: the columns exist). N writes the new version with the span the
+     call asks for. N-1 names the three fields in `ignored_args` and writes the same new
+     version with the row's own span, so a call meant to end a memory leaves it open on
+     N-1. N's conflict check dates every version it writes by its span, as `memory.set`
+     dates its row, whether or not the call sends a field. N-1's dates no update, so under
+     `newest_wins` an update N-1 serves can retire a peer that starts after the row's
+     start or, for a row with only an end, at or after that end, where N keeps the peer as
+     a conflict. N answers an update that sends one of them with `span`, the `valid_at`
+     and `valid_to` of the version it wrote (both null when it wrote none), and its
+     committed replay carries `span` too, from the committed version; N-1 sends none. The
+     Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error when the
+     call set one and the answer names it in `ignored_args` or has no `span`
+     (`APPLIED_FIELDS`). The second covers a keyed retry that N-1 answers from the
+     revision it committed, which names no ignored field: the write landed without the
+     fields. The Java and .NET SDKs return the answer as served. A call over MCP
+     (`loom_memory_update`, `loom_op`) passes through no SDK, so its caller reads
+     `ignored_args`, and `span` on a replay. A call that sends none of the fields writes
+     the same span on both builds. Without a `value`, N keeps the row's stored `value`
+     and `value_json`, and its `content_sha256` unless a redaction left it the hash of
+     another text; N-1 stores the value as served and its hash, which has no null member
+     and no empty object member, so the two rows read the same and can hold another text. N also takes the hash of the stored text in
+     `if_match_sha256`, which a committed replay of such an update answers; N-1 compares the
+     served hash alone and refuses the other with 409 `PRECONDITION_FAILED`, whose
+     `current_sha256` the caller can retry with (empty for a `high` row). Neither build
+     takes the hash of a text a redaction removed, which the row's `content_sha256` still
+     holds. Otherwise the row is the same unless
+     the conflict verdict differs as above. A keyed retry does not cross the builds. The
+     idempotency row keys the validated input, and N's input holds the three fields with
+     their defaults while N-1's does not. So a call sent to N-1 and sent again to N under
+     the same `Idempotency-Key` (or `_idempotency_key`) is refused with
+     `IDEMPOTENT_CONFLICT` while the first call's row lives, even when it sends none of
+     the fields: HTTP answers 409, and MCP sets `isError` with the code in
+     `structuredContent`. A caller cannot choose the replica that serves a call. After an
+     answer that names a field in `ignored_args`, or a replay with no `span`, it reads the
+     row again and sends a fresh update under a new key, with `char_limit` again where the
+     row has a cap to keep, and repeats that until a replica of N serves it. Each update a
+     build serves writes a version, on either op. N's search document takes the version
+     row's expiry, so `revive` clears both; N-1's keeps the row's earlier expiry, so a
+     memory N-1 revives stays out of search until a later update N serves. After a
+     rollback N-1 ignores the fields again; versions N wrote keep their span and read as
+     any version with that span. `tests/unit/test_update_validity.py`,
+     `tests/unit/test_memory_update_by_key.py`,
+     `tests/unit/test_memory_update_conflict.py` and
+     `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
