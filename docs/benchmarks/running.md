@@ -491,6 +491,20 @@ oracle split is the cheap smoke run and is not comparable to S:
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
 
+The read surface has two tiers. The regression tier is free and runs on every pull
+request: `tests/integration/test_read_surface_regression.py`, in the integration job
+under the fake embedder, searches the synthetic corpus of
+`bench/fixtures/read_surface_regression.jsonl` with `knowledge.search` and
+`search.query`. It fails when a search loses an expected identifier hit, returns a decoy
+(a text that holds the identifier only inside a longer one) as a hit or in `alternates`,
+returns a document outside its filter, shows two copies of one text as two hits, or
+returns another organization's document, and it lists every such case in one failure.
+Its identifier cases are judged by the identifier rule the [parity replay](#parity-replay)
+gates on, with decoys gated: anything but `pass` fails. The release tier is paid and
+runs on request: a judged run, such as the [claim verifier](#claim-verifier)'s, recorded
+as a regression suite result set of `tier: release` that names its judge
+([release-tier results](../features/regression-suites.md#release-tier-results)).
+
 A judged gate's verdict stands only under a passing trust snapshot of its judge's
 fingerprint ([judge trust](./methodology.md#judge-trust)); without one it reads
 `advisory`, with the statistical verdict beside it. Measure the judge against people's
@@ -515,6 +529,73 @@ with each figure that misses, and exits 2 with nothing written when its inputs c
 measure the judge. `bench/fixtures/judge_trust/` holds inputs that write a passing
 snapshot. A `read_surface.py` plan states the thresholds
 (`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
+
+#### Claim verifier
+
+`bench/claim_verifier.py` judges two arms' answers claim by claim, reading Loom's
+documents through the `context` MCP listing ([claim verifier](./methodology.md#claim-verifier)).
+`run` pays two models for every answer and repeat, so it runs on request only, under
+`--max-spend-usd`; it refuses before any model request when an input, a model, the token
+or the listing does not fit the judge spec. Run it after a rollout completes, so every
+replica serves the listing the spec pins.
+
+1. Copy `bench/fixtures/judge_trust/judge_spec.json` and set `reach` to the org and
+   namespaces the verifier reads.
+2. Mint a viewer token with exactly that reach, for a subject that holds no grant in the
+   org: a token also reads, at the grant's role, where its subject holds a grant, and
+   `run` refuses a token that reads a namespace the spec does not declare or holds more
+   than viewer anywhere. A repository the org lets every member read stays readable under
+   any token of the org.
+
+   ```bash
+   loom mint-token --subject verifier --org <org> --namespaces <ns> --roles viewer
+   ```
+
+3. Pin the digest of the three read tools this checkout serves as
+   `verifier_toolset_sha256`:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py toolset
+   ```
+
+4. Judge, then gate:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --items items.jsonl --answers answers.jsonl \
+     --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --out bench/out/claims
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec spec.json \
+     --items items.jsonl --judgments bench/out/claims/judgments.jsonl --a base --b change \
+     --trust-snapshot bench/out/trust_snapshot.json
+   ```
+
+Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
+verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
+twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+`arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
+reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
+answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
+answer with its repeat labels, each claim's decision and citations and no answer text, and
+`run.json` with the spend and the counts by reason. `gate` always prints the verdict
+block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
+of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
+arm that judges one item and trial twice.
+
+`suite-body` writes the judgments of the arm that ran a candidate as the body of a
+release-tier regression suite result set, which names the judge's fingerprint, and calls
+no model. Each item is a case of the suite under its own id:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
+  --judgments bench/out/claims/judgments.jsonl --arm change --suite finance --revision 5 \
+  --memory-key billing/refund-window --content-sha256 <content_sha256> \
+  --model <model id> --out bench/out/claims/results.json
+loom suites submit bench/out/claims/results.json --namespace <ns> --apply
+```
+
+It exits 2 with nothing written when the rows name no judge or two, or when the file
+holds several arms and `--arm` names none ([release-tier
+results](../features/regression-suites.md#release-tier-results)).
 
 ### Replaying a ranking-neutral change
 
@@ -679,6 +760,30 @@ nowhere. The file keeps labelers apart without holding a key an erasure could no
 and nobody can recompute a person's pseudonym from their email; the same person gets a
 different pseudonym in each export. Without `--since` the export reads the list's default
 30 days.
+
+`relied_on_sweep.py` compares and gates each [query kind](./methodology.md#per-query-kind)
+with enough questions beside the overall bound, and `--op search.query` sweeps
+`search.query` in place of `memory.search`, ranking each section's hits within the
+section; a gold key's rank is its best in any section. That op has no evaluation-read
+field: a read that names a consumer, by its token's `consumer` claim or a `consumer`
+field in an arm, may credit recall to the memory rows it serves, and a read that names
+none credits none. A server setting, such as a fusion weight, changes between runs
+rather than within one: sweep once before the change and once after, then gate the two
+saved reports, paired by question, with no server:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
+  --token "$TOK" --out /tmp/sweep_before.json
+loom settings set <setting> <value>
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
+  --token "$TOK" --out /tmp/sweep_after.json
+PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
+  --compare-runs /tmp/sweep_before.json /tmp/sweep_after.json --min-lb 0
+```
+
+Each report records `questions_sha256`, the digest of every question's query, gold keys
+and kind in dataset order. `--compare-runs` exits 2 when the two digests differ, or when
+the reports read another `--top-k`; the path the dataset was read from is not compared.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
@@ -2402,6 +2507,90 @@ keep them out of the repository and commit only synthetic fixtures. The fixture'
 are written by `tests/unit/_goal_report_world.py`, and its `expected/` files by the
 command itself; neither is edited by hand.
 
+### Decision strata
+
+`bench/decision_strata.py` scores decision mining per origin against gold decisions matched
+by quote position ([method](./methodology.md#decision-strata)). Its free commands need no
+server; `bench/fixtures/decision_strata/` is a small example set with two items per origin,
+and the default `--dataset`:
+
+```bash
+make bench-decision-strata-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+`check` prints one line per problem of the gold set (a duplicate reference, a span outside
+its item, a `same_as` pointer that names another set or no gold decision, a row people
+verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
+than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
+carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
+that file and line. Two counts are for a set meant to gate a release, and the example set
+holds too few to pass either. `check --dataset DIR --minimum N` checks the dataset's
+coverage: per origin, all five included, N gold decisions of any provenance, 30 of them
+naming an owner, and 30 same-decision item pairs. `check --dataset DIR --scored` counts
+what a run scores: on each origin a run loads, 100 person-verified gold decisions, 30 of
+them naming an owner, and 30 same-decision item pairs between items a run loads, which may
+join through an item it does not load. `run` without `--paid` prints the plan (items and
+gold per origin, how each origin is loaded, the spend cap and the wait) and calls nothing.
+
+A run uploads the meeting and document items, each meeting as a WebVTT transcript and
+each document as a Markdown file. It loads no chat, email or issue item: the server mines
+such a thread under its origin only when a source of that kind reads it from its
+upstream, and takes no pushed thread record. So `--origins` refuses those origins with
+exit 2, and they read `not_run`.
+
+A paid run mines every item it loads and spends real model money, so it runs only on
+request. The server converts a WebVTT transcript itself and sends every other format to a
+document extractor, so the document origin needs one that takes Markdown
+(`LOOM_DOCUMENT_EXTRACTOR_URL`, or a `markdown` route in `LOOM_DOCUMENT_EXTRACTORS_JSON`).
+
+```bash
+export LOOM_TOKEN=<a token that administers the bench namespace>
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend-usd 40 \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
+fails `check`, and when `--out` holds a run. It registers a bench namespace, reads
+`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once per run
+origin with that `origin` named. It refuses with exit 2, before it loads any item, when the
+deployment reads no file of a run origin's format or could not read the extractor that
+says so, when the review queue refuses a run origin, or when an answer names a field the
+run sent in `ignored_args`. It then uploads the items and reads each upload's ingest every
+30 seconds. The server serves no mining state of uploads, so once they are ingested the
+review queue, read with `origin` unset, must list a decision and read the same for
+`--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
+the namespace's spend past the cap, a failed ingest, a request that failed after its
+retries, or a decision served under an origin the run did not load or other than that of
+the item it was mined from, the run is `broken`, scores nothing and exits 2. However the
+run ends, it turns upload mining off, so a namespace kept with `--keep` mines nothing more.
+The run reads the spend after each upload and at each 30-second poll and sets no cap on the
+server, so it can pass the cap by what mining spends between two reads. It writes
+`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
+registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
+defaults to `LOOM_ORG`, else `bench`.
+
+To gate a run and commit its result:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json --write
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py release-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py --check-doc
+```
+
+`gate` prints each origin's state and every figure with its interval. It exits 1 when a
+released default origin no longer passes, naming the origin and its first failing figure,
+or `not_run` for an origin the run did not load, unless `--drop <o>` takes it off that
+list. `--write` copies the results to `docs/benchmarks/decision-strata.json`, writes the
+[results page](./decision-strata.md) and the passing origins into
+`server/core/decision_origins.py`. `release-check` exits 1 unless the committed result's
+gold version is the dataset's, its passing origins are the released default origins, and
+each of them reads `pass`. `--write-doc` writes the page again from the committed result
+and `--check-doc` fails when the two differ. Never commit a run's `--out` folder: the
+committed result holds no host, date or commit.
+
 ### Parity replay
 
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
@@ -2410,8 +2599,8 @@ and an id map that gives each of those documents its Loom address. It only reads
 nothing to the server and opens no ClickHouse connection. It calls no model, except that
 under `--op search.query` the server reranks each search with its default reranker
 (`knowledge_search_rerank_default`), a model call for each query and namespace when that
-reranker is a model. The SDK package `loom.parity` holds the implementation and its
-thresholds.
+reranker is a model, and that the [judged phase](#judged-phase) runs when asked for. The SDK
+package `loom.parity` holds the implementation and its thresholds.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
@@ -2651,6 +2840,137 @@ and answers give the same report bytes.
 
 **Private inputs.** A real recording and id map describe a deployment's own documents and
 queries: keep them, and the report of a `--show-queries` run, outside the repository.
+
+#### Judged phase
+
+`--judge --judge-model M` adds a third phase, `bench/baseline_judged.py`: a judge model
+grades the documents both systems ranked, and Loom's graded measures are compared with the
+baseline's per class. It spends one judge call per pooled document, and two per compared
+query with `--pairwise`, so run it only when a paid run is asked for. `loom parity run`
+never runs it.
+
+| Step     | What it does                                                                                                                                                                                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                                                              |
+| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time, or at the present under `--op search.query` (the passages of that time for a document edited since) |
+| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                                                                     |
+| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                                                                |
+| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries; a class of fewer than 50 queries keeps a pass or fail only when the paired sign-flip test confirms it, and reads `unresolved` otherwise                  |
+| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                                                                |
+
+A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
+missing one, is unjudged: the report counts it per system and never grades it 0, which would
+reward the system that missed it. A judge request the provider fails with a 429, a 5xx or a
+transport error is sent again, up to four sends: after the answer's `Retry-After` (seconds or
+an HTTP date, at most 60 s), or without one after 1 s, doubled before each next send. One that
+still fails, or a reply that is no grade, is a judge error. A judge error breaks its query in both systems, and past
+`--gate-failure-limit` the class's gate is withheld. A query whose pool holds nothing graded
+above 0 has no measure and counts as `no_relevant`. A comparison whose verdict changes with
+the order is a tie; a failed comparison is a judge error, never a tie.
+
+The phase runs in two steps. The first judges and writes the sample; people grade it; the
+second reads the judgements back with the labels and gates:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --out /tmp/parity \
+  --judge --judge-model "$JUDGE_MODEL" --pairwise
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --out /tmp/parity-gated \
+  --from-judged /tmp/parity/judged.jsonl --human-audit-labels labels.jsonl --pairwise \
+  --trust-snapshot trust_snapshot.json --gate
+```
+
+The first step writes every judgement, with the judge's fingerprint, the replay's
+identity and the audit share, to `--judged-out` (default `<out>/judged.jsonl`), after a first
+line of those alone, so the file of a step that judged nothing reads back as one, and the
+sample to `--human-audit-out` (default `<out>/audit.jsonl`): a line per drawn document with
+`audit_id`, `query_id`, the query, `address` and `link`. People grade each document as the
+judge does, a line per label: `{"audit_id", "grade", "labeler"}`, where `labeler` is a
+pseudonymous key of at most 128 characters, which the report never prints. Several labels
+of one document take the majority, and a tie leaves it unlabelled. The same seed draws the
+same sample, and a label of a document it did not draw refuses the file with exit 2 and no
+report. That check needs the replay's pool, so it comes after the replay, and with `--judge`
+after the judge calls too: their judgements stay in `--judged-out` for a `--from-judged` run
+with corrected labels.
+
+`--from-judged` calls no model, so `--judged-out`, `--human-audit-out` and
+`--judge-workers` are refused beside it. It draws the sample again with the share the file
+records, so `--human-audit-share` is refused beside it too. Once the replay has run, and
+before any report is written, it refuses a file of another replay (its recording, map,
+`--k`, `--classes`, `--as-of`, `--sample`, `--seed` or `--op` differ, or Loom pooled other
+documents), one that judges a document the replay did not pool, and one that compares a
+query in one order only under `--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the
+file's fingerprint is of, and the report then names it. The report gives the judge's exact
+agreement with people and its agreement on whether a document helps at all (graded above
+0), each with a Wilson lower bound, and the count of each pair of grades.
+
+An interrupt during the judged phase keeps every judgement already made in `--judged-out`,
+writes the report of phases 1 and 2 without the `judged` block, and exits 130. The file ends
+in a `stopped` row, and `--from-judged` refuses it: read back, the documents never graded
+would count as unjudged. Run `--judge` again for the whole pool.
+
+Each of these refusals comes before any query or judge call:
+
+| Line                                                                       | Exit | When                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--judge needs --judge-model`                                              | 2    | `--judge` names no model                                                                                                                                                                                                                                              |
+| `pass --judge to judge or --from-judged to reuse judgements, not both`     | 2    | both flags are given                                                                                                                                                                                                                                                  |
+| `parity: <server>/v1/health was not answered (<error>): no judged run`     | 1    | the server's `/v1/health` could not be reached                                                                                                                                                                                                                        |
+| `parity: <server>/v1/health answered <status>: no judged run`              | 1    | the server's `/v1/health` answered another status than 200                                                                                                                                                                                                            |
+| `parity: <server>/v1/health answered no JSON object: no judged run`        | 1    | the server's `/v1/health` answered 200 with a body that is no JSON object, such as a proxy's page                                                                                                                                                                     |
+| `embedding model '<model>' is unknown or fake: no numbers`                 | 1    | the server's `/v1/health` names no embedder or a fake one                                                                                                                                                                                                             |
+| `judge model '<model>' is unknown or fake: no judged numbers`              | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo`                                                                                                                                                                                                          |
+| `<flag> is read by the judged phase alone: pass --judge or --from-judged`  | 2    | a judged-phase or gate flag without `--judge` or `--from-judged`                                                                                                                                                                                                      |
+| `--judge-calibration does not apply: ...`                                  | 2    | `--judge-calibration` is given: nDCG and recall are graded scores, which take no calibration                                                                                                                                                                          |
+| `the server: ...`                                                          | 2    | `--server` or `LOOM_BASE_URL` is no http(s) URL with a host, or holds `user:password@`: nothing is sent to it                                                                                                                                                         |
+| `<flag> <path> ...`                                                        | 2    | a `--from-judged` or `--human-audit-labels` file cannot be read or holds a line that is not a label or a JSON object, a `--from-judged` file ends in a `stopped` row or records no one audit share, or a `--judged-out` or `--human-audit-out` file cannot be written |
+| `<path>: ...`                                                              | 2    | a `--trust-snapshot` or `--trust-thresholds` file cannot be read, or the rows of a `--from-judged` file name two judges                                                                                                                                               |
+| `--judge-model <model> judges as <fingerprint>, not as <fingerprint>, ...` | 2    | `--judge-model` with `--from-judged` names another judge than the file's                                                                                                                                                                                              |
+| `<flag> is read by --judge alone: --from-judged calls no judge`            | 2    | `--judged-out`, `--human-audit-out` or `--judge-workers` with `--from-judged`                                                                                                                                                                                         |
+| `--human-audit-share is read by --judge alone: ...`                        | 2    | `--human-audit-share` with `--from-judged`, which draws the sample with the share its file records                                                                                                                                                                    |
+
+`--gate` before people graded the whole sample still writes the report, then exits 1 with
+this line:
+
+```text
+the judged pool's grades are a model's; label the human audit sample (<n> of <m> labelled) before --gate
+```
+
+**Reading the verdict.** Each gate prints its run health on standard error and, with
+`--gate`, its verdict block. The verdict reads `advisory`, with the statistical verdict
+beside it, unless people graded every drawn document and `--trust-snapshot` names a snapshot
+of this judge's fingerprint that passes its thresholds
+([judge trust](./methodology.md#judge-trust)); the snapshot carries the judge's rates, and
+`--judge-calibration` is refused. `advisory` and `withheld` never fail the run; with
+`--gate`, a trusted `fail` exits 1, and phases 1 and 2 set the exit code as before. The JSON
+report's `judged` block holds the pool, the measures, each gate, the audit's agreement and
+the pairwise counts, and the Markdown report gives them under "Judged".
+
+**A trust snapshot of the judge.** `bench/judge_calibration.py --mode snapshot` builds it
+from the audit sample people labelled ([judge trust](./methodology.md#judge-trust)). It
+measures how steady the judge is too, so it needs each drawn document judged twice or more:
+run the first step again with the same flags into another `--out`, which pools the same
+documents and draws the same sample. The audit file names each drawn document's `audit_id`,
+`query_id` and `link`, which find its grade in each judged file. The judge's labels go to
+`--judgments`, a line per drawn document: `answer_id` its `audit_id`, `item_id` its
+`query_id`, `cohort` the query's class, `judge` the judged files' fingerprint,
+`repeat_labels` its grade in each judged file as a label (`CORRECT` above 0, `WRONG` for 0,
+`ERROR` for a judge error), and `usd` and `budget_usd` 0, since the phase records no cost.
+People's labels go to `--labels`, a line per label: `answer_id` the `audit_id`, `label`
+`correct` for a grade above 0 and `wrong` for 0, `labeler` the label's key and
+`labeler_kind` `person`. A grade above 0 counts as correct, as in the report's binary
+agreement, and each class is a cohort, so `min_per_cohort` counts each class's labelled
+documents.
+
+**Private files.** The audit file holds query text, and the judged file query ids and
+document links; both are written readable by their owner alone. Delete them, and the
+labels, once the run is reported. The judge model's provider receives each query's text
+and the first 6,000 characters of every pooled document Loom holds, and with `--pairwise`
+both result lists' opening text: choose a judge endpoint that may receive the deployment's
+content.
 
 #### From an installed SDK
 
@@ -3009,6 +3329,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
+| `bench/fixtures/decision_strata/`                                                | 10 items, 11 gold decisions and a recorded review-queue answer                  | `decision_strata.py`, `tests/unit/test_bench_decision_strata.py`        | Synthetic: invented people and companies                                                                  |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |

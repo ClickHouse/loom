@@ -4024,6 +4024,7 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         None,
         max_length=MAILBOXES_MAX,
         description="Of a mail source, a card field: " + _ATTESTATIONS,
+        fail_fast=True,
     )
     mailbox_credential_ack: bool | None = Field(
         None, description="Of a mail source, a card field: " + _CREDENTIAL_ACK
@@ -5214,7 +5215,7 @@ class WorkerAssignFields(BaseModel):
     )
     mailboxes: list[str] | None = Field(None, max_length=MAILBOXES_MAX, description=_MAILBOXES)
     mailbox_attestations: list[KnowledgeSourceMailboxAttestation] | None = Field(
-        None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS
+        None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS, fail_fast=True
     )
     mailbox_credential_ack: bool | None = Field(None, description=_CREDENTIAL_ACK)
     preview_sha256: str = Field(

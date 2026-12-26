@@ -1007,6 +1007,8 @@ two matching `lines` of at most 120 characters:
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
   budget.
+- When listing places, MCP skips the reads for per-result risk annotations and
+  callees by default. The search still reports `retrieval_risk` and `retrieval_confidence`.
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
   `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.

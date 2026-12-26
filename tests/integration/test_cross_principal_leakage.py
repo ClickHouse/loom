@@ -2861,6 +2861,32 @@ def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_miss
     assert (status, answer) == shown(nobody)
 
 
+def test_a_composite_read_of_namespace_a_answers_as_an_operation_nobody_declared(
+    control_plane_url, seed, tokens
+) -> None:
+    """A reader of namespace B, and a principal of another org, call namespace A's approved
+    composite read through `live.query`: each gets the entry a composite nobody declared
+    gets, with no part run and no canary, so the call confirms nothing of A."""
+    nobody = f"never_declared_{uuid.uuid4().hex[:6]}"
+
+    def entry(bearer: str, name: str) -> dict[str, Any]:
+        """The call's entry, with the address it names, which its text repeats, as `<op>`."""
+        op = f"{seed.ns_a}/composite/{name}"
+        call = {"op": op, "params": {"topic": "rollout"}}
+        body = {"org": seed.org, "namespace": seed.ns_b, "calls": [call]}
+        r = _post(control_plane_url, bearer, "live.query", body)
+        assert r.status_code in _OK_STATUSES, f"{r.status_code} {r.text[:200]}"
+        assert not any(n in r.text for n in seed.nonces), r.text[:300]
+        [answered] = r.json().get("calls") or [{}]
+        named: dict[str, Any] = json.loads(json.dumps(answered).replace(op, "<op>"))
+        return named
+
+    for bearer in (tokens["b_viewer"], tokens["other_org"]):
+        held = entry(bearer, "blocker_fixes")
+        assert held == entry(bearer, nobody)
+        assert "composite" not in held and "parts" not in held
+
+
 def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
     control_plane_url, seed, tokens
 ) -> None:
@@ -13469,9 +13495,10 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     a caller with no role on a namespace anything of its method or its index, a build the
     memory budget holds and the setting that holds it among them, tells the namespace's
     own admin the deployment's graph bytes that a build of the release before recorded
-    in a row it failed for the index cache, lets a caller below `admin` or a caller of
-    another org set it, answers another org's namespace of the same name with this
-    one's state, or tells a reader of the namespace an agent id of its scopes."""
+    in a row it failed for the index cache, names a ClickHouse replica's host to anyone
+    but a platform admin, lets a caller below `admin` or a caller of another org set it,
+    answers another org's namespace of the same name with this one's state, or tells a
+    reader of the namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
@@ -13592,6 +13619,25 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert crossed.status_code == 403, (op, crossed.text[:300])
         assert "hnsw" not in crossed.text and "classes" not in crossed.text, op
         assert share not in crossed.text and str(figure) not in crossed.text, op
+
+    # A ready index lists each ClickHouse replica. A host name is deployment data: a
+    # platform admin reads it, the namespace's viewer and admin each replica's place.
+    mine = _post(control_plane_url, owner, status, at).json()
+    (docs,) = [c for c in mine["classes"] if c["vector_class"] == "documents"]
+    ready = {"reset": 0, "model": docs["embedding_model"], "width": docs["embedding_dim"]}
+    listed = whole(written(vi.READY, ready))["replicas"]
+    operator = mint_test_token(
+        roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
+    )
+    hosts = _post(control_plane_url, operator, status, at)
+    assert hosts.status_code == 200, hosts.text[:300]
+    names = [r["replica"] for r in whole(hosts)["replicas"]]
+    places = [str(n) for n in range(1, len(names) + 1)]
+    assert names and names == sorted(names) and names != places, names
+    assert [r["replica"] for r in listed] == places, listed
+    viewed = _post(control_plane_url, reader, status, at)
+    assert viewed.status_code == 200, viewed.text[:300]
+    assert [r["replica"] for r in whole(viewed)["replicas"]] == places
 
     assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row
 

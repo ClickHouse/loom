@@ -27,8 +27,8 @@ from bench.agent_arms import canonical_json
 from bench.agent_loop import RequestHead, RequestUsage
 from bench.raw_sessions import plan_sha256
 from bench.trace_decompose import COMPONENTS, QuestionRecord
+from server.core.judge_fingerprint import FINGERPRINT_RE
 from server.observability.judge_trust import (
-    FINGERPRINT_RE,
     TrustSnapshot,
     TrustThresholds,
     parse_snapshot,

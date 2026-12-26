@@ -5797,6 +5797,28 @@ type CompositeListOutput struct {
 	Composites            *[]CompositeEntry  `json:"composites,omitempty"`
 }
 
+// CompositePart is a model used by Loom operations.
+type CompositePart struct {
+	ID        string                               `json:"id"`
+	Kind      string                               `json:"kind"`
+	Status    string                               `json:"status"`
+	Reason    Optional[string]                     `json:"reason,omitempty"`
+	Rewrite   Optional[map[string]json.RawMessage] `json:"rewrite,omitempty"`
+	Coverage  Coverage                             `json:"coverage"`
+	Receipt   Optional[string]                     `json:"receipt,omitempty"`
+	ElapsedMs *int64                               `json:"elapsed_ms,omitempty"`
+	Applied   *[]Applied                           `json:"applied,omitempty"`
+	Result    Optional[map[string]json.RawMessage] `json:"result,omitempty"`
+	Truncated *bool                                `json:"truncated,omitempty"`
+}
+
+// CompositeRef is a model used by Loom operations.
+type CompositeRef struct {
+	Name    string           `json:"name"`
+	Digest  string           `json:"digest"`
+	Receipt Optional[string] `json:"receipt,omitempty"`
+}
+
 // CompositeRemoveInput is a model used by Loom operations.
 type CompositeRemoveInput struct {
 	Org       string           `json:"org"`
@@ -16854,6 +16876,10 @@ type LiveCallResult struct {
 	Generated        *bool                                `json:"generated,omitempty"`
 	Rewrite          Optional[map[string]json.RawMessage] `json:"rewrite,omitempty"`
 	Receipt          Optional[LiveReceipt]                `json:"receipt,omitempty"`
+	Composite        Optional[CompositeRef]               `json:"composite,omitempty"`
+	Params           Optional[map[string]json.RawMessage] `json:"params,omitempty"`
+	Coverage         Optional[Coverage]                   `json:"coverage,omitempty"`
+	Parts            Optional[[]CompositePart]            `json:"parts,omitempty"`
 }
 
 // LiveCallSource is a model used by Loom operations.
@@ -19695,6 +19721,7 @@ type MemoryListEntry struct {
 	Expired         *bool                    `json:"expired,omitempty"`
 	ValidAt         Optional[string]         `json:"valid_at,omitempty"`
 	TombstonedAt    Optional[string]         `json:"tombstoned_at,omitempty"`
+	RestoreRefused  *bool                    `json:"restore_refused,omitempty"`
 	Status          *string                  `json:"status,omitempty"`
 	Pinned          *bool                    `json:"pinned,omitempty"`
 	VerifiedBy      *string                  `json:"verified_by,omitempty"`
@@ -26443,6 +26470,14 @@ type ReplacesOut struct {
 	Live       *bool   `json:"live,omitempty"`
 }
 
+// ReplicaWarmth is a model used by Loom operations.
+type ReplicaWarmth struct {
+	Replica       string            `json:"replica"`
+	Warm          bool              `json:"warm"`
+	WarmedAt      Optional[string]  `json:"warmed_at,omitempty"`
+	WarmupSeconds Optional[float64] `json:"warmup_seconds,omitempty"`
+}
+
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals struct {
 	Repo      string                  `json:"repo"`
@@ -27785,6 +27820,7 @@ type ScopeStatus struct {
 	BudgetLimit     *string                   `json:"budget_limit,omitempty"`
 	BuiltAt         Optional[string]          `json:"built_at,omitempty"`
 	VerifiedAt      Optional[string]          `json:"verified_at,omitempty"`
+	Replicas        *[]ReplicaWarmth          `json:"replicas,omitempty"`
 	Ivf             Optional[VectorIvfStatus] `json:"ivf,omitempty"`
 	Refused         *map[string]string        `json:"refused,omitempty"`
 	Warnings        *[]ScopeWarning           `json:"warnings,omitempty"`

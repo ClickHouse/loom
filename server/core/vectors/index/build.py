@@ -78,12 +78,13 @@ A namespace's turn, by its `build` row:
 - `ready`: verify. A process below the migration that beat since the stamp starts
   the build again once it is gone. A stamp older than ten minutes goes back to the
   catch-up walk before the row says `ready` again. Otherwise the pass reads the
-  parts, runs one candidate read, which keeps the graph loaded, and writes the row
-  again with the graphs' loaded bytes; an index whose graphs grew past the budget
-  keeps serving, and only new builds are held. Hourly it also audits: a purge request
-  newer than the build's start, or a windowed one whose `due_at` has passed, begins
-  the build again, rows the index lacks are copied and counted, and dead rows past the
-  plane's bound start the build again.
+  parts, runs one candidate read on every replica unless the pass is out of time,
+  which loads the graphs there and records which replicas hold them (`warm`), and
+  writes the row again with the graphs' loaded bytes; an index whose graphs grew
+  past the budget keeps serving, and only new builds are held. Hourly it also audits:
+  a purge request newer than the build's start, or a windowed one whose `due_at` has
+  passed, begins the build again, rows the index lacks are copied and counted, and
+  dead rows past the plane's bound start the build again.
 - `failed`: for the recall check or the graphs' mutation, nothing, until a newer reset,
   but vouch for a graph that still serves, for an audit period from the build's start:
   no pass audits that graph meanwhile, so searches then turn to the scan. A purge
@@ -131,9 +132,10 @@ from typing import Any, Final, Protocol
 
 from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
+from server.core.ch_errors import retry_may_pass, timed_out
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.vectors.index import budget, methods, staging
+from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import graph_class
@@ -148,6 +150,10 @@ PASS_BUDGET_SECONDS = 100.0
 # The worker's interval, as its registry row names it.
 # not a setting: the pass deadline is derived from it.
 PASS_INTERVAL_SECONDS = 60.0
+# How far back a pass reads the cache misses of ops reads: from about the start of the
+# pass before it. A miss two passes read marks its replica cold twice, and each pass
+# warms the graphs again.
+EVICTED_SECONDS = int(PASS_INTERVAL_SECONDS + PASS_BUDGET_SECONDS)
 # A ready index is stamped by one pass and read at the start of the next, when its
 # stamp is as old as that pass was long plus the interval. The deadline keeps that
 # inside the stamp's freshness, with the longest statement a turn may start to spare.
@@ -309,7 +315,7 @@ class IndexStore(Protocol):
         count: int,
     ) -> dict[Key, float]: ...
 
-    async def candidates_of_stored(
+    async def warm(
         self,
         org: str,
         namespace: str,
@@ -319,7 +325,7 @@ class IndexStore(Protocol):
         count: int,
         candidate_list: int,
         seconds: int,
-    ) -> list[dict[str, Any]]: ...
+    ) -> dict[str, float]: ...
 
     async def orphans(self) -> list[tuple[str, str]]: ...
 
@@ -410,6 +416,10 @@ class Plane:
     # what is left of the pass's budget. Their outcomes join the pass's, each named
     # `<method>.<outcome>`.
     after_pass: Callable[[AfterPass], Awaitable[dict[str, int]]] | None = None
+    # Whether searches read the index's graphs, once every replica holds them: only then
+    # does a pass report the graphs it left cold (`warm.record_cold`), which the alert
+    # on cold indexes reads.
+    searched: bool = False
 
 
 @dataclass
@@ -437,6 +447,14 @@ class Pass:
     limit: int | None = None
     # The builds in flight of the deployment's orgs that take work.
     flights: budget.Flights = field(default_factory=budget.Flights)
+    # Every replica of the cluster and when it started, None when unread; the replicas
+    # whose ops reads of the index table missed the vector index cache since the last
+    # pass; and, as the turns record their warm-ups, how many graphs they recorded and
+    # how many of those stay cold on each replica.
+    replicas: tuple[warm.ReplicaStart, ...] | None = None
+    evicted: frozenset[str] = frozenset()
+    warmed: int = 0
+    cold: Counter[str] = field(default_factory=Counter)
     started: float = field(default_factory=lambda: time.monotonic())
 
     @property
@@ -519,6 +537,8 @@ async def read_pass(plane: Plane, states: Sequence[IndexState], refused: list[st
         ready_graphs=graphs,
         limit=limit,
         flights=await pass_flights(plane, states, others, refused),
+        replicas=await warm.replicas(),
+        evicted=await warm.evicted_replicas(spec.index_table, seconds=EVICTED_SECONDS),
     )
 
 
@@ -718,6 +738,9 @@ class _Turn:
             and state.names(model=env.model, width=env.width)
         )
         graph = {key: self.detail[key] for key in _GRAPH_FACTS if key in self.detail}
+        # The replicas as this turn's warm-up left them, or as the row held them when
+        # the turn ran none: a replica it found cold stays cold.
+        warmth = self.detail.get(vi.WARM)
         self.detail = {
             "reset": state.reset,
             "model": env.model,
@@ -729,6 +752,8 @@ class _Turn:
         stamps = [vi.STARTED_AT]
         if serves:
             self.detail[vi.GRAPH] = graph
+            if warmth is not None:
+                self.detail[vi.WARM] = warmth
             stamps.append(vi.GRAPH_VERIFIED_AT)
         self.keep, self.fresh = (vi.FILL_STARTED_AT,), True
         written = await self.write(vi.BUILDING, *stamps)
@@ -817,12 +842,11 @@ async def advance(state: IndexState, env: Pass) -> str:
 async def _vouch(turn: _Turn) -> str | None:
     """Vouch again for the graph a build keeps serving (`IndexState.serving_graph`), as
     a pass vouches for a ready index: its parts read into the figures the row keeps of
-    it, which writers' parts move on, one candidate read with a stored vector of the
-    index table, which keeps the graph loaded, and the row written with the stamp a
-    search checks. Nothing for a build whose searches scan meanwhile. A build an audit
-    period past its start turns its searches to the scan instead, and that write is
-    what it returns: the graph was last audited when the build began, and only a ready
-    index's pass audits it again."""
+    it, which writers' parts move on, the graph warmed on every replica (`_warm`), and
+    the row written with the stamp a search checks. Nothing for a build whose searches
+    scan meanwhile. A build an audit period past its start turns its searches to the
+    scan instead, and that write is what it returns: the graph was last audited when
+    the build began, and only a ready index's pass audits it again."""
     env, store = turn.env, turn.plane.store
     state = turn.state
     graph = state.serving_graph()
@@ -835,7 +859,7 @@ async def _vouch(turn: _Turn) -> str | None:
     _record_parts(facts, await store.parts(org, namespace, model=env.model), env.width)
     turn.detail[vi.GRAPH] = facts
     env.ready_graphs[turn.graph] = vi.room_bytes(state.build, turn.detail)
-    await keep_loaded(store, org, namespace, model=env.model)
+    await _warm(turn)
     await turn.write(state.build, vi.GRAPH_VERIFIED_AT)
     return None
 
@@ -844,9 +868,10 @@ async def _unserve(turn: _Turn, value: str) -> str:
     """Write the build as `value` with the scan serving in place of the graph it kept
     serving, stamped: a search that read the row before may read the graph for
     `unread_after_ms()` more, so the build moves no part into the index table until
-    then (`_replace`)."""
+    then (`_replace`). The graph's warm-ups go with it: the swap moves in other parts."""
     turn.detail[vi.SERVING] = vi.BRUTE_FORCE
     turn.detail.pop(vi.GRAPH, None)
+    turn.detail.pop(vi.WARM, None)
     return await turn.write(value, vi.GRAPH_UNSERVED_AT)
 
 
@@ -1028,7 +1053,9 @@ async def _build(turn: _Turn) -> str:
             return await turn.write(vi.BUILDING)
         # The graphs were checked in the staging table, and nothing the swap or the
         # time without a stamp can change is the checks': the walk copied what was
-        # missing, and the counts say whether the index is worn.
+        # missing, and the counts say whether the index is worn. The parts the swap
+        # moved in are loaded nowhere yet: `_look` warms them, and searches read them
+        # once every replica has.
         await _look(turn)
         return await _audited(turn, first=not turn.was_ready)
     # A phase this release does not know: the build begins again.
@@ -1271,19 +1298,23 @@ def candidate_list() -> int:
     return max(settings.vector_hnsw_ef_search, vi.CANDIDATE_COUNT)
 
 
-async def keep_loaded(store: IndexStore, org: str, namespace: str, *, model: str) -> None:
-    """Run one candidate read with a stored vector of the namespace's index, which keeps
-    its graphs loaded on the replica it reaches; nothing for an index that holds none."""
-    if (own := await store.stored_key(org, namespace, model=model)) is not None:
-        await store.candidates_of_stored(
-            org,
-            namespace,
-            model=model,
-            of=own,
-            count=vi.CANDIDATE_COUNT,
-            candidate_list=candidate_list(),
-            seconds=vi.VERIFY_READ_SECONDS,
-        )
+async def keep_loaded(
+    store: IndexStore, org: str, namespace: str, *, model: str
+) -> dict[str, float]:
+    """Load the namespace's graphs on every replica with one candidate read of a stored
+    vector of its index (`IndexStore.warm`): each replica that returned candidates, with
+    its clock's time then; none for an index that holds none."""
+    if (own := await store.stored_key(org, namespace, model=model)) is None:
+        return {}
+    return await store.warm(
+        org,
+        namespace,
+        model=model,
+        of=own,
+        count=vi.CANDIDATE_COUNT,
+        candidate_list=candidate_list(),
+        seconds=vi.VERIFY_READ_SECONDS,
+    )
 
 
 async def _load_probe(turn: _Turn) -> str:
@@ -1417,14 +1448,58 @@ async def _recall(turn: _Turn) -> float | None:
 async def _look(turn: _Turn) -> None:
     """Read a ready index's parts into the detail and its graphs' loaded bytes into the
     pass's count, whether or not they still fit the memory budget (it keeps serving:
-    only new builds are held), and run one candidate read with a stored vector, which
-    keeps the graph loaded on the replica it reaches."""
+    only new builds are held), and warm its graphs on every replica (`_warm`)."""
     env, d, store = turn.env, turn.detail, turn.plane.store
     org, namespace = turn.scope
     parts = await store.parts(org, namespace, model=env.model)
     _record_parts(d, parts, env.width)
     env.ready_graphs[turn.graph] = d[vi.GRAPH_BYTES]
-    await keep_loaded(store, org, namespace, model=env.model)
+    await _warm(turn)
+
+
+async def _warm(turn: _Turn) -> None:
+    """Load the index's graphs on every replica with one candidate read of a stored
+    vector, sent to each replica, and record in the detail which replicas hold them
+    (`warm.warmed`): a search reads the graphs only while every replica does. A replica
+    the pass found missing the cache is cold unless it answered. A read that passes its
+    time limit, one ClickHouse could not answer now (`retry_may_pass`: busy, short of
+    shared memory, out of connections or not reached), or a replica that does not answer,
+    changes no other entry: a restarted replica is cold by its start, a slow graph read by
+    the search's own time limit, and the next pass reads the graphs again. A read that
+    fails otherwise, such as on index files a replica cannot read, marks every replica
+    cold: searches then take the scan rather than a graph read that fails, and the alert
+    on cold indexes fires. Once the pass's budget is spent the turn sends no read and
+    records the replicas as if none answered: a read waits for its slowest replica, and
+    the turns after it still need their stamps. The cold indexes took their turns first
+    (`_turn_order`). A replica that answered and that the pass's replica list lacks
+    leaves the list unread for the rest of the pass. The replicas still cold are counted
+    for the pass's gauge."""
+    env, store = turn.env, turn.plane.store
+    org, namespace = turn.scope
+    answered: dict[str, float] = {}
+    cold: Collection[str] = env.evicted
+    if not env.spent():
+        try:
+            answered = await keep_loaded(store, org, namespace, model=env.model)
+        except Exception as e:  # noqa: BLE001 — a failed warm-up costs the graphs at most their warmth, never the index its stamp
+            log.warning(
+                "vector index warm-up %s/%s failed: %s",
+                log_value(org),
+                log_value(namespace),
+                error_summary(e),
+            )
+            if not (timed_out(e) or retry_may_pass(e)):
+                cold = {*cold, *(turn.detail.get(vi.WARM) or {})}
+    reps = env.replicas
+    if reps is not None and not answered.keys() <= {r.replica for r in reps}:
+        # Statements reach servers the list does not name: a cluster the connected server
+        # does not know, behind a balancer over several replicas, or a replica that joined
+        # since the list was read. The list vouches for none of them.
+        env.replicas = reps = None
+    turn.detail[vi.WARM] = warm.warmed(turn.detail, answered, reps, cold)
+    env.warmed += 1
+    if reps is not None:
+        env.cold.update(warm.cold_replicas(turn.detail, reps))
 
 
 async def _audited(turn: _Turn, *, first: bool = False) -> str:
@@ -1474,8 +1549,8 @@ def _purge_due(state: IndexState) -> bool:
 
 
 async def _verify(turn: _Turn) -> str:
-    """Vouch for a ready index again: read its parts, run one candidate read with a
-    stored vector, audit it when an hour has passed, and write the row. That write is
+    """Vouch for a ready index again: read its parts, warm its graphs on every replica,
+    audit it when an hour has passed, and write the row. That write is
     the stamp a search checks. An audit that finds a purge request newer than the
     build's start, or a windowed one whose window closed, begins the build again, which
     answers every request before its own start, so a namespace rebuilds for purges at
@@ -1597,14 +1672,17 @@ def _sweep_due(plane: Plane) -> bool:
         return True
 
 
-def _turn_order(state: IndexState) -> tuple[int, int]:
-    """Where a namespace's turn comes in a pass: the indexes a search trusts first, then
-    the indexes catching up and the builds under way, the held builds, the queued ones
-    oldest first, and the rest. A build's or a stale index's walk may use the pass's
-    budget, a search stops trusting an index whose stamp is ten minutes old, and the
+def _turn_order(state: IndexState, cold: Mapping[tuple[str, str], int]) -> tuple[int, int]:
+    """Where a namespace's turn comes in a pass: the indexes a search trusts first, those
+    whose graphs some replica has not loaded (`cold`) ahead of the others and the most
+    searched first, then the indexes catching up and the builds under way, the held
+    builds, the queued ones oldest first, and the rest. A build's or a stale index's
+    walk may use the pass's budget, a search stops trusting an index whose stamp is ten
+    minutes old, searches of a cold index scan until its graphs are loaded, and the
     oldest queued build takes the first free slot."""
     if state.build == vi.READY and state.fresh():
-        return (0, 0)
+        searches = cold.get((state.org, state.namespace))
+        return (0, -1 - searches) if searches is not None else (0, 0)
     if state.build in (vi.READY, vi.BUILDING):
         return (1, 0)
     if state.held():
@@ -1620,11 +1698,32 @@ def _waiting(outcome: Counter[str], state: str) -> int:
     return sum(n for name, n in outcome.items() if name.rpartition(".")[2] == state)
 
 
+async def _cold_order(states: Sequence[IndexState], env: Pass) -> dict[tuple[str, str], int]:
+    """The ready indexes some replica has not loaded, or that the pass found missing the
+    cache, each with the searches it served in the last hour (`warm.read_shares`); none
+    for a plane whose graphs no search reads (`Plane.searched`), which reads no count."""
+    if not env.plane.searched:
+        return {}
+    cold = [
+        (s.org, s.namespace)
+        for s in states
+        if s.build == vi.READY
+        and s.fresh()
+        and (env.evicted or not warm.is_warm(s.detail, env.replicas))
+    ]
+    if not cold:
+        return {}
+    shares = await warm.read_shares({org for org, _ in cold})
+    return {key: shares.get(key, 0) for key in cold}
+
+
 def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: bool) -> None:
     """What the pass read of the memory budget and the waiting builds of every method,
-    for the gauges. A pass with no namespace to build (`env` None) read neither the
-    budget nor the graphs, unless every index is off: the budget is then 0, and so is
-    what the graphs take."""
+    and, of an index searches read, the graphs its turns left cold on each replica, for
+    the gauges. A pass with no namespace to build (`env` None) read neither the budget
+    nor the graphs, unless every index is off: the budget is then 0, and so is what the
+    graphs take. With the replicas unread every graph it warmed is cold, counted under
+    `warm.UNREAD`."""
     graphs = env.ready_graphs if env is not None else {}
     limit: int | None = None
     used: int | None = None
@@ -1642,6 +1741,18 @@ def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: b
             held=_waiting(outcome, vi.HELD),
         ),
     )
+    if plane.searched:
+        warm.record_cold(plane.spec.index_name, _cold_counts(env))
+
+
+def _cold_counts(env: Pass | None) -> dict[str, int]:
+    """The graphs the pass's turns warmed that stay cold on each replica; every graph
+    it warmed, under `warm.UNREAD`, when it could not read the replica list."""
+    if env is None:
+        return {}
+    if env.replicas is None:
+        return {warm.UNREAD: env.warmed}
+    return {r.replica: env.cold[r.replica] for r in env.replicas}
 
 
 async def run_once(plane: Plane) -> dict[str, int]:
@@ -1668,7 +1779,8 @@ async def run_once(plane: Plane) -> dict[str, int]:
     env: Pass | None = None
     if indexed:
         env = await read_pass(plane, states, refused)
-        for state in sorted(indexed, key=_turn_order):
+        cold = await _cold_order(indexed, env)
+        for state in sorted(indexed, key=lambda s: _turn_order(s, cold)):
             try:
                 outcome[await advance(state, env)] += 1
             except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their stamp

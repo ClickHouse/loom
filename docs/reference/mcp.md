@@ -1131,7 +1131,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
 | `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 87 | 631,604 | 631.6 | 157,901 |
+| `all`, `full` | 87 | 631,651 | 631.7 | 157,912 |
 | `coding+tracker`, `standard` | 34 | 53,540 | 53.5 | 13,385 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,831 | 161.8 | 40,457 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,354 | 92.4 | 23,088 |
@@ -1286,7 +1286,10 @@ hits sent. A document that carries no label, as in an answer stored by a build t
 not label documents, is listed `unknown`; any other hit with no label is counted in
 `unlabelled`. The reply budget measures `content` and `structuredContent` alone, so
 `_meta` never cuts a reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A
-result with no hit and a `knowledge.get` that found no document carry no `ifc`.
+result with no hit and a `knowledge.get` that found no document carry no `ifc`, and
+neither does a `loom_query` result, also when a composite call's parts serve hits or
+documents: each keeps its own label fields in its part's `result`, and a client reads the
+result as unlabelled.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where

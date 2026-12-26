@@ -705,10 +705,10 @@ class _Store:
     async def stored_key(self, org: str, namespace: str, *, model: str) -> str:
         return "key-1"
 
-    async def candidates_of_stored(self, org: str, namespace: str, **_: Any) -> list[Any]:
+    async def warm(self, org: str, namespace: str, **_: Any) -> dict[str, float]:
         if self.load_error is not None:
             raise self.load_error
-        return []
+        return {}
 
     async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]:
         return {"estimate": self.estimate}

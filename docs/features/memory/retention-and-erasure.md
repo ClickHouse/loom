@@ -1795,14 +1795,14 @@ edited at its source before the preview, which the preview does not list. Such a
 document deleted at its source is removed for good and can no longer be restored, unless
 its deleted text names the person by a name alone: that text stays and its older versions
 go. A document you leave out is never touched, and an older version that names the person
-by a name alone, which another person may share, is not followed. It takes the text out of the
-change-history rows the person's code-host logins wrote (each keeps its number, files and
-merge commit), with the decisions read back from those changes, and erases the person's
-words in the copies of each mirror line it includes. It keeps the person's turns out of
-every later sync, upload, turn backfill and move into those namespaces, and the person's
-change-history comments out of every later change-history pass. It does not remove the
-memories, documents or agent conversations the person wrote: a user erasure does. Mentions of the person by
-other speakers stay.
+by a name alone, which another person may share, is not followed. It takes the text out of
+the change-history rows the person's code-host logins wrote (each keeps its number, files
+and merge commit), with the decisions read back from those changes, and erases the
+person's words in the copies of each mirror line it includes. It keeps the person's turns
+out of every later sync, upload, turn backfill and move into those namespaces, and the
+person's change-history comments out of every later change-history pass. It does not
+remove the memories, documents or agent conversations the person wrote: a user erasure
+does. Mentions of the person by other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
@@ -2074,14 +2074,15 @@ whole (synced documents its erasure deleted as added rows) counts those Loom doe
 store, as "2 documents kept out whole" (`documents_held_out`); a document stored again
 once its source's version held none of the person's identifiers is not counted, and a
 copy in the namespace's mirror is counted while the entry holds it, whether or not the
-mirror stores it again. A count that cannot be read within `erasure_held_out_read_s` (5 s
-by default) is left out (`documents_held_out` null, `degraded` naming `held_out_unread`):
-the entries are listed, and the dashboard and the CLI say the documents kept out whole
-were not counted. An entry written in a namespace its erasure's preview did not search
-(`limited_to_added_rows`) keeps the person out only of the documents added from that
-namespace, and says so on its own line (`limited_line`). A page holds up to 200 entries,
-and `next_cursor` reads the next: the CLI's last line is the command for the next page,
-with its `--cursor`, and the dashboard has **Load more**.
+mirror stores it again. A document stored again that a label hides from you is counted,
+as **Check a link** finds nothing at its address. A count that cannot be read within
+`erasure_held_out_read_s` (5 s by default) is left out (`documents_held_out` null,
+`degraded` naming `held_out_unread`): the entries are listed, and the dashboard and the
+CLI say the documents kept out whole were not counted. An entry written in a namespace
+its erasure's preview did not search (`limited_to_added_rows`) keeps the person out only
+of the documents added from that namespace, and says so on its own line (`limited_line`).
+A page holds up to 200 entries, and `next_cursor` reads the next: the CLI's last line is
+the command for the next page, with its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
@@ -2463,7 +2464,17 @@ An expired memory leaves search and recall at once. Until the expiry sweep delet
 in the Review queue's
 [Auto-resolved tab](./conflicts-and-refusal.md#the-auto-resolved-tab) picks the right one.
 `memory.list` with `deleted_only: true` lists the deleted memories and the expired ones
-together, newest first.
+together, newest first. For a caller who holds the role `memory.restore` needs on the
+namespace, a deleted entry carries `restore_refused: true` when a deletion or an erasure
+refused its whole text (a [content refusal](#delete-is-not-erase)): the memory a deletion
+removed is one, and so is any other deleted one of its user with the same text.
+`memory.restore` refuses it. An entry without the field says nothing. The list looks up text,
+and only as a whole: a deleted memory whose text respells a refused one or holds it inside
+other text, and one whose value is not text, carry no mark, and `memory.restore` decides for
+them. A `high` memory and one whose value is longer than the 2,048 bytes the list reads of it
+are not looked up either, and a read narrowed to one user, a session or an audience gets no
+mark. When the caller's role or the refusal policy could not be read, or not within 200 ms,
+no entry is marked and `degraded` names `memory.list: restore_refusals_unread`.
 
 A namespace that removes memories by age, by its own `retention_days`, its org's default or
 `LOOM_RETENTION_MEMORY_DAYS`, cannot turn the clean-up on: `namespace.register` answers 422
