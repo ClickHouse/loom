@@ -58,7 +58,7 @@ def test_a_typed_search_hands_back_its_type_check() -> None:
     """Fails when the result drops `type_check` or any of its fields: a caller reads which
     namespaces were not searched or were checked on their ranked hits alone."""
     check = {"ranked_only": ["team-a"], "skipped": ["team-b"], "partial": True}
-    res = _search_result({"results": [], "type_check": check})
+    res = search_result({"results": [], "type_check": check})
     assert res.type_check == check
 
 
